@@ -1,0 +1,838 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 580" width="960" height="580" role="img" aria-label="ArcMD Liquid Glass 右键与弹出菜单功能演示：将正文、侧边栏、工具栏、数据库 9 视图、手绘白板、思维导图、PDF 阅读器与全部输入框统一升级为原生 Liquid Glass 液态玻璃菜单，支持顶部快捷格式条、复制为纯文本、实时预览块背景色点、三级菜单向左级联、危险项红胶囊、焦点保护、macOS 拼音 IME 候选框零残留及跨平台多语言实时同步">
+  <defs>
+    <linearGradient id="shellBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#87A8B8"/>
+      <stop offset="100%" stop-color="#7294A6"/>
+    </linearGradient>
+
+    <!-- Light Liquid Glass panel fill & diagonal specular sheen -->
+    <linearGradient id="glassLightFill" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.93"/>
+      <stop offset="52%" stop-color="#F8FAFC" stop-opacity="0.86"/>
+      <stop offset="100%" stop-color="#F1F5F9" stop-opacity="0.90"/>
+    </linearGradient>
+    <linearGradient id="glassLightRim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.98"/>
+      <stop offset="48%" stop-color="#0F172A" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.82"/>
+    </linearGradient>
+
+    <!-- Dark Liquid Glass panel fill & diagonal specular sheen -->
+    <linearGradient id="glassDarkFill" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#373B47" stop-opacity="0.93"/>
+      <stop offset="50%" stop-color="#2B2E38" stop-opacity="0.89"/>
+      <stop offset="100%" stop-color="#262932" stop-opacity="0.92"/>
+    </linearGradient>
+    <linearGradient id="glassDarkRim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="48%" stop-color="#FFFFFF" stop-opacity="0.11"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.22"/>
+    </linearGradient>
+
+    <filter id="cardShadow" x="-4%" y="-4%" width="108%" height="112%">
+      <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#1E293B" flood-opacity="0.10"/>
+    </filter>
+    <filter id="glassShadow" x="-18%" y="-12%" width="138%" height="136%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#0F172A" flood-opacity="0.20"/>
+    </filter>
+    <filter id="glassDarkShadow" x="-18%" y="-12%" width="138%" height="136%">
+      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#000000" flood-opacity="0.48"/>
+    </filter>
+    <filter id="hudShadow" x="-12%" y="-20%" width="124%" height="150%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#0F172A" flood-opacity="0.24"/>
+    </filter>
+
+    <clipPath id="paperClip">
+      <rect x="210" y="46" width="740" height="524" rx="10"/>
+    </clipPath>
+
+    <style><![CDATA[
+      .ui { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+      /* 16s 4-stage loop:
+         Stage 1 (0%  - 24%): Body Liquid Glass context menu (quick format strip, copy plain, KeepOpen swatches, Insert submenu with 4 DIP gap)
+         Stage 2 (25% - 49%): Dark Paper + Red Danger Capsule + Right-Anchored 3-Level Left-Cascading Submenu + 16-item Cell Color Dots
+         Stage 3 (50% - 74%): Unified Input Edit Menu + Blur-to-Commit Focus Protection (Rename / Whiteboard) + macOS IME Dismissal
+         Stage 4 (75% - 100%): Database 9-View & Kanban Colors + Mindmap/PDF/Plugin Menus + Cross-Platform i18n & Startup Locale Sync */
+
+      @keyframes st1 {
+        0%, 22%   { opacity: 1; transform: translateY(0); }
+        25%, 97%  { opacity: 0; transform: translateY(-6px); }
+        100%      { opacity: 1; transform: translateY(0); }
+      }
+      @keyframes st2 {
+        0%, 23%   { opacity: 0; transform: translateY(6px); }
+        26%, 47%  { opacity: 1; transform: translateY(0); }
+        50%, 100% { opacity: 0; transform: translateY(-6px); }
+      }
+      @keyframes st3 {
+        0%, 48%   { opacity: 0; transform: translateY(6px); }
+        51%, 72%  { opacity: 1; transform: translateY(0); }
+        75%, 100% { opacity: 0; transform: translateY(-6px); }
+      }
+      @keyframes st4 {
+        0%, 73%   { opacity: 0; transform: translateY(6px); }
+        76%, 97%  { opacity: 1; transform: translateY(0); }
+        100%      { opacity: 0; transform: translateY(-4px); }
+      }
+      .stage-1 { animation: st1 16s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+      .stage-2 { animation: st2 16s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+      .stage-3 { animation: st3 16s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+      .stage-4 { animation: st4 16s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+
+      /* Stage 1: live KeepOpen block background tint + submenu pop */
+      @keyframes tintApply {
+        0%, 7%    { opacity: 0.14; }
+        11%, 23%  { opacity: 1; }
+        25%, 100% { opacity: 0.14; }
+      }
+      .tint-apply { animation: tintApply 16s ease-out infinite; }
+
+      @keyframes popMenu1 {
+        0%, 2%    { opacity: 0; transform: translateY(5px) scale(0.97); }
+        5%, 22%   { opacity: 1; transform: translateY(0) scale(1); }
+        25%, 100% { opacity: 0; transform: translateY(4px) scale(0.98); }
+      }
+      .pop-1 { transform-box: fill-box; transform-origin: top left; animation: popMenu1 16s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+
+      @keyframes popSub1 {
+        0%, 11%   { opacity: 0; transform: translateX(-6px) scale(0.97); }
+        14%, 22%  { opacity: 1; transform: translateX(0) scale(1); }
+        25%, 100% { opacity: 0; transform: translateX(-4px) scale(0.98); }
+      }
+      .pop-sub1 { transform-box: fill-box; transform-origin: top left; animation: popSub1 16s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+
+      /* Stage 2: 3-level left cascade stagger */
+      @keyframes popCascade2 {
+        0%, 27%   { opacity: 0; transform: translateX(6px) scale(0.97); }
+        30%, 47%  { opacity: 1; transform: translateX(0) scale(1); }
+        50%, 100% { opacity: 0; transform: translateX(4px) scale(0.98); }
+      }
+      @keyframes popCascade3 {
+        0%, 32%   { opacity: 0; transform: translateX(6px) scale(0.97); }
+        35%, 47%  { opacity: 1; transform: translateX(0) scale(1); }
+        50%, 100% { opacity: 0; transform: translateX(4px) scale(0.98); }
+      }
+      .cascade-2 { transform-box: fill-box; transform-origin: top right; animation: popCascade2 16s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+      .cascade-3 { transform-box: fill-box; transform-origin: top right; animation: popCascade3 16s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+
+      /* Stage 3: IME candidate dismiss pulse */
+      @keyframes ringPulse1 {
+        0%, 7%    { opacity: 0; transform: scale(0.5); }
+        9.5%      { opacity: 0.9; transform: scale(1); }
+        13%, 100% { opacity: 0; transform: scale(1.75); }
+      }
+      .ring-1 { transform-box: fill-box; transform-origin: center; animation: ringPulse1 16s ease-out infinite; }
+
+      @keyframes cursorMove {
+        0%, 3%    { opacity: 0; transform: translate(340px, 210px); }
+        8%        { opacity: 1; transform: translate(495px, 415px); }
+        13%, 21%  { opacity: 1; transform: translate(568px, 342px); }
+        25%, 27%  { opacity: 0; transform: translate(568px, 342px); }
+        30%       { opacity: 1; transform: translate(372px, 348px); }
+        36%, 46%  { opacity: 1; transform: translate(620px, 240px); }
+        50%, 52%  { opacity: 0; transform: translate(620px, 240px); }
+        56%, 70%  { opacity: 1; transform: translate(450px, 216px); }
+        75%, 100% { opacity: 0; transform: translate(450px, 216px); }
+      }
+      .cursor { animation: cursorMove 16s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+
+      @keyframes hud1 { 0%, 22% { opacity: 1; } 25%, 98% { opacity: 0; } 100% { opacity: 1; } }
+      @keyframes hud2 { 0%, 23% { opacity: 0; } 26%, 47% { opacity: 1; } 50%, 100% { opacity: 0; } }
+      @keyframes hud3 { 0%, 48% { opacity: 0; } 51%, 72% { opacity: 1; } 75%, 100% { opacity: 0; } }
+      @keyframes hud4 { 0%, 73% { opacity: 0; } 76%, 97% { opacity: 1; } 100% { opacity: 0; } }
+      .hud-1 { animation: hud1 16s ease infinite; }
+      .hud-2 { animation: hud2 16s ease infinite; }
+      .hud-3 { animation: hud3 16s ease infinite; }
+      .hud-4 { animation: hud4 16s ease infinite; }
+
+      @media (prefers-reduced-motion: reduce) {
+        .stage-1, .pop-1, .pop-sub1, .tint-apply, .hud-1 { animation: none !important; opacity: 1 !important; transform: none !important; }
+        .stage-2, .stage-3, .stage-4, .cascade-2, .cascade-3, .ring-1, .cursor, .hud-2, .hud-3, .hud-4 { animation: none !important; opacity: 0 !important; }
+      }
+    ]]></style>
+  </defs>
+
+  <!-- ArcMD Native Window Shell -->
+  <rect x="0" y="0" width="960" height="580" rx="14" fill="url(#shellBg)"/>
+
+  <!-- Top Bar -->
+  <g class="ui">
+    <!-- macOS Traffic Lights -->
+    <circle cx="24" cy="24" r="5.5" fill="#FF5F57" stroke="#E0443E" stroke-width="0.6"/>
+    <circle cx="42" cy="24" r="5.5" fill="#FEBC2E" stroke="#D89E24" stroke-width="0.6"/>
+    <circle cx="60" cy="24" r="5.5" fill="#28C840" stroke="#1AAB29" stroke-width="0.6"/>
+
+    <!-- Sidebar toggle -->
+    <rect x="178" y="17" width="14" height="12" rx="2.5" fill="none" stroke="#1B3544" stroke-width="1.4" opacity="0.72"/>
+    <line x1="183" y1="17" x2="183" y2="29" stroke="#1B3544" stroke-width="1.3" opacity="0.72"/>
+
+    <!-- Nav arrows -->
+    <path d="M222 23h-8m0 0l3.5-3.5M214 23l3.5 3.5" fill="none" stroke="#1B3544" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" opacity="0.45"/>
+    <path d="M238 23h8m0 0l-3.5-3.5M246 23l-3.5 3.5" fill="none" stroke="#1B3544" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" opacity="0.30"/>
+
+    <!-- Address bar -->
+    <rect x="268" y="10" width="440" height="27" rx="8" fill="#FFFFFF" fill-opacity="0.36"/>
+    <path d="M280 17.5h6l2.5 2.5v8a1 1 0 0 1-1 1h-7.5a1 1 0 0 1-1-1v-9.5a1 1 0 0 1 1-1z" fill="none" stroke="#1B3544" stroke-width="1.3" opacity="0.76"/>
+    <text x="296" y="27.5" font-size="12" fill="#1B3544" opacity="0.68">工作空间 /</text>
+    <text x="357" y="27.5" font-size="12" font-weight="600" fill="#0F172A">Liquid-Glass-菜单规范.md</text>
+
+    <!-- Corner controls -->
+    <g opacity="0.74" stroke="#1B3544" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <rect x="768" y="17" width="13" height="11" rx="2"/>
+      <line x1="774.5" y1="17" x2="774.5" y2="28"/>
+      <path d="M794 19h8M794 23h6M794 27h8"/>
+      <circle cx="826" cy="23" r="1.2" fill="#1B3544"/>
+      <circle cx="831" cy="23" r="1.2" fill="#1B3544"/>
+      <circle cx="836" cy="23" r="1.2" fill="#1B3544"/>
+    </g>
+    <rect x="852" y="12" width="88" height="22" rx="6" fill="#FFFFFF" fill-opacity="0.36"/>
+    <text x="896" y="26.5" text-anchor="middle" font-size="10.5" font-weight="600" fill="#1B3544">Liquid Glass</text>
+  </g>
+
+  <!-- Left Sidebar -->
+  <g class="ui">
+    <!-- Favorites 2-tile row -->
+    <rect x="14" y="54" width="86" height="42" rx="11" fill="#FFFFFF" fill-opacity="0.32" stroke="#0F172A" stroke-opacity="0.14" stroke-width="1.2"/>
+    <text x="57" y="75" text-anchor="middle" font-size="14">✨</text>
+    <text x="57" y="89" text-anchor="middle" font-size="9.5" font-weight="500" fill="#0F172A">设计规范</text>
+    <rect x="108" y="54" width="86" height="42" rx="11" fill="#0F172A" fill-opacity="0.06"/>
+    <text x="151" y="75" text-anchor="middle" font-size="14">📋</text>
+    <text x="151" y="89" text-anchor="middle" font-size="9.5" fill="#1B3544">需求看板</text>
+
+    <!-- Space Header -->
+    <text x="18" y="120" font-size="12.5" font-weight="600" fill="#102836">工作空间</text>
+    <text x="182" y="120" font-size="14" fill="#102836" opacity="0.6">+</text>
+
+    <!-- Active Item -->
+    <rect x="12" y="130" width="184" height="30" rx="8" fill="#FFFFFF" fill-opacity="0.72"/>
+    <path d="M24 140h5l2.5 2.5v7a1 1 0 0 1-1 1h-6.5a1 1 0 0 1-1-1v-8.5a1 1 0 0 1 1-1z" fill="none" stroke="#0F172A" stroke-width="1.3" opacity="0.8"/>
+    <text x="38" y="149.5" font-size="12" font-weight="600" fill="#0F172A">Liquid Glass 菜单</text>
+
+    <!-- Other Sidebar Rows -->
+    <path d="M24 173h5l2.5 2.5v7a1 1 0 0 1-1 1h-6.5a1 1 0 0 1-1-1v-8.5a1 1 0 0 1 1-1z" fill="none" stroke="#102836" stroke-width="1.2" opacity="0.6"/>
+    <text x="38" y="182.5" font-size="12" fill="#102836" opacity="0.82">产品路线图.md</text>
+
+    <rect x="22" y="203" width="11" height="11" rx="2" fill="none" stroke="#102836" stroke-width="1.2" opacity="0.6"/>
+    <line x1="22" y1="207" x2="33" y2="207" stroke="#102836" stroke-width="1.1" opacity="0.6"/>
+    <text x="38" y="213.5" font-size="12" fill="#102836" opacity="0.82">任务多维表.db.md</text>
+
+    <path d="M23 243l7-7 3 3-7 7h-3v-3z" fill="none" stroke="#102836" stroke-width="1.2" opacity="0.6"/>
+    <text x="38" y="244.5" font-size="12" fill="#102836" opacity="0.82">架构白板.svg</text>
+
+    <!-- Separator -->
+    <line x1="18" y1="264" x2="190" y2="264" stroke="#0F172A" stroke-opacity="0.11"/>
+
+    <path d="M22 278h4l1.5 2h6.5a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1H22a1 1 0 0 1-1-1V279a1 1 0 0 1 1-1z" fill="none" stroke="#102836" stroke-width="1.2" opacity="0.65"/>
+    <text x="38" y="287" font-size="12" font-weight="500" fill="#102836" opacity="0.85">参考手册</text>
+    <text x="48" y="313" font-size="11.5" fill="#102836" opacity="0.70">键盘快捷键.md</text>
+    <text x="48" y="338" font-size="11.5" fill="#102836" opacity="0.70">跨平台说明.pdf</text>
+
+    <!-- Dashed New Doc Slot -->
+    <rect x="14" y="356" width="180" height="30" rx="8" fill="none" stroke="#102836" stroke-opacity="0.22" stroke-dasharray="3.5 3"/>
+    <text x="104" y="375" text-anchor="middle" font-size="11.5" fill="#102836" opacity="0.62">+ 新建文档</text>
+
+    <!-- Bottom Space Switcher -->
+    <g opacity="0.75">
+      <rect x="18" y="542" width="14" height="12" rx="2.5" fill="none" stroke="#102836" stroke-width="1.4"/>
+      <circle cx="84" cy="548" r="5" fill="#0F172A" opacity="0.85"/>
+      <circle cx="106" cy="548" r="4" fill="#102836" opacity="0.32"/>
+      <circle cx="126" cy="548" r="4" fill="#102836" opacity="0.32"/>
+      <text x="184" y="553" font-size="15" fill="#102836">+</text>
+    </g>
+  </g>
+
+  <!-- Main Content Card Base -->
+  <rect x="210" y="46" width="740" height="524" rx="10" fill="#FFFFFF" filter="url(#cardShadow)"/>
+
+  <!-- Clipped 4-Stage Showcase inside Content Card -->
+  <g clip-path="url(#paperClip)" class="ui">
+
+    <!-- ==================== STAGE 1: Body Liquid Glass Context Menu ==================== -->
+    <g class="stage-1">
+      <rect x="210" y="46" width="740" height="524" fill="#FFFFFF"/>
+
+      <!-- Document Header -->
+      <text x="252" y="96" font-size="22" font-weight="700" fill="#0F172A">Liquid Glass 原生液态玻璃菜单</text>
+      <rect x="252" y="108" width="236" height="20" rx="6" fill="#EFF6FF"/>
+      <text x="262" y="121.5" font-size="10.5" font-weight="600" fill="#2563EB">全应用 50+ 菜单统一材质 · 纯 Go 原生绘制</text>
+
+      <!-- Paragraph 1 with animated live KeepOpen blue block background -->
+      <rect class="tint-apply" x="244" y="136" width="668" height="46" rx="7" fill="#E1EAFF"/>
+      <text x="252" y="156" font-size="13" fill="#1E293B">在正文任意位置右键即可呼出 Liquid Glass 菜单，支持</text>
+      <rect x="572" y="142" width="84" height="19" rx="3" fill="#BFDBFE" fill-opacity="0.78"/>
+      <text x="575" y="156" font-size="13" font-weight="600" fill="#1D4ED8">复制为纯文本</text>
+      <text x="660" y="156" font-size="13" fill="#1E293B">与行内快捷格式条，</text>
+      <text x="252" y="175" font-size="13" fill="#1E293B">点击色点实时预览块背景色而不关闭菜单（KeepOpen），子菜单自动留出 4 DIP 清晰间距。</text>
+
+      <!-- Subtle background document content so glass translucency reads naturally -->
+      <text x="252" y="218" font-size="13" fill="#64748B">•  顶部 7 项快捷格式条：加粗、斜体、下划线、删除线、行内代码、链接与清除样式</text>
+      <text x="252" y="244" font-size="13" fill="#64748B">•  剪贴板动作完整覆盖剪切、复制、复制为纯文本（⇧⌘C）、粘贴与粘贴为纯文本</text>
+      <rect x="252" y="266" width="652" height="58" rx="8" fill="#F8FAFC" stroke="#E2E8F0"/>
+      <text x="270" y="290" font-size="12" font-weight="600" fill="#475569">提示 · 多主题自适应材质</text>
+      <text x="270" y="310" font-size="11.5" fill="#64748B">浅色、深色、暖纸、豆沙绿与极简灰纸面自动派生高光边框、半透明 tint 与强调色。</text>
+
+      <!-- Main Liquid Glass Context Menu (248px wide, rx=14) -->
+      <g class="pop-1" filter="url(#glassShadow)">
+        <rect x="284" y="186" width="248" height="320" rx="14" fill="url(#glassLightFill)" stroke="url(#glassLightRim)" stroke-width="1.2"/>
+
+        <!-- Top Quick-Formatting Icon Strip -->
+        <g transform="translate(292, 193)">
+          <!-- Bold (Active Pill) -->
+          <rect x="0" y="0" width="31" height="25" rx="7" fill="#3B82F6" fill-opacity="0.16"/>
+          <text x="15.5" y="17" text-anchor="middle" font-size="13.5" font-weight="800" fill="#2563EB">B</text>
+          <!-- Italic -->
+          <text x="49" y="17" text-anchor="middle" font-size="13.5" font-style="italic" font-weight="600" fill="#334155">I</text>
+          <!-- Underline -->
+          <text x="82" y="16.5" text-anchor="middle" font-size="13" font-weight="600" fill="#334155" text-decoration="underline">U</text>
+          <!-- Strike -->
+          <text x="115" y="16.5" text-anchor="middle" font-size="13" font-weight="600" fill="#334155" text-decoration="line-through">S</text>
+          <!-- Inline Code -->
+          <text x="148" y="16.5" text-anchor="middle" font-size="11.5" class="mono" font-weight="600" fill="#334155">&lt;/&gt;</text>
+          <!-- Link -->
+          <path d="M177 15l2.5-2.5a2.5 2.5 0 0 1 3.5 3.5l-2.5 2.5m-1-5.5l-2.5 2.5a2.5 2.5 0 0 0 3.5 3.5" fill="none" stroke="#334155" stroke-width="1.4" stroke-linecap="round"/>
+          <!-- Clear Formatting -->
+          <text x="214" y="16.5" text-anchor="middle" font-size="12" font-weight="600" fill="#64748B">Tx</text>
+        </g>
+
+        <line x1="296" y1="224" x2="520" y2="224" stroke="#0F172A" stroke-opacity="0.09"/>
+
+        <!-- Clipboard Rows -->
+        <!-- Cut -->
+        <g transform="translate(290, 229)">
+          <circle cx="13" cy="10.5" r="2" fill="none" stroke="#475569" stroke-width="1.2"/>
+          <circle cx="13" cy="17.5" r="2" fill="none" stroke="#475569" stroke-width="1.2"/>
+          <path d="M15 11.7l6 4.8M15 16.3l6-4.8" stroke="#475569" stroke-width="1.2" stroke-linecap="round"/>
+          <text x="32" y="18" font-size="12.5" fill="#0F172A">剪切</text>
+          <text x="224" y="17.5" text-anchor="end" font-size="11" fill="#64748B">⌘X</text>
+        </g>
+        <!-- Copy -->
+        <g transform="translate(290, 256)">
+          <rect x="12" y="10" width="8.5" height="9" rx="1.6" fill="none" stroke="#475569" stroke-width="1.2"/>
+          <path d="M10 15.5H9.2a1.2 1.2 0 0 1-1.2-1.2V8.2A1.2 1.2 0 0 1 9.2 7h6.1a1.2 1.2 0 0 1 1.2 1.2v.8" fill="none" stroke="#475569" stroke-width="1.2"/>
+          <text x="32" y="18" font-size="12.5" fill="#0F172A">复制</text>
+          <text x="224" y="17.5" text-anchor="end" font-size="11" fill="#64748B">⌘C</text>
+        </g>
+        <!-- Copy as Plain Text -->
+        <g transform="translate(290, 283)">
+          <path d="M16 7h-5.5a1 1 0 0 0-1 1v10.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V10.5L16 7z" fill="none" stroke="#2563EB" stroke-width="1.25"/>
+          <path d="M12 13h5M12 16h4" stroke="#2563EB" stroke-width="1.2" stroke-linecap="round"/>
+          <text x="32" y="18" font-size="12.5" font-weight="500" fill="#0F172A">复制为纯文本</text>
+          <text x="224" y="17.5" text-anchor="end" font-size="11" fill="#64748B">⇧⌘C</text>
+        </g>
+        <!-- Paste -->
+        <g transform="translate(290, 310)">
+          <rect x="10" y="9" width="10" height="11" rx="1.6" fill="none" stroke="#475569" stroke-width="1.2"/>
+          <rect x="12.5" y="7" width="5" height="2.8" rx="0.8" fill="none" stroke="#475569" stroke-width="1.2"/>
+          <text x="32" y="18" font-size="12.5" fill="#0F172A">粘贴</text>
+          <text x="224" y="17.5" text-anchor="end" font-size="11" fill="#64748B">⌘V</text>
+        </g>
+        <!-- Paste as Plain Text -->
+        <g transform="translate(290, 337)">
+          <rect x="10" y="9" width="10" height="11" rx="1.6" fill="none" stroke="#475569" stroke-width="1.2"/>
+          <path d="M13 13.5h4M15 13.5v4" stroke="#475569" stroke-width="1.2" stroke-linecap="round"/>
+          <text x="32" y="18" font-size="12.5" fill="#0F172A">粘贴为纯文本</text>
+          <text x="224" y="17.5" text-anchor="end" font-size="11" fill="#64748B">⇧⌘V</text>
+        </g>
+
+        <line x1="296" y1="368" x2="520" y2="368" stroke="#0F172A" stroke-opacity="0.09"/>
+
+        <!-- Bookmark Toggle -->
+        <g transform="translate(290, 373)">
+          <path d="M11 8.5a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v10.5l-4-2.5-4 2.5V8.5z" fill="none" stroke="#475569" stroke-width="1.25"/>
+          <text x="32" y="18" font-size="12.5" fill="#0F172A">添加书签</text>
+          <text x="224" y="17.5" text-anchor="end" font-size="11" fill="#64748B">⌘D</text>
+        </g>
+
+        <!-- Inline Circular Block Background Swatches (KeepOpen) -->
+        <g transform="translate(298, 404)">
+          <!-- Clear -->
+          <circle cx="12" cy="12" r="8.5" fill="#E2E8F0" stroke="#94A3B8" stroke-width="0.9"/>
+          <!-- Purple -->
+          <circle cx="43" cy="12" r="8.5" fill="#DDD6FE" stroke="#A78BFA" stroke-width="0.8"/>
+          <!-- Red -->
+          <circle cx="74" cy="12" r="8.5" fill="#FECACA" stroke="#F87171" stroke-width="0.8"/>
+          <!-- Orange -->
+          <circle cx="105" cy="12" r="8.5" fill="#FED7AA" stroke="#FB923C" stroke-width="0.8"/>
+          <!-- Yellow -->
+          <circle cx="136" cy="12" r="8.5" fill="#FEF08A" stroke="#EAB308" stroke-width="0.8"/>
+          <!-- Green -->
+          <circle cx="167" cy="12" r="8.5" fill="#BBF7D0" stroke="#4ADE80" stroke-width="0.8"/>
+          <!-- Blue (Selected with Ring & Checkmark) -->
+          <circle cx="198" cy="12" r="11" fill="none" stroke="#2563EB" stroke-width="1.6"/>
+          <circle cx="198" cy="12" r="8.5" fill="#93C5FD" stroke="#3B82F6" stroke-width="0.8"/>
+          <path d="M194.8 12.2l2.1 2.2 4.3-4.6" fill="none" stroke="#1E293B" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle class="ring-1" cx="198" cy="12" r="12" fill="none" stroke="#2563EB" stroke-width="1.8"/>
+        </g>
+
+        <!-- Insert Submenu Trigger (Highlighted Accent Pill) -->
+        <g transform="translate(290, 434)">
+          <rect x="0" y="0" width="236" height="27" rx="8" fill="#2563EB"/>
+          <rect x="10" y="7.5" width="12" height="12" rx="2" fill="none" stroke="#FFFFFF" stroke-width="1.3"/>
+          <path d="M16 10.5v6M13 13.5h6" stroke="#FFFFFF" stroke-width="1.3" stroke-linecap="round"/>
+          <text x="32" y="18" font-size="12.5" font-weight="500" fill="#FFFFFF">插入元素</text>
+          <path d="M219 10l3.5 3.5-3.5 3.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.9" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </g>
+
+        <line x1="296" y1="467" x2="520" y2="467" stroke="#0F172A" stroke-opacity="0.09"/>
+
+        <!-- Select All -->
+        <g transform="translate(290, 472)">
+          <path d="M10 11V9.5a1 1 0 0 1 1-1h1.5M18.5 8.5H20a1 1 0 0 1 1 1V11M21 16.5V18a1 1 0 0 1-1 1h-1.5M12.5 19H11a1 1 0 0 1-1-1v-1.5M13 13.8h5" fill="none" stroke="#475569" stroke-width="1.2" stroke-linecap="round"/>
+          <text x="32" y="18" font-size="12.5" fill="#0F172A">全选</text>
+          <text x="224" y="17.5" text-anchor="end" font-size="11" fill="#64748B">⌘A</text>
+        </g>
+      </g>
+
+      <!-- Insert Submenu (4px gap from main menu: 284 + 248 = 532, sub starts at 536) -->
+      <g class="pop-sub1" filter="url(#glassShadow)">
+        <rect x="536" y="294" width="164" height="208" rx="14" fill="url(#glassLightFill)" stroke="url(#glassLightRim)" stroke-width="1.2"/>
+        <!-- 4 DIP gap indicator tag -->
+        <rect x="712" y="428" width="188" height="26" rx="8" fill="#EFF6FF" stroke="#BFDBFE"/>
+        <text x="806" y="445" text-anchor="middle" font-size="10.5" font-weight="600" fill="#1D4ED8">← 4 DIP 清晰间距 · 柔和彩色图标</text>
+
+        <g transform="translate(544, 302)" font-size="12.5" fill="#0F172A">
+          <!-- Table (Teal) -->
+          <rect x="0" y="0" width="148" height="27" rx="7" fill="#2563EB" fill-opacity="0.10"/>
+          <rect x="9" y="7.5" width="12" height="12" rx="1.8" fill="none" stroke="#0D9488" stroke-width="1.35"/>
+          <path d="M9 11.5h12M15 7.5v12" stroke="#0D9488" stroke-width="1.2"/>
+          <text x="30" y="17.5" font-weight="500">表格</text>
+
+          <!-- Code Block (Green) -->
+          <rect x="9" y="35.5" width="12" height="12" rx="1.8" fill="none" stroke="#16A34A" stroke-width="1.35"/>
+          <path d="M13.5 39.5l-2 2 2 2M16.5 39.5l2 2-2 2" fill="none" stroke="#16A34A" stroke-width="1.2" stroke-linecap="round"/>
+          <text x="30" y="45.5">代码块</text>
+
+          <!-- Formula (Teal) -->
+          <text x="15" y="75" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0D9488">Σ</text>
+          <text x="30" y="73.5">公式</text>
+
+          <!-- Callout (Orange) -->
+          <circle cx="15" cy="96" r="4.5" fill="none" stroke="#EA580C" stroke-width="1.35"/>
+          <path d="M13 102h4" stroke="#EA580C" stroke-width="1.3" stroke-linecap="round"/>
+          <text x="30" y="101.5">高亮块</text>
+
+          <!-- Quote (Blue) -->
+          <path d="M10 121v7M13.5 121h7M13.5 125h7M13.5 128.5h5" stroke="#2563EB" stroke-width="1.35" stroke-linecap="round"/>
+          <text x="30" y="129.5">引用</text>
+
+          <!-- Rule (Orange) -->
+          <path d="M9.5 153h11" stroke="#EA580C" stroke-width="1.8" stroke-linecap="round"/>
+          <text x="30" y="157.5">分隔线</text>
+
+          <!-- Image (Amber) -->
+          <rect x="9" y="174.5" width="12" height="11" rx="1.8" fill="none" stroke="#D97706" stroke-width="1.35"/>
+          <circle cx="12.5" cy="178" r="1" fill="#D97706"/>
+          <path d="M10 184l3.5-3.5 3 2.5 2-1.8 2 2.8" fill="none" stroke="#D97706" stroke-width="1.2" stroke-linecap="round"/>
+          <text x="30" y="184.5">图片</text>
+        </g>
+      </g>
+    </g>
+
+    <!-- ==================== STAGE 2: Dark Paper Danger Capsule & 3-Level Left Cascade ==================== -->
+    <g class="stage-2">
+      <rect x="210" y="46" width="740" height="524" fill="#F8FAFC"/>
+
+      <!-- Left Half: Dark Paper (#1F2023) + Sidebar Danger Red Capsule + Code Block Guard -->
+      <rect x="224" y="60" width="322" height="444" rx="10" fill="#1F2023"/>
+      <rect x="238" y="72" width="210" height="22" rx="6" fill="#FFFFFF" fill-opacity="0.10"/>
+      <text x="248" y="86.5" font-size="11" font-weight="600" fill="#E3E4E7">深色纸面 #1F2023 · 危险项红胶囊</text>
+
+      <!-- Dark Liquid Glass Sidebar Context Menu -->
+      <g filter="url(#glassDarkShadow)">
+        <rect x="258" y="108" width="250" height="264" rx="14" fill="url(#glassDarkFill)" stroke="url(#glassDarkRim)" stroke-width="1.2"/>
+
+        <g transform="translate(266, 116)" font-size="12.5" fill="#E5E7EB">
+          <!-- Pin -->
+          <path d="M15 9v8M11.5 13h7" stroke="#CBD5E1" stroke-width="1.3" stroke-linecap="round"/>
+          <text x="32" y="18">置顶</text>
+          <!-- Favorite -->
+          <polygon points="15,36 16.7,39.4 20.5,39.9 17.7,42.6 18.4,46.4 15,44.6 11.6,46.4 12.3,42.6 9.5,39.9 13.3,39.4" fill="none" stroke="#CBD5E1" stroke-width="1.2"/>
+          <text x="32" y="46">添加到收藏</text>
+          <!-- Rename -->
+          <path d="M18.5 64.5l2 2-7.5 7.5H11v-2l7.5-7.5z" fill="none" stroke="#CBD5E1" stroke-width="1.25"/>
+          <text x="32" y="74">重命名…</text>
+          <!-- Copy -->
+          <rect x="13" y="95" width="7.5" height="8" rx="1.4" fill="none" stroke="#CBD5E1" stroke-width="1.2"/>
+          <path d="M11 100H10.3a1.1 1.1 0 0 1-1.1-1.1v-5.3a1.1 1.1 0 0 1 1.1-1.1h5.2a1.1 1.1 0 0 1 1.1 1.1v.6" fill="none" stroke="#CBD5E1" stroke-width="1.2"/>
+          <text x="32" y="102">复制</text>
+          <text x="222" y="101.5" text-anchor="end" font-size="11" fill="#94A3B8">⌘C</text>
+          <!-- Move to Folder -->
+          <path d="M10 123h3.5l1.5 1.8h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H10a1 1 0 0 1-1-1v-6.8a1 1 0 0 1 1-1z" fill="none" stroke="#CBD5E1" stroke-width="1.2"/>
+          <text x="32" y="130">移到文件夹</text>
+          <path d="M217 122l3.2 3.2-3.2 3.2" fill="none" stroke="#94A3B8" stroke-width="1.4" stroke-linecap="round"/>
+
+          <line x1="8" y1="145" x2="226" y2="145" stroke="#FFFFFF" stroke-opacity="0.12"/>
+
+          <!-- Reveal in Finder -->
+          <path d="M16 155h4v4M14 161l6-6M18 161v3a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1h3" fill="none" stroke="#CBD5E1" stroke-width="1.2" stroke-linecap="round"/>
+          <text x="32" y="164">在访达中显示</text>
+
+          <!-- Hovered Destructive Item: Red Capsule (#DC2626) + White Text/Icon -->
+          <rect x="0" y="178" width="234" height="30" rx="8" fill="#DC2626"/>
+          <path d="M11 188h8M13 188v-1.5a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5M12 188l.6 9a1 1 0 0 0 1 .9h2.8a1 1 0 0 0 1-.9l.6-9" fill="none" stroke="#FFFFFF" stroke-width="1.3" stroke-linecap="round"/>
+          <text x="32" y="197.5" font-weight="600" fill="#FFFFFF">移到废纸篓</text>
+
+          <!-- Attachment Dir Checkmark note -->
+          <path d="M10.5 224l2.5 2.5 5-5.5" fill="none" stroke="#60A5FA" stroke-width="1.5" stroke-linecap="round"/>
+          <text x="32" y="227" font-size="11.5" fill="#94A3B8">附件目录已选状态同步 ✓</text>
+        </g>
+      </g>
+
+      <!-- Bottom Mini-Card inside Dark Panel: Code block context guard -->
+      <rect x="240" y="388" width="290" height="102" rx="9" fill="#272A32" stroke="#3B3F4C"/>
+      <text x="254" y="410" font-size="11.5" font-weight="600" fill="#F1F5F9">代码块内右键自动精简</text>
+      <rect x="254" y="420" width="262" height="28" rx="6" fill="#181A20"/>
+      <text x="266" y="438" font-size="11" class="mono" fill="#93C5FD">func</text>
+      <text x="298" y="438" font-size="11" class="mono" fill="#E2E8F0">main() { fmt.Println("ok") }</text>
+      <text x="254" y="468" font-size="10.5" fill="#94A3B8">✓ 自动隐藏顶部格式条与块背景色点</text>
+      <text x="254" y="483" font-size="10.5" fill="#94A3B8">✓ 保留剪切 / 复制 / 复制为纯文本 / 粘贴 / 全选</text>
+
+      <!-- Right Half: Right-Anchored 3-Level Left-Cascading Submenu + 16-item Cell Color Dots -->
+      <rect x="558" y="60" width="378" height="444" rx="10" fill="#FFFFFF" stroke="#E2E8F0"/>
+      <!-- Mock Toolbar Header -->
+      <rect x="568" y="70" width="358" height="32" rx="8" fill="#F1F5F9"/>
+      <text x="582" y="90" font-size="11.5" font-weight="600" fill="#334155">工具栏三级菜单 · 逐级向左展开</text>
+      <rect x="850" y="74" width="68" height="24" rx="6" fill="#2563EB"/>
+      <text x="884" y="90" text-anchor="middle" font-size="11" font-weight="600" fill="#FFFFFF">更多格式 ▾</text>
+
+      <!-- Level 1 Menu (Right-anchored under toolbar button: x=802..924) -->
+      <g filter="url(#glassShadow)">
+        <rect x="802" y="108" width="122" height="114" rx="12" fill="url(#glassLightFill)" stroke="url(#glassLightRim)" stroke-width="1.2"/>
+        <g transform="translate(808, 116)" font-size="12" fill="#0F172A">
+          <text x="12" y="18">段落</text>
+          <path d="M98 11l3 3-3 3" fill="none" stroke="#94A3B8" stroke-width="1.3" stroke-linecap="round"/>
+          <!-- Active Table Row -->
+          <rect x="0" y="29" width="110" height="28" rx="7" fill="#2563EB"/>
+          <text x="12" y="47" font-weight="600" fill="#FFFFFF">表格</text>
+          <path d="M98 40l3 3-3 3" fill="none" stroke="#FFFFFF" stroke-width="1.4" stroke-linecap="round"/>
+          <line x1="6" y1="64" x2="104" y2="64" stroke="#0F172A" stroke-opacity="0.09"/>
+          <text x="12" y="84">清除样式</text>
+        </g>
+      </g>
+
+      <!-- Level 2 Menu (Opens LEFT of Level 1 with 4px gap: 678+120=798, 802-798=4) -->
+      <g class="cascade-2" filter="url(#glassShadow)">
+        <rect x="678" y="138" width="120" height="162" rx="12" fill="url(#glassLightFill)" stroke="url(#glassLightRim)" stroke-width="1.2"/>
+        <g transform="translate(684, 146)" font-size="11.5" fill="#0F172A">
+          <text x="10" y="17">上方插入行</text>
+          <text x="10" y="43">下方插入行</text>
+          <text x="10" y="69">左侧插入列</text>
+          <!-- Active Cell Background Trigger -->
+          <rect x="0" y="81" width="108" height="27" rx="7" fill="#2563EB"/>
+          <text x="10" y="98.5" font-weight="600" fill="#FFFFFF">单元格背景</text>
+          <path d="M97 91.5l3 3-3 3" fill="none" stroke="#FFFFFF" stroke-width="1.3" stroke-linecap="round"/>
+          <line x1="6" y1="115" x2="102" y2="115" stroke="#0F172A" stroke-opacity="0.09"/>
+          <text x="10" y="136" fill="#DC2626">删除表格</text>
+        </g>
+      </g>
+
+      <!-- Level 3 Menu (Inherits LEFT direction with 4px gap: 568+106=674, 678-674=4) -->
+      <g class="cascade-3" filter="url(#glassShadow)">
+        <rect x="568" y="166" width="106" height="252" rx="12" fill="url(#glassLightFill)" stroke="url(#glassLightRim)" stroke-width="1.2"/>
+        <g transform="translate(576, 174)" font-size="11.5" fill="#0F172A">
+          <!-- None (Hollow Ring) -->
+          <circle cx="11" cy="13" r="5" fill="none" stroke="#94A3B8" stroke-width="1.4"/>
+          <text x="24" y="17">无</text>
+
+          <!-- Blue (Active Checked) -->
+          <rect x="-2" y="25" width="94" height="26" rx="7" fill="#2563EB" fill-opacity="0.12"/>
+          <circle cx="11" cy="38" r="5" fill="#93C5FD" stroke="#2563EB" stroke-width="0.9"/>
+          <text x="24" y="42" font-weight="600" fill="#1D4ED8">浅蓝</text>
+          <path d="M77 38l2.2 2.2 4.3-4.6" fill="none" stroke="#2563EB" stroke-width="1.5" stroke-linecap="round"/>
+
+          <!-- Green -->
+          <circle cx="11" cy="64" r="5" fill="#86EFAC" stroke="#16A34A" stroke-width="0.8"/>
+          <text x="24" y="68">浅绿</text>
+
+          <!-- Yellow -->
+          <circle cx="11" cy="90" r="5" fill="#FDE047" stroke="#CA8A04" stroke-width="0.8"/>
+          <text x="24" y="94">浅黄</text>
+
+          <!-- Red -->
+          <circle cx="11" cy="116" r="5" fill="#FCA5A5" stroke="#DC2626" stroke-width="0.8"/>
+          <text x="24" y="120">浅红</text>
+
+          <!-- Purple -->
+          <circle cx="11" cy="142" r="5" fill="#D8B4FE" stroke="#9333EA" stroke-width="0.8"/>
+          <text x="24" y="146">浅紫</text>
+
+          <!-- Orange -->
+          <circle cx="11" cy="168" r="5" fill="#FDBA74" stroke="#EA580C" stroke-width="0.8"/>
+          <text x="24" y="172">浅橙</text>
+
+          <!-- Gray -->
+          <circle cx="11" cy="194" r="5" fill="#CBD5E1" stroke="#64748B" stroke-width="0.8"/>
+          <text x="24" y="198">深灰</text>
+
+          <text x="45" y="226" text-anchor="middle" font-size="10" fill="#64748B">15 色点 + 无 (16 项)</text>
+        </g>
+      </g>
+
+      <!-- Bottom Callout under Cascade -->
+      <rect x="572" y="438" width="350" height="52" rx="8" fill="#EFF6FF" stroke="#BFDBFE"/>
+      <text x="586" y="459" font-size="11.5" font-weight="600" fill="#1D4ED8">← 三级子菜单自动继承向左方向，绝不回弹遮挡一级菜单</text>
+      <text x="586" y="478" font-size="10.5" fill="#3B82F6">每级均保持 4 DIP 间隙 · 单元格 / 段落 / 高亮块色板统一圆形色点 + ✓</text>
+    </g>
+
+    <!-- ==================== STAGE 3: Input Edit Menu, Focus Protection & IME Dismissal ==================== -->
+    <g class="stage-3">
+      <rect x="210" y="46" width="740" height="524" fill="#FFFFFF"/>
+      <text x="234" y="84" font-size="17" font-weight="700" fill="#0F172A">统一输入框编辑菜单 · 失焦保护 · macOS 拼音 IME 零残留</text>
+
+      <!-- Top-Left Card: Inline Rename / Command Bar / Find -->
+      <rect x="232" y="100" width="342" height="214" rx="10" fill="#F8FAFC" stroke="#E2E8F0"/>
+      <text x="248" y="124" font-size="12.5" font-weight="700" fill="#0F172A">行内重命名 · 命令栏 · 文档查找框</text>
+      <text x="248" y="142" font-size="10.5" fill="#64748B">右键呼出编辑菜单时自动保持输入焦点，不提前提交或关闭</text>
+
+      <!-- Active Focused Rename Input -->
+      <rect x="248" y="156" width="166" height="30" rx="7" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.8"/>
+      <rect x="256" y="162" width="64" height="18" rx="3" fill="#BFDBFE"/>
+      <text x="259" y="175" font-size="12" fill="#0F172A">产品路线图.md</text>
+
+      <!-- Badges on left -->
+      <rect x="248" y="200" width="110" height="22" rx="6" fill="#DCFCE7"/>
+      <text x="258" y="214.5" font-size="10.5" font-weight="600" fill="#15803D">✓ 选区与光标保留</text>
+      <rect x="248" y="230" width="110" height="22" rx="6" fill="#DBEAFE"/>
+      <text x="258" y="244.5" font-size="10.5" font-weight="600" fill="#1D4ED8">✓ 204px 统一菜单</text>
+      <rect x="248" y="260" width="110" height="22" rx="6" fill="#F3E8FF"/>
+      <text x="258" y="274.5" font-size="10.5" font-weight="600" fill="#7E22CE">✓ 矢量图标对齐</text>
+
+      <!-- Floating Glass Edit Menu (204px scaled smoothly) -->
+      <g filter="url(#glassShadow)">
+        <rect x="374" y="168" width="186" height="132" rx="12" fill="url(#glassLightFill)" stroke="url(#glassLightRim)" stroke-width="1.2"/>
+        <g transform="translate(382, 176)" font-size="12" fill="#0F172A">
+          <!-- Cut -->
+          <circle cx="11" cy="11" r="1.8" fill="none" stroke="#475569" stroke-width="1.15"/>
+          <circle cx="11" cy="17" r="1.8" fill="none" stroke="#475569" stroke-width="1.15"/>
+          <path d="M13 12l5 4M13 16l5-4" stroke="#475569" stroke-width="1.15"/>
+          <text x="28" y="17.5">剪切</text>
+          <text x="160" y="17" text-anchor="end" font-size="10.5" fill="#64748B">⌘X</text>
+
+          <!-- Copy (Highlighted) -->
+          <rect x="0" y="29" width="170" height="27" rx="7" fill="#2563EB"/>
+          <rect x="10" y="37" width="7.5" height="8.5" rx="1.4" fill="none" stroke="#FFFFFF" stroke-width="1.2"/>
+          <text x="28" y="46.5" font-weight="500" fill="#FFFFFF">复制</text>
+          <text x="160" y="46" text-anchor="end" font-size="10.5" fill="#DBEAFE">⌘C</text>
+
+          <!-- Paste -->
+          <rect x="9.5" y="65" width="8.5" height="9.5" rx="1.4" fill="none" stroke="#475569" stroke-width="1.2"/>
+          <text x="28" y="74.5">粘贴</text>
+          <text x="160" y="74" text-anchor="end" font-size="10.5" fill="#64748B">⌘V</text>
+
+          <!-- Select All -->
+          <path d="M9.5 96v-2h2M16.5 94h2v2M18.5 101v2h-2M11.5 103h-2v-2" fill="none" stroke="#475569" stroke-width="1.15"/>
+          <text x="28" y="102.5">全选</text>
+          <text x="160" y="102" text-anchor="end" font-size="10.5" fill="#64748B">⌘A</text>
+        </g>
+      </g>
+
+      <!-- Top-Right Card: Whiteboard Inline TextArea -->
+      <rect x="588" y="100" width="342" height="214" rx="10" fill="#FFFBEB" stroke="#FDE68A"/>
+      <text x="604" y="124" font-size="12.5" font-weight="700" fill="#92400E">手绘白板内联 TextArea 保护</text>
+      <text x="604" y="142" font-size="10.5" fill="#B45309">右键编辑不退出图元编辑态，单次 Esc 仅关闭菜单</text>
+
+      <!-- Sketchy Whiteboard Rectangle -->
+      <rect x="610" y="160" width="160" height="84" rx="10" fill="#FFFFFF" stroke="#D97706" stroke-width="2" stroke-dasharray="6 2"/>
+      <rect x="626" y="182" width="128" height="38" rx="5" fill="#FEF3C7" stroke="#2563EB" stroke-width="1.5"/>
+      <text x="690" y="205" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1E293B">核心网关服务</text>
+
+      <!-- Mini Edit Menu overlaid -->
+      <g filter="url(#glassShadow)">
+        <rect x="748" y="168" width="164" height="116" rx="11" fill="url(#glassLightFill)" stroke="url(#glassLightRim)" stroke-width="1.2"/>
+        <g transform="translate(756, 176)" font-size="11.5" fill="#0F172A">
+          <!-- Cut -->
+          <circle cx="10" cy="10" r="1.6" fill="none" stroke="#475569" stroke-width="1.1"/>
+          <circle cx="10" cy="15.5" r="1.6" fill="none" stroke="#475569" stroke-width="1.1"/>
+          <path d="M11.6 11l4.6 3.6M11.6 14.6l4.6-3.6" stroke="#475569" stroke-width="1.1"/>
+          <text x="24" y="16">剪切</text><text x="140" y="16" text-anchor="end" font-size="10" fill="#64748B">⌘X</text>
+          <!-- Copy -->
+          <rect x="9.5" y="32" width="6.5" height="7.5" rx="1.2" fill="none" stroke="#475569" stroke-width="1.1"/>
+          <text x="24" y="40">复制</text><text x="140" y="40" text-anchor="end" font-size="10" fill="#64748B">⌘C</text>
+          <!-- Paste -->
+          <rect x="9" y="56" width="7.5" height="8.5" rx="1.2" fill="none" stroke="#475569" stroke-width="1.1"/>
+          <text x="24" y="64">粘贴</text><text x="140" y="64" text-anchor="end" font-size="10" fill="#64748B">⌘V</text>
+          <!-- Select All (Highlighted) -->
+          <rect x="0" y="75" width="148" height="24" rx="6" fill="#2563EB"/>
+          <path d="M9 84v-2h2M14.5 82h2v2M16.5 88.5v2h-2M11 90.5H9v-2" fill="none" stroke="#FFFFFF" stroke-width="1.1"/>
+          <text x="24" y="90.5" font-weight="500" fill="#FFFFFF">全选</text><text x="140" y="90" text-anchor="end" font-size="10" fill="#DBEAFE">⌘A</text>
+        </g>
+      </g>
+
+      <text x="604" y="274" font-size="10.5" fill="#92400E">✓ 全选后继续键入保留编辑态</text>
+      <text x="604" y="294" font-size="10.5" fill="#92400E">✓ 点击矩形外正常提交并同步收起 IME</text>
+
+      <!-- Bottom Wide Card: macOS Pinyin IME Candidate Dismissal (Zero cgo) -->
+      <rect x="232" y="330" width="698" height="174" rx="10" fill="#F1F5F9" stroke="#CBD5E1"/>
+      <text x="250" y="356" font-size="13" font-weight="700" fill="#0F172A">macOS 拼音 IME 悬浮候选框自动收起（纯 Go purego/objc · 零 cgo）</text>
+      <text x="250" y="374" font-size="11" fill="#475569">覆盖正文编辑器、全部单行/多行输入框、数据库表格单元格与白板矩形内联编辑</text>
+
+      <!-- Step A -->
+      <rect x="250" y="390" width="194" height="98" rx="8" fill="#FFFFFF" stroke="#CBD5E1"/>
+      <text x="262" y="410" font-size="11" font-weight="700" fill="#334155">1. 中文拼音组合输入中</text>
+      <text x="262" y="432" font-size="12" fill="#0F172A">测试 <tspan text-decoration="underline" fill="#2563EB">pinyin</tspan></text>
+      <rect x="262" y="442" width="152" height="32" rx="6" fill="#FFF7ED" stroke="#FDBA74"/>
+      <text x="272" y="462" font-size="11" fill="#9A3412">1. 拼音  2. 拼银  3. 贫…</text>
+
+      <!-- Arrow 1 -->
+      <path d="M452 439h20m0 0l-5-5m5 5l-5 5" fill="none" stroke="#64748B" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+
+      <!-- Step B -->
+      <rect x="480" y="390" width="214" height="98" rx="8" fill="#1E293B"/>
+      <text x="494" y="410" font-size="11" font-weight="700" fill="#F8FAFC">2. 右键菜单 / 点击外部触发</text>
+      <text x="494" y="432" font-size="10.5" class="mono" fill="#93C5FD">NSTextInputContext:</text>
+      <text x="494" y="450" font-size="10.5" class="mono" fill="#86EFAC">discardMarkedText →</text>
+      <text x="494" y="468" font-size="10.5" class="mono" fill="#FDE047">deactivate → activate</text>
+
+      <!-- Arrow 2 -->
+      <path d="M702 439h20m0 0l-5-5m5 5l-5 5" fill="none" stroke="#64748B" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+
+      <!-- Step C -->
+      <rect x="730" y="390" width="184" height="98" rx="8" fill="#F0FDF4" stroke="#86EFAC"/>
+      <text x="744" y="410" font-size="11" font-weight="700" fill="#15803D">3. 候选框立即清零消失</text>
+      <text x="744" y="434" font-size="11" fill="#166534">✓ SCIM 悬浮条不遮挡菜单</text>
+      <text x="744" y="454" font-size="11" fill="#166534">✓ 未提交拼音干净清除</text>
+      <text x="744" y="474" font-size="11" fill="#166534">✓ 兼容 CGO_ENABLED=0</text>
+    </g>
+
+    <!-- ==================== STAGE 4: Database 9 Views, Mindmap/PDF & Cross-Platform Locale Sync ==================== -->
+    <g class="stage-4">
+      <rect x="210" y="46" width="740" height="524" fill="#FFFFFF"/>
+      <text x="234" y="84" font-size="17" font-weight="700" fill="#0F172A">数据库 9 视图 · 思维导图 / PDF · 跨平台多语言实时同步</text>
+
+      <!-- Top-Left Card: Database & Kanban Color Dots -->
+      <rect x="232" y="100" width="342" height="196" rx="10" fill="#F8FAFC" stroke="#E2E8F0"/>
+      <text x="248" y="124" font-size="12.5" font-weight="700" fill="#0F172A">多维数据库 9 视图 &amp; 看板列色板</text>
+
+      <!-- Kanban Column Header + Glass Menu -->
+      <rect x="248" y="138" width="126" height="32" rx="7" fill="#E0F2FE" stroke="#7DD3FC"/>
+      <circle cx="264" cy="154" r="4" fill="#0284C7"/>
+      <text x="275" y="158" font-size="11.5" font-weight="600" fill="#0C4A6E">进行中 · 3</text>
+      <text x="358" y="158" font-size="13" fill="#0369A1">⋯</text>
+
+      <!-- Kanban Menu + Submenu -->
+      <g filter="url(#glassShadow)">
+        <rect x="248" y="176" width="134" height="106" rx="11" fill="url(#glassLightFill)" stroke="url(#glassLightRim)" stroke-width="1.2"/>
+        <g transform="translate(256, 184)" font-size="11.5" fill="#0F172A">
+          <text x="10" y="16">重命名分组</text>
+          <rect x="0" y="25" width="118" height="25" rx="6" fill="#2563EB"/>
+          <text x="10" y="41.5" font-weight="600" fill="#FFFFFF">修改颜色</text>
+          <path d="M107 35l2.8 2.8-2.8 2.8" fill="none" stroke="#FFFFFF" stroke-width="1.3" stroke-linecap="round"/>
+          <line x1="6" y1="58" x2="112" y2="58" stroke="#0F172A" stroke-opacity="0.09"/>
+          <text x="10" y="78" fill="#DC2626">删除分组</text>
+        </g>
+
+        <!-- Color Submenu (4px gap) -->
+        <rect x="386" y="136" width="174" height="148" rx="11" fill="url(#glassLightFill)" stroke="url(#glassLightRim)" stroke-width="1.2"/>
+        <g transform="translate(396, 144)" font-size="11.5" fill="#0F172A">
+          <!-- Default Hollow Ring + Checkmark -->
+          <rect x="-2" y="0" width="158" height="23" rx="6" fill="#2563EB" fill-opacity="0.11"/>
+          <circle cx="10" cy="11.5" r="4.8" fill="none" stroke="#64748B" stroke-width="1.4"/>
+          <text x="23" y="15.5" font-weight="600" fill="#1D4ED8">默认</text>
+          <path d="M140 11.5l2.2 2.2 4.3-4.6" fill="none" stroke="#2563EB" stroke-width="1.5" stroke-linecap="round"/>
+
+          <!-- 2-column localized color dots -->
+          <circle cx="10" cy="36" r="4.8" fill="#EF4444"/><text x="23" y="40">红色</text>
+          <circle cx="88" cy="36" r="4.8" fill="#F97316"/><text x="101" y="40">橙色</text>
+
+          <circle cx="10" cy="60" r="4.8" fill="#EAB308"/><text x="23" y="64">黄色</text>
+          <circle cx="88" cy="60" r="4.8" fill="#22C55E"/><text x="101" y="64">绿色</text>
+
+          <circle cx="10" cy="84" r="4.8" fill="#3B82F6"/><text x="23" y="88">蓝色</text>
+          <circle cx="88" cy="84" r="4.8" fill="#A855F7"/><text x="101" y="88">紫色</text>
+
+          <circle cx="10" cy="108" r="4.8" fill="#EC4899"/><text x="23" y="112">粉色</text>
+          <circle cx="88" cy="108" r="4.8" fill="#64748B"/><text x="101" y="112">灰色</text>
+
+          <text x="77" y="130" text-anchor="middle" font-size="9.5" fill="#64748B">表格 / 看板 / 日历 / 甘特等全视图统一</text>
+        </g>
+      </g>
+
+      <!-- Top-Right Card: Mindmap / PDF / Split / Plugin Icons -->
+      <rect x="588" y="100" width="342" height="196" rx="10" fill="#F8FAFC" stroke="#E2E8F0"/>
+      <text x="604" y="124" font-size="12.5" font-weight="700" fill="#0F172A">思维导图 · PDF · 块句柄 · 插件全覆盖</text>
+
+      <g transform="translate(604, 138)" font-size="11">
+        <rect x="0" y="0" width="310" height="34" rx="8" fill="#FFFFFF" stroke="#E2E8F0"/>
+        <text x="12" y="21" font-weight="600" fill="#0F172A">思维导图</text>
+        <text x="74" y="21" font-size="10.8" fill="#475569">独立图标区分「折叠节点」与「折叠子树」</text>
+
+        <rect x="0" y="42" width="310" height="34" rx="8" fill="#FFFFFF" stroke="#E2E8F0"/>
+        <text x="12" y="63" font-weight="600" fill="#0F172A">数据库视图</text>
+        <text x="74" y="63" font-size="10.8" fill="#475569">新增视图菜单配备 9 种专属 Lucide 图标</text>
+
+        <rect x="0" y="84" width="310" height="34" rx="8" fill="#FFFFFF" stroke="#E2E8F0"/>
+        <text x="12" y="105" font-weight="600" fill="#0F172A">分屏与插件</text>
+        <text x="74" y="105" font-size="10.8" fill="#475569">分屏操作、插件卡片、PDF / 电子书统一</text>
+
+        <rect x="0" y="126" width="310" height="22" rx="6" fill="#EFF6FF"/>
+        <text x="155" y="141" text-anchor="middle" font-size="10.5" font-weight="600" fill="#1D4ED8">零残留旧式不透明菜单 · 全部视觉细节对齐</text>
+      </g>
+
+      <!-- Bottom-Left Card: Cross-Platform Shortcuts & Reveal Labels -->
+      <rect x="232" y="310" width="342" height="194" rx="10" fill="#EFF6FF" stroke="#BFDBFE"/>
+      <text x="248" y="336" font-size="12.5" font-weight="700" fill="#1E3A8A">跨平台快捷键与本地化文案</text>
+
+      <rect x="248" y="350" width="310" height="54" rx="8" fill="#FFFFFF" stroke="#DBEAFE"/>
+      <text x="260" y="370" font-size="11.5" font-weight="700" fill="#0F172A">macOS</text>
+      <text x="320" y="370" font-size="11" class="mono" fill="#2563EB">⌘X  ⌘C  ⌘V  ⌘A</text>
+      <text x="260" y="391" font-size="11" fill="#475569">在访达中显示  /  Show in Finder</text>
+
+      <rect x="248" y="414" width="310" height="54" rx="8" fill="#FFFFFF" stroke="#DBEAFE"/>
+      <text x="260" y="434" font-size="11.5" font-weight="700" fill="#0F172A">Windows</text>
+      <text x="320" y="434" font-size="10.5" class="mono" fill="#2563EB">Ctrl+Z  X  C  V  Del  A</text>
+      <text x="260" y="455" font-size="11" fill="#475569">在文件资源管理器中显示  /  Show in Explorer</text>
+
+      <text x="248" y="490" font-size="10.5" font-weight="500" fill="#1D4ED8">✓ 英文菜单统一 Title Case（Move to Trash / Add to Favorites）</text>
+
+      <!-- Bottom-Right Card: Startup & Live MyGo Locale Sync -->
+      <rect x="588" y="310" width="342" height="194" rx="10" fill="#F0FDF4" stroke="#BBF7D0"/>
+      <text x="604" y="336" font-size="12.5" font-weight="700" fill="#14532D">启动与实时 Locale 同步（MyGo 底层对齐）</text>
+
+      <!-- 3-mode pills -->
+      <g transform="translate(604, 350)">
+        <rect x="0" y="0" width="96" height="28" rx="7" fill="#16A34A"/>
+        <text x="48" y="18" text-anchor="middle" font-size="11.5" font-weight="600" fill="#FFFFFF">简体中文</text>
+        <text x="104" y="18" text-anchor="middle" font-size="12" fill="#15803D">⇄</text>
+        <rect x="112" y="0" width="92" height="28" rx="7" fill="#FFFFFF" stroke="#86EFAC"/>
+        <text x="158" y="18" text-anchor="middle" font-size="11.5" font-weight="600" fill="#166534">English</text>
+        <text x="212" y="18" text-anchor="middle" font-size="12" fill="#15803D">⇄</text>
+        <rect x="220" y="0" width="90" height="28" rx="7" fill="#FFFFFF" stroke="#86EFAC"/>
+        <text x="265" y="18" text-anchor="middle" font-size="11.5" font-weight="600" fill="#166534">跟随系统</text>
+      </g>
+
+      <rect x="604" y="392" width="310" height="98" rx="8" fill="#FFFFFF" stroke="#BBF7D0"/>
+      <text x="618" y="414" font-size="11" fill="#166534">✓ 冷启动首帧即同步命令栏、重命名与白板菜单语言</text>
+      <text x="618" y="436" font-size="11" fill="#166534">✓ 设置中切换语言即时生效，无需退出重启</text>
+      <text x="618" y="458" font-size="11" fill="#166534">✓ 切回「跟随系统」自动清除 AppleLanguages / locale</text>
+      <text x="618" y="479" font-size="10.5" fill="#15803D" font-weight="600">✓ 已通过 macOS 27 + Windows 双端实机全链路验收</text>
+    </g>
+
+  </g>
+
+  <!-- Animated Pointer Cursor -->
+  <g class="cursor">
+    <path d="M0 0 L0 16 L4.5 12.2 L8 19 L10.6 17.8 L7.2 11 L13 11 Z" fill="#0F172A" stroke="#FFFFFF" stroke-width="1.4" stroke-linejoin="round"/>
+  </g>
+
+  <!-- Bottom-Right Stage HUD -->
+  <g class="ui" filter="url(#hudShadow)">
+    <g class="hud-1">
+      <rect x="464" y="522" width="470" height="34" rx="10" fill="#0F172A" fill-opacity="0.90"/>
+      <text x="699" y="543.5" text-anchor="middle" font-size="12" font-weight="500" fill="#F8FAFC">1/4 · 正文 Liquid Glass 菜单：快捷格式条、复制为纯文本、KeepOpen 实时色点</text>
+    </g>
+    <g class="hud-2">
+      <rect x="464" y="522" width="470" height="34" rx="10" fill="#0F172A" fill-opacity="0.90"/>
+      <text x="699" y="543.5" text-anchor="middle" font-size="12" font-weight="500" fill="#F8FAFC">2/4 · 深色纸面危险项红胶囊，工具栏三级菜单向左级联与 16 项单元格色点</text>
+    </g>
+    <g class="hud-3">
+      <rect x="464" y="522" width="470" height="34" rx="10" fill="#0F172A" fill-opacity="0.90"/>
+      <text x="699" y="543.5" text-anchor="middle" font-size="12" font-weight="500" fill="#F8FAFC">3/4 · 全应用输入框统一编辑菜单、焦点保护与 macOS 拼音 IME 零残留</text>
+    </g>
+    <g class="hud-4">
+      <rect x="464" y="522" width="470" height="34" rx="10" fill="#0F172A" fill-opacity="0.90"/>
+      <text x="699" y="543.5" text-anchor="middle" font-size="12" font-weight="500" fill="#F8FAFC">4/4 · 数据库 9 视图、思维导图全覆盖，跨平台文案与启动 Locale 实时同步</text>
+    </g>
+  </g>
+</svg>
