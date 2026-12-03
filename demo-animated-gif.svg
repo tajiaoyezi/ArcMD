@@ -1,0 +1,486 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 580" width="960" height="580" role="img" aria-label="ArcMD Issue #157 插入的 GIF 动图修复演示：自适应解码超 16M 像素与超 300 帧动图、行内动图、Lightbox 放大查看、文档封面与 HTML 阅读器内嵌动图、以及微信和浏览器剪贴板粘贴保动图">
+  <defs>
+    <linearGradient id="shellBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#87A8B8"/>
+      <stop offset="100%" stop-color="#7294A6"/>
+    </linearGradient>
+    <linearGradient id="coverGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1E293B"/>
+      <stop offset="50%" stop-color="#312E81"/>
+      <stop offset="100%" stop-color="#0F766E"/>
+    </linearGradient>
+    <linearGradient id="gifBarGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="50%" stop-color="#818CF8"/>
+      <stop offset="100%" stop-color="#F472B6"/>
+    </linearGradient>
+    <linearGradient id="deltaBarGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="50%" stop-color="#22D3EE"/>
+      <stop offset="100%" stop-color="#60A5FA"/>
+    </linearGradient>
+    <linearGradient id="accentPill" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+    <filter id="cardShadow" x="-4%" y="-4%" width="108%" height="112%">
+      <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#1E293B" flood-opacity="0.10"/>
+    </filter>
+    <filter id="popShadow" x="-10%" y="-10%" width="120%" height="126%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#0F172A" flood-opacity="0.26"/>
+    </filter>
+    <clipPath id="paperClip">
+      <rect x="210" y="46" width="740" height="524" rx="10"/>
+    </clipPath>
+    <clipPath id="coverClip">
+      <rect x="210" y="46" width="740" height="148"/>
+    </clipPath>
+    <style><![CDATA[
+      .ui { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .ico { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+
+      /* 16s 4-stage seamless loop */
+      @keyframes st1 {
+        0%, 22%   { opacity: 1; transform: translateY(0); }
+        25%, 97%  { opacity: 0; transform: translateY(-6px); }
+        100%      { opacity: 1; transform: translateY(0); }
+      }
+      @keyframes st2 {
+        0%, 23%   { opacity: 0; transform: translateY(6px); }
+        26%, 47%  { opacity: 1; transform: translateY(0); }
+        50%, 100% { opacity: 0; transform: translateY(-6px); }
+      }
+      @keyframes st3 {
+        0%, 48%   { opacity: 0; transform: translateY(6px); }
+        51%, 72%  { opacity: 1; transform: translateY(0); }
+        75%, 100% { opacity: 0; transform: translateY(-6px); }
+      }
+      @keyframes st4 {
+        0%, 73%   { opacity: 0; transform: translateY(6px); }
+        76%, 97%  { opacity: 1; transform: translateY(0); }
+        100%      { opacity: 0; transform: translateY(-4px); }
+      }
+      .stage-1 { animation: st1 16s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+      .stage-2 { animation: st2 16s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+      .stage-3 { animation: st3 16s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+      .stage-4 { animation: st4 16s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+
+      /* Sidebar active indicator synced with stages */
+      @keyframes sbDoc1 {
+        0%, 47%   { opacity: 1; }
+        50%, 97%  { opacity: 0; }
+        100%      { opacity: 1; }
+      }
+      @keyframes sbDoc2 {
+        0%, 48%   { opacity: 0; }
+        51%, 72%  { opacity: 1; }
+        75%, 100% { opacity: 0; }
+      }
+      @keyframes sbDoc3 {
+        0%, 73%   { opacity: 0; }
+        76%, 97%  { opacity: 1; }
+        100%      { opacity: 0; }
+      }
+      .sb-doc1 { animation: sbDoc1 16s ease infinite; }
+      .sb-doc2 { animation: sbDoc2 16s ease infinite; }
+      .sb-doc3 { animation: sbDoc3 16s ease infinite; }
+
+      /* Bottom stage dots synced with stages */
+      @keyframes dot1 { 0%, 23% { fill: #2563EB; } 25%, 98% { fill: #CBD5E1; } 100% { fill: #2563EB; } }
+      @keyframes dot2 { 0%, 24% { fill: #CBD5E1; } 26%, 48% { fill: #2563EB; } 50%, 100% { fill: #CBD5E1; } }
+      @keyframes dot3 { 0%, 49% { fill: #CBD5E1; } 51%, 73% { fill: #2563EB; } 75%, 100% { fill: #CBD5E1; } }
+      @keyframes dot4 { 0%, 74% { fill: #CBD5E1; } 76%, 98% { fill: #2563EB; } 100% { fill: #CBD5E1; } }
+      .d1 { animation: dot1 16s linear infinite; }
+      .d2 { animation: dot2 16s linear infinite; }
+      .d3 { animation: dot3 16s linear infinite; }
+      .d4 { animation: dot4 16s linear infinite; }
+
+      /* Live GIF motion animations inside preview frames */
+      @keyframes sweepBar {
+        0%   { transform: scaleX(0.14); }
+        100% { transform: scaleX(1.0); }
+      }
+      @keyframes bounceBox {
+        0%, 100% { transform: translateX(0px); }
+        50%      { transform: translateX(176px); }
+      }
+      @keyframes bounceBoxLg {
+        0%, 100% { transform: translateX(0px); }
+        50%      { transform: translateX(300px); }
+      }
+      @keyframes bounceBoxSm {
+        0%, 100% { transform: translateX(0px); }
+        50%      { transform: translateX(96px); }
+      }
+      @keyframes waveSlide {
+        0%   { transform: translateX(0px); }
+        50%  { transform: translateX(-80px); }
+        100% { transform: translateX(0px); }
+      }
+      @keyframes hueCycle {
+        0%   { fill: #EF4444; }
+        25%  { fill: #F59E0B; }
+        50%  { fill: #10B981; }
+        75%  { fill: #3B82F6; }
+        100% { fill: #EF4444; }
+      }
+      @keyframes inlinePulse {
+        0%, 100% { fill: #EC4899; transform: scale(1); }
+        33%      { fill: #10B981; transform: scale(1.12); }
+        66%      { fill: #3B82F6; transform: scale(0.92); }
+      }
+      @keyframes ledBlink1 { 0%, 24% { fill: #F8FAFC; } 25%, 100% { fill: #334155; } }
+      @keyframes ledBlink2 { 0%, 24% { fill: #334155; } 25%, 49% { fill: #F8FAFC; } 50%, 100% { fill: #334155; } }
+      @keyframes ledBlink3 { 0%, 49% { fill: #334155; } 50%, 74% { fill: #F8FAFC; } 75%, 100% { fill: #334155; } }
+      @keyframes ledBlink4 { 0%, 74% { fill: #334155; } 75%, 100% { fill: #F8FAFC; } }
+
+      .anim-bar   { transform-box: fill-box; transform-origin: left center; animation: sweepBar 2.0s linear infinite; }
+      .anim-bar-d { transform-box: fill-box; transform-origin: left center; animation: sweepBar 2.8s linear infinite; }
+      .anim-box   { animation: bounceBox 1.8s ease-in-out infinite; }
+      .anim-box-l { animation: bounceBoxLg 2.0s ease-in-out infinite; }
+      .anim-box-s { animation: bounceBoxSm 1.5s ease-in-out infinite; }
+      .anim-wave  { animation: waveSlide 3.2s ease-in-out infinite; }
+      .anim-hue   { animation: hueCycle 2.4s linear infinite; }
+      .anim-dot   { transform-box: fill-box; transform-origin: center; animation: inlinePulse 1.6s ease-in-out infinite; }
+      .led-1      { animation: ledBlink1 1.6s linear infinite; }
+      .led-2      { animation: ledBlink2 1.6s linear infinite; }
+      .led-3      { animation: ledBlink3 1.6s linear infinite; }
+      .led-4      { animation: ledBlink4 1.6s linear infinite; }
+    ]]></style>
+  </defs>
+
+  <!-- ArcMD Window Shell -->
+  <rect x="0" y="0" width="960" height="580" rx="14" fill="url(#shellBg)"/>
+  <rect x="0.5" y="0.5" width="959" height="579" rx="13.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.28"/>
+
+  <!-- Top Titlebar & Traffic Lights -->
+  <g>
+    <circle cx="22" cy="24" r="5.5" fill="#FF5F56" stroke="#E0443E" stroke-width="0.6"/>
+    <circle cx="40" cy="24" r="5.5" fill="#FFBD2E" stroke="#DEA123" stroke-width="0.6"/>
+    <circle cx="58" cy="24" r="5.5" fill="#27C93F" stroke="#1AAB29" stroke-width="0.6"/>
+    <!-- Sidebar toggle icon -->
+    <g transform="translate(174, 16)" color="#1F3240" opacity="0.72">
+      <rect x="1" y="2" width="14" height="12" rx="2.5" class="ico"/>
+      <line x1="6" y1="2" x2="6" y2="14" class="ico"/>
+    </g>
+    <!-- Top toolbar doc breadcrumb -->
+    <text x="226" y="29" class="ui" font-size="13" font-weight="600" fill="#162834" opacity="0.88">ArcMD</text>
+    <text x="274" y="29" class="ui" font-size="12" fill="#162834" opacity="0.55">/</text>
+    <text x="286" y="29" class="ui" font-size="12.5" font-weight="500" fill="#162834" opacity="0.82">Issue #157 · GIF 动图播放修复演示</text>
+    <!-- PR Fix pill on top right -->
+    <rect x="760" y="13" width="188" height="22" rx="11" fill="#FFFFFF" fill-opacity="0.26"/>
+    <circle cx="774" cy="24" r="4" class="anim-hue"/>
+    <text x="784" y="28" class="ui" font-size="11" font-weight="600" fill="#132531">自适应解码 · 零 CGO 纯 Go</text>
+  </g>
+
+  <!-- Left Sidebar (Arc / Zen style) -->
+  <g class="ui">
+    <!-- Space header -->
+    <text x="18" y="70" font-size="14" font-weight="700" fill="#142633">🎬 GIFTest</text>
+    <text x="182" y="70" font-size="15" font-weight="500" fill="#142633" opacity="0.62">+</text>
+    <line x1="16" y1="84" x2="194" y2="84" stroke="#142633" stroke-opacity="0.14"/>
+
+    <!-- Active row highlights (synced to stage) -->
+    <rect x="12" y="96"  width="186" height="32" rx="8" fill="#FFFFFF" fill-opacity="0.34" class="sb-doc1"/>
+    <rect x="12" y="134" width="186" height="32" rx="8" fill="#FFFFFF" fill-opacity="0.34" class="sb-doc2"/>
+    <rect x="12" y="172" width="186" height="32" rx="8" fill="#FFFFFF" fill-opacity="0.34" class="sb-doc3"/>
+
+    <!-- Doc 1 -->
+    <g transform="translate(22, 104)" color="#183040">
+      <rect x="1" y="1" width="12" height="14" rx="2" class="ico"/>
+      <line x1="4" y1="6" x2="10" y2="6" class="ico"/>
+      <line x1="4" y1="10" x2="8" y2="10" class="ico"/>
+    </g>
+    <text x="42" y="116" font-size="12.5" font-weight="600" fill="#142633">01-BlockAndInline</text>
+
+    <!-- Doc 2 -->
+    <g transform="translate(22, 142)" color="#183040">
+      <rect x="1" y="2" width="13" height="11" rx="2" class="ico"/>
+      <circle cx="5" cy="6" r="1.3" fill="#183040"/>
+      <path d="M2 12 L6 8 L9 10.5 L11.5 8.5 L13.5 11.5" class="ico"/>
+    </g>
+    <text x="42" y="154" font-size="12.5" font-weight="500" fill="#142633">02-CoverGIF</text>
+
+    <!-- Doc 3 -->
+    <g transform="translate(22, 180)" color="#183040">
+      <rect x="2" y="2" width="11" height="13" rx="2" class="ico"/>
+      <path d="M5 2 V1 H10 V2" class="ico"/>
+    </g>
+    <text x="42" y="192" font-size="12.5" font-weight="500" fill="#142633">03-DropAndPaste</text>
+
+    <!-- Doc 4 -->
+    <g transform="translate(22, 218)" color="#183040">
+      <circle cx="7.5" cy="7.5" r="6" class="ico"/>
+      <path d="M2 7.5 H13 M7.5 1.5 C9.5 4 9.5 11 7.5 13.5 C5.5 11 5.5 4 7.5 1.5" class="ico"/>
+    </g>
+    <text x="42" y="230" font-size="12.5" font-weight="500" fill="#142633" opacity="0.88">04-EmbeddedHTML</text>
+
+    <!-- Assets hint section -->
+    <line x1="16" y1="262" x2="194" y2="262" stroke="#142633" stroke-opacity="0.12"/>
+    <text x="18" y="282" font-size="10.5" font-weight="600" fill="#142633" opacity="0.58">预算策略 (DecodeGIFFrames)</text>
+    <rect x="14" y="294" width="182" height="114" rx="10" fill="#FFFFFF" fill-opacity="0.22" stroke="#FFFFFF" stroke-opacity="0.28"/>
+    <text x="24" y="314" font-size="11" font-weight="600" fill="#142633">• 总像素预算：≤ 32M px</text>
+    <text x="24" y="334" font-size="11" fill="#142633" opacity="0.86">• 超预算双线性等比缩小</text>
+    <text x="24" y="354" font-size="11" fill="#142633" opacity="0.86">• 超 300 帧全合成后采样</text>
+    <text x="24" y="374" font-size="11" fill="#142633" opacity="0.86">• 累加跳过延时保持时长</text>
+    <text x="24" y="394" font-size="11" fill="#142633" opacity="0.86">• 遵循系统 ReduceMotion</text>
+
+    <!-- Bottom Space Switcher -->
+    <rect x="14" y="532" width="182" height="32" rx="10" fill="#FFFFFF" fill-opacity="0.18"/>
+    <text x="26" y="553" font-size="13" fill="#142633" opacity="0.72">📚</text>
+    <text x="86" y="553" font-size="15">🎬</text>
+    <text x="114" y="553" font-size="13" opacity="0.5">📝</text>
+    <text x="174" y="553" font-size="15" font-weight="600" fill="#142633" opacity="0.65">+</text>
+  </g>
+
+  <!-- Main Paper Card -->
+  <rect x="210" y="46" width="740" height="524" rx="10" fill="#FFFFFF" filter="url(#cardShadow)"/>
+
+  <!-- Clipped Paper Content -->
+  <g clip-path="url(#paperClip)" class="ui">
+
+    <!-- ========================================================= -->
+    <!-- STAGE 1: Adaptive Decode (Over 16M px & Over 300 Frames)  -->
+    <!-- ========================================================= -->
+    <g class="stage-1">
+      <text x="244" y="88" font-size="20" font-weight="700" fill="#0F172A">1. 自适应帧解码：大尺寸与超长 GIF 不再静默定格</text>
+
+      <!-- Inline GIF demo line -->
+      <text x="244" y="118" font-size="13" fill="#475569">行内动图同样按帧率播放：正在跳动的行内徽标</text>
+      <rect x="524" y="102" width="24" height="22" rx="5" fill="#1E293B"/>
+      <circle cx="536" cy="113" r="6" class="anim-dot"/>
+      <text x="556" y="118" font-size="13" fill="#475569">与正文自然对齐，滚出视口自动暂停。</text>
+
+      <!-- Root cause comparison strip -->
+      <rect x="244" y="138" width="328" height="58" rx="9" fill="#FEF2F2" stroke="#FECACA"/>
+      <text x="258" y="158" font-size="11.5" font-weight="700" fill="#B91C1C">修复前（v0.5.7 回归）</text>
+      <text x="258" y="177" font-size="11.5" fill="#7F1D1D">gifMaxPixels=16M 且硬拒绝 → 800×450 超过 46 帧定格</text>
+
+      <rect x="584" y="138" width="332" height="58" rx="9" fill="#ECFDF5" stroke="#A7F3D0"/>
+      <text x="598" y="158" font-size="11.5" font-weight="700" fill="#047857">修复后（DecodeGIFFrames）</text>
+      <text x="598" y="177" font-size="11.5" fill="#065F46">≤32M 预算自适应缩放 + &gt;300 帧完整合成采样保时长</text>
+
+      <!-- Left GIF Card: 800x450 x 60 frames (21.6M px) -->
+      <rect x="244" y="214" width="328" height="248" rx="10" fill="#F8FAFC" stroke="#E2E8F0"/>
+      <!-- Animated GIF Viewport -->
+      <rect x="258" y="228" width="300" height="162" rx="8" fill="#1A1F2E"/>
+      <rect x="258" y="228" width="300" height="18" rx="4" class="anim-hue"/>
+      <rect x="276" y="260" width="32" height="32" rx="5" fill="#F8FAFC" class="anim-box"/>
+      <rect x="280" y="264" width="24" height="24" rx="3" fill="#38BDF8" class="anim-box"/>
+      <rect x="276" y="308" width="264" height="22" rx="6" fill="#2C344A"/>
+      <rect x="276" y="308" width="264" height="22" rx="6" fill="url(#gifBarGrad)" class="anim-bar"/>
+      <!-- LED row -->
+      <rect x="276" y="352" width="58" height="12" rx="3" class="led-1"/>
+      <rect x="344" y="352" width="58" height="12" rx="3" class="led-2"/>
+      <rect x="412" y="352" width="58" height="12" rx="3" class="led-3"/>
+      <rect x="480" y="352" width="58" height="12" rx="3" class="led-4"/>
+      <!-- Card caption -->
+      <text x="258" y="414" font-size="12.5" font-weight="700" fill="#0F172A">large-over-16m.gif</text>
+      <rect x="444" y="400" width="114" height="20" rx="10" fill="#DCFCE7"/>
+      <text x="456" y="414" font-size="10.5" font-weight="600" fill="#15803D">▶ 60 帧原尺寸播放</text>
+      <text x="258" y="438" class="mono" font-size="11" fill="#64748B">800×450 × 60f = 21.6M px · 跳过首帧像素释放</text>
+
+      <!-- Right GIF Card: 360x180 x 360 frames (delta sampled) -->
+      <rect x="588" y="214" width="328" height="248" rx="10" fill="#F8FAFC" stroke="#E2E8F0"/>
+      <!-- Animated Delta GIF Viewport -->
+      <rect x="602" y="228" width="300" height="162" rx="8" fill="#1A1F2E"/>
+      <!-- Preserved red anchor strip on left -->
+      <rect x="602" y="228" width="54" height="162" rx="6" fill="#EF4444"/>
+      <rect x="656" y="228" width="4" height="162" fill="#F8FAFC"/>
+      <text x="610" y="314" font-size="10" font-weight="700" fill="#FFFFFF">Frame 0</text>
+      <text x="613" y="328" font-size="9.5" fill="#FEE2E2">基准区</text>
+      <!-- Delta animated right side -->
+      <rect x="674" y="254" width="212" height="18" rx="4" fill="#2C344A"/>
+      <rect x="674" y="254" width="36" height="18" rx="4" fill="#F8FAFC" class="anim-box-s"/>
+      <rect x="674" y="294" width="212" height="26" rx="6" fill="#2C344A"/>
+      <rect x="674" y="294" width="212" height="26" rx="6" fill="url(#deltaBarGrad)" class="anim-bar-d"/>
+      <text x="674" y="346" class="mono" font-size="10.5" fill="#94A3B8">360f → 300f (全帧合成 + 延时累加)</text>
+      <text x="674" y="366" class="mono" font-size="10.5" fill="#34D399">总时长 14.4s 精准守恒 · 零花屏</text>
+      <!-- Card caption -->
+      <text x="602" y="414" font-size="12.5" font-weight="700" fill="#0F172A">long-over-300f.gif</text>
+      <rect x="788" y="400" width="114" height="20" rx="10" fill="#DBEAFE"/>
+      <text x="800" y="414" font-size="10.5" font-weight="600" fill="#1D4ED8">▶ 均匀采样 300 帧</text>
+      <text x="602" y="438" class="mono" font-size="11" fill="#64748B">360×180 × 360f · DisposalNone / Previous 完整</text>
+
+      <!-- Stage 1 bottom note -->
+      <rect x="244" y="476" width="672" height="32" rx="8" fill="#F1F5F9"/>
+      <text x="260" y="497" font-size="11.5" fill="#334155">注：超 32M 的高清录屏（如 1280×720×80 = 73.7M px）亦通过双线性缩放落入预算内流畅播放，排版保持原始逻辑尺寸。</text>
+    </g>
+
+    <!-- ========================================================= -->
+    <!-- STAGE 2: Lightbox ("放大查看") Animated Playback           -->
+    <!-- ========================================================= -->
+    <g class="stage-2">
+      <!-- Dimmed background editor hints -->
+      <text x="244" y="88" font-size="20" font-weight="700" fill="#94A3B8" opacity="0.45">01-BlockAndInline</text>
+      <rect x="244" y="108" width="672" height="14" rx="4" fill="#E2E8F0" opacity="0.5"/>
+      <rect x="244" y="132" width="480" height="14" rx="4" fill="#E2E8F0" opacity="0.5"/>
+
+      <!-- Modal Backdrop Scrim -->
+      <rect x="210" y="46" width="740" height="474" fill="#0F172A" fill-opacity="0.34"/>
+
+      <!-- Lightbox Dialog -->
+      <rect x="266" y="76" width="628" height="416" rx="14" fill="#FFFFFF" filter="url(#popShadow)"/>
+      <!-- Header bar -->
+      <text x="288" y="106" font-size="14" font-weight="700" fill="#0F172A">large-over-16m.gif</text>
+      <rect x="436" y="91" width="118" height="22" rx="11" fill="#EEF2FF"/>
+      <text x="448" y="106" font-size="11" font-weight="600" fill="#4338CA">▶ 放大预览播放中</text>
+      <!-- Zoom controls -->
+      <rect x="708" y="88" width="54" height="26" rx="7" fill="#F1F5F9"/>
+      <text x="720" y="105" font-size="11.5" font-weight="600" fill="#334155">100%</text>
+      <rect x="770" y="88" width="72" height="26" rx="7" fill="#F1F5F9"/>
+      <text x="782" y="105" font-size="11.5" fill="#334155">原始大小</text>
+      <rect x="850" y="88" width="28" height="26" rx="7" fill="#F1F5F9"/>
+      <text x="860" y="105" font-size="13" fill="#475569">×</text>
+      <line x1="266" y1="124" x2="894" y2="124" stroke="#E2E8F0"/>
+
+      <!-- Animated Lightbox Canvas -->
+      <rect x="292" y="142" width="576" height="288" rx="10" fill="#1A1F2E"/>
+      <rect x="292" y="142" width="576" height="26" rx="6" class="anim-hue"/>
+      <rect x="330" y="190" width="52" height="52" rx="8" fill="#F8FAFC" class="anim-box-l"/>
+      <rect x="336" y="196" width="40" height="40" rx="5" fill="#818CF8" class="anim-box-l"/>
+      <rect x="330" y="268" width="500" height="36" rx="8" fill="#2C344A"/>
+      <rect x="330" y="268" width="500" height="36" rx="8" fill="url(#gifBarGrad)" class="anim-bar"/>
+      <!-- LED row -->
+      <rect x="330" y="334" width="110" height="18" rx="4" class="led-1"/>
+      <rect x="460" y="334" width="110" height="18" rx="4" class="led-2"/>
+      <rect x="590" y="334" width="110" height="18" rx="4" class="led-3"/>
+      <rect x="720" y="334" width="110" height="18" rx="4" class="led-4"/>
+      <text x="330" y="394" class="mono" font-size="11.5" fill="#94A3B8">imageViewer.frames / delays → frameAt(p.Now()) + p.After(next)</text>
+
+      <!-- Bottom status bar inside Lightbox -->
+      <text x="292" y="464" font-size="12" fill="#475569">滚轮缩放、拖拽平移均保持动图播放；按 Esc 关闭预览后自动释放预览帧引用，正文继续流畅播放。</text>
+    </g>
+
+    <!-- ========================================================= -->
+    <!-- STAGE 3: Animated Document Cover + HTML/EPUB BookViewer   -->
+    <!-- ========================================================= -->
+    <g class="stage-3">
+      <!-- Animated Document Cover across top of paper card -->
+      <g clip-path="url(#coverClip)">
+        <rect x="210" y="46" width="740" height="148" fill="url(#coverGrad)"/>
+        <!-- Moving waves inside cover -->
+        <g class="anim-wave">
+          <path d="M180 148 Q 270 104 360 148 T 540 148 T 720 148 T 900 148 T 1080 148 L1080 210 L180 210 Z" fill="#38BDF8" fill-opacity="0.24"/>
+          <path d="M180 162 Q 290 124 400 162 T 620 162 T 840 162 T 1060 162 L1060 210 L180 210 Z" fill="#A78BFA" fill-opacity="0.28"/>
+        </g>
+        <!-- Moving glowing indicator in cover -->
+        <rect x="260" y="96" width="44" height="44" rx="10" fill="#FFFFFF" fill-opacity="0.90" class="anim-box-l"/>
+        <rect x="268" y="104" width="28" height="28" rx="6" class="anim-hue anim-box-l"/>
+        <!-- Cover badge -->
+        <rect x="756" y="64" width="174" height="26" rx="13" fill="#0F172A" fill-opacity="0.56"/>
+        <circle cx="772" cy="77" r="4" fill="#34D399"/>
+        <text x="783" y="81" font-size="11.5" font-weight="600" fill="#F8FAFC">封面 GIF · cover-wave.gif</text>
+      </g>
+
+      <!-- Page icon overlapping cover -->
+      <rect x="244" y="164" width="56" height="56" rx="14" fill="#FFFFFF" filter="url(#cardShadow)"/>
+      <text x="257" y="204" font-size="30">🎬</text>
+
+      <!-- Document heading & body -->
+      <text x="244" y="254" font-size="20" font-weight="700" fill="#0F172A">3. 文档封面 GIF 与 HTML / EPUB 阅读器内嵌动图</text>
+      <text x="244" y="280" font-size="12.5" fill="#475569">封面图片（YAML frontmatter 或「更换封面」）保留完整帧序列，在视口内自动播放并兼容位置调整。</text>
+
+      <!-- Embedded HTML / EPUB BookViewer preview card -->
+      <rect x="244" y="302" width="672" height="198" rx="12" fill="#F8FAFC" stroke="#E2E8F0"/>
+      <rect x="244" y="302" width="672" height="36" rx="12" fill="#F1F5F9"/>
+      <rect x="244" y="326" width="672" height="12" fill="#F1F5F9"/>
+      <text x="262" y="325" font-size="12.5" font-weight="700" fill="#1E293B">🌐 04-EmbeddedHTML.html · BookViewer 纯 Go 原生阅读器</text>
+      <rect x="760" y="309" width="140" height="22" rx="11" fill="#DCFCE7"/>
+      <text x="772" y="324" font-size="10.5" font-weight="600" fill="#15803D">loadBookImage 动图支持</text>
+
+      <!-- Left embedded animated GIF -->
+      <rect x="264" y="354" width="236" height="128" rx="8" fill="#1A1F2E"/>
+      <rect x="264" y="354" width="236" height="16" rx="4" class="anim-hue"/>
+      <rect x="280" y="384" width="26" height="26" rx="5" fill="#F8FAFC" class="anim-box-s"/>
+      <rect x="284" y="388" width="18" height="18" rx="3" fill="#34D399" class="anim-box-s"/>
+      <rect x="280" y="424" width="204" height="18" rx="5" fill="#2C344A"/>
+      <rect x="280" y="424" width="204" height="18" rx="5" fill="url(#deltaBarGrad)" class="anim-bar"/>
+      <text x="280" y="466" class="mono" font-size="10" fill="#94A3B8">data:image/gif;base64,…</text>
+
+      <!-- Right architecture bullets -->
+      <text x="524" y="376" font-size="13" font-weight="700" fill="#0F172A">统一加载链路全覆盖</text>
+      <text x="524" y="402" font-size="12" fill="#334155">✓ 本地附件 / 外部目录图片（document.go）</text>
+      <text x="524" y="424" font-size="12" fill="#334155">✓ 远端网络 GIF 缓存与 MDZip（.mdz）文档</text>
+      <text x="524" y="446" font-size="12" fill="#334155">✓ HTML / EPUB 内嵌与外链 GIF（bookview.go）</text>
+      <text x="524" y="468" font-size="12" fill="#334155">✓ 跳过多帧动画首帧 ReleasePixels，绝不黑屏/变白</text>
+    </g>
+
+    <!-- ========================================================= -->
+    <!-- STAGE 4: Clipboard Paste GIF (WeChat / Browser Copy)      -->
+    <!-- ========================================================= -->
+    <g class="stage-4">
+      <text x="244" y="88" font-size="20" font-weight="700" fill="#0F172A">4. 剪贴板粘贴保动图：不再被静态 PNG 快照拍扁</text>
+      <text x="244" y="114" font-size="12.5" fill="#475569">微信 / QQ / 浏览器「复制图片」会同时写入 HTML 与单帧 PNG；现精准识别单 GIF 引用，保留完整动画。</text>
+
+      <!-- Row 1: WeChat / Local file:// GIF -->
+      <rect x="244" y="134" width="672" height="172" rx="12" fill="#F8FAFC" stroke="#E2E8F0"/>
+      <rect x="262" y="150" width="154" height="22" rx="11" fill="#DCFCE7"/>
+      <text x="274" y="165" font-size="11" font-weight="700" fill="#15803D">场景 A · 微信 / 本地复制</text>
+
+      <!-- Clipboard source card -->
+      <rect x="262" y="184" width="246" height="104" rx="8" fill="#FFFFFF" stroke="#CBD5E1"/>
+      <text x="274" y="204" font-size="11" font-weight="700" fill="#334155">系统剪贴板（双格式并存）</text>
+      <rect x="274" y="214" width="222" height="26" rx="5" fill="#EFF6FF" stroke="#BFDBFE"/>
+      <text x="282" y="231" class="mono" font-size="10.5" fill="#1D4ED8">HTML: &lt;img src="file:///…/cat.gif"&gt;</text>
+      <rect x="274" y="248" width="222" height="26" rx="5" fill="#F1F5F9" stroke="#CBD5E1"/>
+      <rect x="282" y="255" width="12" height="12" rx="2" fill="#94A3B8"/>
+      <text x="300" y="265" class="mono" font-size="10.5" fill="#64748B">PNG: 静态单帧快照（已跳过）</text>
+
+      <!-- Arrow -->
+      <path d="M518 236 H574" stroke="#2563EB" stroke-width="2.2" stroke-linecap="round"/>
+      <path d="M567 229 L576 236 L567 243" fill="none" stroke="#2563EB" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="520" y="224" font-size="10.5" font-weight="600" fill="#2563EB">dropFiles</text>
+
+      <!-- Result animated preview -->
+      <rect x="588" y="150" width="310" height="138" rx="9" fill="#FFFFFF" stroke="#86EFAC" stroke-width="1.5"/>
+      <rect x="602" y="162" width="282" height="86" rx="6" fill="#1A1F2E"/>
+      <rect x="602" y="162" width="282" height="12" rx="3" class="anim-hue"/>
+      <rect x="618" y="184" width="22" height="22" rx="4" fill="#F8FAFC" class="anim-box"/>
+      <rect x="621" y="187" width="16" height="16" rx="2" fill="#EC4899" class="anim-box"/>
+      <rect x="618" y="216" width="250" height="16" rx="5" fill="#2C344A"/>
+      <rect x="618" y="216" width="250" height="16" rx="5" fill="url(#gifBarGrad)" class="anim-bar"/>
+      <text x="602" y="272" class="mono" font-size="11" font-weight="600" fill="#15803D">✓ ![paste-source.gif](assets/paste-source.gif)</text>
+
+      <!-- Row 2: Browser Remote GIF + Raw GIF8 Bytes -->
+      <rect x="244" y="322" width="672" height="178" rx="12" fill="#F8FAFC" stroke="#E2E8F0"/>
+      <rect x="262" y="338" width="168" height="22" rx="11" fill="#DBEAFE"/>
+      <text x="274" y="353" font-size="11" font-weight="700" fill="#1D4ED8">场景 B · 浏览器远程 GIF</text>
+
+      <rect x="262" y="372" width="310" height="110" rx="8" fill="#FFFFFF" stroke="#CBD5E1"/>
+      <text x="276" y="394" font-size="11.5" font-weight="700" fill="#0F172A">保留远端 GIF URL（不拍扁为 .png）</text>
+      <rect x="276" y="406" width="282" height="28" rx="6" fill="#F8FAFC" stroke="#E2E8F0"/>
+      <text x="284" y="424" class="mono" font-size="10.5" fill="#1E293B">![Cat](https://example.com/cat.gif?v=1)</text>
+      <text x="276" y="454" font-size="11" fill="#475569">• 远端缓存下载后走 DecodeGIFFrames 直接播放</text>
+      <text x="276" y="472" font-size="11" fill="#475569">• 普通 .png 复制与缺失本地文件安全回退 PNG</text>
+
+      <!-- Right card: Raw GIF8 bytes -->
+      <rect x="588" y="338" width="310" height="144" rx="8" fill="#FFFFFF" stroke="#CBD5E1"/>
+      <rect x="602" y="350" width="152" height="22" rx="11" fill="#F3E8FF"/>
+      <text x="614" y="365" font-size="11" font-weight="700" fill="#7E22CE">场景 C · 原始 GIF8 字节</text>
+      <text x="602" y="394" font-size="11.5" font-weight="700" fill="#0F172A">pasteImage 自动识别魔数</text>
+      <text x="602" y="418" class="mono" font-size="10.5" fill="#475569">bytes.HasPrefix(data, "GIF8")</text>
+      <text x="602" y="440" font-size="11.5" fill="#334155">→ 保存为</text>
+      <rect x="658" y="426" width="96" height="20" rx="5" fill="#F1F5F9"/>
+      <text x="665" y="440" font-size="11" font-weight="600" fill="#0F172A">粘贴的图片.gif</text>
+      <text x="602" y="465" font-size="11.5" fill="#334155">→ 图床自动上传</text>
+      <rect x="694" y="451" width="76" height="20" rx="5" fill="#F1F5F9"/>
+      <text x="703" y="465" class="mono" font-size="10.5" font-weight="600" fill="#0F172A">image/gif</text>
+    </g>
+
+    <!-- Bottom Stage Progress Footer inside Paper Card -->
+    <g>
+      <line x1="210" y1="522" x2="950" y2="522" stroke="#E2E8F0"/>
+      <rect x="210" y="523" width="740" height="47" fill="#F8FAFC"/>
+      <circle cx="246" cy="546" r="4.5" class="d1"/>
+      <text x="258" y="550" font-size="11.5" font-weight="600" fill="#334155">① 自适应解码（超 16M / 300 帧）</text>
+      <circle cx="446" cy="546" r="4.5" class="d2"/>
+      <text x="458" y="550" font-size="11.5" font-weight="600" fill="#334155">② 放大预览</text>
+      <circle cx="546" cy="546" r="4.5" class="d3"/>
+      <text x="558" y="550" font-size="11.5" font-weight="600" fill="#334155">③ 封面与 HTML/EPUB</text>
+      <circle cx="702" cy="546" r="4.5" class="d4"/>
+      <text x="714" y="550" font-size="11.5" font-weight="600" fill="#334155">④ 剪贴板粘贴保动图</text>
+    </g>
+  </g>
+</svg>
