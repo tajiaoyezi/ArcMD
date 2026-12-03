@@ -1,0 +1,655 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 580" width="960" height="580" role="img" aria-label="ArcMD Issue #152 侧边栏复制相对路径与绝对路径功能演示：在文件、文件夹、多选行与收藏磁贴的 Liquid Glass 右键菜单中新增「复制相对路径」与「复制绝对路径」，写入系统纯文本剪贴板并弹出轻量 Toast，支持按侧边栏显示顺序换行拼接、跨空间收藏解析、自定义外部目录空间、内置外部空间与中英双语界面">
+  <defs>
+    <linearGradient id="shellBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#87A8B8"/>
+      <stop offset="100%" stop-color="#7294A6"/>
+    </linearGradient>
+    <linearGradient id="glassMenuFill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#F8FAFC" stop-opacity="0.94"/>
+    </linearGradient>
+    <linearGradient id="darkMenuFill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#30343E" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#252831" stop-opacity="0.96"/>
+    </linearGradient>
+    <filter id="cardShadow" x="-4%" y="-4%" width="108%" height="112%">
+      <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#1E293B" flood-opacity="0.10"/>
+    </filter>
+    <filter id="popShadow" x="-16%" y="-12%" width="136%" height="136%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#0F172A" flood-opacity="0.20"/>
+    </filter>
+    <filter id="hudShadow" x="-12%" y="-20%" width="124%" height="150%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#0F172A" flood-opacity="0.24"/>
+    </filter>
+    <clipPath id="paperClip">
+      <rect x="210" y="46" width="740" height="524" rx="10"/>
+    </clipPath>
+    <style><![CDATA[
+      .ui { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .ico { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+
+      /* 16s 4-stage seamless loop:
+         Stage 1 (0%  - 24%): Single file & folder right-click -> Copy Relative / Absolute Path + Toast
+         Stage 2 (25% - 49%): Multi-select (pinned + folder + nested doc) -> newline-joined in sidebar order
+         Stage 3 (50% - 74%): Cross-space favorite tile + custom external-directory space
+         Stage 4 (75% - 100%): Built-in External space (absolute path only) + EN/ZH i18n */
+
+      @keyframes st1 {
+        0%, 22%   { opacity: 1; transform: translateY(0); }
+        25%, 97%  { opacity: 0; transform: translateY(-6px); }
+        100%      { opacity: 1; transform: translateY(0); }
+      }
+      @keyframes st2 {
+        0%, 23%   { opacity: 0; transform: translateY(6px); }
+        26%, 47%  { opacity: 1; transform: translateY(0); }
+        50%, 100% { opacity: 0; transform: translateY(-6px); }
+      }
+      @keyframes st3 {
+        0%, 48%   { opacity: 0; transform: translateY(6px); }
+        51%, 72%  { opacity: 1; transform: translateY(0); }
+        75%, 100% { opacity: 0; transform: translateY(-6px); }
+      }
+      @keyframes st4 {
+        0%, 73%   { opacity: 0; transform: translateY(6px); }
+        76%, 97%  { opacity: 1; transform: translateY(0); }
+        100%      { opacity: 0; transform: translateY(-4px); }
+      }
+      .stage-1 { animation: st1 16s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+      .stage-2 { animation: st2 16s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+      .stage-3 { animation: st3 16s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+      .stage-4 { animation: st4 16s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+
+      /* Sidebar selection highlights synced to stages */
+      @keyframes sbSingle {
+        0%, 22%   { opacity: 1; }
+        25%, 97%  { opacity: 0; }
+        100%      { opacity: 1; }
+      }
+      @keyframes sbMulti {
+        0%, 23%   { opacity: 0; }
+        26%, 47%  { opacity: 1; }
+        50%, 100% { opacity: 0; }
+      }
+      @keyframes sbFav {
+        0%, 48%   { opacity: 0; }
+        51%, 72%  { opacity: 1; }
+        75%, 100% { opacity: 0; }
+      }
+      @keyframes sbExt {
+        0%, 73%   { opacity: 0; }
+        76%, 97%  { opacity: 1; }
+        100%      { opacity: 0; }
+      }
+      .sb-single { animation: sbSingle 16s ease infinite; }
+      .sb-multi  { animation: sbMulti  16s ease infinite; }
+      .sb-fav    { animation: sbFav    16s ease infinite; }
+      .sb-ext    { animation: sbExt    16s ease infinite; }
+
+      /* Stage 1 sliding highlight pill between Copy Relative Path (0) and Copy Absolute Path (+30px) */
+      @keyframes s1Pill {
+        0%, 10.5%  { transform: translateY(0px); }
+        12.5%, 24% { transform: translateY(30px); }
+        25%, 100%  { transform: translateY(0px); }
+      }
+      .s1-pill { animation: s1Pill 16s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+
+      @keyframes s1RowRel {
+        0%, 11%    { color: #FFFFFF; }
+        12%, 24%   { color: #1E293B; }
+        25%, 100%  { color: #FFFFFF; }
+      }
+      @keyframes s1RowAbs {
+        0%, 11%    { color: #1E293B; }
+        12%, 24%   { color: #FFFFFF; }
+        25%, 100%  { color: #1E293B; }
+      }
+      .s1-rel-fg { animation: s1RowRel 16s ease infinite; }
+      .s1-abs-fg { animation: s1RowAbs 16s ease infinite; }
+
+      @keyframes s1ToastRel {
+        0%, 2%     { opacity: 0; transform: translateY(4px); }
+        4%, 10.5%  { opacity: 1; transform: translateY(0); }
+        12%, 100%  { opacity: 0; transform: translateY(-4px); }
+      }
+      @keyframes s1ToastAbs {
+        0%, 12.5%  { opacity: 0; transform: translateY(4px); }
+        14.5%, 22% { opacity: 1; transform: translateY(0); }
+        24.5%, 100%{ opacity: 0; transform: translateY(-4px); }
+      }
+      .s1-toast-rel { animation: s1ToastRel 16s ease infinite; }
+      .s1-toast-abs { animation: s1ToastAbs 16s ease infinite; }
+
+      /* Cursor animation across stages */
+      @keyframes cursorMove {
+        0%, 2%     { opacity: 0; transform: translate(118px, 326px); }
+        4%, 10.5%  { opacity: 1; transform: translate(318px, 325px); }
+        12.5%, 22% { opacity: 1; transform: translate(318px, 355px); }
+        25%        { opacity: 0; transform: translate(318px, 355px); }
+        27%, 45%   { opacity: 1; transform: translate(318px, 314px); }
+        49%        { opacity: 0; transform: translate(318px, 314px); }
+        52%, 70%   { opacity: 1; transform: translate(106px, 74px); }
+        74%        { opacity: 0; transform: translate(106px, 74px); }
+        77%, 95%   { opacity: 1; transform: translate(342px, 286px); }
+        98%, 100%  { opacity: 0; transform: translate(342px, 286px); }
+      }
+      .cursor { animation: cursorMove 16s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+
+      /* Bottom-right HUD synced to stages */
+      @keyframes hud1 { 0%, 22% { opacity: 1; } 25%, 98% { opacity: 0; } 100% { opacity: 1; } }
+      @keyframes hud2 { 0%, 23% { opacity: 0; } 26%, 47% { opacity: 1; } 50%, 100% { opacity: 0; } }
+      @keyframes hud3 { 0%, 48% { opacity: 0; } 51%, 72% { opacity: 1; } 75%, 100% { opacity: 0; } }
+      @keyframes hud4 { 0%, 73% { opacity: 0; } 76%, 97% { opacity: 1; } 100% { opacity: 0; } }
+      .hud-1 { animation: hud1 16s ease infinite; }
+      .hud-2 { animation: hud2 16s ease infinite; }
+      .hud-3 { animation: hud3 16s ease infinite; }
+      .hud-4 { animation: hud4 16s ease infinite; }
+
+      @media (prefers-reduced-motion: reduce) {
+        .stage-1, .sb-single, .hud-1, .s1-toast-rel { animation: none !important; opacity: 1 !important; transform: none !important; }
+        .s1-pill { animation: none !important; transform: none !important; }
+        .s1-rel-fg { animation: none !important; color: #FFFFFF !important; }
+        .s1-abs-fg { animation: none !important; color: #1E293B !important; }
+        .stage-2, .stage-3, .stage-4, .sb-multi, .sb-fav, .sb-ext, .s1-toast-abs, .cursor, .hud-2, .hud-3, .hud-4 { animation: none !important; opacity: 0 !important; }
+      }
+    ]]></style>
+  </defs>
+
+  <!-- ArcMD Native Window Shell -->
+  <rect x="0" y="0" width="960" height="580" rx="14" fill="url(#shellBg)"/>
+
+  <!-- Top Bar -->
+  <g class="ui">
+    <!-- Traffic lights -->
+    <circle cx="24" cy="24" r="5.5" fill="#FF5F57" stroke="#E0443E" stroke-width="0.6"/>
+    <circle cx="42" cy="24" r="5.5" fill="#FEBC2E" stroke="#D89E24" stroke-width="0.6"/>
+    <circle cx="60" cy="24" r="5.5" fill="#28C840" stroke="#1AAB29" stroke-width="0.6"/>
+
+    <!-- Sidebar toggle -->
+    <rect x="178" y="17" width="14" height="12" rx="2.5" fill="none" stroke="#1B3544" stroke-width="1.4" opacity="0.72"/>
+    <line x1="183" y1="17" x2="183" y2="29" stroke="#1B3544" stroke-width="1.3" opacity="0.72"/>
+
+    <!-- Nav arrows -->
+    <path d="M222 23h-8m0 0l3.5-3.5M214 23l3.5 3.5" fill="none" stroke="#1B3544" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" opacity="0.45"/>
+    <path d="M238 23h8m0 0l-3.5-3.5M246 23l-3.5 3.5" fill="none" stroke="#1B3544" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" opacity="0.30"/>
+
+    <!-- Address bar -->
+    <rect x="268" y="10" width="440" height="27" rx="8" fill="#FFFFFF" fill-opacity="0.36"/>
+    <path d="M280 17.5h6l2.5 2.5v8a1 1 0 0 1-1 1h-7.5a1 1 0 0 1-1-1v-9.5a1 1 0 0 1 1-1z" fill="none" stroke="#1B3544" stroke-width="1.3" opacity="0.76"/>
+    <text x="296" y="27.5" font-size="12" fill="#1B3544" opacity="0.68">Personal /</text>
+    <text x="357" y="27.5" font-size="12" font-weight="600" fill="#0F172A">notes/2026/周报.md</text>
+
+    <!-- Corner controls -->
+    <g opacity="0.74" stroke="#1B3544" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <rect x="768" y="17" width="13" height="11" rx="2"/>
+      <line x1="774.5" y1="17" x2="774.5" y2="28"/>
+      <path d="M794 19h8M794 23h6M794 27h8"/>
+    </g>
+    <text x="816" y="27" font-size="11.5" fill="#1B3544" opacity="0.72">163 字</text>
+    <text x="862" y="27.5" font-size="13" font-weight="600" fill="#1B3544" opacity="0.76">T</text>
+    <rect x="880" y="20" width="9" height="8" rx="1.5" fill="none" stroke="#1B3544" stroke-width="1.35" opacity="0.72"/>
+    <path d="M882.5 20v-2a2 2 0 0 1 4 0v2" fill="none" stroke="#1B3544" stroke-width="1.35" opacity="0.72"/>
+    <circle cx="908" cy="23" r="1.4" fill="#1B3544" opacity="0.72"/>
+    <circle cx="914" cy="23" r="1.4" fill="#1B3544" opacity="0.72"/>
+    <circle cx="920" cy="23" r="1.4" fill="#1B3544" opacity="0.72"/>
+  </g>
+
+  <!-- Left Sidebar -->
+  <g class="ui">
+    <!-- Favorite tile: Welcome -->
+    <rect x="14" y="48" width="182" height="44" rx="12" fill="#0F172A" fill-opacity="0.06"/>
+    <!-- Highlight ring on Favorite tile during Stage 3 -->
+    <rect class="sb-fav" x="14" y="48" width="182" height="44" rx="12" fill="#FFFFFF" fill-opacity="0.46" stroke="#1B3544" stroke-opacity="0.28" stroke-width="1.5"/>
+    <path d="M101 59h5.5l2.5 2.5v7a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-8.5a1 1 0 0 1 1-1z" fill="none" stroke="#1B3544" stroke-width="1.3" opacity="0.72"/>
+    <text x="105" y="84" text-anchor="middle" font-size="10" font-weight="500" fill="#0F172A" opacity="0.72">Welcome</text>
+
+    <!-- Space Header -->
+    <text x="20" y="116" font-size="12.5" font-weight="700" fill="#0F172A" opacity="0.86">🌱 Personal</text>
+    <text x="184" y="116" text-anchor="end" font-size="15" fill="#1B3544" opacity="0.58">+</text>
+
+    <!-- Pinned Section: Alpha -->
+    <rect class="sb-multi" x="14" y="126" width="182" height="28" rx="8" fill="#FFFFFF" fill-opacity="0.76"/>
+    <path d="M24 134.5h5.5l2.5 2.5v7a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-8.5a1 1 0 0 1 1-1z" fill="none" stroke="#1B3544" stroke-width="1.3" opacity="0.76"/>
+    <text x="39" y="144.5" font-size="12.5" font-weight="500" fill="#0F172A" opacity="0.88">Alpha</text>
+    <text x="184" y="144" text-anchor="end" font-size="9.5" fill="#1B3544" opacity="0.55">置顶</text>
+
+    <!-- Divider under Pins -->
+    <line x1="20" y1="162" x2="188" y2="162" stroke="#1B3544" stroke-opacity="0.16" stroke-width="1"/>
+
+    <!-- Folder: Journal -->
+    <rect class="sb-multi" x="14" y="170" width="182" height="28" rx="8" fill="#FFFFFF" fill-opacity="0.76"/>
+    <path d="M22 179.5a1.4 1.4 0 0 1 1.4-1.4h3l1.4 1.5h5.4a1.4 1.4 0 0 1 1.4 1.4v6.5a1.4 1.4 0 0 1-1.4 1.4h-9.8a1.4 1.4 0 0 1-1.4-1.4z" fill="none" stroke="#1B3544" stroke-width="1.3" opacity="0.8"/>
+    <text x="39" y="188.5" font-size="12.5" font-weight="600" fill="#0F172A" opacity="0.88">Journal</text>
+
+    <!-- Child doc: Ideas -->
+    <path d="M36 208.5h5.5l2.5 2.5v7a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-8.5a1 1 0 0 1 1-1z" fill="none" stroke="#1B3544" stroke-width="1.25" opacity="0.70"/>
+    <text x="51" y="218.5" font-size="12.5" fill="#0F172A" opacity="0.80">Ideas</text>
+
+    <!-- Folder: notes -->
+    <path d="M22 238.5a1.4 1.4 0 0 1 1.4-1.4h3l1.4 1.5h5.4a1.4 1.4 0 0 1 1.4 1.4v6.5a1.4 1.4 0 0 1-1.4 1.4h-9.8a1.4 1.4 0 0 1-1.4-1.4z" fill="none" stroke="#1B3544" stroke-width="1.3" opacity="0.8"/>
+    <text x="39" y="247.5" font-size="12.5" font-weight="600" fill="#0F172A" opacity="0.88">notes</text>
+
+    <!-- Subfolder: 2026 -->
+    <path d="M34 268.5a1.4 1.4 0 0 1 1.4-1.4h3l1.4 1.5h5.4a1.4 1.4 0 0 1 1.4 1.4v6.5a1.4 1.4 0 0 1-1.4 1.4h-9.8a1.4 1.4 0 0 1-1.4-1.4z" fill="none" stroke="#1B3544" stroke-width="1.3" opacity="0.8"/>
+    <text x="51" y="277.5" font-size="12.5" font-weight="600" fill="#0F172A" opacity="0.88">2026</text>
+
+    <!-- Nested doc: 周报 (highlighted in Stage 1 & Stage 2) -->
+    <rect class="sb-single" x="14" y="290" width="182" height="28" rx="8" fill="#FFFFFF" fill-opacity="0.78"/>
+    <rect class="sb-multi" x="14" y="290" width="182" height="28" rx="8" fill="#FFFFFF" fill-opacity="0.78"/>
+    <path d="M46 298.5h5.5l2.5 2.5v7a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-8.5a1 1 0 0 1 1-1z" fill="none" stroke="#1B3544" stroke-width="1.3" opacity="0.78"/>
+    <text x="61" y="308.5" font-size="12.5" font-weight="600" fill="#0F172A">周报</text>
+
+    <!-- Multi-select badge in Stage 2 -->
+    <g class="sb-multi">
+      <rect x="134" y="296" width="54" height="16" rx="5" fill="#1D4ED8"/>
+      <text x="161" y="307.5" text-anchor="middle" font-size="9.5" font-weight="600" fill="#FFFFFF">已选 3 项</text>
+    </g>
+
+    <!-- Dashed New Document Slot -->
+    <rect x="14" y="328" width="182" height="28" rx="8" fill="none" stroke="#1B3544" stroke-opacity="0.24" stroke-dasharray="3.5 3.5"/>
+    <text x="105" y="346" text-anchor="middle" font-size="12" fill="#1B3544" opacity="0.62">+ 新建文档</text>
+
+    <!-- Bottom Space Switcher -->
+    <g opacity="0.78">
+      <!-- Library icon -->
+      <rect x="20" y="542" width="14" height="12" rx="2.5" fill="none" stroke="#1B3544" stroke-width="1.4"/>
+      <line x1="24" y1="546" x2="30" y2="546" stroke="#1B3544" stroke-width="1.3"/>
+      <!-- Space 1: Personal -->
+      <text x="74" y="553" text-anchor="middle" font-size="14">🌱</text>
+      <!-- Space 2: ExternalDir -->
+      <rect class="sb-fav" x="96" y="537" width="24" height="22" rx="6" fill="#FFFFFF" fill-opacity="0.52"/>
+      <text x="108" y="553" text-anchor="middle" font-size="13.5" opacity="0.85">💼</text>
+      <!-- Space 3: Built-in External -->
+      <rect class="sb-ext" x="130" y="537" width="24" height="22" rx="6" fill="#FFFFFF" fill-opacity="0.52"/>
+      <path d="M138 542h5l2.5 2.5v6.5a1 1 0 0 1-1 1h-6.5a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1z" fill="none" stroke="#1B3544" stroke-width="1.35"/>
+      <!-- Add Space -->
+      <text x="184" y="553" text-anchor="end" font-size="15" fill="#1B3544">+</text>
+    </g>
+  </g>
+
+  <!-- Main Paper Card -->
+  <rect x="210" y="46" width="740" height="524" rx="10" fill="#FFFFFF" filter="url(#cardShadow)"/>
+
+  <g clip-path="url(#paperClip)" class="ui">
+
+    <!-- ==================== STAGE 1: Single File & Folder Copy Path ==================== -->
+    <g class="stage-1">
+      <text x="242" y="86" font-size="19" font-weight="700" fill="#0F172A">侧边栏右键一键复制路径 · 写入系统文本剪贴板</text>
+      <text x="242" y="108" font-size="12" fill="#64748B">位于「在资源管理器中显示」上方同组，不打断写作流，也不污染 ArcMD 应用内文件剪贴板</text>
+
+      <!-- Floating Liquid Glass Context Menu (anchored beside sidebar row) -->
+      <g filter="url(#popShadow)">
+        <rect x="236" y="126" width="204" height="328" rx="14" fill="url(#glassMenuFill)" stroke="#CBD5E1" stroke-width="1"/>
+
+        <!-- Row: 重命名… -->
+        <g transform="translate(248, 140)" color="#334155">
+          <path class="ico" d="M10.5 2.5a1.2 1.2 0 0 1 1.7 1.7L5 11.4l-2.5.6.6-2.5z"/>
+          <text x="22" y="11" font-size="12.5" fill="#1E293B">重命名…</text>
+        </g>
+        <!-- Row: 复制 -->
+        <g transform="translate(248, 170)" color="#334155">
+          <rect class="ico" x="5" y="5" width="7.5" height="7.5" rx="1.4"/>
+          <path class="ico" d="M3 9.5H2.4a1.4 1.4 0 0 1-1.4-1.4V2.4A1.4 1.4 0 0 1 2.4 1h5.7a1.4 1.4 0 0 1 1.4 1.4V3"/>
+          <text x="22" y="11" font-size="12.5" fill="#1E293B">复制</text>
+          <text x="178" y="11" text-anchor="end" font-size="11" fill="#94A3B8">Ctrl+C</text>
+        </g>
+        <!-- Row: 创建副本 -->
+        <g transform="translate(248, 200)" color="#334155">
+          <rect class="ico" x="5" y="5" width="7.5" height="7.5" rx="1.4"/>
+          <path class="ico" d="M8.8 7v3.5M7 8.8h3.5"/>
+          <text x="22" y="11" font-size="12.5" fill="#1E293B">创建副本</text>
+        </g>
+        <!-- Row: 粘贴 (Disabled) -->
+        <g transform="translate(248, 230)" color="#94A3B8" opacity="0.55">
+          <rect class="ico" x="2.5" y="2.5" width="9" height="10" rx="1.4"/>
+          <text x="22" y="11" font-size="12.5" fill="#64748B">粘贴</text>
+          <text x="178" y="11" text-anchor="end" font-size="11" fill="#94A3B8">Ctrl+V</text>
+        </g>
+
+        <line x1="248" y1="254" x2="428" y2="254" stroke="#E2E8F0" stroke-width="1"/>
+
+        <!-- Row: 移到文件夹 -->
+        <g transform="translate(248, 265)" color="#334155">
+          <path class="ico" d="M1.5 3.5a1.3 1.3 0 0 1 1.3-1.3h2.6l1.3 1.3h4.5a1.3 1.3 0 0 1 1.3 1.3v5.7a1.3 1.3 0 0 1-1.3 1.3H2.8a1.3 1.3 0 0 1-1.3-1.3z"/>
+          <text x="22" y="11" font-size="12.5" fill="#1E293B">移到文件夹</text>
+          <text x="178" y="11" text-anchor="end" font-size="11" fill="#94A3B8">›</text>
+        </g>
+
+        <line x1="248" y1="292" x2="428" y2="292" stroke="#E2E8F0" stroke-width="1"/>
+
+        <!-- Sliding Space-Accent Highlight Pill -->
+        <rect class="s1-pill" x="242" y="299" width="192" height="28" rx="8" fill="#1E5F74"/>
+
+        <!-- Row: 复制相对路径 -->
+        <g class="s1-rel-fg" transform="translate(248, 306)">
+          <path class="ico" d="M6 8.2a2.8 2.8 0 0 0 4.2.3l1.6-1.6a2.8 2.8 0 0 0-4-4l-.9.9"/>
+          <path class="ico" d="M8.2 6a2.8 2.8 0 0 0-4.2-.3L2.4 7.3a2.8 2.8 0 0 0 4 4l.9-.9"/>
+          <text x="22" y="11.5" font-size="12.5" font-weight="600" fill="currentColor">复制相对路径</text>
+        </g>
+
+        <!-- Row: 复制绝对路径 -->
+        <g class="s1-abs-fg" transform="translate(248, 336)">
+          <rect class="ico" x="5" y="5" width="7.5" height="7.5" rx="1.4"/>
+          <path class="ico" d="M3 9.5H2.4a1.4 1.4 0 0 1-1.4-1.4V2.4A1.4 1.4 0 0 1 2.4 1h5.7a1.4 1.4 0 0 1 1.4 1.4V3"/>
+          <text x="22" y="11.5" font-size="12.5" font-weight="600" fill="currentColor">复制绝对路径</text>
+        </g>
+
+        <!-- Row: 在资源管理器中显示 -->
+        <g transform="translate(248, 366)" color="#334155">
+          <path class="ico" d="M1.5 3.5a1.3 1.3 0 0 1 1.3-1.3h2.6l1.3 1.3h4.5a1.3 1.3 0 0 1 1.3 1.3v5.7a1.3 1.3 0 0 1-1.3 1.3H2.8a1.3 1.3 0 0 1-1.3-1.3z"/>
+          <text x="22" y="11.5" font-size="12.5" fill="#1E293B">在资源管理器中显示</text>
+        </g>
+
+        <!-- Row: 移到废纸篓 -->
+        <g transform="translate(248, 396)" color="#DC2626">
+          <path class="ico" d="M2 4h10M5 4V2.6a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1V4M3.5 4v7.4a1 1 0 0 0 1 1h5a1 1 0 0 0 1-1V4"/>
+          <text x="22" y="11.5" font-size="12.5" fill="#DC2626">移到废纸篓</text>
+        </g>
+      </g>
+
+      <!-- Right Column: Format Cards + Live Toast -->
+      <!-- Card A: Relative Path -->
+      <rect x="462" y="126" width="464" height="148" rx="12" fill="#F0F9FF" stroke="#BAE6FD"/>
+      <rect x="478" y="140" width="84" height="20" rx="6" fill="#0369A1"/>
+      <text x="520" y="153.5" text-anchor="middle" font-size="10.5" font-weight="600" fill="#FFFFFF">相对路径</text>
+      <text x="572" y="154" font-size="11.5" fill="#0369A1">始终使用 / 分隔 · 无 ./ 前缀 · 文件夹无结尾 /</text>
+
+      <rect x="478" y="170" width="432" height="62" rx="8" fill="#0F172A"/>
+      <text x="492" y="193" font-size="11" class="mono" fill="#94A3B8">文档   ▸</text>
+      <text x="556" y="193" font-size="12.5" class="mono" font-weight="600" fill="#7DD3FC">notes/2026/周报.md</text>
+      <text x="492" y="218" font-size="11" class="mono" fill="#94A3B8">文件夹 ▸</text>
+      <text x="556" y="218" font-size="12.5" class="mono" font-weight="600" fill="#86EFAC">notes/2026</text>
+
+      <text x="478" y="256" font-size="11" fill="#475569">适合直接粘入 Markdown 链接、[[双链]] 与代码 import 路径</text>
+
+      <!-- Card B: Absolute Path -->
+      <rect x="462" y="288" width="464" height="166" rx="12" fill="#F8FAFC" stroke="#CBD5E1"/>
+      <rect x="478" y="302" width="84" height="20" rx="6" fill="#1E293B"/>
+      <text x="520" y="315.5" text-anchor="middle" font-size="10.5" font-weight="600" fill="#FFFFFF">绝对路径</text>
+      <text x="572" y="316" font-size="11.5" fill="#334155">平台原生分隔符（Windows \ · macOS / Linux /）</text>
+
+      <rect x="478" y="332" width="432" height="64" rx="8" fill="#0F172A"/>
+      <text x="492" y="355" font-size="11" class="mono" fill="#94A3B8">Win   ▸</text>
+      <text x="548" y="355" font-size="11.5" class="mono" fill="#FDE68A">C:\Users\me\ArcMD\notes\2026\周报.md</text>
+      <text x="492" y="381" font-size="11" class="mono" fill="#94A3B8">macOS ▸</text>
+      <text x="548" y="381" font-size="11.5" class="mono" fill="#C4B5FD">/Users/me/ArcMD/notes/2026/周报.md</text>
+
+      <text x="478" y="420" font-size="11" fill="#475569">适合粘贴到终端 cd、文件管理器地址栏或 IM 窗口直接发给同事</text>
+      <text x="478" y="440" font-size="11" font-weight="600" fill="#15803D">✓ 仅写系统文本剪贴板，应用内「复制 / 粘贴」副本缓冲完全独立</text>
+
+      <!-- Live Toast Notification Pills -->
+      <g class="s1-toast-rel">
+        <rect x="242" y="470" width="164" height="32" rx="10" fill="#1E293B"/>
+        <circle cx="260" cy="486" r="4" fill="#38BDF8"/>
+        <text x="272" y="490.5" font-size="12" font-weight="600" fill="#F8FAFC">已复制相对路径</text>
+      </g>
+      <g class="s1-toast-abs">
+        <rect x="242" y="470" width="164" height="32" rx="10" fill="#1E293B"/>
+        <circle cx="260" cy="486" r="4" fill="#4ADE80"/>
+        <text x="272" y="490.5" font-size="12" font-weight="600" fill="#F8FAFC">已复制绝对路径</text>
+      </g>
+    </g>
+
+    <!-- ==================== STAGE 2: Multi-Select Sidebar Display Order ==================== -->
+    <g class="stage-2">
+      <text x="242" y="86" font-size="19" font-weight="700" fill="#0F172A">多选批量复制 · 按侧边栏显示顺序每行一条</text>
+      <text x="242" y="108" font-size="12" fill="#64748B">Ctrl / ⌘ 点选或 Shift 连选置顶项、文件夹与嵌套文档，右键一次复制全部路径</text>
+
+      <!-- Multi-Select Context Menu -->
+      <g filter="url(#popShadow)">
+        <rect x="236" y="132" width="204" height="296" rx="14" fill="url(#glassMenuFill)" stroke="#CBD5E1" stroke-width="1"/>
+        <g transform="translate(248, 148)" color="#334155">
+          <path class="ico" d="M7 10.5v3M4.5 6.8a1.2 1.2 0 0 1-.8 1.1L2.5 8.6v1.2h9V8.6l-1.2-.7a1.2 1.2 0 0 1-.8-1.1V3.5h.6a1 1 0 0 0 0-2H3.9a1 1 0 0 0 0 2h.6z"/>
+          <text x="22" y="11" font-size="12.5" fill="#1E293B">置顶</text>
+        </g>
+        <line x1="248" y1="174" x2="428" y2="174" stroke="#E2E8F0" stroke-width="1"/>
+        <g transform="translate(248, 185)" color="#334155">
+          <rect class="ico" x="5" y="5" width="7.5" height="7.5" rx="1.4"/>
+          <path class="ico" d="M3 9.5H2.4a1.4 1.4 0 0 1-1.4-1.4V2.4A1.4 1.4 0 0 1 2.4 1h5.7a1.4 1.4 0 0 1 1.4 1.4V3"/>
+          <text x="22" y="11" font-size="12.5" fill="#1E293B">复制</text>
+          <text x="178" y="11" text-anchor="end" font-size="11" fill="#94A3B8">Ctrl+C</text>
+        </g>
+        <g transform="translate(248, 215)" color="#334155">
+          <path class="ico" d="M1.5 3.5a1.3 1.3 0 0 1 1.3-1.3h2.6l1.3 1.3h4.5a1.3 1.3 0 0 1 1.3 1.3v5.7a1.3 1.3 0 0 1-1.3 1.3H2.8a1.3 1.3 0 0 1-1.3-1.3z"/>
+          <text x="22" y="11" font-size="12.5" fill="#1E293B">移到文件夹</text>
+          <text x="178" y="11" text-anchor="end" font-size="11" fill="#94A3B8">›</text>
+        </g>
+        <g transform="translate(248, 245)" color="#334155">
+          <path class="ico" d="M7 5.5v4M5 7.5h4"/>
+          <path class="ico" d="M1.5 3.5a1.3 1.3 0 0 1 1.3-1.3h2.6l1.3 1.3h4.5a1.3 1.3 0 0 1 1.3 1.3v5.7a1.3 1.3 0 0 1-1.3 1.3H2.8a1.3 1.3 0 0 1-1.3-1.3z"/>
+          <text x="22" y="11" font-size="12.5" fill="#1E293B">新建包含这 3 项的文件夹</text>
+        </g>
+
+        <line x1="248" y1="274" x2="428" y2="274" stroke="#E2E8F0" stroke-width="1"/>
+
+        <!-- Highlighted Copy Relative Path -->
+        <rect x="242" y="282" width="192" height="28" rx="8" fill="#1E5F74"/>
+        <g transform="translate(248, 289)" color="#FFFFFF">
+          <path class="ico" d="M6 8.2a2.8 2.8 0 0 0 4.2.3l1.6-1.6a2.8 2.8 0 0 0-4-4l-.9.9"/>
+          <path class="ico" d="M8.2 6a2.8 2.8 0 0 0-4.2-.3L2.4 7.3a2.8 2.8 0 0 0 4 4l.9-.9"/>
+          <text x="22" y="11.5" font-size="12.5" font-weight="600" fill="#FFFFFF">复制相对路径</text>
+        </g>
+        <g transform="translate(248, 319)" color="#1E293B">
+          <rect class="ico" x="5" y="5" width="7.5" height="7.5" rx="1.4"/>
+          <path class="ico" d="M3 9.5H2.4a1.4 1.4 0 0 1-1.4-1.4V2.4A1.4 1.4 0 0 1 2.4 1h5.7a1.4 1.4 0 0 1 1.4 1.4V3"/>
+          <text x="22" y="11.5" font-size="12.5" fill="#1E293B">复制绝对路径</text>
+        </g>
+        <g transform="translate(248, 349)" color="#334155">
+          <path class="ico" d="M1.5 3.5a1.3 1.3 0 0 1 1.3-1.3h2.6l1.3 1.3h4.5a1.3 1.3 0 0 1 1.3 1.3v5.7a1.3 1.3 0 0 1-1.3 1.3H2.8a1.3 1.3 0 0 1-1.3-1.3z"/>
+          <text x="22" y="11.5" font-size="12.5" fill="#1E293B">在资源管理器中显示</text>
+        </g>
+        <g transform="translate(248, 379)" color="#DC2626">
+          <path class="ico" d="M2 4h10M5 4V2.6a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1V4M3.5 4v7.4a1 1 0 0 0 1 1h5a1 1 0 0 0 1-1V4"/>
+          <text x="22" y="11.5" font-size="12.5" fill="#DC2626">移到废纸篓</text>
+        </g>
+      </g>
+
+      <!-- Right Column: Multi-Line Clipboard Outputs -->
+      <rect x="462" y="132" width="464" height="150" rx="12" fill="#F0FDF4" stroke="#BBF7D0"/>
+      <text x="478" y="156" font-size="12.5" font-weight="700" fill="#15803D">系统剪贴板 · 复制相对路径（\n 换行分隔）</text>
+      <rect x="478" y="168" width="432" height="98" rx="8" fill="#0F172A"/>
+      <text x="494" y="192" font-size="12" class="mono" fill="#64748B">1</text>
+      <text x="514" y="192" font-size="12.5" class="mono" fill="#86EFAC">Alpha.md</text>
+      <text x="896" y="192" text-anchor="end" font-size="10.5" fill="#94A3B8">置顶区（第 1 行）</text>
+      <text x="494" y="220" font-size="12" class="mono" fill="#64748B">2</text>
+      <text x="514" y="220" font-size="12.5" class="mono" fill="#7DD3FC">Journal</text>
+      <text x="896" y="220" text-anchor="end" font-size="10.5" fill="#94A3B8">文件夹（无尾 /）</text>
+      <text x="494" y="248" font-size="12" class="mono" fill="#64748B">3</text>
+      <text x="514" y="248" font-size="12.5" class="mono" fill="#FDE68A">notes/2026/周报.md</text>
+      <text x="896" y="248" text-anchor="end" font-size="10.5" fill="#94A3B8">嵌套文档</text>
+
+      <rect x="462" y="296" width="464" height="150" rx="12" fill="#EFF6FF" stroke="#BFDBFE"/>
+      <text x="478" y="320" font-size="12.5" font-weight="700" fill="#1D4ED8">系统剪贴板 · 复制绝对路径（同序输出）</text>
+      <rect x="478" y="332" width="432" height="98" rx="8" fill="#0F172A"/>
+      <text x="494" y="356" font-size="11.5" class="mono" fill="#93C5FD">C:\Users\me\ArcMD\Personal\Alpha.md</text>
+      <text x="494" y="384" font-size="11.5" class="mono" fill="#93C5FD">C:\Users\me\ArcMD\Personal\Journal</text>
+      <text x="494" y="412" font-size="11.5" class="mono" fill="#93C5FD">C:\Users\me\ArcMD\Personal\notes\2026\周报.md</text>
+
+      <!-- Multi-Select Toast -->
+      <rect x="242" y="460" width="194" height="32" rx="10" fill="#1E293B"/>
+      <circle cx="260" cy="476" r="4" fill="#4ADE80"/>
+      <text x="272" y="480.5" font-size="12" font-weight="600" fill="#F8FAFC">已复制 3 个相对路径</text>
+    </g>
+
+    <!-- ==================== STAGE 3: Favorites (Cross-Space) & Custom External Folder Space ==================== -->
+    <g class="stage-3">
+      <text x="242" y="86" font-size="19" font-weight="700" fill="#0F172A">跨空间收藏磁贴 &amp; 外部目录空间全兼容</text>
+      <text x="242" y="108" font-size="12" fill="#64748B">收藏磁贴按所属空间解析真实磁盘路径；指向外部文件夹的普通空间完整支持相对与绝对路径</text>
+
+      <!-- Left Card: Cross-Space Favorite Tile Menu -->
+      <rect x="242" y="128" width="332" height="358" rx="12" fill="#F8FAFC" stroke="#E2E8F0"/>
+      <text x="260" y="154" font-size="13.5" font-weight="700" fill="#0F172A">跨空间收藏磁贴右键菜单</text>
+      <text x="260" y="174" font-size="11" fill="#64748B">当前位于 ExternalDir，右键属于 Personal 的 Welcome</text>
+
+      <!-- Favorite Glass Menu (Dark Glass Accent Card) -->
+      <g filter="url(#popShadow)">
+        <rect x="260" y="190" width="212" height="218" rx="14" fill="url(#darkMenuFill)" stroke="#475569" stroke-width="0.9"/>
+        <g transform="translate(272, 204)" color="#CBD5E1">
+          <rect class="ico" x="1.5" y="1.5" width="11" height="11" rx="1.6"/>
+          <line class="ico" x1="7" y1="1.5" x2="7" y2="12.5"/>
+          <text x="22" y="11" font-size="12" fill="#E2E8F0">在分屏中打开</text>
+        </g>
+        <g transform="translate(272, 230)" color="#CBD5E1">
+          <path class="ico" d="M10.5 2.5a1.2 1.2 0 0 1 1.7 1.7L5 11.4l-2.5.6.6-2.5z"/>
+          <text x="22" y="11" font-size="12" fill="#E2E8F0">重命名…</text>
+        </g>
+        <g transform="translate(272, 256)" color="#CBD5E1">
+          <rect class="ico" x="5" y="5" width="7.5" height="7.5" rx="1.4"/>
+          <path class="ico" d="M3 9.5H2.4a1.4 1.4 0 0 1-1.4-1.4V2.4A1.4 1.4 0 0 1 2.4 1h5.7a1.4 1.4 0 0 1 1.4 1.4V3"/>
+          <text x="22" y="11" font-size="12" fill="#E2E8F0">复制</text>
+          <text x="184" y="11" text-anchor="end" font-size="11" fill="#94A3B8">Ctrl+C</text>
+        </g>
+        <g transform="translate(272, 282)" color="#CBD5E1">
+          <path class="ico" d="M7 1.5l1.6 3.3 3.6.5-2.6 2.5.6 3.6L7 9.7l-3.2 1.7.6-3.6-2.6-2.5 3.6-.5z"/>
+          <text x="22" y="11" font-size="12" fill="#E2E8F0">从收藏中移除</text>
+        </g>
+        <line x1="272" y1="306" x2="460" y2="306" stroke="#FFFFFF" stroke-opacity="0.14"/>
+        <rect x="266" y="314" width="200" height="26" rx="7" fill="#0284C7"/>
+        <g transform="translate(272, 320)" color="#FFFFFF">
+          <path class="ico" d="M6 8.2a2.8 2.8 0 0 0 4.2.3l1.6-1.6a2.8 2.8 0 0 0-4-4l-.9.9"/>
+          <path class="ico" d="M8.2 6a2.8 2.8 0 0 0-4.2-.3L2.4 7.3a2.8 2.8 0 0 0 4 4l.9-.9"/>
+          <text x="22" y="11" font-size="12" font-weight="600" fill="#FFFFFF">复制相对路径</text>
+        </g>
+        <g transform="translate(272, 348)" color="#CBD5E1">
+          <rect class="ico" x="5" y="5" width="7.5" height="7.5" rx="1.4"/>
+          <path class="ico" d="M3 9.5H2.4a1.4 1.4 0 0 1-1.4-1.4V2.4A1.4 1.4 0 0 1 2.4 1h5.7a1.4 1.4 0 0 1 1.4 1.4V3"/>
+          <text x="22" y="11" font-size="12" fill="#E2E8F0">复制绝对路径</text>
+        </g>
+        <g transform="translate(272, 376)" color="#CBD5E1">
+          <path class="ico" d="M1.5 3.5a1.3 1.3 0 0 1 1.3-1.3h2.6l1.3 1.3h4.5a1.3 1.3 0 0 1 1.3 1.3v5.7a1.3 1.3 0 0 1-1.3 1.3H2.8a1.3 1.3 0 0 1-1.3-1.3z"/>
+          <text x="22" y="11" font-size="12" fill="#E2E8F0">在资源管理器中显示</text>
+        </g>
+      </g>
+
+      <rect x="260" y="422" width="296" height="50" rx="8" fill="#0F172A"/>
+      <text x="272" y="442" font-size="10.5" class="mono" fill="#7DD3FC">Welcome.md</text>
+      <text x="272" y="461" font-size="10.5" class="mono" fill="#86EFAC">...\spaces\Personal\Welcome.md ✓</text>
+
+      <!-- Right Card: External-Directory Space -->
+      <rect x="592" y="128" width="334" height="358" rx="12" fill="#F0F9FF" stroke="#BAE6FD"/>
+      <text x="610" y="154" font-size="13.5" font-weight="700" fill="#0C4A6E">绑定外部目录的普通空间</text>
+      <text x="610" y="174" font-size="11.5" fill="#0369A1">空间根指向任意本地目录（如 D:\Work\ExternalDir）</text>
+
+      <!-- Directory Tree Visual -->
+      <rect x="610" y="192" width="298" height="106" rx="10" fill="#FFFFFF" stroke="#BAE6FD"/>
+      <text x="626" y="216" font-size="12" font-weight="700" fill="#0F172A">💼 ExternalDir</text>
+      <text x="642" y="242" font-size="12" font-weight="600" fill="#334155">📁 docs</text>
+      <rect x="650" y="254" width="242" height="28" rx="7" fill="#E0F2FE"/>
+      <text x="664" y="272.5" font-size="12" font-weight="600" fill="#0369A1">📄 spec.md</text>
+
+      <!-- Output Box -->
+      <rect x="610" y="314" width="298" height="102" rx="10" fill="#0F172A"/>
+      <text x="624" y="338" font-size="10.5" class="mono" fill="#94A3B8">复制相对路径（相对该外部目录根）：</text>
+      <text x="624" y="358" font-size="12" class="mono" font-weight="600" fill="#7DD3FC">docs/spec.md</text>
+      <text x="624" y="384" font-size="10.5" class="mono" fill="#94A3B8">复制绝对路径（真实磁盘路径）：</text>
+      <text x="624" y="404" font-size="11" class="mono" font-weight="600" fill="#FDE68A">D:\Work\ExternalDir\docs\spec.md</text>
+
+      <text x="610" y="446" font-size="11.5" font-weight="600" fill="#0369A1">✓ 与默认空间体验完全一致，支持单选与多选</text>
+      <text x="610" y="468" font-size="11" fill="#475569">仍遵循 vault.Resolve 边界校验，拒绝越界路径</text>
+    </g>
+
+    <!-- ==================== STAGE 4: Built-in External Space & i18n ==================== -->
+    <g class="stage-4">
+      <text x="242" y="86" font-size="19" font-weight="700" fill="#0F172A">内置「外部空间」克制适配 &amp; 中英双语完整支持</text>
+      <text x="242" y="108" font-size="12" fill="#64748B">内置外部空间为扁平单文件集合、无共享目录根，仅展示「复制绝对路径」避免误导</text>
+
+      <!-- Left Card: Built-in External Space -->
+      <rect x="242" y="128" width="338" height="358" rx="12" fill="#F8FAFC" stroke="#CBD5E1"/>
+      <text x="260" y="154" font-size="13.5" font-weight="700" fill="#0F172A">内置「外部空间」（单选 / 多选）</text>
+      <text x="260" y="174" font-size="11.5" fill="#64748B">不显示「复制相对路径」，与该空间隐藏目录操作保持一致</text>
+
+      <!-- External Space Glass Menu -->
+      <g filter="url(#popShadow)">
+        <rect x="260" y="192" width="212" height="174" rx="14" fill="url(#glassMenuFill)" stroke="#CBD5E1"/>
+        <g transform="translate(272, 206)" color="#334155">
+          <rect class="ico" x="5" y="5" width="7.5" height="7.5" rx="1.4"/>
+          <path class="ico" d="M3 9.5H2.4a1.4 1.4 0 0 1-1.4-1.4V2.4A1.4 1.4 0 0 1 2.4 1h5.7a1.4 1.4 0 0 1 1.4 1.4V3"/>
+          <text x="22" y="11" font-size="12" fill="#1E293B">复制</text>
+          <text x="184" y="11" text-anchor="end" font-size="11" fill="#94A3B8">Ctrl+C</text>
+        </g>
+        <g transform="translate(272, 232)" color="#334155">
+          <path class="ico" d="M7 1.5l5.5 3-5.5 3-5.5-3zM1.5 7.5l5.5 3 5.5-3M1.5 10.5l5.5 3 5.5-3"/>
+          <text x="22" y="11" font-size="12" fill="#1E293B">移到空间</text>
+          <text x="184" y="11" text-anchor="end" font-size="11" fill="#94A3B8">›</text>
+        </g>
+        <line x1="272" y1="258" x2="460" y2="258" stroke="#E2E8F0"/>
+        <rect x="266" y="266" width="200" height="28" rx="8" fill="#1E5F74"/>
+        <g transform="translate(272, 273)" color="#FFFFFF">
+          <rect class="ico" x="5" y="5" width="7.5" height="7.5" rx="1.4"/>
+          <path class="ico" d="M3 9.5H2.4a1.4 1.4 0 0 1-1.4-1.4V2.4A1.4 1.4 0 0 1 2.4 1h5.7a1.4 1.4 0 0 1 1.4 1.4V3"/>
+          <text x="22" y="11" font-size="12" font-weight="600" fill="#FFFFFF">复制绝对路径</text>
+        </g>
+        <g transform="translate(272, 303)" color="#334155">
+          <path class="ico" d="M1.5 3.5a1.3 1.3 0 0 1 1.3-1.3h2.6l1.3 1.3h4.5a1.3 1.3 0 0 1 1.3 1.3v5.7a1.3 1.3 0 0 1-1.3 1.3H2.8a1.3 1.3 0 0 1-1.3-1.3z"/>
+          <text x="22" y="11" font-size="12" fill="#1E293B">在资源管理器中显示</text>
+        </g>
+        <g transform="translate(272, 333)" color="#DC2626">
+          <path class="ico" d="M2 4h10M5 4V2.6a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1V4M3.5 4v7.4a1 1 0 0 0 1 1h5a1 1 0 0 0 1-1V4"/>
+          <text x="22" y="11" font-size="12" fill="#DC2626">从外部空间移除</text>
+        </g>
+      </g>
+
+      <rect x="260" y="382" width="302" height="86" rx="8" fill="#0F172A"/>
+      <text x="274" y="404" font-size="10.5" class="mono" fill="#94A3B8">多选 2 个外部文件 → Toast: 已复制 2 个绝对路径</text>
+      <text x="274" y="428" font-size="11" class="mono" fill="#86EFAC">C:\Temp\ext-files\StandaloneA.md</text>
+      <text x="274" y="450" font-size="11" class="mono" fill="#86EFAC">C:\Temp\ext-files\StandaloneB.md</text>
+
+      <!-- Right Card: Bilingual i18n Table -->
+      <rect x="598" y="128" width="328" height="358" rx="12" fill="#F0FDF4" stroke="#86EFAC"/>
+      <text x="616" y="154" font-size="13.5" font-weight="700" fill="#15803D">中英双语菜单与 Toast 对照</text>
+      <text x="616" y="174" font-size="11.5" fill="#166534">完整接入 internal/i18n/en.go，随语言设置即时切换</text>
+
+      <rect x="616" y="192" width="292" height="214" rx="10" fill="#FFFFFF" stroke="#BBF7D0"/>
+      <text x="630" y="216" font-size="11" font-weight="700" fill="#64748B">中文界面</text>
+      <text x="760" y="216" font-size="11" font-weight="700" fill="#64748B">English UI</text>
+      <line x1="626" y1="226" x2="898" y2="226" stroke="#E2E8F0"/>
+
+      <text x="630" y="250" font-size="11.5" font-weight="600" fill="#0F172A">复制相对路径</text>
+      <text x="760" y="250" font-size="11.5" fill="#0369A1">Copy Relative Path</text>
+
+      <text x="630" y="280" font-size="11.5" font-weight="600" fill="#0F172A">复制绝对路径</text>
+      <text x="760" y="280" font-size="11.5" fill="#0369A1">Copy Absolute Path</text>
+
+      <line x1="626" y1="296" x2="898" y2="296" stroke="#F1F5F9"/>
+
+      <text x="630" y="320" font-size="11.5" fill="#334155">已复制相对路径</text>
+      <text x="760" y="320" font-size="11.5" fill="#15803D">Copied relative path</text>
+
+      <text x="630" y="348" font-size="11.5" fill="#334155">已复制绝对路径</text>
+      <text x="760" y="348" font-size="11.5" fill="#15803D">Copied absolute path</text>
+
+      <text x="630" y="376" font-size="11.5" fill="#334155">已复制 3 个相对路径</text>
+      <text x="760" y="376" font-size="11.5" fill="#15803D">Copied 3 relative paths</text>
+
+      <rect x="616" y="422" width="292" height="46" rx="8" fill="#DCFCE7"/>
+      <text x="630" y="442" font-size="11.5" font-weight="600" fill="#166534">✓ 零 CGO · 纯 Go 跨平台实现</text>
+      <text x="630" y="459" font-size="10.5" fill="#15803D">单测 + ui.Tester + Windows 6 项实机用例全部通过</text>
+    </g>
+
+  </g>
+
+  <!-- Animated Pointer Cursor -->
+  <g class="cursor">
+    <path d="M0 0 L0 16 L4.5 12.2 L8 19 L10.6 17.8 L7.2 11 L13 11 Z" fill="#0F172A" stroke="#FFFFFF" stroke-width="1.4" stroke-linejoin="round"/>
+  </g>
+
+  <!-- Bottom-Right Stage HUD -->
+  <g class="ui" filter="url(#hudShadow)">
+    <g class="hud-1">
+      <rect x="498" y="520" width="434" height="34" rx="10" fill="#0F172A" fill-opacity="0.90"/>
+      <text x="715" y="541.5" text-anchor="middle" font-size="12" font-weight="500" fill="#F8FAFC">1/4 · 文件/文件夹右键一键复制相对（/）与绝对（原生分隔符）路径</text>
+    </g>
+    <g class="hud-2">
+      <rect x="498" y="520" width="434" height="34" rx="10" fill="#0F172A" fill-opacity="0.90"/>
+      <text x="715" y="541.5" text-anchor="middle" font-size="12" font-weight="500" fill="#F8FAFC">2/4 · 多选按侧边栏显示顺序每行一条输出，置顶项与目录树不乱序</text>
+    </g>
+    <g class="hud-3">
+      <rect x="498" y="520" width="434" height="34" rx="10" fill="#0F172A" fill-opacity="0.90"/>
+      <text x="715" y="541.5" text-anchor="middle" font-size="12" font-weight="500" fill="#F8FAFC">3/4 · 收藏磁贴支持跨空间解析真实路径，绑定外部目录空间全兼容</text>
+    </g>
+    <g class="hud-4">
+      <rect x="498" y="520" width="434" height="34" rx="10" fill="#0F172A" fill-opacity="0.90"/>
+      <text x="715" y="541.5" text-anchor="middle" font-size="12" font-weight="500" fill="#F8FAFC">4/4 · 内置外部空间仅显示复制绝对路径，完整支持中英双语与 Toast</text>
+    </g>
+  </g>
+</svg>
