@@ -1,0 +1,431 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 560" width="920" height="560" role="img" aria-label="ArcMD Issue #253 方案 1 演示：拖到窗口和编辑区原位打开">
+  <defs>
+    <!-- Personal space warm sand chrome -->
+    <linearGradient id="sandShell" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#C9A875"/>
+      <stop offset="100%" stop-color="#B68F57"/>
+    </linearGradient>
+    <!-- External space cool slate-blue chrome -->
+    <linearGradient id="extShell" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#87B5C9"/>
+      <stop offset="100%" stop-color="#76A5BB"/>
+    </linearGradient>
+    <!-- Frosted drop card fill -->
+    <linearGradient id="dropCardFill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.93"/>
+      <stop offset="100%" stop-color="#F7F8FA" stop-opacity="0.90"/>
+    </linearGradient>
+    <filter id="winShadow" x="-4%" y="-4%" width="108%" height="112%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#13222B" flood-opacity="0.18"/>
+    </filter>
+    <filter id="cardShadow" x="-4%" y="-4%" width="108%" height="110%">
+      <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#0F172A" flood-opacity="0.08"/>
+    </filter>
+    <filter id="popShadow" x="-12%" y="-12%" width="124%" height="134%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#0F172A" flood-opacity="0.22"/>
+    </filter>
+    <clipPath id="winClip">
+      <rect x="16" y="14" width="888" height="530" rx="14"/>
+    </clipPath>
+    <clipPath id="cardClip">
+      <rect x="242" y="54" width="654" height="482" rx="11"/>
+    </clipPath>
+    <style><![CDATA[
+      text {
+        font-family: 'SF Pro Text', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+        user-select: none;
+      }
+      .mono {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+
+      /* 12s 3-stage timeline:
+         Stage 1: 0%  - 32% (t=1.8s = 15%)
+         Stage 2: 35% - 65% (t=5.8s = 48.3%)
+         Stage 3: 68% - 97% (t=9.8s = 81.7%)
+      */
+      .stage1 { animation: s1Anim 12s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+      .stage2 { animation: s2Anim 12s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+      .stage3 { animation: s3Anim 12s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+
+      @keyframes s1Anim {
+        0%, 31%   { opacity: 1; }
+        35%, 97%  { opacity: 0; }
+        100%      { opacity: 1; }
+      }
+      @keyframes s2Anim {
+        0%, 31%   { opacity: 0; }
+        35%, 64%  { opacity: 1; }
+        68%, 100% { opacity: 0; }
+      }
+      @keyframes s3Anim {
+        0%, 64%   { opacity: 0; }
+        68%, 97%  { opacity: 1; }
+        100%      { opacity: 0; }
+      }
+
+      /* Stage 1 dragged Explorer file badge positioned beside the drop card so card text stays clear */
+      .drag-badge {
+        animation: dragBadgeAnim 12s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+      }
+      @keyframes dragBadgeAnim {
+        0%, 4%    { opacity: 0; transform: translate(730px, 95px) scale(0.95); }
+        10%, 27%  { opacity: 1; transform: translate(678px, 124px) scale(1); }
+        31%, 100% { opacity: 0; transform: translate(678px, 124px) scale(0.92); }
+      }
+
+      /* Stage 2 pointer hover over relative link */
+      .hover-link-row {
+        animation: linkHoverAnim 12s ease-in-out infinite;
+      }
+      @keyframes linkHoverAnim {
+        0%, 39%   { opacity: 0; }
+        44%, 63%  { opacity: 1; }
+        67%, 100% { opacity: 0; }
+      }
+
+      /* Animated cursor across the 3 stages */
+      .cursor {
+        animation: cursorAnim 12s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+      }
+      @keyframes cursorAnim {
+        0%        { transform: translate(745px, 118px); opacity: 0; }
+        10%, 26%  { transform: translate(690px, 150px); opacity: 1; }
+        28%       { transform: translate(690px, 152px) scale(0.92); opacity: 1; }
+        33%       { transform: translate(690px, 150px); opacity: 0; }
+        42%, 59%  { transform: translate(430px, 412px); opacity: 1; }
+        61%       { transform: translate(430px, 414px) scale(0.90); opacity: 1; }
+        64%       { transform: translate(430px, 412px) scale(1); opacity: 0; }
+        70%, 100% { transform: translate(430px, 412px); opacity: 0; }
+      }
+
+      /* Click ripple on link in Stage 2 end */
+      .click-ring {
+        opacity: 0;
+        transform-origin: 430px 412px;
+        animation: ringAnim 12s ease-out infinite;
+      }
+      @keyframes ringAnim {
+        0%, 59%   { opacity: 0; transform: scale(0.4); }
+        61%       { opacity: 0.85; transform: scale(0.9); }
+        66%       { opacity: 0; transform: scale(1.8); }
+        100%      { opacity: 0; transform: scale(1.8); }
+      }
+
+      /* Stage 3 toast fade in */
+      .toast-pill {
+        animation: toastAnim 12s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+      }
+      @keyframes toastAnim {
+        0%, 69%   { opacity: 0; transform: translateY(8px); }
+        74%, 95%  { opacity: 1; transform: translateY(0px); }
+        99%, 100% { opacity: 0; transform: translateY(6px); }
+      }
+    ]]></style>
+  </defs>
+
+  <!-- Outer presentation backdrop -->
+  <rect width="920" height="560" fill="#EEF3F7"/>
+
+  <g filter="url(#winShadow)">
+    <g clip-path="url(#winClip)">
+      <!-- ===================== STAGE 1: DROP ONTO EDITOR / WINDOW ===================== -->
+      <g class="stage1">
+        <rect x="16" y="14" width="888" height="530" rx="14" fill="url(#sandShell)"/>
+
+        <!-- Top Chrome -->
+        <rect x="200" y="25" width="16" height="14" rx="2.5" fill="none" stroke="#2D2212" stroke-opacity="0.72" stroke-width="1.6"/>
+        <line x1="206" y1="25" x2="206" y2="39" stroke="#2D2212" stroke-opacity="0.72" stroke-width="1.6"/>
+        <path d="M254 32h11M259 27l-5 5 5 5" fill="none" stroke="#2D2212" stroke-opacity="0.38" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M286 32h-11M281 27l5 5-5 5" fill="none" stroke="#2D2212" stroke-opacity="0.28" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <g transform="translate(306, 20)">
+          <path d="M8 6H3.5a1.5 1.5 0 0 0-1.5 1.5v10A1.5 1.5 0 0 0 3.5 19h8a1.5 1.5 0 0 0 1.5-1.5V10.5L8 6Z" fill="none" stroke="#2D2212" stroke-opacity="0.65" stroke-width="1.4" stroke-linejoin="round"/>
+          <text x="20" y="16.5" font-size="12.5" fill="#2D2212" fill-opacity="0.62">Personal /</text>
+          <text x="86" y="16.5" font-size="12.5" font-weight="600" fill="#23190B">Welcome.md</text>
+        </g>
+        <g stroke="#2D2212" stroke-opacity="0.65" stroke-width="1.5" stroke-linecap="round">
+          <line x1="826" y1="32" x2="836" y2="32"/>
+          <rect x="852" y="27" width="10" height="10" rx="1.5" fill="none"/>
+          <line x1="876" y1="27" x2="886" y2="37"/>
+          <line x1="886" y1="27" x2="876" y2="37"/>
+        </g>
+
+        <!-- Sidebar (Personal Space) -->
+        <rect x="26" y="54" width="204" height="44" rx="11" fill="#000000" fill-opacity="0.06"/>
+        <text x="128" y="80" text-anchor="middle" font-size="10.5" fill="#2D2212" fill-opacity="0.72">Welcome</text>
+
+        <g transform="translate(26, 106)">
+          <text x="10" y="21" font-size="13">🌱</text>
+          <text x="32" y="20.5" font-size="13" font-weight="600" fill="#2D2212" fill-opacity="0.82">Personal</text>
+          <line x1="187" y1="16" x2="197" y2="16" stroke="#2D2212" stroke-opacity="0.62" stroke-width="1.7" stroke-linecap="round"/>
+          <line x1="192" y1="11" x2="192" y2="21" stroke="#2D2212" stroke-opacity="0.62" stroke-width="1.7" stroke-linecap="round"/>
+        </g>
+        <line x1="36" y1="143" x2="220" y2="143" stroke="#000000" stroke-opacity="0.09" stroke-width="1"/>
+        <g transform="translate(26, 150)">
+          <rect x="0" y="0" width="204" height="32" rx="8" fill="#FFFFFF" fill-opacity="0.74"/>
+          <text x="30" y="20.5" font-size="13" font-weight="500" fill="#23190B">Welcome</text>
+        </g>
+        <g transform="translate(26, 184)">
+          <text x="30" y="20.5" font-size="13" fill="#2D2212" fill-opacity="0.82">Journal</text>
+        </g>
+        <g transform="translate(26, 216)">
+          <text x="44" y="20.5" font-size="12.5" fill="#2D2212" fill-opacity="0.74">Ideas</text>
+        </g>
+
+        <!-- Secondary comparison pill on Sidebar showing sidebar folder still imports -->
+        <g filter="url(#cardShadow)">
+          <rect x="26" y="420" width="204" height="62" rx="11" fill="#F9F4EA" fill-opacity="0.94" stroke="#2D2212" stroke-opacity="0.14"/>
+          <rect x="30" y="424" width="196" height="54" rx="8" fill="none" stroke="#8C6226" stroke-opacity="0.45" stroke-width="1.2" stroke-dasharray="4 3"/>
+          <text x="128" y="446" text-anchor="middle" font-size="11.5" font-weight="600" fill="#2D2212">拖到侧栏或文件夹行</text>
+          <text x="128" y="465" text-anchor="middle" font-size="11" fill="#6E542B">仍按原逻辑拷贝导入该空间</text>
+        </g>
+
+        <!-- Space Switcher -->
+        <g transform="translate(26, 502)">
+          <rect x="6" y="10" width="14" height="11" rx="2" fill="none" stroke="#2D2212" stroke-opacity="0.58" stroke-width="1.5"/>
+          <rect x="86" y="1" width="28" height="28" rx="8" fill="#FFFFFF" fill-opacity="0.35"/>
+          <text x="100" y="20" text-anchor="middle" font-size="14">🌱</text>
+          <path d="M138 8h-4.5a1.5 1.5 0 0 0-1.5 1.5v10a1.5 1.5 0 0 0 1.5 1.5h7a1.5 1.5 0 0 0 1.5-1.5V12Z" fill="none" stroke="#2D2212" stroke-opacity="0.48" stroke-width="1.5"/>
+        </g>
+
+        <!-- Right document card dimmed under drop overlay -->
+        <g filter="url(#cardShadow)">
+          <rect x="242" y="54" width="654" height="482" rx="11" fill="#FFFFFF"/>
+        </g>
+        <g clip-path="url(#cardClip)">
+          <text x="304" y="128" font-size="28" font-weight="700" fill="#1F2329">Welcome to ArcMD</text>
+          <text x="304" y="164" font-size="14" fill="#646A73">ArcMD is a calm place for writing, in the spirit of Arc and Zen.</text>
+          <text x="304" y="190" font-size="14" fill="#646A73">Documents save directly to disk as plain Markdown files.</text>
+          <!-- Scrim over content area during drag -->
+          <rect x="242" y="54" width="654" height="482" fill="#0F172A" fill-opacity="0.14"/>
+
+          <!-- Centered In-Place Drop Card -->
+          <g filter="url(#popShadow)">
+            <rect x="384" y="176" width="370" height="224" rx="18" fill="url(#dropCardFill)" stroke="#000000" stroke-opacity="0.10"/>
+            <rect x="392" y="184" width="354" height="208" rx="12" fill="#2563EB" fill-opacity="0.045" stroke="#2563EB" stroke-opacity="0.68" stroke-width="1.5" stroke-dasharray="5 4"/>
+
+            <!-- Fanned MD & Link card icon -->
+            <g transform="translate(520, 206) rotate(-7)">
+              <rect x="0" y="6" width="46" height="58" rx="7" fill="#FFFFFF" stroke="#CBD5E1"/>
+              <rect x="8" y="15" width="18" height="3.5" rx="1.75" fill="#2563EB" fill-opacity="0.8"/>
+              <rect x="8" y="23" width="30" height="2.5" rx="1.25" fill="#CBD5E1"/>
+              <rect x="8" y="29" width="24" height="2.5" rx="1.25" fill="#CBD5E1"/>
+              <rect x="8" y="42" width="30" height="14" rx="4" fill="#DBEAFE"/>
+              <text x="23" y="52" text-anchor="middle" font-size="9.5" font-weight="700" fill="#2563EB">MD</text>
+            </g>
+            <g transform="translate(570, 208) rotate(8)">
+              <rect x="0" y="6" width="46" height="58" rx="7" fill="#FFFFFF" stroke="#CBD5E1"/>
+              <rect x="8" y="15" width="18" height="3.5" rx="1.75" fill="#0D9488" fill-opacity="0.8"/>
+              <rect x="8" y="24" width="28" height="16" rx="4" fill="#CCFBF1"/>
+              <circle cx="17" cy="31" r="2.2" fill="#0D9488"/>
+              <path d="M12 37l5-5 4 4 3-3 5 4" fill="none" stroke="#0D9488" stroke-width="1.5" stroke-linecap="round"/>
+              <text x="23" y="53" text-anchor="middle" font-size="8.5" font-weight="700" fill="#0F766E">原位</text>
+            </g>
+
+            <text x="569" y="314" text-anchor="middle" font-size="15.5" font-weight="700" fill="#111827">松手在「外部空间」原位打开</text>
+            <text x="569" y="338" text-anchor="middle" font-size="12" fill="#475569">不拷贝副本 · 保留相对路径图片与 .md 链接上下文</text>
+            <rect x="448" y="352" width="242" height="22" rx="11" fill="#EFF6FF" stroke="#BFDBFE"/>
+            <text x="569" y="366.5" text-anchor="middle" font-size="11" font-weight="600" fill="#1D4ED8">已在空间内的文件直接切换打开，不重复创建</text>
+          </g>
+        </g>
+
+        <!-- Dragged Windows Explorer File Pill -->
+        <g class="drag-badge" filter="url(#popShadow)">
+          <rect x="0" y="0" width="194" height="44" rx="10" fill="#18181B"/>
+          <rect x="10" y="10" width="22" height="24" rx="4" fill="#3B82F6" fill-opacity="0.22"/>
+          <text x="21" y="26" text-anchor="middle" font-size="9.5" font-weight="700" fill="#93C5FD">MD</text>
+          <text x="40" y="20" font-size="12" font-weight="600" fill="#FFFFFF">README.md</text>
+          <text x="40" y="35" class="mono" font-size="9.5" fill="#94A3B8">D:\Repos\demo\README.md</text>
+        </g>
+      </g>
+
+      <!-- ===================== STAGE 2: IN-PLACE EXTERNAL SPACE + INTACT IMAGES ===================== -->
+      <g class="stage2">
+        <rect x="16" y="14" width="888" height="530" rx="14" fill="url(#extShell)"/>
+
+        <!-- Top Chrome -->
+        <rect x="200" y="25" width="16" height="14" rx="2.5" fill="none" stroke="#182A35" stroke-opacity="0.72" stroke-width="1.6"/>
+        <line x1="206" y1="25" x2="206" y2="39" stroke="#182A35" stroke-opacity="0.72" stroke-width="1.6"/>
+        <path d="M254 32h11M259 27l-5 5 5 5" fill="none" stroke="#182A35" stroke-opacity="0.5" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M286 32h-11M281 27l5 5-5 5" fill="none" stroke="#182A35" stroke-opacity="0.3" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <g transform="translate(306, 20)">
+          <path d="M8 6H3.5a1.5 1.5 0 0 0-1.5 1.5v10A1.5 1.5 0 0 0 3.5 19h8a1.5 1.5 0 0 0 1.5-1.5V10.5L8 6Z" fill="none" stroke="#182A35" stroke-opacity="0.65" stroke-width="1.4" stroke-linejoin="round"/>
+          <text x="20" y="16.5" font-size="12.5" fill="#182A35" fill-opacity="0.62">外部空间 /</text>
+          <text x="86" y="16.5" font-size="12.5" font-weight="600" fill="#13222B">README.md</text>
+        </g>
+        <g stroke="#182A35" stroke-opacity="0.68" stroke-width="1.5" stroke-linecap="round">
+          <line x1="826" y1="32" x2="836" y2="32"/>
+          <rect x="852" y="27" width="10" height="10" rx="1.5" fill="none"/>
+          <line x1="876" y1="27" x2="886" y2="37"/>
+          <line x1="886" y1="27" x2="876" y2="37"/>
+        </g>
+
+        <!-- Sidebar (External Space) -->
+        <rect x="26" y="54" width="204" height="44" rx="11" fill="#000000" fill-opacity="0.06"/>
+        <text x="128" y="80" text-anchor="middle" font-size="10.5" fill="#182A35" fill-opacity="0.72">Welcome</text>
+
+        <g transform="translate(26, 106)">
+          <path d="M19 8h-5a1.5 1.5 0 0 0-1.5 1.5v11A1.5 1.5 0 0 0 14 22h8a1.5 1.5 0 0 0 1.5-1.5V12.5Z" fill="none" stroke="#182A35" stroke-opacity="0.68" stroke-width="1.5" stroke-linejoin="round"/>
+          <text x="32" y="20.5" font-size="13" font-weight="600" fill="#182A35" fill-opacity="0.80">外部空间</text>
+        </g>
+        <line x1="36" y1="143" x2="220" y2="143" stroke="#000000" stroke-opacity="0.09" stroke-width="1"/>
+        <g transform="translate(26, 150)">
+          <rect x="0" y="0" width="204" height="32" rx="8" fill="#FFFFFF" fill-opacity="0.76"/>
+          <path d="M18 9h-5a1.4 1.4 0 0 0-1.4 1.4v11.2A1.4 1.4 0 0 0 13 23h7.6a1.4 1.4 0 0 0 1.4-1.4V13Z" fill="none" stroke="#182A35" stroke-opacity="0.74" stroke-width="1.4"/>
+          <text x="32" y="20.5" font-size="13" font-weight="500" fill="#13222B">README</text>
+        </g>
+        <g transform="translate(26, 190)">
+          <rect x="0.5" y="0.5" width="203" height="31" rx="8" fill="none" stroke="#182A35" stroke-opacity="0.22" stroke-dasharray="4 3"/>
+          <text x="102" y="20.5" text-anchor="middle" font-size="12.5" font-weight="500" fill="#182A35" fill-opacity="0.56">+ 打开文件…</text>
+        </g>
+
+        <!-- Space Switcher -->
+        <g transform="translate(26, 502)">
+          <rect x="6" y="10" width="14" height="11" rx="2" fill="none" stroke="#182A35" stroke-opacity="0.58" stroke-width="1.5"/>
+          <text x="88" y="20" text-anchor="middle" font-size="14" opacity="0.55">🌱</text>
+          <rect x="114" y="1" width="28" height="28" rx="8" fill="#FFFFFF" fill-opacity="0.34"/>
+          <path d="M130 8h-4.5a1.5 1.5 0 0 0-1.5 1.5v10a1.5 1.5 0 0 0 1.5 1.5h7a1.5 1.5 0 0 0 1.5-1.5V12Z" fill="none" stroke="#125582" stroke-width="1.7"/>
+        </g>
+
+        <!-- Right Document Card (All relative images loaded cleanly) -->
+        <g filter="url(#cardShadow)">
+          <rect x="242" y="54" width="654" height="482" rx="11" fill="#FFFFFF"/>
+        </g>
+        <g clip-path="url(#cardClip)">
+          <text x="304" y="116" font-size="26" font-weight="700" fill="#1F2329">Demo Repo README</text>
+          <text x="304" y="142" class="mono" font-size="11.5" fill="#646A73">原位路径：D:\Repos\demo\README.md（未拷贝副本）</text>
+
+          <!-- Intact Image 1: docs/imgs/banner.png -->
+          <rect x="304" y="160" width="530" height="58" rx="9" fill="#DBEAFE" stroke="#93C5FD"/>
+          <rect x="322" y="173" width="44" height="32" rx="6" fill="#2563EB"/>
+          <circle cx="335" cy="184" r="4" fill="#DBEAFE"/>
+          <path d="M326 199l10-10 7 7 6-5 11 8" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"/>
+          <text x="380" y="186" font-size="13" font-weight="600" fill="#1E3A8A">Banner 正常渲染</text>
+          <text x="380" y="204" class="mono" font-size="11" fill="#2563EB">&lt;img src="docs/imgs/banner.png" /&gt; · 已解析原仓资源</text>
+
+          <!-- Intact Image 2 & 3 row (./ and Windows backslash \) -->
+          <rect x="304" y="228" width="258" height="58" rx="9" fill="#DCFCE7" stroke="#86EFAC"/>
+          <rect x="320" y="241" width="38" height="30" rx="6" fill="#16A34A"/>
+          <text x="339" y="260" text-anchor="middle" font-size="10" font-weight="700" fill="#FFFFFF">PNG</text>
+          <text x="368" y="253" font-size="12.5" font-weight="600" fill="#14532D">Dashboard</text>
+          <text x="368" y="270" class="mono" font-size="10.5" fill="#15803D">./docs/imgs/dashboard.png</text>
+
+          <rect x="576" y="228" width="258" height="58" rx="9" fill="#E0F2FE" stroke="#7DD3FC"/>
+          <rect x="592" y="241" width="38" height="30" rx="6" fill="#0284C7"/>
+          <text x="611" y="260" text-anchor="middle" font-size="10" font-weight="700" fill="#FFFFFF">WIN</text>
+          <text x="640" y="253" font-size="12.5" font-weight="600" fill="#0C4A6E">反斜杠兼容</text>
+          <text x="640" y="270" class="mono" font-size="10.5" fill="#0369A1">docs\imgs\banner.png</text>
+
+          <!-- Links section -->
+          <text x="304" y="330" font-size="17" font-weight="600" fill="#1F2329">Links</text>
+
+          <!-- Hovered relative MD link -->
+          <g class="hover-link-row">
+            <rect x="314" y="394" width="232" height="28" rx="6" fill="#EFF6FF"/>
+            <rect x="554" y="396" width="128" height="24" rx="6" fill="#18181B"/>
+            <text x="618" y="411.5" text-anchor="middle" font-size="11" font-weight="600" fill="#FFFFFF">Ctrl + 单击 原位打开</text>
+          </g>
+          <circle cx="312" cy="364" r="3" fill="#2563EB"/>
+          <text x="324" y="369" font-size="14" fill="#2563EB" text-decoration="underline">English (./README.en.md)</text>
+          <circle cx="312" cy="408" r="3" fill="#2563EB"/>
+          <text x="324" y="413" font-size="14" font-weight="600" fill="#1D4ED8" text-decoration="underline">项目详细架构文档</text>
+          <circle cx="312" cy="444" r="3" fill="#2563EB"/>
+          <text x="324" y="449" font-size="14" fill="#2563EB" text-decoration="underline">不存在的链接 (docs/not-found.md)</text>
+
+          <!-- Click ripple on link -->
+          <circle class="click-ring" cx="430" cy="412" r="14" fill="none" stroke="#2563EB" stroke-width="2.2"/>
+        </g>
+      </g>
+
+      <!-- ===================== STAGE 3: CTRL+CLICK NAVIGATES + MISSING LINK TOAST ===================== -->
+      <g class="stage3">
+        <rect x="16" y="14" width="888" height="530" rx="14" fill="url(#extShell)"/>
+
+        <!-- Top Chrome -->
+        <rect x="200" y="25" width="16" height="14" rx="2.5" fill="none" stroke="#182A35" stroke-opacity="0.72" stroke-width="1.6"/>
+        <line x1="206" y1="25" x2="206" y2="39" stroke="#182A35" stroke-opacity="0.72" stroke-width="1.6"/>
+        <path d="M254 32h11M259 27l-5 5 5 5" fill="none" stroke="#182A35" stroke-opacity="0.72" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M286 32h-11M281 27l5 5-5 5" fill="none" stroke="#182A35" stroke-opacity="0.3" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <g transform="translate(306, 20)">
+          <path d="M8 6H3.5a1.5 1.5 0 0 0-1.5 1.5v10A1.5 1.5 0 0 0 3.5 19h8a1.5 1.5 0 0 0 1.5-1.5V10.5L8 6Z" fill="none" stroke="#182A35" stroke-opacity="0.65" stroke-width="1.4" stroke-linejoin="round"/>
+          <text x="20" y="16.5" font-size="12.5" fill="#182A35" fill-opacity="0.62">外部空间 /</text>
+          <text x="86" y="16.5" font-size="12.5" font-weight="600" fill="#13222B">project-architecture.md</text>
+        </g>
+        <g stroke="#182A35" stroke-opacity="0.68" stroke-width="1.5" stroke-linecap="round">
+          <line x1="826" y1="32" x2="836" y2="32"/>
+          <rect x="852" y="27" width="10" height="10" rx="1.5" fill="none"/>
+          <line x1="876" y1="27" x2="886" y2="37"/>
+          <line x1="886" y1="27" x2="876" y2="37"/>
+        </g>
+
+        <!-- Sidebar with both linked files in External Space -->
+        <rect x="26" y="54" width="204" height="44" rx="11" fill="#000000" fill-opacity="0.06"/>
+        <text x="128" y="80" text-anchor="middle" font-size="10.5" fill="#182A35" fill-opacity="0.72">Welcome</text>
+
+        <g transform="translate(26, 106)">
+          <path d="M19 8h-5a1.5 1.5 0 0 0-1.5 1.5v11A1.5 1.5 0 0 0 14 22h8a1.5 1.5 0 0 0 1.5-1.5V12.5Z" fill="none" stroke="#182A35" stroke-opacity="0.68" stroke-width="1.5"/>
+          <text x="32" y="20.5" font-size="13" font-weight="600" fill="#182A35" fill-opacity="0.80">外部空间</text>
+        </g>
+        <line x1="36" y1="143" x2="220" y2="143" stroke="#000000" stroke-opacity="0.09" stroke-width="1"/>
+        <g transform="translate(26, 150)">
+          <path d="M18 9h-5a1.4 1.4 0 0 0-1.4 1.4v11.2A1.4 1.4 0 0 0 13 23h7.6a1.4 1.4 0 0 0 1.4-1.4V13Z" fill="none" stroke="#182A35" stroke-opacity="0.65" stroke-width="1.4"/>
+          <text x="32" y="20.5" font-size="13" fill="#13222B">README</text>
+        </g>
+        <g transform="translate(26, 184)">
+          <rect x="0" y="0" width="204" height="32" rx="8" fill="#FFFFFF" fill-opacity="0.76"/>
+          <path d="M18 9h-5a1.4 1.4 0 0 0-1.4 1.4v11.2A1.4 1.4 0 0 0 13 23h7.6a1.4 1.4 0 0 0 1.4-1.4V13Z" fill="none" stroke="#182A35" stroke-opacity="0.74" stroke-width="1.4"/>
+          <text x="32" y="20.5" font-size="13" font-weight="500" fill="#13222B">project-architecture</text>
+        </g>
+        <g transform="translate(26, 224)">
+          <rect x="0.5" y="0.5" width="203" height="31" rx="8" fill="none" stroke="#182A35" stroke-opacity="0.22" stroke-dasharray="4 3"/>
+          <text x="102" y="20.5" text-anchor="middle" font-size="12.5" font-weight="500" fill="#182A35" fill-opacity="0.56">+ 打开文件…</text>
+        </g>
+
+        <g transform="translate(26, 502)">
+          <rect x="6" y="10" width="14" height="11" rx="2" fill="none" stroke="#182A35" stroke-opacity="0.58" stroke-width="1.5"/>
+          <text x="88" y="20" text-anchor="middle" font-size="14" opacity="0.55">🌱</text>
+          <rect x="114" y="1" width="28" height="28" rx="8" fill="#FFFFFF" fill-opacity="0.34"/>
+          <path d="M130 8h-4.5a1.5 1.5 0 0 0-1.5 1.5v10a1.5 1.5 0 0 0 1.5 1.5h7a1.5 1.5 0 0 0 1.5-1.5V12Z" fill="none" stroke="#125582" stroke-width="1.7"/>
+        </g>
+
+        <!-- Target Document Opened -->
+        <g filter="url(#cardShadow)">
+          <rect x="242" y="54" width="654" height="482" rx="11" fill="#FFFFFF"/>
+        </g>
+        <g clip-path="url(#cardClip)">
+          <text x="304" y="128" font-size="28" font-weight="700" fill="#1F2329">Architecture</text>
+          <text x="304" y="156" class="mono" font-size="11.5" fill="#0F766E">D:\Repos\demo\docs\architecture\project-architecture.md</text>
+
+          <rect x="304" y="182" width="530" height="132" rx="10" fill="#F8FAFC" stroke="#E2E8F0"/>
+          <text x="324" y="210" font-size="14" font-weight="600" fill="#0F172A">Ctrl + 单击相对 .md 链接直达目标文档</text>
+          <text x="324" y="236" font-size="13.5" fill="#475569">• 在外部空间原位打开后，自动加入外部空间并保持原目录相对解析</text>
+          <text x="324" y="262" font-size="13.5" fill="#475569">• 同时支持 %20 等 URL 编码与 Windows 反斜杠 \ 路径归一化</text>
+          <text x="324" y="288" font-size="13.5" fill="#475569">• 可用顶部「后退 ←」随时返回 README.md</text>
+
+          <!-- Missing-link toast callout -->
+          <g class="toast-pill" filter="url(#popShadow)">
+            <rect x="366" y="458" width="406" height="44" rx="11" fill="#18181B"/>
+            <circle cx="388" cy="480" r="8" fill="#F59E0B" fill-opacity="0.22"/>
+            <text x="388" y="484" text-anchor="middle" font-size="11" font-weight="700" fill="#FBBF24">!</text>
+            <text x="406" y="476" font-size="12.5" font-weight="600" fill="#F8FAFC">目标不存在时不再静默无反应：</text>
+            <text x="406" y="492" font-size="11.5" fill="#CBD5E1">Toast 提示「找不到链接目标：docs/not-found.md」</text>
+          </g>
+        </g>
+      </g>
+
+      <!-- Animated pointer cursor (above stage layers) -->
+      <g class="cursor">
+        <path d="M0 0 L0 17 L4.6 13.2 L7.8 19.8 L10.2 18.6 L7.1 12.1 L12.8 12.1 Z" fill="#111827" stroke="#FFFFFF" stroke-width="1.5" stroke-linejoin="round"/>
+      </g>
+
+      <!-- Stage indicator badge top-right inside card -->
+      <g transform="translate(658, 66)">
+        <rect x="0" y="0" width="224" height="24" rx="12" fill="#F1F5F9" stroke="#E2E8F0" stroke-width="1"/>
+        <text class="stage1" x="112" y="15.5" text-anchor="middle" font-size="11" font-weight="600" fill="#2563EB">1 / 3 · 拖到编辑区：原位打开</text>
+        <text class="stage2" x="112" y="15.5" text-anchor="middle" font-size="11" font-weight="600" fill="#0F766E">2 / 3 · 相对图片与链接均完整</text>
+        <text class="stage3" x="112" y="15.5" text-anchor="middle" font-size="11" font-weight="600" fill="#15803D">3 / 3 · Ctrl+点击直达关联文档</text>
+      </g>
+    </g>
+  </g>
+</svg>
