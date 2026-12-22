@@ -445,6 +445,27 @@ func (s *Session) ResultText() string {
 	return JoinLines(s.ResultLines, s.TrailingNewline)
 }
 
+// DraftText returns the text to start merging by hand from: ResultText with
+// both versions of each unresolved conflict, Left's first, except a side
+// already dismissed.
+func (s *Session) DraftText() string {
+	var lines []string
+	for i := range s.Chunks {
+		ch := &s.Chunks[i]
+		if ch.Kind != ChunkConflict || ch.Resolved() {
+			lines = append(lines, ch.ResultLines...)
+			continue
+		}
+		if !ch.LeftIgnored {
+			lines = append(lines, ch.LeftLines...)
+		}
+		if !ch.RightIgnored {
+			lines = append(lines, ch.RightLines...)
+		}
+	}
+	return JoinLines(lines, s.TrailingNewline)
+}
+
 func (s *Session) rebuildGeometry() {
 	lPos, cPos, rPos := 0, 0, 0
 	var res []string

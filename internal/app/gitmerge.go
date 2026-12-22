@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/dbview"
+	model "github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/fsutil"
 	"github.com/Ciao1019/ArcMD/internal/history"
@@ -115,6 +117,7 @@ type threeWayMergeState struct {
 	session     *merge.Session
 	editMode    int // 0 = 3-pane IDEA merge, 1 = full result editor
 	rawResult   string
+	rawDraft    string // what the full result editor started from
 	editingLine int
 	lineBuf     string
 	focusChunk  int
@@ -848,9 +851,103 @@ func (a *App) openMergeForDiskConflict(d *document) {
 	)
 }
 
+// undecided counts the conflicts still waiting for the user. Choosing a side or
+// rewriting a line of the result decides one. The full result editor starts
+// from both versions of each, so any change to its text decides them all.
+func (ms *threeWayMergeState) undecided() int {
+	n := ms.session.UnresolvedConflicts()
+	if ms.editMode == 1 {
+		if ms.rawResult != ms.rawDraft {
+			return 0
+		}
+		return n
+	}
+	if ch, _ := ms.rewrittenLine(); ch != nil && ch.Kind == merge.ChunkConflict && !ch.Resolved() {
+		n--
+	}
+	return n
+}
+
+// mergeTarget returns the open document the merge is for, nil when no editor
+// has it.
+func (a *App) mergeTarget() *document {
+	if d := a.mergeUI.diskConflictDoc; d != nil {
+		return d
+	}
+	return a.residentDocument(a.mergeUI.spaceID, a.mergeUI.rel)
+}
+
+// mergeLocked reports whether the document the merge is for is locked, open or
+// not. The editor of a locked one would drop the merged text.
+func (a *App) mergeLocked() bool {
+	d := a.mergeTarget()
+	return d != nil && d.ed.ReadOnly || a.state.Get(a.mergeUI.spaceID).IsReadOnly(a.mergeUI.rel)
+}
+
+func (a *App) unlockMergeTarget() {
+	if d := a.mergeTarget(); d != nil {
+		a.setDocumentReadOnly(d, false)
+	} else {
+		a.state.Get(a.mergeUI.spaceID).SetReadOnly(a.mergeUI.rel, false)
+		a.saveState()
+	}
+	a.modelChanged()
+}
+
+// mergeBlocked says why the merge cannot be saved yet, "" when it can.
+func (a *App) mergeBlocked() string {
+	if a.mergeLocked() {
+		return i18n.T("文档已锁定，解锁后才能保存合并结果。")
+	}
+	if n := a.mergeUI.undecided(); n > 0 {
+		return fmt.Sprintf(i18n.T("还有 %d 处冲突没有决定，决定后才能保存。"), n)
+	}
+	return ""
+}
+
+// saveMerged gives the open document the merged text and saves it. It writes
+// the file first, so that when that fails the editor still has what the user
+// left in it.
+func (d *document) saveMerged(text string) error {
+	var (
+		view *dbview.State
+		doc  *model.Document
+		err  error
+	)
+	if d.isDatabase() {
+		merged := openDatabaseDocument(d.space, d.rel, text)
+		if merged.loadErr != nil {
+			return merged.loadErr
+		}
+		view = merged.dbView
+		text, err = view.Store.EncodeMarkdown(time.Now())
+	} else if doc = editor.ImportMarkdown(text); d.isArcmd() {
+		text, err = doc.EncodeFile()
+	} else {
+		text = editor.NormalizeLineEndings(text, d.targetLineEnding())
+	}
+	if err == nil {
+		err = writeFile(d.space, d.rel, text)
+	}
+	if err != nil {
+		return err
+	}
+	if view != nil {
+		d.dbView, d.dbDirtySnapshot = view, true
+	} else {
+		d.ed.Engine.ReplaceDocument(doc)
+		d.refreshSourceFromModel()
+	}
+	return d.write(true)
+}
+
 func (a *App) commitThreeWayMerge() {
 	ms := &a.mergeUI
 	if !ms.open || ms.session == nil {
+		return
+	}
+	if why := a.mergeBlocked(); why != "" {
+		a.notify("%s", why)
 		return
 	}
 	if ms.editingLine >= 0 {
@@ -869,19 +966,7 @@ func (a *App) commitThreeWayMerge() {
 			return
 		}
 		a.activateDocument(d)
-		if !d.isWhiteboard() && !d.isDatabase() && d.ed != nil {
-			doc := editor.ImportMarkdown(mergedText)
-			d.ed.Engine.ReplaceDocument(doc)
-			if d.source {
-				d.refreshSourceFromModel()
-			}
-		} else if d.isDatabase() {
-			reloaded := openDatabaseDocument(d.space, d.rel, mergedText)
-			d.dbView = reloaded.dbView
-			d.loadErr = reloaded.loadErr
-			d.dbDirtySnapshot = true
-		}
-		if err := d.write(true); err != nil {
+		if err := d.saveMerged(mergedText); err != nil {
 			a.notify("保存合并结果失败。%v", err)
 			return
 		}
@@ -901,31 +986,14 @@ func (a *App) commitThreeWayMerge() {
 		return
 	}
 
-	var openTarget *document
-	for _, d := range a.residentDocuments() {
-		if d.space != nil && d.space.ID == sp.ID && d.rel == ms.rel {
-			openTarget = d
-			break
-		}
-	}
-
+	openTarget := a.mergeTarget()
 	if openTarget != nil && openTarget.loadErr == nil && !openTarget.isWhiteboard() && openTarget.ed != nil {
-		a.withDocument(openTarget, func() {
-			if openTarget.isDatabase() {
-				reloaded := openDatabaseDocument(sp, ms.rel, mergedText)
-				openTarget.dbView = reloaded.dbView
-				openTarget.loadErr = reloaded.loadErr
-				openTarget.dbDirtySnapshot = true
-				_ = openTarget.write(true)
-			} else {
-				doc := editor.ImportMarkdown(mergedText)
-				openTarget.ed.Engine.ReplaceDocument(doc)
-				if openTarget.source {
-					openTarget.refreshSourceFromModel()
-				}
-				_ = openTarget.write(true)
-			}
-		})
+		var err error
+		a.withDocument(openTarget, func() { err = openTarget.saveMerged(mergedText) })
+		if err != nil {
+			a.notify("保存合并结果失败。%v", err)
+			return
+		}
 	} else {
 		if !vault.IsDatabase(ms.rel) && !vault.IsWhiteboard(ms.rel) && !strings.EqualFold(path.Ext(ms.rel), ".arcmd") {
 			prevDisk, _ := vault.Read(sp.Root, ms.rel)
@@ -1558,26 +1626,34 @@ func (a *App) gitDiffLineRow(key string, line merge.DiffLine, fileStatus merge.F
 	})
 }
 
-func (a *App) commitInlineMergeLine() {
-	ms := &a.mergeUI
+// rewrittenLine returns the chunk of the middle line being edited and the
+// line's index in it, or nil while the line says what it did before.
+func (ms *threeWayMergeState) rewrittenLine() (*merge.Chunk, int) {
 	if ms.session == nil || ms.editingLine < 0 {
-		ms.editingLine = -1
-		return
+		return nil, 0
 	}
-	target := ms.editingLine
-	ms.editingLine = -1
 	for i := range ms.session.Chunks {
 		ch := &ms.session.Chunks[i]
-		if target >= ch.CenterStart && target < ch.CenterEnd {
-			relIdx := target - ch.CenterStart
-			ch.ResultLines[relIdx] = ms.lineBuf
-			if ch.Kind == merge.ChunkConflict {
-				ch.LeftAccepted = true
+		if at := ms.editingLine - ch.CenterStart; at >= 0 && ms.editingLine < ch.CenterEnd {
+			if ch.ResultLines[at] == ms.lineBuf {
+				break
 			}
-			ms.session.ResultLines[target] = ms.lineBuf
-			break
+			return ch, at
 		}
 	}
+	return nil, 0
+}
+
+func (a *App) commitInlineMergeLine() {
+	ms := &a.mergeUI
+	if ch, at := ms.rewrittenLine(); ch != nil {
+		ch.ResultLines[at] = ms.lineBuf
+		if ch.Kind == merge.ChunkConflict {
+			ch.LeftAccepted = true
+		}
+		ms.session.ResultLines[ms.editingLine] = ms.lineBuf
+	}
+	ms.editingLine = -1
 }
 
 func (a *App) stepMergeChunk(delta int) {
@@ -1623,10 +1699,11 @@ func (a *App) mergeView() {
 
 	a.spaceModal("three-way-merge", &ms.open, func(t *ui.Theme) {
 		type display struct {
+			session    *merge.Session
 			revision   uint64
 			mode, line int
 		}
-		ui.DynamicOn(func() display { a.watchModel(); return display{ms.revision, ms.editMode, ms.editingLine} }, func(display) {
+		ui.DynamicOn(func() display { a.watchModel(); return display{ms.session, ms.revision, ms.editMode, ms.editingLine} }, func(display) {
 			winW, winH := c.Size().Peek().Width, c.Size().Peek().Height
 			sess := ms.session
 			unresolved := sess.UnresolvedConflicts()
@@ -1706,7 +1783,8 @@ func (a *App) mergeView() {
 							if ms.editingLine >= 0 {
 								a.commitInlineMergeLine()
 							}
-							ms.rawResult = sess.ResultText()
+							ms.rawDraft = sess.DraftText()
+							ms.rawResult = ms.rawDraft
 						}
 						a.modelChanged()
 					})
@@ -1722,14 +1800,29 @@ func (a *App) mergeView() {
 					}
 				})
 				// Footer Bar
-				ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-					ui.Text(i18n.T("点击中间连接带上的 » / « 采纳对应修改（冲突处连续点两侧可同时保留两段）；单击中间任意行可直接微调文字。")).
-						Style(s.FontSize(12), s.TextColor(t.TextMuted), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
-					a.button("cancel-merge", i18n.T("取消"), sbtnSecondary, false).OnClick(func() {
-						ms.open = false
-					})
-					a.button("apply-merge", i18n.T("完成合并并保存"), sbtnPrimary, false).OnClick(func() {
-						a.commitThreeWayMerge()
+				type footer struct {
+					blocked string
+					locked  bool
+				}
+				ui.DynamicOn(func() footer { a.watchModel(); return footer{a.mergeBlocked(), a.mergeLocked()} }, func(f footer) {
+					ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+						hint := i18n.T("点击中间连接带上的 » / « 采纳对应修改（冲突处连续点两侧可同时保留两段）；单击中间任意行可直接微调文字。")
+						if f.locked {
+							hint = f.blocked
+						} else if ms.editMode == 1 && unresolved > 0 {
+							hint = i18n.T("没有决定的冲突在文本里保留了两边的内容，改好后即可保存。")
+						}
+						ui.Text(hint).
+							Style(s.FontSize(12), s.TextColor(t.TextMuted), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+						if f.locked {
+							a.button("unlock-merge", i18n.T("解锁文档"), sbtnSecondary, false).OnClick(a.unlockMergeTarget)
+						}
+						a.button("cancel-merge", i18n.T("取消"), sbtnSecondary, false).OnClick(func() {
+							ms.open = false
+						})
+						a.button("apply-merge", i18n.T("完成合并并保存"), sbtnPrimary, f.blocked != "").Tooltip(f.blocked).OnClick(func() {
+							a.commitThreeWayMerge()
+						})
 					})
 				})
 			})

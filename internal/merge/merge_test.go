@@ -100,3 +100,33 @@ func TestThreeWayBaselessSyntheticAnchors(t *testing.T) {
 		t.Fatalf("AcceptAllRight mismatch:\n%s", s.ResultText())
 	}
 }
+
+func TestDraftTextHasBothVersionsOfOpenConflicts(t *testing.T) {
+	s := NewSession("one\n.\ntwo\n..\nthree\n", "one\n.\ntwo L\n..\nthree L\n", "one R\n.\ntwo R\n..\nthree R\n")
+	s.ApplyNonConflicting()
+	var conflicts []int
+	for i := range s.Chunks {
+		if s.Chunks[i].Kind == ChunkConflict {
+			conflicts = append(conflicts, i)
+		}
+	}
+	if len(conflicts) != 2 {
+		t.Fatalf("%d conflicts", len(conflicts))
+	}
+	check := func(step, want string) {
+		t.Helper()
+		if got := s.DraftText(); got != want {
+			t.Fatalf("%s: %q, want %q", step, got, want)
+		}
+	}
+	check("open", "one R\n.\ntwo L\ntwo R\n..\nthree L\nthree R\n")
+	s.IgnoreLeft(conflicts[0])
+	check("left dismissed", "one R\n.\ntwo R\n..\nthree L\nthree R\n")
+	s.AcceptRight(conflicts[1])
+	check("one resolved", "one R\n.\ntwo R\n..\nthree R\n")
+	s.IgnoreRight(conflicts[0])
+	check("both dismissed", "one R\n.\ntwo\n..\nthree R\n")
+	if s.DraftText() != s.ResultText() {
+		t.Fatal("a resolved merge has another draft than its result")
+	}
+}

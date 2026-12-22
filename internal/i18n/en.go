@@ -3646,4 +3646,9 @@ var en = map[string]string{
 	"已放弃「%s」的未提交修改":               "Discarded uncommitted changes in “%s”",
 	"已创建并切换到分支 %s":                "Created and switched to branch %s",
 	"已删除分支 %s":                    "Deleted branch %s",
+
+	// Why a 3-way merge cannot be saved yet
+	"还有 %d 处冲突没有决定，决定后才能保存。":       "Conflicts to decide before saving: %d.",
+	"文档已锁定，解锁后才能保存合并结果。":           "This document is locked. Unlock it to save the merge.",
+	"没有决定的冲突在文本里保留了两边的内容，改好后即可保存。": "Undecided conflicts appear here with both versions. Edit the text, then save.",
 }
