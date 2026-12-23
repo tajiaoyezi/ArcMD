@@ -208,6 +208,57 @@ func Fetch(ctx context.Context, root string, cfg RemoteConfig) error {
 	return fetchUnlocked(ctx, root, cfg)
 }
 
+// RemoteMoved asks the remote whether the current branch ends at another
+// commit there than when it was last heard of. Nothing else waits for the
+// answer: it does not hold the repository meanwhile.
+func RemoteMoved(ctx context.Context, root string, cfg RemoteConfig) (bool, error) {
+	if strings.TrimSpace(cfg.Name) == "" {
+		cfg.Name = "origin"
+	}
+	auth, err := BuildAuth(cfg)
+	if err != nil {
+		return false, err
+	}
+	ensureHTTPProxyTransport()
+	remote, branch, known, err := trackedBranch(root, cfg.Name)
+	if err != nil {
+		return false, err
+	}
+	refs, err := remote.ListContext(ctx, &git.ListOptions{Auth: auth})
+	if err != nil {
+		return false, err
+	}
+	for _, ref := range refs {
+		if ref.Name() == branch {
+			return ref.Hash() != known, nil
+		}
+	}
+	return false, nil
+}
+
+// trackedBranch returns the current branch and where the remote had it.
+func trackedBranch(root, name string) (*git.Remote, plumbing.ReferenceName, plumbing.Hash, error) {
+	unlock := lockRepo(root)
+	defer unlock()
+	repo, err := openRepo(root)
+	if err != nil {
+		return nil, "", plumbing.ZeroHash, err
+	}
+	remote, err := repo.Remote(name)
+	if err != nil {
+		return nil, "", plumbing.ZeroHash, err
+	}
+	head, err := repo.Head()
+	if err != nil {
+		return nil, "", plumbing.ZeroHash, err
+	}
+	known := plumbing.ZeroHash
+	if ref, err := repo.Reference(plumbing.NewRemoteReferenceName(name, head.Name().Short()), true); err == nil {
+		known = ref.Hash()
+	}
+	return remote, head.Name(), known, nil
+}
+
 func fetchUnlocked(ctx context.Context, root string, cfg RemoteConfig) error {
 	if strings.TrimSpace(cfg.Name) == "" {
 		cfg.Name = "origin"
@@ -364,7 +415,7 @@ func Pull(ctx context.Context, root string, cfg RemoteConfig) (PullResult, error
 			if err := repo.Storer.SetReference(plumbing.NewHashReference(head.Name(), remoteHash)); err != nil {
 				return PullResult{}, err
 			}
-			if err := wt.Reset(&git.ResetOptions{Commit: remoteHash, Mode: git.HardReset}); err != nil {
+			if err := resetTracked(repo, wt, remoteHash); err != nil {
 				return PullResult{}, err
 			}
 			return PullResult{FastForwarded: true, CommitHash: remoteHash.String()}, nil
@@ -461,6 +512,7 @@ func Pull(ctx context.Context, root string, cfg RemoteConfig) (PullResult, error
 
 	// Apply validated non-conflicting file updates atomically with rollback on I/O failure.
 	var writtenPaths []string
+	written := map[string]string{}
 	rollback := func() {
 		for _, rel := range writtenPaths {
 			_, existedInLocal, _ := readTreeFile(localTree, rel)
@@ -470,7 +522,7 @@ func Pull(ctx context.Context, root string, cfg RemoteConfig) (PullResult, error
 				}
 			}
 		}
-		_ = wt.Reset(&git.ResetOptions{Commit: localHash, Mode: git.HardReset})
+		_ = resetTracked(repo, wt, localHash)
 	}
 	for _, act := range actions {
 		writtenPaths = append(writtenPaths, act.rel)
@@ -489,6 +541,7 @@ func Pull(ctx context.Context, root string, cfg RemoteConfig) (PullResult, error
 			rollback()
 			return PullResult{}, err
 		}
+		written[act.rel] = contentHash(act.data)
 	}
 
 	if len(conflicts) > 0 {
@@ -498,6 +551,7 @@ func Pull(ctx context.Context, root string, cfg RemoteConfig) (PullResult, error
 			RemoteBranch: cfg.Name + "/" + branch,
 			RemoteAuthor: remoteCommit.Author.Name,
 			WrittenPaths: writtenPaths,
+			Written:      written,
 			Conflicts:    conflicts,
 		}
 		if err := savePendingMerge(root, pm); err != nil {

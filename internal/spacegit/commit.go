@@ -241,6 +241,9 @@ func markConflictResolvedUnlocked(root, rel string) ([]MergeConflict, error) {
 			filtered = append(filtered, cf)
 		}
 	}
+	if len(filtered) < len(pm.Conflicts) {
+		pm.Resolved = append(pm.Resolved, target)
+	}
 	pm.Conflicts = filtered
 	if err := savePendingMerge(root, pm); err != nil {
 		return filtered, err
@@ -336,7 +339,9 @@ func AbortMerge(root string) error {
 			}
 		}
 		if wt, werr := repo.Worktree(); werr == nil && !localHash.IsZero() {
-			_ = wt.Reset(&git.ResetOptions{Commit: localHash, Mode: git.HardReset})
+			if err := resetTracked(repo, wt, localHash); err != nil {
+				return err
+			}
 		}
 	}
 	return savePendingMerge(root, nil)

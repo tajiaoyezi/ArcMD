@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
 // ErrDirtyWorktree is returned by RewindToCommit or SwitchBranch when uncommitted changes exist.
@@ -30,6 +31,52 @@ func isWorktreeDirty(root string, wt *git.Worktree) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// resetTracked makes the files Git tracks those of commit. go-git's own hard
+// reset also removes every file it does not track: documents that were never
+// committed, and what the space ignores, the version history in .arcmd among
+// it.
+func resetTracked(repo *git.Repository, wt *git.Worktree, commit plumbing.Hash) error {
+	c, err := repo.CommitObject(commit)
+	if err != nil {
+		return err
+	}
+	tree, err := c.Tree()
+	if err != nil {
+		return err
+	}
+	idx, err := repo.Storer.Index()
+	if err != nil {
+		return err
+	}
+	st, err := wt.Status()
+	if err != nil {
+		return err
+	}
+	want := map[string]plumbing.Hash{}
+	if err := tree.Files().ForEach(func(f *object.File) error {
+		want[f.Name] = f.Hash
+		return nil
+	}); err != nil {
+		return err
+	}
+	var files []string
+	for _, e := range idx.Entries {
+		hash, ok := want[e.Name]
+		delete(want, e.Name)
+		if s := st[e.Name]; !ok || hash != e.Hash || s != nil && s.Worktree != git.Unmodified {
+			files = append(files, e.Name)
+		}
+	}
+	for name := range want {
+		files = append(files, name)
+	}
+	mode := git.HardReset
+	if len(files) == 0 {
+		mode = git.SoftReset // no files would mean all of them
+	}
+	return wt.Reset(&git.ResetOptions{Commit: commit, Mode: mode, Files: files})
 }
 
 // RewindToCommit creates a new branch (checkpoint-2, checkpoint-3, ...) pointing

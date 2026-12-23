@@ -39,8 +39,9 @@ type Activity struct {
 	Result ActivityResult `json:"result,omitempty"`
 	Author string         `json:"author,omitempty"`
 	// Branch is the branch switched to, created or deleted, and for a
-	// rewind the one it started.
+	// rewind the one it started. From is the one that was current before.
 	Branch string `json:"branch,omitempty"`
+	From   string `json:"from,omitempty"`
 	Remote string `json:"remote,omitempty"`
 	// Count is how many commits were pushed.
 	Count int `json:"count,omitempty"`
@@ -48,6 +49,9 @@ type Activity struct {
 	// back to, CommitTime when that version was made.
 	Commit     string    `json:"commit,omitempty"`
 	CommitTime time.Time `json:"commitTime,omitzero"`
+	// Head was the current version before it was done. Commits only keep the
+	// second they were made in, so it tells which of them came first.
+	Head string `json:"head,omitempty"`
 }
 
 // maxActivities bounds the log: older entries tell nothing anyone looks for.

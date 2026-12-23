@@ -72,12 +72,17 @@ type MergeConflict struct {
 
 // PendingMerge persists an in-progress merge initiated by Pull.
 type PendingMerge struct {
-	LocalHash    string          `json:"localHash"`
-	RemoteHash   string          `json:"remoteHash"`
-	RemoteBranch string          `json:"remoteBranch"`
-	RemoteAuthor string          `json:"remoteAuthor,omitempty"`
-	WrittenPaths []string        `json:"writtenPaths,omitempty"`
-	Conflicts    []MergeConflict `json:"conflicts"`
+	LocalHash    string   `json:"localHash"`
+	RemoteHash   string   `json:"remoteHash"`
+	RemoteBranch string   `json:"remoteBranch"`
+	RemoteAuthor string   `json:"remoteAuthor,omitempty"`
+	WrittenPaths []string `json:"writtenPaths,omitempty"`
+	// Written holds the hash of what the merge wrote to each path, which
+	// tells later edits apart (EditedDuringMerge).
+	Written   map[string]string `json:"written,omitempty"`
+	Conflicts []MergeConflict   `json:"conflicts"`
+	// Resolved are the files that were among Conflicts.
+	Resolved []string `json:"resolved,omitempty"`
 }
 
 // BranchInfo describes a local branch.
