@@ -110,14 +110,17 @@ spans and cell backgrounds) and multi-column layouts (`<div class="arcmd-columns
 round-trip losslessly through `internal/editor/markdown.go` while degrading
 cleanly in other Markdown readers. Unmodified top-level blocks retain their
 original author Markdown bytes via `ImportSource` chunk matching. Legacy
-`.arcmd` JSON files (format `"arcmd"`, version `13` with v1–v12 migration and
+`.arcmd` JSON files (format `"arcmd"`, version `20` with v1–v19 migration and
 stable block IDs) remain supported in place for backwards compatibility.
 `internal/document` contains
 the model, validation, cloning, structural editing and one shared undo history.
 It uses the standard library and can be tested without the UI toolkit.
 
 Text blocks contain runs with bold, italic, underline, strike, code, keycap (`kbd`) and link
-attributes. A blockquote containing a list keeps its editable child blocks.
+attributes. Multi-paragraph blockquotes and callouts share a single parent
+with editable paragraphs and list items. Single-paragraph quotes and callouts
+remain text leaves. Converting paragraphs to code joins them with newlines
+in a single plain-text leaf.
 Tables contain rows and cells. Column groups contain column
 containers and their child blocks. UTF-16 ranges form the native text-service
 view of the tree. A transaction changes the model and selection atomically.

@@ -70,6 +70,45 @@ func TestImportedFontsAreUsedInPDF(t *testing.T) {
 	}
 }
 
+func TestAgentCtlPDFExportFollowsFontPreferences(t *testing.T) {
+	a, tt := newTestApp(t)
+	for _, data := range [][]byte{goregular.TTF, gomono.TTF} {
+		asset, err := fontlib.Inspect(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.registerFontAsset(asset); err != nil {
+			t.Fatal(err)
+		}
+		a.fonts.assets = append(a.fonts.assets, asset)
+	}
+	a.prefs.FontFamily, a.prefs.CodeFontFamily = "Go", "Go Mono"
+	if err := vault.Write(root(a), "CLIFont.md", "Body words\n\n```go\nfmt.Println(123)\n```\n"); err != nil {
+		t.Fatal(err)
+	}
+	a.open("CLIFont.md")
+
+	// Export via GUI flow and via headless/CLI buildMarkdownPDFBytes flow;
+	// both must register the same configured body/code fonts and produce
+	// identical vector PDF output.
+	a.exportPDF()
+	finishTestPDF(t, a, tt)
+	guiBytes, err := os.ReadFile(filepath.Join(root(a), "CLIFont.pdf"))
+	if err != nil {
+		t.Fatalf("read GUI PDF: %v", err)
+	}
+	cliBytes, pages, err := a.buildMarkdownPDFBytes(a.doc)
+	if err != nil {
+		t.Fatalf("buildMarkdownPDFBytes: %v", err)
+	}
+	if pages < 1 {
+		t.Fatalf("expected >= 1 page, got %d", pages)
+	}
+	if !bytes.Equal(cliBytes, guiBytes) {
+		t.Fatalf("CLI PDF (%d bytes) diverged from GUI PDF (%d bytes) when body/code fonts were configured", len(cliBytes), len(guiBytes))
+	}
+}
+
 func TestImportedLatinOnlyFontUsedInPDF(t *testing.T) {
 	a, tt := newTestApp(t)
 	asset, err := fontlib.Inspect(goregular.TTF)

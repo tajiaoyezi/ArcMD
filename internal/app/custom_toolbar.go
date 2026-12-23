@@ -156,9 +156,9 @@ func (a *App) toolbarItemActive(d *document, id string) bool {
 	case "numbered":
 		return leaf.Block.Kind == "numbered"
 	case "quote":
-		return leaf.Block.Kind == "quote"
+		return leaf.Block.Kind == "quote" || ed.Engine.BlockByID(leaf.Owner).Kind == "blockquote"
 	case "callout":
-		return leaf.Block.Kind == "callout"
+		return ed.Engine.CaretCallout() != nil
 	case "toggle":
 		return leaf.Block.Kind == "toggle"
 	case "math":

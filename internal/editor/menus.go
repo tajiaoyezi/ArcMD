@@ -427,15 +427,15 @@ func (e *Editor) gridCell(key string, it insertion, selected, active, pointerAcc
 	return cell
 }
 
-// iconGrid lays cells out six to a row, spread across the menu.
-func iconGrid[T any](items []T, cell func(i int, item T)) {
+// iconGrid spreads a fixed number of cells across each row of the menu.
+func iconGrid[T any](items []T, columns int, cell func(i int, item T)) {
 	ui.Column().Style(mygostyle.Gap(4), mygostyle.Padding(0, 2, 0, 2), mygostyle.Margin(0, 0, 4, 0)).Children(func() {
-		for start := 0; start < len(items); start += gridCols {
+		for start := 0; start < len(items); start += columns {
 			ui.Row().Key(start).Style(mygostyle.Justify(mygostyle.SpaceBetween)).Children(func() {
-				for i := start; i < min(start+gridCols, len(items)); i++ {
+				for i := start; i < min(start+columns, len(items)); i++ {
 					cell(i, items[i])
 				}
-				for i := len(items); i < start+gridCols; i++ {
+				for i := len(items); i < start+columns; i++ {
 					ui.Box().Key(i).Style(mygostyle.Width(30), mygostyle.Height(28))
 				}
 			})
@@ -966,6 +966,9 @@ func (e *Editor) slashKeys(ev canvasinput.Event) bool {
 // none for a table or rule; code and callouts lose the kinds that cannot
 // hold them.
 func turnItems(b *document.Block) []insertion {
+	if b.IsQuoteContainer() {
+		return nil
+	}
 	var out []insertion
 	switch b.Kind {
 	case "paragraph", "heading", "bullet", "numbered", "task", "quote", "code", "callout":
@@ -1092,7 +1095,7 @@ func (e *Editor) blockMenu(surface ui.Element) {
 				ui.ScrollView().Key("block-menu-scroll").Style(mygostyle.MaxHeight(maxH - 2)).TrackScroll(e.menuScroll.Track()).Children(func() {
 					ui.Column().Style(mygostyle.Padding(6), mygostyle.Gap(2)).Children(func() {
 						if items := turnItems(b); len(items) > 0 {
-							iconGrid(items, func(_ int, it insertion) {
+							iconGrid(items, gridCols, func(_ int, it insertion) {
 								e.gridCell("turn:"+it.label(), it, false, sameKind(b, it), true, pal).OnClick(func() {
 									e.Engine.FocusBlock(id)
 									e.sync()
@@ -1638,7 +1641,7 @@ func (e *Editor) blocksMenu(surface ui.Element, handle *blockHandle) {
 	var items []insertion
 	for _, it := range insertions {
 		switch it.kind {
-		case "paragraph", "heading", "bullet", "numbered", "task", "quote", "toggle":
+		case "paragraph", "heading", "bullet", "numbered", "task", "quote", "callout", "code", "toggle":
 			items = append(items, it)
 		}
 	}
@@ -1652,8 +1655,10 @@ func (e *Editor) blocksMenu(surface ui.Element, handle *blockHandle) {
 			}
 		}
 	}
-	rows := (len(items) + gridCols - 1) / gridCols
-	// Keep compact height so short viewports fit every row without clipping.
+	// Seven 30 DIP buttons fit in the existing panel and keep all thirteen
+	// conversions in two rows, leaving the move actions visible in short windows.
+	const cols = 7
+	rows := (len(items) + cols - 1) / cols
 	menuH := float32(307 + rows*32)
 	if canBg {
 		menuH += 34
@@ -1680,9 +1685,9 @@ func (e *Editor) blocksMenu(surface ui.Element, handle *blockHandle) {
 						ui.Row().Style(mygostyle.Height(26), mygostyle.Padding(0, 10), mygostyle.Align(mygostyle.Center)).Children(func() {
 							ui.Textf(i18n.T("已选 %d 个内容块"), len(ids)).Style(mygostyle.FontSize(12), mygostyle.FontWeight(500), mygostyle.TextColor(pal.muted))
 						})
-						iconGrid(items, func(_ int, it insertion) {
+						iconGrid(items, cols, func(_ int, it insertion) {
 							e.gridCell("turn-all:"+it.label(), it, false, false, true, pal).OnClick(func() {
-								e.Engine.SetBlocksKind(ids, it.kind, it.level)
+								e.SetBlockKind(it.kind, it.level)
 								done()
 							})
 						})

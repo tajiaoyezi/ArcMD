@@ -1238,6 +1238,24 @@ func TestLexCodeNewlineNormalizationAndOrderedRestarts(t *testing.T) {
 	_ = runMacOSTextutil(t, data)
 }
 
+func TestCalloutKeepsParagraphsAndListInOneCell(t *testing.T) {
+	doc := document.New()
+	doc.Blocks = []*document.Block{{ID: "alert", Kind: "callout", Emoji: "💡", Children: []*document.Block{
+		document.NewBlock("paragraph", "Start here"),
+		document.NewBlock("bullet", "Check results"),
+	}}, document.NewBlock("paragraph", "After")}
+	data, err := Export(doc, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	xml := string(validateDOCXArchive(t, data)["word/document.xml"])
+	table, after, ok := strings.Cut(xml, "</w:tbl>")
+	if !ok || strings.Count(table, "💡") != 1 || !strings.Contains(table, "<w:numPr>") ||
+		!strings.Contains(table, "Start here") || !strings.Contains(table, "Check results") || !strings.Contains(after, "After") {
+		t.Fatal("callout content or shared icon missing from DOCX")
+	}
+}
+
 func TestBlockquoteKeepsListInBorderedCell(t *testing.T) {
 	doc := document.New()
 	doc.Blocks = []*document.Block{{ID: "quote", Kind: "blockquote", Children: []*document.Block{

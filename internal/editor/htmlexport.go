@@ -251,10 +251,11 @@ func exportHTML(doc *document.Document, theme *HTMLTheme) string {
 			switch b.Kind {
 			case "heading":
 				tag = fmt.Sprintf("h%d", max(1, min(6, b.Level)))
-			case "quote", "callout":
+			case "quote", "callout", "blockquote":
 				tag = "blockquote"
-			case "blockquote":
-				tag, body = "blockquote", blocks(b.Children)
+				if b.IsQuoteContainer() {
+					body = blocks(b.Children)
+				}
 			case "bullet", "numbered", "task":
 				var list func(int)
 				list = func(depth int) {

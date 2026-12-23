@@ -164,30 +164,8 @@ func (a *App) advancePDF(c *ui.Context, job *pdfExport) {
 	if !job.fontsReady {
 		job.busy = true
 		assets := slices.Clone(a.fonts.assets)
-		latin, body, code := job.latinFontFamily, job.fontFamily, job.codeFontFamily
-		if strings.EqualFold(latin, body) {
-			latin = ""
-		}
-		var families []string
-		seen := map[string]struct{}{}
-		for _, name := range []string{latin, body, code} {
-			if name == "" {
-				continue
-			}
-			if _, ok := seen[name]; ok {
-				continue
-			}
-			seen[name] = struct{}{}
-			imported := false
-			for _, asset := range assets {
-				for _, family := range asset.Families() {
-					imported = imported || family == name
-				}
-			}
-			if !imported {
-				families = append(families, name)
-			}
-		}
+		latin, body, code := normalizePDFFontSelection(job.latinFontFamily, job.fontFamily, job.codeFontFamily)
+		families := missingPDFFontFamilies(assets, latin, body, code)
 		cacheDir := filepath.Join(a.cfg.ConfigDir, "font-cache")
 		a.fontTask(func() func() {
 			faces, err := fontlib.FindSystemFaces(families, cacheDir)
@@ -200,26 +178,7 @@ func (a *App) advancePDF(c *ui.Context, job *pdfExport) {
 				if err != nil {
 					a.notify("PDF 字体读取失败，将使用默认字体。%v", err)
 				}
-				for _, selected := range []struct {
-					name string
-					kind pdf.FontFamily
-				}{{latin, pdf.FontBodyLatin}, {body, pdf.FontBody}, {code, pdf.FontCode}} {
-					if selected.name == "" {
-						continue
-					}
-					for _, asset := range assets {
-						for _, face := range asset.Faces {
-							if face.Family == selected.name {
-								job.writer.RegisterFontFace(selected.kind, face.Bold, face.Italic, asset.Data, face.Index)
-							}
-						}
-					}
-					for _, face := range faces {
-						if face.Family == selected.name {
-							job.writer.RegisterFontFile(selected.kind, face.Bold, face.Italic, face.File, face.Index)
-						}
-					}
-				}
+				registerSelectedPDFFonts(job.writer, assets, faces, latin, body, code)
 				c.After(time.Millisecond, func() { a.advancePDF(c, job) })
 			}
 		})
@@ -381,6 +340,60 @@ func (a *App) pdfRawImage(d *document, url string) image.Image {
 		return nil
 	}
 	return d.rawImage(url)
+}
+
+func normalizePDFFontSelection(latin, body, code string) (string, string, string) {
+	if strings.EqualFold(latin, body) {
+		latin = ""
+	}
+	return latin, body, code
+}
+
+func missingPDFFontFamilies(assets []fontlib.Asset, latin, body, code string) []string {
+	var families []string
+	seen := map[string]struct{}{}
+	for _, name := range []string{latin, body, code} {
+		if name == "" {
+			continue
+		}
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		imported := false
+		for _, asset := range assets {
+			for _, family := range asset.Families() {
+				imported = imported || family == name
+			}
+		}
+		if !imported {
+			families = append(families, name)
+		}
+	}
+	return families
+}
+
+func registerSelectedPDFFonts(w *pdf.Writer, assets []fontlib.Asset, faces []fontlib.SystemFace, latin, body, code string) {
+	for _, selected := range []struct {
+		name string
+		kind pdf.FontFamily
+	}{{latin, pdf.FontBodyLatin}, {body, pdf.FontBody}, {code, pdf.FontCode}} {
+		if selected.name == "" {
+			continue
+		}
+		for _, asset := range assets {
+			for _, face := range asset.Faces {
+				if face.Family == selected.name {
+					w.RegisterFontFace(selected.kind, face.Bold, face.Italic, asset.Data, face.Index)
+				}
+			}
+		}
+		for _, face := range faces {
+			if face.Family == selected.name {
+				w.RegisterFontFile(selected.kind, face.Bold, face.Italic, face.File, face.Index)
+			}
+		}
+	}
 }
 
 func isInsideDir(root, full string) bool {

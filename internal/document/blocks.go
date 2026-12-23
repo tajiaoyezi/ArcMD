@@ -146,16 +146,30 @@ func (e *Engine) ShiftBlocks(ids []string, delta int) bool {
 // heading). Tables, columns, images, rules and formulas stay what they are.
 func (e *Engine) SetBlocksKind(ids []string, kind string, level int) {
 	// Only the blocks named: what a folded one hides keeps its kind.
-	set := e.exactSet(ids)
 	e.Edit(func() {
-		for _, i := range set {
+		if groupsParagraphs(kind) {
+			want := make(map[string]bool, len(ids))
+			for _, id := range ids {
+				want[id] = true
+			}
+			leaves := e.Doc.Leaves()
+			selected := leaves[:0]
+			for _, leaf := range leaves {
+				if leaf.Parent == &e.Doc.Blocks && want[leaf.Block.ID] {
+					selected = append(selected, leaf)
+				}
+			}
+			e.groupParagraphs(selected, kind)
+			return
+		}
+		for _, i := range e.exactSet(ids) {
 			b := e.Doc.Blocks[i]
+			if len(b.Children) != 0 {
+				continue
+			}
 			switch b.Kind {
 			case "paragraph", "heading", "quote", "bullet", "numbered", "task", "code", "callout", "toggle":
 			default:
-				continue
-			}
-			if kind == "code" && b.Kind == "callout" || kind == "callout" && b.Kind == "code" {
 				continue
 			}
 			e.setBlockKind(b, kind, level)

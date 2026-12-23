@@ -32,9 +32,10 @@ import (
 // numbering, version 15 table cell vertical alignment, version 16 separate
 // text backgrounds from highlights, version 17 table header row toggle,
 // explicit table pixel widths, and row heights, version 18 table header
-// column toggle and table visual styles, and version 19 custom inline colors.
+// column toggle and table visual styles, version 19 custom inline colors,
+// and version 20 callouts with structured children.
 // Older documents are migrated in memory and written back only when edited.
-const CurrentVersion = 19
+const CurrentVersion = 20
 
 // TableStyle values for Block.TableStyle on table blocks.
 const (
@@ -325,6 +326,12 @@ func RunsVisibleText(runs []Run) string {
 
 func (b *Block) VisibleText() string {
 	return RunsVisibleText(b.Runs)
+}
+
+// IsQuoteContainer distinguishes a shared quote or alert from the original
+// single-paragraph quote and callout leaves.
+func (b *Block) IsQuoteContainer() bool {
+	return b != nil && (b.Kind == "blockquote" || b.Kind == "callout" && len(b.Children) > 0)
 }
 
 func (b *Block) Text() string {
@@ -643,8 +650,20 @@ func (d *Document) migrate() error {
 	if d.Version < 18 && hasV18TableFields(d.Blocks) {
 		return errors.New("document: table header column and table styles require version 18")
 	}
+	if d.Version < 20 && hasStructuredCallout(d.Blocks) {
+		return errors.New("document: structured callouts require version 20")
+	}
 	d.Version = CurrentVersion
 	return nil
+}
+
+func hasStructuredCallout(blocks []*Block) bool {
+	for _, b := range blocks {
+		if b != nil && len(b.Children) != 0 && (b.Kind == "callout" || hasStructuredCallout(b.Children)) {
+			return true
+		}
+	}
+	return false
 }
 
 func hasV17TableFields(blocks []*Block) bool {
@@ -728,7 +747,9 @@ func (d *Document) encode(file bool) (string, error) {
 		// Saves can run concurrently with editing. Only change the copy's header.
 		wire := *d
 		wire.Version = max(15, textColorVersion(d.Blocks))
-		if wire.Version < 18 && hasV18TableFields(d.Blocks) {
+		if hasStructuredCallout(d.Blocks) {
+			wire.Version = 20
+		} else if wire.Version < 18 && hasV18TableFields(d.Blocks) {
 			wire.Version = 18
 		} else if wire.Version < 17 && hasV17TableFields(d.Blocks) {
 			wire.Version = 17
@@ -1245,15 +1266,19 @@ func (d *Document) validateWithLeafRuns(leafOverrides map[string][]Run) error {
 			if len(b.Children) == 0 || len(b.Runs) != 0 {
 				return errors.New("document: invalid blockquote content")
 			}
+		case "callout":
+			if len(b.Children) != 0 && len(b.Runs) != 0 {
+				return errors.New("document: callout cannot hold both text and child blocks")
+			}
 		case "cell":
 			if parent != "row" {
 				return errors.New("document: cell outside row")
 			}
-		case "paragraph", "heading", "quote", "bullet", "numbered", "task", "code", "callout", "image", "rule", "raw", "math", "footnote", "toggle":
+		case "paragraph", "heading", "quote", "bullet", "numbered", "task", "code", "image", "rule", "raw", "math", "footnote", "toggle":
 		default:
 			return fmt.Errorf("document: unsupported block %q", b.Kind)
 		}
-		if b.Kind != "table" && b.Kind != "row" && b.Kind != "columns" && b.Kind != "column" && b.Kind != "blockquote" && len(b.Children) != 0 {
+		if b.Kind != "table" && b.Kind != "row" && b.Kind != "columns" && b.Kind != "column" && !b.IsQuoteContainer() && len(b.Children) != 0 {
 			return errors.New("document: text block contains children")
 		}
 		for _, child := range b.Children {
@@ -1278,7 +1303,7 @@ func (d *Document) validateWithLeafRuns(leafOverrides map[string][]Run) error {
 // ListNesting is the number of ancestor list levels a block can continue.
 // A continuation paragraph or display formula sits one level below its marker.
 func (b *Block) ListNesting() int {
-	if isListKind(b.Kind) || b.Kind == "math" || b.Kind == "paragraph" || b.Kind == "blockquote" {
+	if isListKind(b.Kind) || b.Kind == "math" || b.Kind == "paragraph" || b.IsQuoteContainer() {
 		return b.Indent
 	}
 	return 0

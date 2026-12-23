@@ -118,12 +118,16 @@ func (e *exporter) renderBlocks(bw *blockWriter, bs []*document.Block, availWidt
 
 		case "callout":
 			group := []*document.Block{b}
-			for i+1 < len(bs) && bs[i+1] != nil && bs[i+1].Kind == "callout" &&
+			for !b.IsQuoteContainer() && i+1 < len(bs) && bs[i+1] != nil && bs[i+1].Kind == "callout" && !bs[i+1].IsQuoteContainer() &&
 				bs[i+1].Color == b.Color && bs[i+1].Emoji == b.Emoji && bs[i+1].Indent == b.Indent {
 				group = append(group, bs[i+1])
 				i++
 			}
-			bw.writeTable(e.renderCallout(group, availWidthDxa, baseIndentDxa, rels, inFootnote))
+			table, err := e.renderCallout(group, availWidthDxa, baseIndentDxa, rels, inFootnote)
+			if err != nil {
+				return err
+			}
+			bw.writeTable(table)
 
 		case "toggle":
 			var inner []*document.Block
@@ -367,7 +371,7 @@ func (e *exporter) renderQuote(b *document.Block, availWidthDxa, baseIndentDxa i
 	return p.String()
 }
 
-func (e *exporter) renderCallout(group []*document.Block, availWidthDxa, baseIndentDxa int, rels *relsTable, inFootnote bool) string {
+func (e *exporter) renderCallout(group []*document.Block, availWidthDxa, baseIndentDxa int, rels *relsTable, inFootnote bool) (string, error) {
 	first := group[0]
 	indDxa := baseIndentDxa + first.Indent*360
 	tblW := max(1440, availWidthDxa-indDxa)
@@ -442,6 +446,12 @@ func (e *exporter) renderCallout(group []*document.Block, availWidthDxa, baseInd
 	cellBW := &blockWriter{}
 	innerMaxDIP := float32(max(480, bodyW-260)) / dxaPerDIP
 	for idx, cb := range group {
+		if cb.IsQuoteContainer() {
+			if err := e.renderBlocks(cellBW, cb.Children, bodyW-260, 0, rels, inFootnote); err != nil {
+				return "", err
+			}
+			continue
+		}
 		after := 80
 		if idx == len(group)-1 {
 			after = 0
@@ -467,7 +477,7 @@ func (e *exporter) renderCallout(group []*document.Block, availWidthDxa, baseInd
 	cellBW.ensureEndsWithParagraph()
 	buf.Write(cellBW.buf.Bytes())
 	buf.WriteString(`</w:tc></w:tr></w:tbl>`)
-	return buf.String()
+	return buf.String(), nil
 }
 
 func (e *exporter) renderToggleSummary(b *document.Block, availWidthDxa, baseIndentDxa int, rels *relsTable, inFootnote bool) string {

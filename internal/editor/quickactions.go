@@ -27,14 +27,16 @@ func (e *Editor) InsertTableBlock(rows, cols int) {
 	e.RequestFocus, e.reveal = true, true
 }
 
-// InsertCodeBlock converts an empty paragraph at the caret into a code block,
-// or inserts a new code block after the current block, as one undo step.
+// InsertCodeBlock converts selected paragraphs or inserts a new code block.
 func (e *Editor) InsertCodeBlock() {
 	if e.ReadOnly {
 		return
 	}
 	e.UnmarkText()
-	e.clearBlocks()
+	if len(e.blocks.ids) > 0 || e.Anchor != e.Caret {
+		e.SetBlockKind("code", 0)
+		return
+	}
 	e.slashOpen = false
 	leaf := e.Engine.LeafAt(e.Caret)
 	if leaf.Block.Kind == "paragraph" && leaf.Block.Text() == "" {
@@ -136,14 +138,17 @@ func (e *Editor) InsertToggleBlock() {
 	e.RequestFocus, e.reveal = true, true
 }
 
-// InsertCalloutBlock turns a paragraph or quote into a callout block, or
-// inserts a new callout block after the current block, as one undo step.
+// InsertCalloutBlock converts selected paragraphs, a paragraph or a quote
+// at the caret, or inserts a callout after a different kind of block.
 func (e *Editor) InsertCalloutBlock() {
 	if e.ReadOnly {
 		return
 	}
 	e.UnmarkText()
-	e.clearBlocks()
+	if len(e.blocks.ids) > 0 || e.Anchor != e.Caret {
+		e.SetBlockKind("callout", 0)
+		return
+	}
 	e.slashOpen = false
 	e.Engine.Edit(func() {
 		leaf := e.Engine.LeafAt(e.Caret)
@@ -171,7 +176,22 @@ func (e *Editor) SetBlockKind(kind string, level int) {
 	e.UnmarkText()
 	e.slashOpen = false
 	if len(e.blocks.ids) > 0 {
-		e.Engine.SetBlocksKind(e.BlockSelection(), kind, level)
+		ids := e.BlockSelection()
+		e.Engine.SetBlocksKind(ids, kind, level)
+		// A shared container owns the old leaf IDs. A joined code block
+		// keeps only the first ID. Keep the resulting blocks selected.
+		selected := e.blocks.ids[:0]
+		for _, id := range ids {
+			if l, ok := e.Engine.LeafByID(id); ok {
+				id = l.Owner
+			} else if e.Engine.BlockByID(id) == nil {
+				continue
+			}
+			if len(selected) == 0 || selected[len(selected)-1] != id {
+				selected = append(selected, id)
+			}
+		}
+		e.blocks.ids = selected
 	} else {
 		e.Engine.SetKind(kind, level)
 	}

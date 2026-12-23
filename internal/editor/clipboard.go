@@ -159,6 +159,10 @@ func collectPlainTextBlocks(blocks []*document.Block, out *[]plainTextItem) {
 		if b == nil || b.Kind == "rule" || isAtomicVisualBlock(b) {
 			continue
 		}
+		if b.IsQuoteContainer() {
+			collectPlainTextBlocks(b.Children, out)
+			continue
+		}
 		switch b.Kind {
 		case "table":
 			if len(b.Children) == 0 {
@@ -180,8 +184,6 @@ func collectPlainTextBlocks(blocks []*document.Block, out *[]plainTextItem) {
 			if t != "" {
 				*out = append(*out, plainTextItem{text: t})
 			}
-		case "blockquote":
-			collectPlainTextBlocks(b.Children, out)
 		case "columns":
 			for _, col := range b.Children {
 				collectPlainTextBlocks(col.Children, out)

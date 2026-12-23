@@ -2951,22 +2951,30 @@ func (e *Editor) blockLayouter(o Options, leafOf func(string) document.Leaf, hid
 			x += indent
 			w -= indent
 		}
-		if b.Kind == "blockquote" {
+		if b.IsQuoteContainer() {
 			outerCounters, _ := document.AdvanceListCounters(b, counters)
 			outerItem := quoteItem
 			counters = nil
-			inset := 14 * e.zoomFactor()
-			var height float32
+			m := e.blockMetrics(b, w, header)
+			kind := "quote"
+			if b.Kind == "callout" {
+				kind = "callout"
+			}
+			// Paint the shared background before any child decorations.
+			di := len(e.decorations)
+			e.decorations = append(e.decorations, decoration{kind: kind, id: b.ID, ownerID: b.ID,
+				tone: b.Color, label: b.Emoji, rect: ui.Rect{X: x, Y: y, W: w}})
+			height := m.top
 			for _, child := range b.Children {
 				if hidden[child.ID] == "" {
 					if outerItem == nil || outerItem == b {
 						quoteItem = child
 					}
-					height += blockLayout(child, x+inset, y+height, max(24, w-inset))
+					height += blockLayout(child, x+m.left, y+height, m.shapeWidth)
 				}
 			}
-			e.decorations = append(e.decorations, decoration{kind: "quote", id: b.ID, ownerID: b.ID,
-				rect: ui.Rect{X: x, Y: y, W: w, H: max(0, height-8*e.zoomFactor())}})
+			height += m.bottom - m.gap
+			e.decorations[di].rect.H = max(0, height-m.gap)
 			counters, quoteItem = outerCounters, outerItem
 			return height
 		}

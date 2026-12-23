@@ -220,6 +220,20 @@ func dropStrayColors(blocks []*Block) {
 	}
 }
 
+// CaretCallout returns the alert whose icon controls the caret's paragraph.
+func (e *Engine) CaretCallout() *Block {
+	leaf := e.LeafAt(e.Caret)
+	if leaf.Block.Kind == "callout" {
+		return leaf.Block
+	}
+	if leaf.Owner != leaf.Block.ID {
+		if b := enclosingQuote(e.BlockByID(leaf.Owner), leaf.Parent); b != nil && b.Kind == "callout" {
+			return b
+		}
+	}
+	return nil
+}
+
 // SetColor colors the callout id, or the callout holding the caret when id
 // is empty; it does nothing to other blocks or with an unknown color.
 func (e *Engine) SetColor(id, color string) {
@@ -227,7 +241,11 @@ func (e *Engine) SetColor(id, color string) {
 		return
 	}
 	if id == "" {
-		id = e.LeafAt(e.Caret).Block.ID
+		b := e.CaretCallout()
+		if b == nil {
+			return
+		}
+		id = b.ID
 	}
 	e.Edit(func() {
 		if parent, index := e.find(id); parent != nil && (*parent)[index].Kind == "callout" {
@@ -991,7 +1009,7 @@ func (e *Engine) Enter(soft bool) {
 }
 
 func enclosingQuote(owner *Block, children *[]*Block) *Block {
-	if owner.Kind == "blockquote" && &owner.Children == children {
+	if owner.IsQuoteContainer() && &owner.Children == children {
 		return owner
 	}
 	for _, child := range owner.Children {
@@ -1273,6 +1291,10 @@ func (e *Engine) setBlockKind(b *Block, kind string, level int) {
 func (e *Engine) SetKind(kind string, level int) {
 	e.Edit(func() {
 		a, z := min(e.Anchor, e.Caret), max(e.Anchor, e.Caret)
+		if groupsParagraphs(kind) {
+			e.groupParagraphs(e.paragraphRange(a, z), kind)
+			return
+		}
 		for _, leaf := range e.Doc.Leaves() {
 			if leaf.End < a || leaf.Start > z || leaf.Block.Kind == "cell" {
 				continue

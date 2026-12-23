@@ -1291,7 +1291,13 @@ func (a *App) editorActions(cmd func(string, string, func())) {
 		if item.key != "" {
 			hint = a.keyLabel(item.key)
 		}
-		cmd(i18n.T("转换为")+item.name, hint, after(func() { ed.Prefix(item.prefix) }))
+		cmd(i18n.T("转换为")+item.name, hint, after(func() {
+			if item.prefix == "> " {
+				ed.SetBlockKind("quote", 0)
+				return
+			}
+			ed.Prefix(item.prefix)
+		}))
 	}
 	cmd(i18n.T("在下方新建段落"), a.keyLabel("newline"), after(func() { ed.Engine.Insert(model.NewBlock("paragraph", "")) }))
 	cmd(i18n.T("上移行"), a.keyLabel("move-line-up"), after(func() { ed.MoveLines(-1) }))
@@ -1316,7 +1322,13 @@ func (a *App) editorActions(cmd func(string, string, func())) {
 	cmd(i18n.T("插入双栏"), "", after(func() { ed.Engine.Insert(model.Columns()) }))
 	cmd(i18n.T("插入折叠块"), "", after(func() { ed.InsertToggle() }))
 	for _, item := range []struct{ name, kind string }{{i18n.T("插入代码块"), "code"}, {i18n.T("插入高亮块"), "callout"}, {i18n.T("插入分隔线"), "rule"}} {
-		cmd(item.name, "", after(func() { ed.Engine.Insert(model.NewBlock(item.kind, "")) }))
+		cmd(item.name, "", after(func() {
+			if item.kind != "rule" && (ed.Anchor != ed.Caret || len(ed.BlockSelection()) > 0) {
+				ed.SetBlockKind(item.kind, 0)
+				return
+			}
+			ed.Engine.Insert(model.NewBlock(item.kind, ""))
+		}))
 	}
 	for _, item := range []struct{ name, align string }{{i18n.T("左对齐"), "left"}, {i18n.T("居中对齐"), "center"}, {i18n.T("右对齐"), "right"}} {
 		cmd(item.name, "", after(func() { ed.Engine.Align(item.align) }))

@@ -30,7 +30,7 @@ func mountMap(t *testing.T, md string) (*Editor, *MindMap, *ui.Tester) {
 func blockWithText(t *testing.T, ed *Editor, text string) string {
 	t.Helper()
 	for _, b := range ed.Doc.Blocks {
-		if strings.Contains(b.Text(), text) {
+		if strings.Contains(blockPlainText(b), text) {
 			return b.ID
 		}
 	}
@@ -629,7 +629,7 @@ func TestMapF2EditsAtEnd(t *testing.T) {
 	for _, c := range []struct{ md, node, want string }{
 		{"- 回归测试\n- 上线检查", "回归测试", "- 回归测试9\n- 上线检查"},
 		{"## 验收\n\n- 上线检查", "验收", "## 验收9"},
-		{"> 第一段\n>\n> 第二段", "第一段", "> 第一段9"},
+		{"> 第一段\n>\n> 第二段", "第一段", "> 第一段9\n> \n> 第二段"},
 	} {
 		ed := New("# 根\n\n" + c.md)
 		m := &MindMap{}
