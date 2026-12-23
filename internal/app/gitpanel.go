@@ -1564,12 +1564,18 @@ func (a *App) gitFold(name string) {
 	} else {
 		p.sides[name] = gitSideOpen
 	}
+	p.commits.hold(p.fx, 170)
 	a.gitRows(gitCue{})
 }
 
 // gitMore reads older versions and what happened before.
 func (a *App) gitMore() {
-	a.gitPanel.limit += gitPage
+	p := &a.gitPanel
+	if p.busy != gitIdle {
+		return
+	}
+	p.limit += gitPage
+	p.commits.older, p.events.older = !p.activity, p.activity
 	a.refreshGitPanel()
 }
 

@@ -1,0 +1,1013 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Ciao1019/ArcMD/internal/prefs"
+	"github.com/Ciao1019/ArcMD/internal/spacegit"
+	"github.com/Ciao1019/ArcMD/internal/trashbin"
+	"github.com/egoist/mygo/ui"
+	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
+)
+
+// has fails unless all texts show.
+func (d *gitDemo) has(want ...string) {
+	d.t.Helper()
+	for _, w := range want {
+		if !d.tt.HasText(w) {
+			d.t.Fatalf("expected %q, got %v", w, d.tt.Texts())
+		}
+	}
+}
+
+// lacks fails when one of the texts shows.
+func (d *gitDemo) lacks(unwanted ...string) {
+	d.t.Helper()
+	for _, w := range unwanted {
+		if d.tt.HasText(w) {
+			d.t.Fatalf("expected no %q, got %v", w, d.tt.Texts())
+		}
+	}
+}
+
+// press clicks the first thing with a name anywhere, for menus and questions,
+// and waits for what it does.
+func (d *gitDemo) press(name string) {
+	d.t.Helper()
+	d.must(d.tt.Click(name))
+	settleGit(d.tt)
+}
+
+// fill clicks into the field with a name and types text.
+func (d *gitDemo) fill(name, text string) {
+	d.t.Helper()
+	field, ok := d.tt.AccessByRole(ui.RoleTextField, name)
+	if !ok {
+		d.t.Fatalf("no field %q", name)
+	}
+	d.tt.ClickAt(field.Bounds.Center())
+	d.tt.Type(text)
+}
+
+// menu opens the menu of a file.
+func (d *gitDemo) menu(rel string) {
+	d.t.Helper()
+	d.tt.RightClickAt(d.spot(gitFileName(rel)))
+	d.settle()
+}
+
+// remoteHead is what a branch of the remote is at.
+func (d *gitDemo) remoteHead(branch string) string {
+	d.t.Helper()
+	repo, err := git.PlainOpen(d.bare)
+	d.must(err)
+	ref, err := repo.Reference(plumbing.NewBranchReferenceName(branch), true)
+	if err != nil {
+		return ""
+	}
+	return ref.Hash().String()
+}
+
+func (d *gitDemo) deleted() []trashbin.Item {
+	d.t.Helper()
+	items, err := d.a.bin.List(time.Now())
+	d.must(err)
+	return items
+}
+
+func (d *gitDemo) exists(rel string) bool {
+	_, err := os.Stat(filepath.Join(d.root, filepath.FromSlash(rel)))
+	return err == nil
+}
+
+// bothPlaces runs a test with the panel right of the document and below it.
+func bothPlaces(t *testing.T, run func(t *testing.T, d *gitDemo)) {
+	for _, place := range []string{sideRight, prefs.PanelBottom} {
+		t.Run(place, func(t *testing.T) {
+			d := newGitDemo(t)
+			d.a.prefs.PanelPlace = place
+			d.tt.Resize(1360, 820)
+			run(t, d)
+		})
+	}
+}
+
+func TestGitPanelShowsTheSpace(t *testing.T) {
+	bothPlaces(t, func(t *testing.T, d *gitDemo) {
+		d.changes(4)
+		d.show()
+		d.has("版本控制", "main", "检查点", "动态", "9 个版本 · 2 个分支", "改动", "4", "提交", "2 个提交还没推送", "推送")
+		d.has("整理上线安排", "补充风险和签名进度", "更新灰度范围", "初始提交", "checkpoint-2")
+		d.has("周会纪要", "Ideas", "发布清单", "旧版路线图草稿", "新建", "已删除", "10 分钟前", "今天 11:02")
+		// The newest version is in sight, above the changes.
+		list, _ := d.tt.AccessByRole(ui.RoleList, "检查点")
+		if head := d.spot("整理上线安排"); head.Y < list.Bounds.Y || head.Y > list.Bounds.Y+list.Bounds.H {
+			t.Fatalf("the current version is out of sight: %v in %v", head, list.Bounds)
+		}
+		d.click("收起面板")
+		if d.a.gitPanel.open || d.tt.HasText("检查点") {
+			t.Fatal("expected the panel closed")
+		}
+	})
+}
+
+func TestGitEnableWithRemoteFirst(t *testing.T) {
+	d := newGitSpace(t)
+	d.write("笔记.md", "# 笔记\n")
+	d.bare = t.TempDir()
+	_, err := git.PlainInitWithOptions(d.bare, &git.PlainInitOptions{
+		InitOptions: git.InitOptions{DefaultBranch: plumbing.NewBranchReferenceName("main")}, Bare: true,
+	})
+	d.must(err)
+	d.a.refreshTree()
+	d.a.openGitPanel()
+	d.settle()
+	d.has("这个空间还没有开启 Git", "开启 Git", ".arcmd 和系统临时文件会自动忽略")
+	d.lacks("检查点", "改动", "main")
+
+	d.click("先设置远端…")
+	if !d.a.gitPanel.remote.open || spacegit.IsRepo(d.root) {
+		t.Fatal("expected only the remote's settings to open")
+	}
+	d.fill("地址", d.bare)
+	d.press("保存")
+	if spacegit.IsRepo(d.root) {
+		t.Fatal("saving the remote enabled Git")
+	}
+
+	d.click("开启 Git")
+	settleGit(d.tt)
+	snap := d.a.gitPanel.snap
+	if !snap.IsRepo || !snap.HasHead || snap.RemoteURL != d.bare {
+		t.Fatalf("expected a repository with the remote, got %+v", snap)
+	}
+	d.has("初始提交", "这个分支还没推送过", "没有要提交的改动")
+	if ignored := d.read(".gitignore"); !strings.Contains(ignored, ".arcmd") {
+		t.Fatalf("expected .arcmd ignored, got %q", ignored)
+	}
+}
+
+func TestGitCommitWithoutMessage(t *testing.T) {
+	d := newGitDemo(t)
+	d.changes(3)
+	d.show()
+	before := d.a.gitPanel.snap.HeadHash
+	d.click("提交")
+	settleGit(d.tt)
+	snap := d.a.gitPanel.snap
+	if snap.HeadHash == before || len(snap.Changes) != 0 {
+		t.Fatalf("expected everything committed, got %+v", snap)
+	}
+	if n := d.a.gitPanel.node(snap.HeadHash); n.Title != "更新 3 个文件" || n.Author != "林夏" {
+		t.Fatalf("expected the files counted, got %+v", n)
+	}
+	d.has("更新 3 个文件", "10 个版本 · 2 个分支", "没有要提交的改动", "3 个提交还没推送")
+	if got := d.a.gitBadge(); got != (gitBadge{}) {
+		t.Fatalf("expected no badge, got %+v", got)
+	}
+
+	// There is nothing to commit twice.
+	d.a.gitSubmitCommit()
+	settleGit(d.tt)
+	if d.a.gitPanel.snap.HeadHash != snap.HeadHash {
+		t.Fatal("committed nothing as a version")
+	}
+}
+
+func TestGitCommitWithNoteAndPush(t *testing.T) {
+	bothPlaces(t, func(t *testing.T, d *gitDemo) {
+		d.changes(2)
+		d.show()
+		d.must(d.tt.Click("提交说明"))
+		d.tt.Type("写下灰度安排")
+		d.click("添加备注")
+		d.must(d.tt.Focus("备注"))
+		d.tt.Type("名单周三前发出")
+		d.settle()
+		d.click("其他提交方式")
+		d.press("提交并推送")
+		n := d.a.gitPanel.node(d.a.gitPanel.snap.HeadHash)
+		if n.Title != "写下灰度安排" || strings.TrimSpace(n.Body) != "名单周三前发出" {
+			t.Fatalf("expected the message and the note, got %+v", n)
+		}
+		if got := d.remoteHead("main"); got != n.Hash {
+			t.Fatalf("expected the commit pushed, the remote is at %q", got)
+		}
+		d.has("和远端一致", "已提交并推送到 origin")
+		if p := &d.a.gitPanel; p.commitMsg != "" || p.commitBody != "" || p.noteOpen {
+			t.Fatalf("expected an empty message, got %q %q", p.commitMsg, p.commitBody)
+		}
+
+		// The button now does the same.
+		d.add(gitDemoIdeas, "又一条想法。\n")
+		d.a.refreshGitPanel()
+		d.settle()
+		d.click("提交并推送")
+		settleGit(d.tt)
+		if got := d.remoteHead("main"); got != d.a.gitPanel.snap.HeadHash || got == n.Hash {
+			t.Fatalf("expected the next commit pushed too, the remote is at %q", got)
+		}
+	})
+}
+
+func TestGitNoteCanBeTakenAway(t *testing.T) {
+	d := newGitDemo(t)
+	d.changes(1)
+	d.show()
+	d.click("添加备注")
+	d.must(d.tt.Focus("备注"))
+	d.tt.Type("不要了")
+	d.click("去掉备注")
+	d.must(d.tt.Click("提交说明"))
+	d.tt.Type("只有标题")
+	d.click("提交")
+	settleGit(d.tt)
+	if n := d.a.gitPanel.node(d.a.gitPanel.snap.HeadHash); n.Title != "只有标题" || n.Body != "" {
+		t.Fatalf("expected no note, got %+v", n)
+	}
+}
+
+func TestGitManyFilesFold(t *testing.T) {
+	bothPlaces(t, func(t *testing.T, d *gitDemo) {
+		d.many()
+		d.show()
+		rows := func() (n int) {
+			for _, ch := range d.a.gitPanel.snap.Changes {
+				for _, x := range d.tt.AccessAll() {
+					if x.Role == ui.RoleButton && x.Name == gitFileName(ch.Path) {
+						n++
+						break
+					}
+				}
+			}
+			return n
+		}
+		d.has("改动", "18")
+		if n := rows(); n >= 18 || n == 0 {
+			t.Fatalf("expected a few of 18 files, got %d", n)
+		}
+		more := "还有 14 个文件"
+		d.has(more)
+		d.click(more)
+		if n := len(d.a.gitPanel.snap.Changes); n != 18 || !d.a.gitPanel.allFiles {
+			t.Fatalf("expected all files, got %d", n)
+		}
+		d.lacks(more)
+		d.tt.Scroll(d.spot(gitFileName(gitDemoMinutes)), 0, 2000)
+		d.settle()
+		d.click("收起")
+		d.has(more)
+	})
+}
+
+func TestGitFileMenu(t *testing.T) {
+	d := newGitDemo(t)
+	d.changes(4)
+	d.show()
+	d.menu(gitDemoIdeas)
+	d.press("复制路径")
+	if got := d.tt.Clipboard(); got != gitDemoIdeas {
+		t.Fatalf("expected the path, got %q", got)
+	}
+	d.has("已复制路径")
+	d.menu(gitDemoIdeas)
+	d.press("打开")
+	if d.a.doc == nil || d.a.doc.rel != gitDemoIdeas {
+		t.Fatalf("expected the document open, got %+v", d.a.doc)
+	}
+	// A deleted file cannot be opened.
+	d.menu(gitDemoOld)
+	if err := d.tt.Click("打开"); err == nil {
+		d.settle()
+		if d.a.doc.rel == gitDemoOld {
+			t.Fatal("opened a deleted file")
+		}
+	}
+}
+
+// Discarding never loses what was written: each kind of change asks first,
+// and can be taken back at once and later.
+func TestGitDiscardKeepsWhatWasWritten(t *testing.T) {
+	setUp := func(t *testing.T) *gitDemo {
+		d := newGitDemo(t)
+		d.a.trashFile = os.Remove
+		d.changes(4)
+		d.show()
+		return d
+	}
+	discard := func(d *gitDemo, rel, text string) {
+		d.t.Helper()
+		was := d.exists(rel)
+		d.menu(rel)
+		d.press("放弃改动…")
+		d.has("放弃「"+gitFileName(rel)+"」的改动？", text)
+		if _, changed := d.a.gitChange(rel); !changed || d.exists(rel) != was {
+			d.t.Fatal("discarded before the answer")
+		}
+		d.press("放弃改动")
+		if _, changed := d.a.gitChange(rel); changed {
+			d.t.Fatalf("expected %s without changes", rel)
+		}
+		d.has("已放弃「" + gitFileName(rel) + "」的改动")
+	}
+
+	t.Run("a document never committed", func(t *testing.T) {
+		d := setUp(t)
+		d.a.open(gitDemoCheck)
+		d.settle()
+		text := d.read(gitDemoCheck)
+		discard(d, gitDemoCheck, "这个文件还没有提交过，放弃后会移到废纸篓，30 天内也可以在「最近删除」里找回。")
+		if d.exists(gitDemoCheck) {
+			t.Fatal("expected the new document gone")
+		}
+		if d.a.doc != nil && d.a.doc.rel == gitDemoCheck {
+			t.Fatal("expected the document closed")
+		}
+		d.press("撤销")
+		if got := d.read(gitDemoCheck); got != text {
+			t.Fatalf("expected the document back, got %q", got)
+		}
+
+		// Without 撤销 it is among the deleted ones.
+		discard(d, gitDemoCheck, "放弃后会移到废纸篓")
+		items := d.deleted()
+		if len(items) != 1 || items[0].Path != gitDemoCheck {
+			t.Fatalf("expected it in 最近删除, got %+v", items)
+		}
+		if at, err := d.a.restoreTrashItem(d.a.state.ActiveSpace(), items[0]); err != nil || at != gitDemoCheck {
+			t.Fatalf("restore: %q %v", at, err)
+		}
+		if got := d.read(gitDemoCheck); got != text {
+			t.Fatalf("expected the document back from 最近删除, got %q", got)
+		}
+	})
+
+	t.Run("a changed document", func(t *testing.T) {
+		d := setUp(t)
+		text := d.read(gitDemoMinutes)
+		discard(d, gitDemoMinutes, "文档会变回上次提交的样子。现在的内容会放进「最近删除」，30 天内可以找回。")
+		if got := d.read(gitDemoMinutes); got != gitDemoMinutesV1 {
+			t.Fatalf("expected the committed text, got %q", got)
+		}
+		if !strings.Contains(d.a.doc.text(), "两轮回归测试") {
+			t.Fatalf("expected the open document to follow, got %q", d.a.doc.text())
+		}
+		items := d.deleted()
+		if len(items) != 1 || items[0].Path != gitDemoMinutes {
+			t.Fatalf("expected the changes in 最近删除, got %+v", items)
+		}
+		d.press("撤销")
+		if got := d.read(gitDemoMinutes); got != text {
+			t.Fatalf("expected the changes back, got %q", got)
+		}
+		if !strings.Contains(d.a.doc.text(), "四轮回归测试") {
+			t.Fatalf("expected the open document to follow back, got %q", d.a.doc.text())
+		}
+		if items := d.deleted(); len(items) != 0 {
+			t.Fatalf("expected nothing deleted any more, got %+v", items)
+		}
+
+		// What was written since is not overwritten.
+		discard(d, gitDemoMinutes, "文档会变回上次提交的样子。")
+		d.write(gitDemoMinutes, "# 重新写\n")
+		d.press("撤销")
+		if got := d.read(gitDemoMinutes); got != "# 重新写\n" {
+			t.Fatalf("overwrote what was written since, got %q", got)
+		}
+		if items := d.deleted(); len(items) != 1 {
+			t.Fatalf("expected the discarded text kept, got %+v", items)
+		}
+	})
+
+	t.Run("a deleted document", func(t *testing.T) {
+		d := setUp(t)
+		discard(d, gitDemoOld, "文件会恢复成上次提交的样子。")
+		if !d.exists(gitDemoOld) {
+			t.Fatal("expected the document back")
+		}
+		d.press("撤销")
+		if d.exists(gitDemoOld) {
+			t.Fatal("expected the document deleted again")
+		}
+	})
+
+	t.Run("no", func(t *testing.T) {
+		d := setUp(t)
+		text := d.read(gitDemoMinutes)
+		d.menu(gitDemoMinutes)
+		d.press("放弃改动…")
+		d.press("取消")
+		if got := d.read(gitDemoMinutes); got != text || len(d.a.gitPanel.snap.Changes) != 4 {
+			t.Fatal("discarded without a yes")
+		}
+	})
+}
+
+func TestGitHistoryShowsAVersion(t *testing.T) {
+	bothPlaces(t, func(t *testing.T, d *gitDemo) {
+		d.show()
+		d.click("更新灰度范围")
+		hash := d.at("更新灰度范围")
+		d.has("确认过：先开放 10%，两天没有严重问题再放大。", "周远 · 提交编号", hash[:7], "Q4 产品路线图", "周会纪要")
+		d.click("复制提交编号")
+		if got := d.tt.Clipboard(); got != hash {
+			t.Fatalf("expected the whole hash, got %q", got)
+		}
+		// Only one version is open at a time.
+		d.tt.Scroll(d.spot("更新灰度范围"), 0, 400)
+		d.settle()
+		d.click("补充风险和签名进度")
+		d.has("林夏 · 提交编号", d.at("补充风险和签名进度")[:7])
+		d.lacks("确认过：先开放 10%，两天没有严重问题再放大。")
+		d.click("补充风险和签名进度")
+		d.lacks(d.at("补充风险和签名进度")[:7])
+	})
+}
+
+func TestGitActivity(t *testing.T) {
+	bothPlaces(t, func(t *testing.T, d *gitDemo) {
+		d.changes(1)
+		d.show()
+		d.click("提交")
+		settleGit(d.tt)
+		d.click("推送")
+		settleGit(d.tt)
+		d.click("动态")
+		d.has("10 月 8 日", "昨天", "今天", "已推送", "条动态")
+		d.has("推送 3 个提交到")
+		d.lacks("个版本 ·")
+		d.click("检查点")
+		d.has("10 个版本 · 2 个分支")
+		d.lacks("条动态")
+	})
+}
+
+// A clock set back can give two things the same time. They stay two rows, and
+// the lines between them end.
+func TestGitActivityAtTheSameTime(t *testing.T) {
+	d := newGitDemo(t)
+	d.show()
+	d.click("动态")
+	rows := len(d.a.gitPanel.events.order)
+	for _, name := range []string{"checkpoint-3", "checkpoint-4"} {
+		d.must(spacegit.LogActivity(d.root, spacegit.Activity{
+			Kind: spacegit.ActivityCreate, Author: "林夏", Branch: name, From: "main",
+			Head: d.a.gitPanel.snap.HeadHash, When: d.now,
+		}))
+	}
+	d.press("版本控制的更多操作")
+	d.press("重新读取")
+	settleGit(d.tt)
+	list := d.a.gitPanel.events
+	if n := len(list.order); n != rows+2 {
+		t.Fatalf("expected two more rows than %d, got %d", rows, n)
+	}
+	for i, k := range list.order {
+		if slices.Contains(list.order[:i], k) {
+			t.Fatalf("two rows are called %s", k)
+		}
+	}
+	d.has("checkpoint-3", "checkpoint-4")
+}
+
+func TestGitGoBackAndForth(t *testing.T) {
+	d := newGitDemo(t)
+	d.show()
+	head := d.a.gitPanel.snap.HeadHash
+	d.tt.MoveTo(d.spot("更新灰度范围"))
+	d.settle()
+	d.click("回到这个版本")
+	settleGit(d.tt)
+	p := &d.a.gitPanel
+	if p.snap.Branch != "checkpoint-3" || p.snap.HeadHash != d.at("更新灰度范围") {
+		t.Fatalf("expected a branch at the old version, got %+v", p.snap)
+	}
+	if got := d.read(gitDemoRoadmap); strings.Contains(got, "10 月 18 日上线桌面版") {
+		t.Fatal("expected the old text on disk")
+	}
+	d.has("已回到昨天 15:12 的版本", "main 后面的 2 个提交还在", "从这里继续", "main")
+
+	// Going forth again leaves no trace: nobody made the branch.
+	d.press("切回 main")
+	if p.snap.Branch != "main" || p.snap.HeadHash != head {
+		t.Fatalf("expected main again, got %+v", p.snap)
+	}
+	if slices.ContainsFunc(p.snap.Branches, func(b spacegit.BranchInfo) bool { return b.Name == "checkpoint-3" }) {
+		t.Fatal("expected the unused branch gone")
+	}
+	if got := d.read(gitDemoRoadmap); !strings.Contains(got, "10 月 18 日上线桌面版") {
+		t.Fatal("expected the newest text on disk")
+	}
+}
+
+func TestGitGoBackKeepsABranchWithCommits(t *testing.T) {
+	d := newGitDemo(t)
+	d.show()
+	d.a.gitRewind(d.at("更新灰度范围"), ui.Element{})
+	settleGit(d.tt)
+	d.add(gitDemoIdeas, "从旧版本继续写。\n")
+	d.a.refreshGitPanel()
+	d.settle()
+	d.click("提交")
+	settleGit(d.tt)
+	d.a.gitSwitchBranch("main")
+	settleGit(d.tt)
+	if !slices.ContainsFunc(d.a.gitPanel.snap.Branches, func(b spacegit.BranchInfo) bool { return b.Name == "checkpoint-3" }) {
+		t.Fatal("lost the branch with the commit made after going back")
+	}
+	d.has("checkpoint-3")
+}
+
+func TestGitSwitchBranchAsksToCommit(t *testing.T) {
+	bothPlaces(t, func(t *testing.T, d *gitDemo) {
+		d.changes(2)
+		mine := d.read(gitDemoMinutes)
+		d.show()
+		d.click("当前分支：main")
+		d.press("checkpoint-2")
+		d.has("先提交现在的 2 个改动？", "切换分支会更新文件夹里的文档，要先把现在的内容提交下来。")
+		if d.a.gitPanel.snap.Branch != "main" || d.read(gitDemoMinutes) != mine {
+			t.Fatal("switched before the answer")
+		}
+		d.press("提交并切换")
+		settleGit(d.tt)
+		if got := d.a.gitPanel.snap.Branch; got != "checkpoint-2" {
+			t.Fatalf("expected checkpoint-2, got %q", got)
+		}
+		if got := d.read(gitDemoMinutes); !strings.Contains(got, "短一点的开头") {
+			t.Fatalf("expected the other branch's text, got %q", got)
+		}
+		d.a.gitSwitchBranch("main")
+		settleGit(d.tt)
+		if got := d.read(gitDemoMinutes); got != mine {
+			t.Fatalf("lost what was committed on the way, got %q", got)
+		}
+	})
+}
+
+func TestGitNewBranch(t *testing.T) {
+	bothPlaces(t, func(t *testing.T, d *gitDemo) {
+		d.changes(2)
+		mine := d.read(gitDemoMinutes)
+		d.show()
+		d.click("当前分支：main")
+		d.press("新建分支…")
+		d.has("从当前版本新开一个分支")
+		if !d.tt.Focused("分支名") {
+			t.Fatal("expected the caret in the name")
+		}
+
+		// A name that exists or that Git refuses makes nothing.
+		for _, name := range []string{"checkpoint-2", "不行~"} {
+			d.a.gitPanel.branchName = ""
+			d.a.modelChanged()
+			d.tt.Frame()
+			d.must(d.tt.Focus("分支名"))
+			d.tt.Type(name)
+			d.tt.Key(0, ui.KeyEnter)
+			settleGit(d.tt)
+			if d.a.gitPanel.snap.Branch != "main" || !d.a.gitPanel.branchOpen {
+				t.Fatalf("made a branch %q", name)
+			}
+		}
+		d.tt.Key(0, ui.KeyEscape)
+		d.settle()
+		if d.a.gitPanel.branchOpen {
+			t.Fatal("expected Escape to close the card")
+		}
+
+		// The changes go along.
+		d.click("版本控制的更多操作")
+		d.press("新建分支…")
+		d.tt.Type("灰度 方案")
+		d.tt.Key(0, ui.KeyEnter)
+		settleGit(d.tt)
+		if got := d.a.gitPanel.snap; got.Branch != "灰度-方案" || len(got.Changes) != 2 || d.read(gitDemoMinutes) != mine {
+			t.Fatalf("expected the new branch with the changes, got %+v", got)
+		}
+		d.lacks("从当前版本新开一个分支")
+	})
+}
+
+func TestGitSideBranchFolds(t *testing.T) {
+	bothPlaces(t, func(t *testing.T, d *gitDemo) {
+		d.show()
+		d.lacks("试一种更短的开头", "把决定放到最前面")
+		fold := "checkpoint-2，2 个提交"
+		at := d.spot(fold)
+		d.click(fold)
+		d.has("试一种更短的开头", "把决定放到最前面")
+		if now := d.spot(fold); now.Y != at.Y {
+			t.Fatalf("the row clicked moved from %v to %v", at.Y, now.Y)
+		}
+		d.click(fold)
+		d.lacks("试一种更短的开头", "把决定放到最前面")
+	})
+}
+
+func TestGitOlderVersions(t *testing.T) {
+	d := newGitDemo(t)
+	for i := range 58 {
+		d.write("流水.md", strings.Repeat("一行\n", i+1))
+		d.commit(fmt.Sprintf("第 %d 次", i+1), "", "林夏", time.Date(2026, 10, 15, 8, i, 0, 0, time.Local))
+	}
+	d.show()
+	older := "更早的 7 个版本"
+	d.has("67 个版本 · 2 个分支", older)
+	d.lacks("初始提交")
+	d.tt.Scroll(d.spot("第 58 次"), 0, -4000)
+	d.settle()
+	first := ""
+	for _, title := range []string{"更新灰度范围", "补充风险和签名进度", "整理上线安排"} {
+		if d.tt.HasText(title) {
+			first = title
+			break
+		}
+	}
+	at := d.spot(first)
+	d.click(older)
+	d.has("初始提交", "新建 Q4 产品路线图")
+	d.lacks(older)
+	if now := d.spot(first); math.Abs(float64(now.Y-at.Y)) > 40 {
+		t.Fatalf("%s moved from %v to %v", first, at.Y, now.Y)
+	}
+}
+
+func TestGitDeleteBranchSaysWhatIsLost(t *testing.T) {
+	bothPlaces(t, func(t *testing.T, d *gitDemo) {
+		d.must(spacegit.CreateBranch(d.root, "同一个版本"))
+		d.must(spacegit.SwitchBranch(d.root, "main"))
+		d.show()
+		ask := func(name, text string) {
+			t.Helper()
+			d.click("当前分支：main")
+			d.press("删除分支")
+			d.press(name)
+			d.has("删除分支 "+name+"？", text)
+			if len(d.a.gitPanel.snap.Branches) != 3 {
+				t.Fatal("deleted before the answer")
+			}
+		}
+		ask("checkpoint-2", "有 2 个提交只在这个分支上，删除以后就找不回来了。")
+		d.press("取消")
+		if len(d.a.gitPanel.snap.Branches) != 3 {
+			t.Fatal("deleted without a yes")
+		}
+		ask("同一个版本", "这个分支上的提交在别的分支上也有，删除以后不会丢内容。")
+		d.press("删除")
+		if got := d.a.gitPanel.snap; len(got.Branches) != 2 || got.Branch != "main" {
+			t.Fatalf("expected the branch gone, got %+v", got.Branches)
+		}
+		d.has("已删除分支 同一个版本")
+	})
+}
+
+func TestGitPush(t *testing.T) {
+	bothPlaces(t, func(t *testing.T, d *gitDemo) {
+		d.show()
+		d.must(d.tt.Click("推送"))
+		d.tt.Frame()
+		d.has("正在推送 2 个提交…", "正在推送…", "取消")
+		if got := d.a.gitBadge(); got.kind != gitBadgeBusy {
+			t.Fatalf("expected the toolbar to tell, got %+v", got)
+		}
+		settleGit(d.tt)
+		if got := d.remoteHead("main"); got != d.a.gitPanel.snap.HeadHash {
+			t.Fatalf("expected everything pushed, the remote is at %q", got)
+		}
+		d.has("和远端一致")
+		if n := d.a.gitPanel.commits.ups(); n != 0 {
+			t.Fatalf("expected no arrows left, got %d", n)
+		}
+	})
+}
+
+func TestGitPushCanBeCanceled(t *testing.T) {
+	d := newGitDemo(t)
+	before := d.remoteHead("main")
+	d.show()
+	var works []func() func()
+	d.a.gitPanel.background = func(w func() func()) { works = append(works, w) }
+	d.must(d.tt.Click("推送"))
+	d.settle()
+	d.has("正在推送 2 个提交…")
+	d.press("取消")
+	d.a.gitPanel.background = nil
+	for _, work := range works {
+		work()()
+	}
+	settleGit(d.tt)
+	if got := d.remoteHead("main"); got != before {
+		t.Fatal("pushed after it was canceled")
+	}
+	d.lacks("推送失败", "正在推送")
+	d.has("2 个提交还没推送")
+	d.click("动态")
+	d.has("已取消")
+}
+
+func TestGitPushFailureTellsWhyAndRetries(t *testing.T) {
+	bothPlaces(t, func(t *testing.T, d *gitDemo) {
+		d.must(spacegit.SetRemote(d.root, "origin", filepath.Join(t.TempDir(), "missing")))
+		d.show()
+		d.a.gitPush()
+		settleGit(d.tt)
+		d.has("推送失败", "提交还在本机，没有丢", "没有找到这个仓库，请检查地址有没有写错。", "打开远端设置", "重试")
+		if got := d.a.gitBadge(); got.kind != gitBadgeFailed || !strings.Contains(d.a.gitToolbarTooltip(), "推送失败") {
+			t.Fatalf("expected the toolbar to tell, got %+v %q", got, d.a.gitToolbarTooltip())
+		}
+		// The settings can be reached with the keyboard too.
+		d.must(d.tt.Focus("重试"))
+		d.tt.Key(0, ui.KeyTab)
+		if !d.tt.Focused("打开远端设置") {
+			t.Fatal("expected the link to take the focus")
+		}
+		d.tt.Key(0, ui.KeyEnter)
+		d.settle()
+		if !d.a.gitPanel.remote.open {
+			t.Fatal("expected the remote's settings")
+		}
+		d.a.closeGitRemoteModal()
+		d.must(spacegit.SetRemote(d.root, "origin", d.bare))
+		d.settle()
+		d.press("重试")
+		if got := d.remoteHead("main"); got != d.a.gitPanel.snap.HeadHash {
+			t.Fatalf("expected it pushed now, the remote is at %q", got)
+		}
+		d.lacks("推送失败")
+	})
+}
+
+func TestGitPullBringsNewVersions(t *testing.T) {
+	bothPlaces(t, func(t *testing.T, d *gitDemo) {
+		d.push()
+		d.theirs()
+		d.show()
+		d.must(d.tt.Click("拉取"))
+		d.tt.Frame()
+		d.has("正在拉取远端的提交…")
+		settleGit(d.tt)
+		settleGit(d.tt)
+		if got := d.a.gitPanel.snap.HeadHash; got != d.remoteHead("main") {
+			t.Fatalf("expected the remote's version, got %q", got)
+		}
+		d.has("写下灰度期间怎么回退", "补充两条想法", "调整灰度时间", "已拉取 3 个新提交", "来自 周远", "和远端一致")
+		if !strings.Contains(d.a.doc.text(), "只开放给报名的内测用户") {
+			t.Fatalf("expected the open document to follow, got %q", d.a.doc.text())
+		}
+		d.press("拉取")
+		d.has("远端没有新提交")
+	})
+}
+
+func TestGitPullAsksToCommitAndMerges(t *testing.T) {
+	bothPlaces(t, func(t *testing.T, d *gitDemo) {
+		d.someone("Welcome.md", "灰度期间怎么回退。\n", "写下灰度期间怎么回退")
+		d.write(gitDemoCheck, "# 发布清单\n")
+		d.show()
+		d.a.gitPull()
+		d.settle()
+		d.has("先提交现在的 1 个改动？", "拉取会更新文件夹里的文档，要先把现在的内容提交下来。")
+		if d.remoteHead("main") == d.a.gitPanel.snap.HeadHash || len(d.a.gitPanel.snap.Changes) != 1 {
+			t.Fatal("pulled before the answer")
+		}
+		d.press("提交并拉取")
+		settleGit(d.tt)
+		snap := d.a.gitPanel.snap
+		if n := d.a.gitPanel.node(snap.HeadHash); n == nil || !n.IsMerge || len(snap.Changes) != 0 || snap.PendingMerge != nil {
+			t.Fatalf("expected a merge, got %+v %+v", n, snap)
+		}
+		if !d.exists(gitDemoCheck) || !strings.Contains(d.read("Welcome.md"), "灰度期间怎么回退") {
+			t.Fatal("expected both sides' files")
+		}
+		d.has("合并完成，已经自动提交", "来自 周远 的 1 个提交")
+	})
+}
+
+func TestGitWithoutRemote(t *testing.T) {
+	bothPlaces(t, func(t *testing.T, d *gitDemo) {
+		d.must(spacegit.SetRemote(d.root, "origin", ""))
+		d.show()
+		d.has("还没有设置远端", "提交只保存在本机")
+		d.press("设置…")
+		if !d.a.gitPanel.remote.open {
+			t.Fatal("expected the remote's settings")
+		}
+		d.press("取消")
+		if d.a.gitPanel.remote.open {
+			t.Fatal("expected the settings closed")
+		}
+		d.click("版本控制的更多操作")
+		d.press("推送")
+		if !d.a.gitPanel.remote.open {
+			t.Fatal("expected pushing to ask for a remote")
+		}
+	})
+}
+
+func TestGitRemoteSettings(t *testing.T) {
+	d := newGitDemo(t)
+	d.must(spacegit.SetRemote(d.root, "origin", ""))
+	d.show()
+	d.a.openGitRemoteModal()
+	d.settle()
+
+	// Testing says how it went and saves nothing.
+	d.fill("地址", filepath.Join(t.TempDir(), "missing"))
+	d.press("测试连接")
+	d.has("没有找到这个仓库，请检查地址有没有写错。")
+	d.a.gitPanel.remote.url = d.bare
+	d.a.modelChanged()
+	d.settle()
+	d.press("测试连接")
+	d.lacks("没有找到这个仓库，请检查地址有没有写错。")
+	d.has("连接成功")
+	if snap, err := spacegit.Status(d.root); err != nil || snap.RemoteURL != "" {
+		t.Fatalf("testing saved the remote: %q %v", snap.RemoteURL, err)
+	}
+
+	// Only what the way of signing in needs is asked for.
+	d.press("访问令牌")
+	d.has("用户名")
+	d.press("SSH 密钥")
+	d.has("私钥文件", "私钥密码")
+	d.lacks("用户名")
+	d.press("访问令牌")
+	d.fill("访问令牌", "secret-token")
+	d.a.gitPanel.remote.authorName, d.a.gitPanel.remote.authorEmail = "林夏夏", "xia@example.com"
+	d.a.modelChanged()
+	d.press("保存")
+	if d.a.gitPanel.remote.open || d.a.gitPanel.snap.RemoteURL != d.bare {
+		t.Fatalf("expected the remote saved, got %+v", d.a.gitPanel.snap)
+	}
+	if name, mail := spacegit.Author(d.root); name != "林夏夏" || mail != "xia@example.com" {
+		t.Fatalf("expected the author saved, got %q %q", name, mail)
+	}
+	if cfg := d.a.loadGitRemoteConfig(d.a.state.ActiveSpace()); cfg.Token != "secret-token" || cfg.AuthType != spacegit.AuthHTTPSToken {
+		t.Fatalf("expected the token kept, got %+v", cfg.AuthType)
+	}
+	// The secret is in its own file and nowhere else.
+	conf := filepath.Dir(d.a.bin.Dir)
+	d.must(filepath.WalkDir(conf, func(p string, e os.DirEntry, err error) error {
+		if err != nil || e.IsDir() || strings.Contains(filepath.ToSlash(p), "/credentials/") {
+			return err
+		}
+		if b, _ := os.ReadFile(p); strings.Contains(string(b), "secret-token") {
+			t.Errorf("the token is in %s", p)
+		}
+		return nil
+	}))
+	if b, _ := os.ReadFile(filepath.Join(d.root, ".git", "config")); strings.Contains(string(b), "secret-token") {
+		t.Error("the token is in the repository")
+	}
+}
+
+func TestGitAbandonedMergeKeepsDecisions(t *testing.T) {
+	bothPlaces(t, func(t *testing.T, d *gitDemo) {
+		d.conflict()
+		d.has("需要你决定", "两边都改过 · 1 处冲突", "两边都换过这张图", "已自动合并", "等你决定", "放弃合并")
+		if got := d.a.gitBadge(); got != (gitBadge{gitBadgeConflicts, 2}) {
+			t.Fatalf("expected the toolbar to count, got %+v", got)
+		}
+		d.a.gitResolve(gitDemoMinutes)
+		d.tt.Frame()
+		d.a.mergeUI.session.AcceptAllRight()
+		d.a.commitThreeWayMerge()
+		d.settle()
+		if !strings.Contains(d.read(gitDemoMinutes), "只开放给报名的内测用户") || d.a.gitPanelConflictCount() != 1 {
+			t.Fatal("expected one file decided")
+		}
+		d.press("放弃合并")
+		if d.a.gitPanel.snap.PendingMerge != nil || d.read(gitDemoMinutes) != gitDemoMinutesV1 {
+			t.Fatalf("expected the files from before, got %q", d.read(gitDemoMinutes))
+		}
+		d.has("已放弃合并", "1 篇在「最近删除」里")
+		if items := d.deleted(); len(items) != 1 || items[0].Path != gitDemoMinutes {
+			t.Fatalf("expected the decision kept, got %+v", items)
+		}
+	})
+}
+
+func TestGitMoreMenuAndCommands(t *testing.T) {
+	d := newGitDemo(t)
+	d.theirs()
+	d.must(spacegit.Fetch(context.Background(), d.root, spacegit.RemoteConfig{Name: "origin"}))
+	d.show()
+	d.has("远端有 3 个新提交", "先拉取，再推送本机的 2 个")
+	d.click("版本控制的更多操作")
+	d.has("拉取", "推送", "新建分支…", "远端设置…", "重新读取", "3 个提交", "2 个提交")
+	d.add(gitDemoIdeas, "再读一次。\n")
+	d.must(d.tt.Click("重新读取"))
+	d.tt.Frame()
+	d.has("正在读取…")
+	settleGit(d.tt)
+	if n := len(d.a.gitPanel.snap.Changes); n != 1 {
+		t.Fatalf("expected the change found, got %d", n)
+	}
+
+	names := func() (all []string) {
+		d.a.openPalette()
+		d.tt.Frame()
+		d.tt.Type("git")
+		d.settle()
+		all = d.tt.Texts()
+		d.tt.Key(0, ui.KeyEscape)
+		d.settle()
+		return all
+	}
+	for _, want := range []string{"Git：收起版本控制", "Git：提交改动…", "Git：拉取", "Git：推送"} {
+		if all := names(); !slices.Contains(all, want) {
+			t.Fatalf("expected the command %q, got %v", want, all)
+		}
+	}
+
+	// The command to commit puts the caret into the message.
+	d.a.closeGitPanel()
+	d.settle()
+	d.a.openPalette()
+	d.tt.Frame()
+	d.tt.Type("Git：提交改动")
+	d.settle()
+	d.tt.Key(0, ui.KeyEnter)
+	settleGit(d.tt)
+	if !d.a.gitPanel.open || !d.tt.Focused("提交说明") {
+		t.Fatal("expected the panel open with the caret in the message")
+	}
+
+	// A space without Git offers to enable it.
+	other := t.TempDir()
+	writeGitTestDoc(t, other, "b.md", "# B\n")
+	d.a.switchSpace(d.a.state.Add("别的空间", other).ID)
+	settleGit(d.tt)
+	if all := names(); !slices.Contains(all, "Git：在这个空间开启 Git") || slices.Contains(all, "Git：推送") {
+		t.Fatalf("expected the command to enable Git, got %v", all)
+	}
+}
+
+func TestGitToolbarButton(t *testing.T) {
+	d := newGitDemo(t)
+	tells := func(kind uint8, count int, tip string) {
+		t.Helper()
+		if got := d.a.gitBadge(); got != (gitBadge{kind, count}) {
+			t.Fatalf("expected badge %v with %d, got %+v", kind, count, got)
+		}
+		if got := d.a.gitToolbarTooltip(); !strings.HasPrefix(got, "版本控制"+tip) {
+			t.Fatalf("expected %q, got %q", tip, got)
+		}
+	}
+	d.a.refreshGitPanel()
+	d.settle()
+	tells(gitBadgeNone, 0, "")
+	d.changes(4)
+	d.a.refreshGitPanel()
+	d.settle()
+	tells(gitBadgeChanges, 4, " · 4 个文件有改动")
+	n, ok := d.tt.AccessNamed("版本控制")
+	if !ok || n.Role != ui.RoleButton && n.Role != ui.RoleToggleButton {
+		t.Fatalf("expected the toolbar's button, got %+v", n)
+	}
+	d.press("版本控制")
+	if !d.a.gitPanel.open {
+		t.Fatal("expected the button to open the panel")
+	}
+	d.must(d.tt.Click("版本控制"))
+	d.settle()
+	if d.a.gitPanel.open {
+		t.Fatal("expected the button to close the panel")
+	}
+
+	// It tells what goes on while the panel is closed.
+	var works []func() func()
+	d.a.gitPanel.background = func(w func() func()) { works = append(works, w) }
+	d.a.gitPush()
+	d.tt.Frame()
+	tells(gitBadgeBusy, 0, " · 正在推送或拉取")
+	d.a.gitPanel.background = nil
+	for _, work := range works {
+		work()()
+	}
+	settleGit(d.tt)
+	tells(gitBadgeChanges, 4, " · 4 个文件有改动")
+
+	d.must(spacegit.SetRemote(d.root, "origin", filepath.Join(t.TempDir(), "missing")))
+	d.a.gitPush()
+	settleGit(d.tt)
+	settleGit(d.tt)
+	tells(gitBadgeFailed, 0, " · 推送失败")
+
+	c := newGitDemo(t)
+	c.conflict()
+	c.a.refreshGitPanel()
+	c.settle()
+	d = c
+	tells(gitBadgeConflicts, 2, " · 2 个文件有冲突")
+}

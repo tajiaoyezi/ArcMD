@@ -241,6 +241,11 @@ type sideFrame struct {
 	open, fade  *ui.Animated
 	clock, rise *ui.Animated
 	was         bool // it was below before it moved
+
+	// grow is how far the panel is from old, the width and the height it
+	// had, to the ones a key or a double click gave it.
+	grow *ui.Animated
+	old  ui.Size
 }
 
 func (a *App) newSideFrame(base, left, area func() float32) *sideFrame {
@@ -251,6 +256,7 @@ func (a *App) newSideFrame(base, left, area func() float32) *sideFrame {
 	f.fade = ui.AnimateTo(shown, ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut, NonMotion: true})
 	f.clock = ui.NewAnimated(1, ui.Animation{Duration: sideClockTime, Ease: ui.Linear})
 	f.rise = ui.NewAnimated(1, ui.Animation{Duration: sideRiseTime, Ease: ui.Linear})
+	f.grow = ui.NewAnimated(1, ui.Animation{Duration: sideOpenTime, Ease: sideEase})
 	ui.Watch(func() float32 {
 		a.watchModel()
 		return c.Size().Get().Width - a.sidebarRoom() - a.savedSideWidth() - sideMargin - sideDocGap
@@ -292,7 +298,7 @@ func (a *App) newSideFrame(base, left, area func() float32) *sideFrame {
 	})
 	ui.Watch(func() bool {
 		a.watchModel()
-		return a.side.dragging || !f.open.Settled() || !f.clock.Settled()
+		return a.side.dragging || !f.open.Settled() || !f.clock.Settled() || !f.grow.Settled()
 	}, func(on, _ bool) { a.side.resizing = on; a.modelChanged() })
 	// Toasts show above the panel below the document, not over it.
 	ui.ToastViewport(func(v ui.Element) {
@@ -302,6 +308,23 @@ func (a *App) newSideFrame(base, left, area func() float32) *sideFrame {
 		}))
 	})
 	return f
+}
+
+// size returns the panel's width beside the document and its height below it.
+func (f *sideFrame) size(win ui.Size) ui.Size {
+	to := ui.Size{Width: f.a.sideWidth(win), Height: f.a.sideHeight(win)}
+	if q := f.grow.Get(); q < 1 {
+		to = ui.Size{Width: lerp(f.old.Width, to.Width, q), Height: lerp(f.old.Height, to.Height, q)}
+	}
+	return to
+}
+
+// glide has the panel go smoothly to the size that change gives it.
+func (f *sideFrame) glide(change func()) {
+	f.old = ui.Untrack(func() ui.Size { return f.size(f.c.Size().Get()) })
+	change()
+	f.grow.Jump(0)
+	f.grow.Set(1)
 }
 
 // travel is how far the cards are on their way to where the panel belongs, 1
@@ -318,12 +341,12 @@ func (f *sideFrame) margins() (right, bottom float32) {
 	a := f.a
 	a.watchModel()
 	win := f.c.Size().Get()
-	base := f.base()
+	base, size := f.base(), f.size(win)
 	at := func(below bool) (float32, float32) {
 		if below {
-			return base, a.sideHeight(win)
+			return base, size.Height
 		}
-		return a.sideWidth(win) + sideMargin + sideDocGap, sideMargin
+		return size.Width + sideMargin + sideDocGap, sideMargin
 	}
 	below := a.sideBelow()
 	right, bottom = at(below)
@@ -367,9 +390,9 @@ type sideGeometry struct {
 func (f *sideFrame) geometry() sideGeometry {
 	a := f.a
 	a.watchModel()
-	win := f.c.Size().Get()
+	size := f.size(f.c.Size().Get())
 	g := sideGeometry{
-		w: a.sideWidth(win), h: a.sideHeight(win), left: f.left(), right: f.base(),
+		w: size.Width, h: size.Height, left: f.left(), right: f.base(),
 		bar: max(f.c.TitleBar().Get().Height, 46), below: a.sideBelow(), titleBelow: f.titleBelow(), travel: f.travel(),
 	}
 	g.grip = f.clock.Settled() && f.open.Get() == 1 && (g.below || !a.side.tight)
@@ -385,10 +408,11 @@ func (f *sideFrame) clip() s.Inset {
 	}
 	f.a.watchModel()
 	win := f.c.Size().Get()
+	size := f.size(win)
 	if f.a.sideBelow() {
-		return s.Inset{Top: max(.01, win.Height-lerp(sideMargin, f.a.sideHeight(win), p)-sideDocGap)}
+		return s.Inset{Top: max(.01, win.Height-lerp(sideMargin, size.Height, p)-sideDocGap)}
 	}
-	return s.Inset{Left: max(.01, f.area()-lerp(sideMargin, f.a.sideWidth(win)+sideMargin+sideDocGap, p)-sideDocGap)}
+	return s.Inset{Left: max(.01, f.area()-lerp(sideMargin, size.Width+sideMargin+sideDocGap, p)-sideDocGap)}
 }
 
 // rises gives an element the motion of the i-th part of a panel that opens.
@@ -626,10 +650,11 @@ func (a *App) sidePanel(f *sideFrame) {
 func (a *App) sideGrip(f *sideFrame) ui.Element {
 	c := f.c
 	size := func() float32 {
+		now := ui.Untrack(func() ui.Size { return f.size(c.Size().Get()) })
 		if a.sideBelow() {
-			return a.sideHeight(c.Size().Peek())
+			return now.Height
 		}
-		return a.sideWidth(c.Size().Peek())
+		return now.Width
 	}
 	below := func() bool { a.watchModel(); return a.sideBelow() }
 	hovered := ui.NewSignal(false)
@@ -650,16 +675,19 @@ func (a *App) sideGrip(f *sideFrame) ui.Element {
 		switch {
 		case ev.Kind == ui.PointerPress && ev.Button == 0:
 			if ev.Clicks == 2 {
-				if a.sideBelow() {
-					a.side.height = prefs.DefaultGitPanelHeight
-				} else {
-					a.side.width = prefs.DefaultGitPanelWidth
-				}
+				f.glide(func() {
+					if a.sideBelow() {
+						a.side.height = prefs.DefaultGitPanelHeight
+					} else {
+						a.side.width = prefs.DefaultGitPanelWidth
+					}
+				})
 				a.saveSideSize()
 				a.modelChanged()
 				return
 			}
 			a.side.dragging, a.side.dragFrom, a.side.dragSize = true, at, size()
+			f.grow.Jump(1)
 			a.modelChanged()
 		case !a.side.dragging:
 		case ev.Kind == ui.PointerMove:
@@ -676,7 +704,12 @@ func (a *App) sideGrip(f *sideFrame) ui.Element {
 	step := func(key ui.Key, low bool, by float32) {
 		grip.OnShortcut(0, key, func() {
 			if a.sideBelow() == low {
-				a.resizeSide(size()+by, c.Size().Peek())
+				win := c.Size().Peek()
+				from := a.sideWidth(win)
+				if low {
+					from = a.sideHeight(win)
+				}
+				f.glide(func() { a.resizeSide(from+by, win) })
 				a.saveSideSize()
 			}
 		})

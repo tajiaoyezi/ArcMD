@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/merge"
-	"github.com/Ciao1019/ArcMD/internal/prefs"
 	"github.com/Ciao1019/ArcMD/internal/spacegit"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/egoist/mygo/ui"
@@ -581,5 +580,3 @@ func TestGitPanelDiscardBranchAndFoldedTopBar(t *testing.T) {
 		t.Fatal("expected Git panel reopened from folded top bar")
 	}
 }
-
-var _ = prefs.PanelBottom

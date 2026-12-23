@@ -178,6 +178,9 @@ type gitList struct {
 	// that is not the last one shows more.
 	held      float32
 	heldUntil time.Time
+	// older says that rows are to come in above the first one, which
+	// stays where it is.
+	older bool
 }
 
 func newGitList(events bool) *gitList {
@@ -633,7 +636,8 @@ func gitLanes(rows []gitRow, was map[string]int) []int {
 			if len(rows[i].parents) == 0 {
 				break
 			}
-			i, ok = at[rows[i].parents[0]]
+			from, above := at[rows[i].parents[0]]
+			i, ok = from, above && from < i
 		}
 		break
 	}

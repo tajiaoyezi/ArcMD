@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -96,7 +97,8 @@ func newGitSpace(t *testing.T) *gitDemo {
 	t.Helper()
 	a, tt := newTestApp(t)
 	d := &gitDemo{t: t, a: a, tt: tt, root: root(a), now: time.Date(2026, 10, 15, 14, 5, 0, 0, time.Local)}
-	a.gitPanel.clock = func() time.Time { return d.now }
+	ticks := time.Duration(0)
+	a.gitPanel.clock = func() time.Time { ticks++; return d.now.Add(ticks * time.Microsecond) }
 	return d
 }
 
@@ -246,6 +248,19 @@ func (d *gitDemo) theirs() {
 	d.must(err)
 }
 
+// someone pushes a commit that adds text to one file.
+func (d *gitDemo) someone(rel, text, title string) {
+	d.t.Helper()
+	dir := d.t.TempDir()
+	_, err := git.PlainClone(dir, false, &git.CloneOptions{URL: d.bare})
+	d.must(err)
+	b, _ := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
+	writeGitTestDoc(d.t, dir, rel, string(b)+text)
+	gitCommitAt(d.t, dir, title, "", "周远", time.Date(2026, 10, 15, 11, 20, 0, 0, time.Local))
+	_, err = spacegit.Push(context.Background(), dir, spacegit.RemoteConfig{Name: "origin"})
+	d.must(err)
+}
+
 // mine commits a picture of one's own, for the other's to conflict with.
 func (d *gitDemo) mine() {
 	d.write(gitDemoPicture, "\x89PNG\r\n\x1a\n\x00mine")
@@ -270,8 +285,9 @@ func (d *gitDemo) named() { d.must(spacegit.SetRemote(d.root, "origin", gitDemoU
 // spot returns the middle of the button or field in the panel with a name.
 func (d *gitDemo) spot(name string) ui.Point {
 	d.t.Helper()
-	for _, n := range d.tt.AccessAll() {
-		if (n.Name == name || strings.HasPrefix(n.Name, name+"，")) && n.Bounds.X > 230 && n.Bounds.Y > 0 && n.Bounds.W > 0 {
+	// The panel comes after the document, which may show the same name.
+	for _, n := range slices.Backward(d.tt.AccessAll()) {
+		if (n.Name == name || strings.HasPrefix(n.Name, name+"，")) && n.Bounds.X >= 230 && n.Bounds.Y > 0 && n.Bounds.W > 0 {
 			return ui.Point{X: n.Bounds.X + n.Bounds.W/2, Y: n.Bounds.Y + n.Bounds.H/2}
 		}
 	}

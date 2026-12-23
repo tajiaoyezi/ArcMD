@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"math"
 	"path"
 	"slices"
 	"strings"
@@ -394,7 +395,14 @@ func (a *App) gitEventRows() []gitRow {
 		}
 		rows = append(rows, r)
 	}
+	// Two things may have been done at the same moment by a clock that was
+	// set back. Each still has a key of its own.
+	known := map[string]bool{}
 	own := func(r gitRow) {
+		for known[r.key] {
+			r.key += "+"
+		}
+		known[r.key] = true
 		if last != "" {
 			r.parents = append([]string{last}, r.parents...)
 		}
@@ -414,7 +422,7 @@ func (a *App) gitEventRows() []gitRow {
 			started[act.Commit] = act
 			return true
 		}
-		return p.op != nil && act.When.Equal(p.op.act.When)
+		return p.op != nil && act.Kind == p.op.act.Kind && act.When.Equal(p.op.act.When)
 	})
 	// Commits keep only the second they were made in. Within it, one that
 	// was there before something was done is an ancestor of that version.
@@ -472,7 +480,7 @@ func (a *App) gitEventRows() []gitRow {
 		}
 		own(r)
 	}
-	until(now.Add(24*time.Hour), "")
+	until(time.Unix(math.MaxInt32, 0), "")
 	if op := p.op; op != nil {
 		r := gitActivityRow(op.act, now)
 		r.key, r.work, r.badge, r.dot = p.events.keyOf(gitActivityKey(op.act)), true, "", gitDotPlain

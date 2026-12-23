@@ -411,6 +411,45 @@ func TestSidebarWidthPrefs(t *testing.T) {
 	}
 }
 
+func TestSidePanelPrefs(t *testing.T) {
+	s := Store{Path: filepath.Join(t.TempDir(), "prefs.json")}
+	p, err := s.Load()
+	if err != nil || p.PanelPlace != "" || p.EffectiveGitPanelWidth() != 420 || p.EffectiveGitPanelHeight() != 310 {
+		t.Fatalf("defaults: %+v err=%v", p, err)
+	}
+	p.PanelPlace, p.GitPanelWidth, p.GitPanelHeight = PanelBottom, 501.6, 299.7
+	if err := s.Save(p); err != nil {
+		t.Fatal(err)
+	}
+	p, err = s.Load()
+	if err != nil || p.PanelPlace != PanelBottom || p.GitPanelWidth != 502 || p.GitPanelHeight != 300 {
+		t.Fatalf("round-trip: %+v err=%v", p, err)
+	}
+	p.GitPanelWidth, p.GitPanelHeight = 5000, 5000
+	if p.EffectiveGitPanelWidth() != MaxGitPanelWidth || p.EffectiveGitPanelHeight() != MaxGitPanelHeight {
+		t.Fatalf("max clamp: %v × %v", p.EffectiveGitPanelWidth(), p.EffectiveGitPanelHeight())
+	}
+	p.GitPanelWidth, p.GitPanelHeight = 10, 10
+	if p.EffectiveGitPanelWidth() != MinGitPanelWidth || p.EffectiveGitPanelHeight() != MinGitPanelHeight {
+		t.Fatalf("min clamp: %v × %v", p.EffectiveGitPanelWidth(), p.EffectiveGitPanelHeight())
+	}
+
+	// What is as it was at first is not written, nor is a place unknown.
+	p.PanelPlace, p.GitPanelWidth, p.GitPanelHeight = "top", DefaultGitPanelWidth, DefaultGitPanelHeight
+	if err := s.Save(p); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(s.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"panelPlace", "gitPanelWidth", "gitPanelHeight"} {
+		if strings.Contains(string(data), key) {
+			t.Fatalf("%s should be omitted, got:\n%s", key, data)
+		}
+	}
+}
+
 func TestNoDefaultTitleAndToolbarItemsNormalize(t *testing.T) {
 	if len(ValidToolbarItems) != 26 {
 		t.Fatalf("ValidToolbarItems len = %d; want 26", len(ValidToolbarItems))

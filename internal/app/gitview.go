@@ -106,6 +106,8 @@ func (v *gitView) card(part, order int, key string, content func()) {
 		}
 		return s.BoxShadow{}
 	}))
+	// What does not show takes no keys either.
+	box.Hidden(func() bool { a.watchModel(); return a.gitPanel.snap.IsRepo == (part == sideBlank) })
 	v.l.parts[part] = box
 	box.Children(func() {
 		card := ui.Column().Key(key).Style(
@@ -527,6 +529,17 @@ func (v *gitView) list(list *gitList) {
 			}),
 		)
 		list.column = column
+		ui.Watch(v.f.clock.Settled, func(there, _ bool) {
+			if there && !list.events {
+				v.keep(list)
+			}
+		})
+		ui.Watch(list.scroll.MaxY, func(now, was float32) {
+			if list.older {
+				list.older = false
+				list.scroll.ScrollTo(0, ui.Untrack(list.scroll.Y)+now-was)
+			}
+		})
 		column.Children(func() {
 			ui.For(func() []string { list.rev.Get(); return list.shown }, func(k string) string { return k }, func(k string) {
 				v.row(list, k, indent.Get)
@@ -878,16 +891,21 @@ func (v *gitView) open(list *gitList, key string) {
 		p.expanded = ""
 	} else {
 		p.expanded = key
-		if !v.fx.still() {
-			list.hold(v.fx, 170)
-			v.c.After(170*time.Millisecond, func() {
-				if el, ok := v.boxes[key]; ok && el.Valid() && p.expanded == key {
-					list.reveal(el, ui.Animation{Duration: 200 * time.Millisecond, Ease: gitEase})
-				}
-			})
-		}
+		list.hold(v.fx, 170)
+		v.c.After(170*time.Millisecond, func() {
+			if p.expanded == key {
+				v.keep(list)
+			}
+		})
 	}
 	v.a.modelChanged()
+}
+
+// keep has the version that shows its files stay in view.
+func (v *gitView) keep(list *gitList) {
+	if el, ok := v.boxes[v.p.expanded]; ok && el.Valid() {
+		list.reveal(el, ui.Animation{Duration: 200 * time.Millisecond, Ease: gitEase})
+	}
 }
 
 func (v *gitView) details(n spacegit.CommitNode) {
@@ -2065,10 +2083,13 @@ func (a *App) gitToolbarTooltip() string {
 	case gitBadgeBusy:
 		tip += " · " + i18n.T("正在推送或拉取")
 	case gitBadgeFailed:
-		if a.gitPanel.failed.kind == gitPulling {
+		switch a.gitPanel.failed.kind {
+		case gitPulling:
 			tip += " · " + i18n.T("拉取失败")
-		} else {
+		case gitPushing:
 			tip += " · " + i18n.T("推送失败")
+		default:
+			tip += " · " + i18n.T("合并还没有提交")
 		}
 	case gitBadgeChanges:
 		tip += " · " + fmt.Sprintf(i18n.T("%d 个文件有改动"), b.count)
@@ -2081,7 +2102,7 @@ func (a *App) paintGitToolbarBadge(dark bool) {
 	pops := func(t float32) float32 {
 		// A little more than its size, and back.
 		if t < .6 {
-			return ui.EaseOut(t/.6) * 1.18 / 1
+			return ui.EaseOut(t/.6) * 1.18
 		}
 		return lerp(1.18, 1, ui.EaseOut((t-.6)/.4))
 	}
