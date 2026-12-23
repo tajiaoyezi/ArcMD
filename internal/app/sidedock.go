@@ -294,6 +294,13 @@ func (a *App) newSideFrame(base, left, area func() float32) *sideFrame {
 		a.watchModel()
 		return a.side.dragging || !f.open.Settled() || !f.clock.Settled()
 	}, func(on, _ bool) { a.side.resizing = on; a.modelChanged() })
+	// Toasts show above the panel below the document, not over it.
+	ui.ToastViewport(func(v ui.Element) {
+		v.Style(s.AlignSelf(s.Center), s.MarginTop(s.AutoMargin), s.MarginBottom(func() float32 {
+			_, bottom := f.margins()
+			return 16 + bottom - sideMargin
+		}))
+	})
 	return f
 }
 

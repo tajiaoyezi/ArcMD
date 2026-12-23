@@ -757,18 +757,6 @@ func (a *App) openGitFileDiff(sp *space.Space, title, rel, oldText, newText stri
 	a.modelChanged()
 }
 
-func (a *App) openGitWorkingChangesModal(sp *space.Space, entries []gitChangeEntry) {
-	if sp == nil {
-		return
-	}
-	a.gitChanges.open = true
-	a.gitChanges.singleGitDiff = true
-	a.gitChanges.modalTitle = i18n.T("待提交文件")
-	a.gitChanges.items = entries
-	a.gitChanges.revision++
-	a.modelChanged()
-}
-
 func (a *App) openMergeForGitConflict(sp *space.Space, cf spacegit.MergeConflict) {
 	if sp == nil {
 		return

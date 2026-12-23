@@ -189,7 +189,7 @@ func fades(ms float32) s.Attr {
 // ---- the title row
 
 func (v *gitView) title() {
-	a, p := v.a, v.p
+	a := v.a
 	box := ui.Row().Key("side-title").Style(s.Align(s.Stretch), ui.LiveOpacity(v.f.titleShown)).PassThrough(true)
 	v.l.parts[sideTitle] = box
 	// caption is the room of the window's own buttons, right of the panel.
@@ -241,7 +241,6 @@ func (v *gitView) title() {
 			iconButton("git-close", iconX, i18n.T("收起面板"), a.withKey(i18n.T("收起面板"), "git"), false).Style(s.NoShrink(true), s.Margin(0, 1)).OnClick(a.closeGitPanel)
 		})
 	})
-	_ = p
 }
 
 func (v *gitView) branchButton() {
@@ -663,7 +662,7 @@ func gitDimmed(r *gitRow) float32 {
 }
 
 func (v *gitView) commitRow(list *gitList, key string, r func() *gitRow, indent func() float32) {
-	a, p, fx, pal := v.a, v.p, v.fx, v.pal
+	a, fx, pal := v.a, v.fx, v.pal
 	open := func() bool { return v.expanded.Get() == key }
 	row := ui.Row().Key("row").Group().Focusable().FocusRing(false).Role(ui.RoleListItem).Expanded(open)
 	list.at[key] = row
@@ -793,7 +792,6 @@ func (v *gitView) commitRow(list *gitList, key string, r func() *gitRow, indent 
 			inside.Children(func() { v.details(ui.Untrack(func() spacegit.CommitNode { return r().node })) })
 		})
 	})
-	_ = p
 }
 
 // meta is what a version tells at its right: whether the remote has it, how
@@ -823,9 +821,12 @@ func (v *gitView) meta(r func() *gitRow, hides *ui.Memo[bool], dimmed func() flo
 					return s.Transform{Y: 6 * (1 - sideEase(fx.part(x.m.raised, 0, 140)))}
 				}))
 		})
-		ui.Row().Style(s.Width(34), s.Gap(5), s.Align(s.Center)).Hidden(func() bool { return r().count == 0 }).Children(func() {
-			ui.Box().Style(s.Width(13), s.Height(12), s.NoShrink(true)).Draw(func(p *ui.Painter, b ui.Rect) { paintGitFolder(p, b, pal.dim.Alpha(.8)) })
-			ui.Text(func() string { return fmt.Sprint(r().count) }).Style(s.NoWrap(true), s.FontFeatures("tnum"))
+		// The arrows stay in line where nothing is counted.
+		ui.Row().Style(s.Width(34), s.Gap(5), s.Align(s.Center)).Children(func() {
+			ui.Show(func() bool { return r().count > 0 }, func() {
+				ui.Box().Style(s.Width(13), s.Height(12), s.NoShrink(true)).Draw(func(p *ui.Painter, b ui.Rect) { paintGitFolder(p, b, pal.dim.Alpha(.8)) })
+				ui.Text(func() string { return fmt.Sprint(r().count) }).Style(s.NoWrap(true), s.FontFeatures("tnum"))
+			})
 		})
 		ui.Text(func() string { v.minute.Get(); return gitWhen(r().when, v.a.gitNow()) }).
 			Style(s.MinWidth(64), s.TextAlign(s.End), s.NoWrap(true), s.FontFeatures("tnum"))
@@ -1676,14 +1677,13 @@ const (
 
 // gitFoot is what the last line of the panel tells, and its button.
 type gitFoot struct {
-	icon          *ui.SVG
-	tone          int
-	title, sub    string
-	button        string
-	do            int
-	reason        string
-	remoteButton  bool
-	buttonIsQuiet bool
+	icon         *ui.SVG
+	tone         int
+	title, sub   string
+	button       string
+	do           int
+	reason       string
+	remoteButton bool
 }
 
 func (a *App) gitFoot() gitFoot {
@@ -1874,7 +1874,7 @@ func (v *gitView) foot() {
 					ui.Text(k[0])
 					if k[1] != "" {
 						ui.Text(" ")
-						ui.Text(k[1]).Key("git-foot-remote").Style(s.TextColor(pal.current), s.Hover(s.Underline(true))).OnClick(a.openGitRemoteModal)
+						ui.Link(k[1], "").Key("git-foot-remote").Style(s.TextColor(pal.current)).OnClick(a.openGitRemoteModal)
 					}
 				}).Style(s.FontSize(12), s.FixedLineHeight(19), s.TextColor(pal.dim), s.PaddingLeft(15), s.PaddingRight(15), s.PaddingBottom(v.either(11, 9)),
 					s.MarginTop(v.either(0, -4)), s.Pretty(true), fx.comes(60, 160, 6, 4))
@@ -1999,7 +1999,7 @@ func (a *App) gitQuestionPopup(l *sideLayout) {
 			panel.Children(func() {
 				ui.Themed(t).Style(s.Background(s.Transparent), s.Direction(s.Vertical), s.FontSize(13), s.TextColor(pal.ink)).Children(func() {
 					ui.Text(q.title).Style(s.FontWeight(600), s.FixedLineHeight(19))
-					ui.Text(q.text).Style(s.FontSize(12.5), s.FixedLineHeight(19), s.TextColor(pal.dim), s.Margin(5, 3, 12, 0))
+					ui.Text(q.text).Style(s.FontSize(12.5), s.FixedLineHeight(19), s.TextColor(pal.ink.Alpha(.72)), s.Margin(5, 3, 12, 0))
 					ui.Row().Style(s.Justify(s.End), s.Gap(8)).Children(func() {
 						no := a.button("git-ask-no", i18n.T("取消"), sbtnSecondary, false).OnClick(func() { open.Set(false) })
 						variant := sbtnPrimary
@@ -2128,22 +2128,28 @@ func (a *App) paintGitToolbarBadge(dark bool) {
 }
 
 func (a *App) gitPanelToolbarButton(t *ui.Theme) {
-	gitToolbarButtonIn(a, "git-panel-toolbar", glass(t), t.Dark, func(off bool) ui.Element {
+	a.gitToolbarButtonIn("git-panel-toolbar", func() s.Color { return glass(t) }, t.Dark, func(off bool) ui.Element {
 		return iconButtonWithTheme(t, "git-panel", iconGitBranch, i18n.T("版本控制"), "", off)
 	})
 }
 
 func (a *App) topGitToolbarButton() {
-	gitToolbarButtonIn(a, "top-git-panel-toolbar", a.navColor(glass), a.paperLook.Dark, func(off bool) ui.Element {
+	a.gitToolbarButtonIn("top-git-panel-toolbar", a.navColor(glass), a.paperLook.Dark, func(off bool) ui.Element {
 		return a.navIconButton("top-git-panel", iconGitBranch, i18n.T("版本控制"), "", off)
 	})
 }
 
-func gitToolbarButtonIn[C s.ColorValue](a *App, key string, open C, dark bool, button func(off bool) ui.Element) {
+func (a *App) gitToolbarButtonIn(key string, open func() s.Color, dark bool, button func(off bool) ui.Element) {
 	sp := a.state.ActiveSpace()
 	ui.Box().Key(key).Style(s.Width(30), s.Height(30), s.NoShrink(true)).Children(func() {
 		b := button(sp == nil || sp.IsExternal())
-		b.Style(s.When(func() bool { a.watchModel(); return a.gitPanel.open }, s.Background(open)))
+		b.Style(s.Dynamic(func() s.Attr {
+			a.watchModel()
+			if !a.gitPanel.open {
+				return s.Of()
+			}
+			return s.Background(open())
+		}))
 		b.Tooltip(func() string { a.watchModel(); return a.gitToolbarTooltip() }).OnClick(a.toggleGitPanel)
 		a.paintGitToolbarBadge(dark)
 	})
