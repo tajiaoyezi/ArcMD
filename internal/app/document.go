@@ -50,6 +50,7 @@ type document struct {
 	prefs            *prefs.Prefs
 	lineEnding       editor.LineEnding
 	source           bool
+	review           *docReview // shows in the place of the page
 	ed               *editor.Editor
 	mindMap          *editor.MindMap
 	mapInitialized   bool
@@ -433,7 +434,7 @@ func (a *App) handleEditorAskAssistant(action, selection string) {
 }
 
 func (d *document) toolbarRichEditor() *editor.Editor {
-	if d == nil {
+	if d == nil || d.shownReview() != nil {
 		return nil
 	}
 	if !d.source {

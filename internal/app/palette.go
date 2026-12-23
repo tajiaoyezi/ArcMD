@@ -577,7 +577,7 @@ func (a *App) actions() []action {
 	if sp := a.state.ActiveSpace(); sp != nil && !sp.IsExternal() {
 		cmd(i18n.T("重试恢复评论"), "", a.retryPendingCommentRestores)
 	}
-	if a.doc != nil && a.doc.supportsComments() {
+	if a.doc != nil && a.doc.supportsComments() && a.doc.shownReview() == nil {
 		cmd(i18n.T("显示/隐藏批注栏"), a.keyLabel("comments"), a.toggleCommentsPanel)
 		if a.canStartComment(a.doc) && a.doc.ed.CanCommentSelection() {
 			cmd(i18n.T("为选中文本添加批注"), "Cmd+Alt+C", func() {
@@ -640,6 +640,10 @@ func (a *App) actions() []action {
 	if a.canGo(1) {
 		cmd(i18n.T("前进"), "⌘]", func() { a.goHistory(1) })
 	}
+	review := a.reviewFor(a.doc)
+	if review != nil {
+		a.reviewCommands(review, cmd)
+	}
 	if a.doc != nil {
 		rel := a.doc.rel
 		sp := a.doc.space
@@ -688,7 +692,9 @@ func (a *App) actions() []action {
 				cmd(i18n.T("三栏合并当前冲突…"), "", func() { a.openMergeForConflict(cf) })
 			}
 		}
-		if a.doc.isPDF() {
+		if review != nil {
+			// The page shows something else than the document.
+		} else if a.doc.isPDF() {
 			cmd(i18n.T("在 PDF 中查找…"), a.keyLabel("find"), func() { a.doc.pdf.OpenFind() })
 			cmd(i18n.T("PDF：适应宽度"), "⌘0", func() {
 				a.doc.pdf.FitMode = editor.PDFFitWidth
@@ -847,7 +853,9 @@ func (a *App) actions() []action {
 				cmd(i18n.T("重置页面缩放"), a.keyLabel("zoom-reset"), a.resetPageZoom)
 			}
 		}
-		if a.doc.loadErr == nil && !a.doc.source && !a.doc.isWhiteboard() && !a.doc.isPDF() && !a.doc.isBook() && !a.doc.isMDZ() && !a.doc.isDatabase() {
+		if review != nil {
+			// Its editor is not there to be written in.
+		} else if a.doc.loadErr == nil && !a.doc.source && !a.doc.isWhiteboard() && !a.doc.isPDF() && !a.doc.isBook() && !a.doc.isMDZ() && !a.doc.isDatabase() {
 			a.editorActions(cmd)
 		} else if a.doc.loadErr == nil && a.doc.isMDZ() && a.doc.mdz != nil && a.doc.mdz.hasActivePage() {
 			doc := a.doc

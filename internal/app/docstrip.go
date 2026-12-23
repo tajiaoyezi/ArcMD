@@ -1,0 +1,233 @@
+package app
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/Ciao1019/ArcMD/internal/i18n"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+// A strip over the page says what the page shows instead of the text being
+// written: what changed about a document, or what two sides both changed. Each
+// pane, the focus mode and a document's own window have one of their own.
+
+type stripTone uint8
+
+const (
+	stripPlain stripTone = iota
+	stripWarn            // the user has to decide
+	stripOK
+	stripFailed
+	stripGone
+)
+
+// stripButton is one of the buttons at the end of a strip. do names what it
+// does, as docStripDo knows it.
+type stripButton struct {
+	do, label          string
+	primary, off, menu bool
+}
+
+// docStrip is what a strip says. A strip that says the same stays as it is, so
+// it holds nothing but what shows.
+type docStrip struct {
+	tone           stripTone
+	icon           *ui.SVG
+	text           string // what stands between two ** is bold
+	added, removed int
+	place          string // which of the places shows
+	steps          bool   // it has buttons to the previous and the next one
+	buttons        [3]stripButton
+}
+
+func (d docStrip) shown() bool { return d.text != "" }
+
+const (
+	stripDoBack   = "back"
+	stripDoPrev   = "prev"
+	stripDoNext   = "next"
+	stripDoRewind = "rewind"
+)
+
+// docStripFor is the strip over the page of d.
+func (a *App) docStripFor(d *document) docStrip {
+	if a.pageHidden() {
+		return docStrip{}
+	}
+	if r := a.reviewFor(d); r != nil {
+		return r.strip()
+	}
+	return docStrip{}
+}
+
+// pageHidden reports whether the main card shows something else than a
+// document: a new space being made, or the release notes.
+func (a *App) pageHidden() bool {
+	return a.spaceForm.open && a.spaceForm.id == "" || a.updates.whatsNewOpen
+}
+
+// docStripDo does what the button do of the strip over d says. from is the
+// button.
+func (a *App) docStripDo(d *document, do string, from ui.Element) {
+	if r := a.reviewFor(d); r != nil {
+		r.do(do, from)
+	}
+	a.modelChanged()
+}
+
+// documentStrip is the strip over the page of the document doc returns. It
+// stays while the page below it changes, so that one strip turns into the next.
+func (a *App) documentStrip(doc func() *document) {
+	strip := ui.NewMemo(func() docStrip { a.watchModel(); return a.docStripFor(doc()) })
+	fx := newGitFX(a, func(time.Time) {})
+	box := ui.Column().Key("doc-strip").Style(s.NoShrink(true), s.Overflow(s.Clip),
+		ui.Animate(&ui.Transition{Height: true, Animation: ui.Animation{Duration: 180 * time.Millisecond, Ease: sideEase}}))
+	box.Children(func() {
+		ui.Show(func() bool { return strip.Get().shown() }, func() {
+			a.stripRow(doc, strip.Get, fx)
+		})
+	})
+}
+
+func (a *App) stripRow(doc func() *document, strip func() docStrip, fx *gitFX) {
+	dark := func() bool { return ui.Current().Theme().Dark }
+	tone := func() stripTone { return strip().tone }
+	// What does not fit goes to a second line, at its end. The steps stand
+	// with the buttons, but right after the text when that counts them.
+	follows := func() bool { st := strip(); return st.steps && st.tone == stripWarn }
+	row := ui.Row().Key("strip").Role(ui.RoleStatus).Style(
+		s.Wrap(true), s.Justify(s.End), s.Align(s.Center), s.Gap(8), s.MinHeight(47), s.Padding(8, 16), s.NoShrink(true),
+		s.FontSize(13), s.BorderWidth(0, 0, 1, 0),
+		s.Dynamic(func() s.Attr {
+			pal := stripColors(dark())
+			switch tone() {
+			case stripWarn:
+				return s.Of(s.Background(pal.warnFill), s.BorderColor(s.Transparent))
+			case stripFailed:
+				return s.Of(s.Background(pal.failedFill), s.BorderColor(s.Transparent))
+			default:
+				return s.Of(s.Background(s.Palette.Background), s.BorderColor(s.Palette.Border.Alpha(.7)))
+			}
+		}),
+		ui.Animate(&ui.Transition{Colors: true, Opacity: true, Animation: ui.Animation{Duration: 220 * time.Millisecond, Ease: sideEase}, ExitDuration: 170 * time.Millisecond}),
+		s.Exit(s.Opacity(0)),
+	)
+	// The parts of a strip that has just come rise one after another; after
+	// that, only what changes does.
+	came := fx.now()
+	comes := func(i int, delay, y float32) s.Attr {
+		if fx.now().Sub(came) < time.Millisecond {
+			return fx.comes(50+25*float32(i), 140, 5, 4)
+		}
+		return fx.comes(delay, 140, y, 4)
+	}
+	row.Children(func() {
+		type mark struct {
+			icon *ui.SVG
+			tone stripTone
+		}
+		ui.DynamicOn(func() mark { return mark{strip().icon, tone()} }, func(m mark) {
+			if m.icon == nil {
+				return
+			}
+			ui.Icon(m.icon).Style(s.FontSize(16), s.NoShrink(true), s.MarginRight(1), s.TextColor(func() s.Color {
+				pal := stripColors(dark())
+				switch m.tone {
+				case stripWarn:
+					return pal.warn
+				case stripOK:
+					return pal.ok
+				case stripFailed:
+					return pal.failed
+				case stripGone:
+					return pal.removed
+				default:
+					return s.Palette.TextMuted
+				}
+			}), comes(0, 0, 0))
+		})
+		type words struct {
+			text           string
+			added, removed int
+		}
+		ui.DynamicOn(func() words { st := strip(); return words{st.text, st.added, st.removed} }, func(w words) {
+			ui.RichText(func() {
+				for i, part := range strings.Split(w.text, "**") {
+					run := ui.Text(part)
+					if i%2 == 1 {
+						run.Style(s.FontWeight(600))
+					}
+				}
+				if w.added > 0 {
+					ui.Text(fmt.Sprintf(" +%d", w.added)).Style(s.FontWeight(600), s.TextColor(func() s.Color { return stripColors(dark()).added }))
+				}
+				if w.removed > 0 {
+					ui.Text(fmt.Sprintf(" −%d", w.removed)).Style(s.FontWeight(600), s.TextColor(func() s.Color { return stripColors(dark()).removed }))
+				}
+			}).Style(s.Shrink(1), s.MinWidth(0), s.Padding(5, 0), s.FixedLineHeight(20), comes(1, 0, 4), s.Dynamic(func() s.Attr {
+				if follows() {
+					return s.MarginRight(0)
+				}
+				return s.MarginRight(s.AutoMargin)
+			}))
+		})
+		ui.Show(func() bool { return strip().place != "" }, func() {
+			a.stripSteps(doc, strip).Style(comes(2, 30, 4))
+		})
+		ui.DynamicOn(func() [3]stripButton { return strip().buttons }, func(buttons [3]stripButton) {
+			in := comes(3, 30, 4)
+			a.inSpaceColor(func() {
+				ui.Row().Style(s.Gap(8), s.NoShrink(true), s.Dynamic(func() s.Attr {
+					if st := strip(); st.place != "" && !follows() {
+						return s.PaddingLeft(8)
+					}
+					return s.PaddingLeft(0)
+				}), in).Children(func() {
+					for _, b := range buttons {
+						if b.do != "" {
+							a.stripButton(doc, b)
+						}
+					}
+				})
+			})
+		})
+	})
+}
+
+func (a *App) stripButton(doc func() *document, b stripButton) {
+	variant := sbtnSecondary
+	if b.primary {
+		variant = sbtnPrimary
+	}
+	btn := a.button("strip-"+b.do, b.label, variant, b.off)
+	btn.OnClick(func() { a.docStripDo(doc(), b.do, btn) })
+}
+
+// stripSteps says which place shows and goes to the ones before and after it.
+func (a *App) stripSteps(doc func() *document, strip func() docStrip) ui.Element {
+	row := ui.Row().Key("strip-steps").Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true), s.FontSize(12.5), s.TextColor(s.Palette.TextMuted),
+		s.Dynamic(func() s.Attr {
+			if strip().tone == stripWarn {
+				return s.Of(s.MarginLeft(-2), s.MarginRight(s.AutoMargin))
+			}
+			return s.Of(s.MarginLeft(0), s.MarginRight(0))
+		}))
+	step := func(do, label, key string, icon *ui.SVG) {
+		btn := ui.ButtonBase().Key("strip-"+do).Style(s.Width(28), s.Height(28), s.Radius(7), s.Align(s.Center), s.Justify(s.Center),
+			s.Cursor(s.CursorPointer), s.Hover(s.Background(s.Palette.Text.Alpha(.06)))).Label(label)
+		btn.Tooltip(func() string { a.watchModel(); return a.withKey(label, key) })
+		btn.Children(func() { ui.Icon(icon).Style(s.FontSize(15)) })
+		btn.OnClick(func() { a.docStripDo(doc(), do, btn) })
+	}
+	row.Children(func() {
+		ui.Text(func() string { return strip().place }).Style(s.NoWrap(true))
+		ui.Show(func() bool { return strip().steps }, func() {
+			step(stripDoPrev, i18n.T("上一处"), "change-prev", iconArrowUp)
+			step(stripDoNext, i18n.T("下一处"), "change-next", iconArrowDown)
+		})
+	})
+	return row
+}

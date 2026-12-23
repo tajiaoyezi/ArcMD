@@ -257,7 +257,7 @@ func selectTopFolderChildren(children []*vault.Node, activeDoc *document, sp *sp
 }
 
 func (a *App) topInlineChildDoc(sp *space.Space, ch *vault.Node) {
-	chosen := !a.updates.whatsNewOpen && a.doc != nil && a.doc.space == sp && a.doc.rel == ch.Path
+	chosen := a.pageShows(sp.ID, ch.Path)
 	chip := ui.Row().Key("top-child:"+ch.Path).Style(
 		s.Height(topFolderChildHeight),
 		s.Padding(0, 7),

@@ -934,7 +934,7 @@ func (a *App) buildSidebarSnapshot(sp *space.Space, live bool, rowEls map[string
 
 	makeNodeItem := func(n *vault.Node, depth int, parent string, index int) sidebarRowItem {
 		snap.nodesByPath[n.Path] = n
-		chosen := !a.updates.whatsNewOpen && !n.Dir && a.doc != nil && a.doc.space == sp && a.doc.rel == n.Path
+		chosen := !n.Dir && a.pageShows(sp.ID, n.Path)
 		renaming := live && a.renameSpace == sp.ID && a.renaming == n.Path
 		pinned := !n.Dir && inPins(sp, n.Path)
 		missing := !n.Dir && sp.IsExternal() && n.Missing
@@ -2087,7 +2087,7 @@ func (a *App) nodeRowWith(sp *space.Space, n *vault.Node, depth int, parent stri
 	fontSize, iconSize := a.sidebarRowFontSize(), a.sidebarRowIconSize()
 	isChosen := func() bool {
 		a.watchModel()
-		return !a.updates.whatsNewOpen && !n.Dir && a.doc != nil && a.doc.space == sp && a.doc.rel == n.Path
+		return !n.Dir && a.pageShows(sp.ID, n.Path)
 	}
 	isHighlighted := func() bool {
 		a.watchModel()
@@ -2354,7 +2354,7 @@ func (a *App) nodeRowWith(sp *space.Space, n *vault.Node, depth int, parent stri
 			return
 		}
 		fr := ui.Rect{X: r.X + inset, Y: r.Y + insetY, W: r.W - inset, H: max(0, r.H-2*insetY)}
-		hl := !settling && a.rowHighlighted(sp, n.Path, !a.updates.whatsNewOpen && !n.Dir && a.doc != nil && a.doc.space == sp && a.doc.rel == n.Path)
+		hl := !settling && a.rowHighlighted(sp, n.Path, !n.Dir && a.pageShows(sp.ID, n.Path))
 		var fill style.Color
 		lifted := false
 		if hl {

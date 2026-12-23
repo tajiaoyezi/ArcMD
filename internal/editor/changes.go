@@ -1,9 +1,11 @@
 package editor
 
 import (
+	"maps"
 	"math"
 	"slices"
 	"sort"
+	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/Ciao1019/ArcMD/internal/textlayout"
@@ -48,6 +50,8 @@ const (
 	ChangeBarMuted             // Softened accent bar (other changes).
 	ChangeBarAdded             // Added bar color (added block or whole new document).
 	ChangeBarRemoved           // Removed bar color (removed block or whole deleted document).
+	ChangeBarPending           // Orange bar (a conflict nobody decided yet).
+	ChangeBarDecided           // Softened added bar (a conflict that was decided).
 )
 
 // ChangeBlock marks a whole block, table row, table cell, range of code lines,
@@ -71,14 +75,27 @@ type ChangeBlock struct {
 type Changes struct {
 	Spans  []ChangeSpan
 	Blocks []ChangeBlock
+	// Bars draws one bar beside each of these stretches of the page, however
+	// many blocks and slots it has.
+	Bars []PlaceBar
+	// Notes says in a few words, after the last line of a text block, what
+	// changed about its formatting. It is keyed by block ID.
+	Notes map[string]string
+	// CodeNumbers replaces the line numbers of a code block, by block ID: one
+	// number a line, 0 for none.
+	CodeNumbers map[string][]int
 	// Progress scales marker reveal in [0, 1]. When HasProgress is false and
 	// Progress is zero, markers render at full progress (1).
 	Progress    float32
 	HasProgress bool
+	// Since makes the marks draw themselves in, each top-level block from
+	// Since plus its delay in Delays on. The zero time shows them at once.
+	Since  time.Time
+	Delays map[string]time.Duration
 }
 
 func (c Changes) empty() bool {
-	return len(c.Spans) == 0 && len(c.Blocks) == 0
+	return len(c.Spans) == 0 && len(c.Blocks) == 0 && len(c.Bars) == 0 && len(c.Notes) == 0 && len(c.CodeNumbers) == 0
 }
 
 func (c Changes) revealProgress() float32 {
@@ -91,8 +108,13 @@ func (c Changes) revealProgress() float32 {
 func sameChanges(a, b Changes) bool {
 	return a.Progress == b.Progress &&
 		a.HasProgress == b.HasProgress &&
+		a.Since.Equal(b.Since) &&
 		slices.Equal(a.Spans, b.Spans) &&
-		slices.Equal(a.Blocks, b.Blocks)
+		slices.Equal(a.Blocks, b.Blocks) &&
+		slices.EqualFunc(a.Bars, b.Bars, PlaceBar.equal) &&
+		maps.Equal(a.Notes, b.Notes) &&
+		maps.Equal(a.Delays, b.Delays) &&
+		maps.EqualFunc(a.CodeNumbers, b.CodeNumbers, slices.Equal[[]int])
 }
 
 type tableRowKey struct {
@@ -126,8 +148,13 @@ func (e *Editor) setChanges(c Changes) {
 	e.changes = Changes{
 		Spans:       slices.Clone(c.Spans),
 		Blocks:      slices.Clone(c.Blocks),
+		Bars:        slices.Clone(c.Bars),
+		Notes:       maps.Clone(c.Notes),
+		CodeNumbers: maps.Clone(c.CodeNumbers),
 		Progress:    c.Progress,
 		HasProgress: c.HasProgress,
+		Since:       c.Since,
+		Delays:      maps.Clone(c.Delays),
 	}
 	e.rebuildChangeIndex()
 }
@@ -139,7 +166,7 @@ func (e *Editor) rebuildChangeIndex() {
 		return
 	}
 	e.hasChanges = true
-	var idx changeIndex
+	idx := changeIndex{hasLeftBars: len(e.changes.Bars) > 0}
 	if len(e.changes.Spans) > 0 {
 		idx.spansByBlock = make(map[string][]ChangeSpan, len(e.changes.Spans))
 		for _, sp := range e.changes.Spans {
@@ -253,6 +280,10 @@ func (e *Editor) changeBarColor(bar ChangeBar, t *ui.Theme, progress float32) (m
 		return scaleColorAlpha(e.page.Changes.AddedBar, 0.70*progress), true
 	case ChangeBarRemoved:
 		return scaleColorAlpha(e.page.Changes.RemovedBar, 0.70*progress), true
+	case ChangeBarPending:
+		return scaleColorAlpha(e.page.Changes.PendingBar, progress), true
+	case ChangeBarDecided:
+		return scaleColorAlpha(e.page.Changes.AddedBar, 0.60*progress), true
 	default:
 		return mygostyle.Color{}, false
 	}
@@ -397,6 +428,7 @@ func (e *Editor) rowHasWholeBlockFill(r row) bool {
 // rowMarkerChangeColor overrides bullet, number, and task checkbox ink when
 // the row or whole document is marked as removed.
 func (e *Editor) rowMarkerChangeColor(r row, progress float32) (mygostyle.Color, bool) {
+	progress = e.markProgress(r.leaf.Owner, progress)
 	if !e.hasChanges || progress <= 0 {
 		return mygostyle.Color{}, false
 	}
@@ -486,7 +518,7 @@ func (e *Editor) paintCodeLineChanges(p *ui.Painter, bounds ui.Rect, d decoratio
 	if !e.hasChanges || d.id == "" {
 		return
 	}
-	progress := e.changes.revealProgress()
+	progress := e.markProgress(d.ownerID, e.changes.revealProgress())
 	if progress <= 0 {
 		return
 	}
@@ -573,6 +605,7 @@ func (e *Editor) paintCodeLineChanges(p *ui.Painter, bounds ui.Rect, d decoratio
 // paintTableCellChangeFill paints added or removed tint inside a table cell,
 // clipped to the table's rounded outer frame and below grid hairlines.
 func (e *Editor) paintTableCellChangeFill(p *ui.Painter, cellRect ui.Rect, d decoration, tableFrame ui.Rect, rad, progress float32) {
+	progress = e.markProgress(d.ownerID, progress)
 	if !e.hasChanges || progress <= 0 {
 		return
 	}
@@ -591,7 +624,8 @@ func (e *Editor) paintTableCellChangeFill(p *ui.Painter, cellRect ui.Rect, d dec
 
 // paintCalloutChangeFill tints a callout block when marked as whole-block added
 // or removed.
-func (e *Editor) paintCalloutChangeFill(p *ui.Painter, r ui.Rect, id string, progress float32) {
+func (e *Editor) paintCalloutChangeFill(p *ui.Painter, r ui.Rect, id, owner string, progress float32) {
+	progress = e.markProgress(owner, progress)
 	if !e.hasChanges || progress <= 0 || id == "" {
 		return
 	}
@@ -608,7 +642,8 @@ func (e *Editor) paintCalloutChangeFill(p *ui.Painter, r ui.Rect, id string, pro
 
 // paintQuoteChangeFill tints a quote or blockquote container when marked as
 // whole-block added or removed.
-func (e *Editor) paintQuoteChangeFill(p *ui.Painter, r ui.Rect, id string, inColumn bool, progress float32) {
+func (e *Editor) paintQuoteChangeFill(p *ui.Painter, r ui.Rect, id, owner string, inColumn bool, progress float32) {
+	progress = e.markProgress(owner, progress)
 	if !e.hasChanges || progress <= 0 || id == "" {
 		return
 	}
@@ -686,6 +721,7 @@ func (e *Editor) paintWholeBlockChangeFills(p *ui.Painter, bounds ui.Rect, rowSl
 		if !ok || cb.BarOnly {
 			continue
 		}
+		progress := e.markProgress(r.leaf.Owner, progress)
 		fill, ok := e.changeBlockFillColor(cb.Kind, progress)
 		if !ok {
 			continue
@@ -733,6 +769,7 @@ func (e *Editor) paintChangeLeftBars(p *ui.Painter, bounds ui.Rect, rowSlack flo
 				bar = ChangeBarAdded
 			}
 		}
+		progress := e.markProgress("", progress)
 		if col, ok := e.changeBarColor(bar, t, progress); ok {
 			docTop := e.indexedHandle(0).top
 			if len(e.rows) > 0 {
@@ -772,6 +809,7 @@ func (e *Editor) paintChangeLeftBars(p *ui.Painter, bounds ui.Rect, rowSlack flo
 			continue
 		}
 		ddx, ddy := e.decorationOffset(d)
+		progress := e.markProgress(d.ownerID, progress)
 		switch d.kind {
 		case "table":
 			// Per-row bars beside table rows.
@@ -876,6 +914,7 @@ func (e *Editor) paintChangeLeftBars(p *ui.Painter, bounds ui.Rect, rowSlack flo
 		if !ok || cb.LeftBar == ChangeBarNone {
 			continue
 		}
+		progress := e.markProgress(r.leaf.Owner, progress)
 		col, ok := e.changeBarColor(cb.LeftBar, t, progress)
 		if !ok {
 			continue
@@ -890,11 +929,15 @@ func (e *Editor) paintChangeLeftBars(p *ui.Painter, bounds ui.Rect, rowSlack flo
 		}, col, barRad)
 		drawn[b.ID] = true
 	}
+	if !draggedOnly {
+		e.paintPlaceBars(p, bounds, top, bottom, t, progress)
+	}
 }
 
 // paintRowChangeSpansBackground draws the translucent green/red inline fills
 // behind text selection, comments, and glyphs so all overlays stay legible.
 func (e *Editor) paintRowChangeSpansBackground(p *ui.Painter, bounds ui.Rect, r row, dx, dy, scrollX, scrollY, progress float32) {
+	progress = e.markProgress(r.leaf.Owner, progress)
 	if !e.hasChanges || progress <= 0 || !e.rowShowsChangeSpans(r) {
 		return
 	}
@@ -945,6 +988,7 @@ func (e *Editor) paintRowChangeSpansBackground(p *ui.Painter, bounds ui.Rect, r 
 // drawRowForeground paints row r's foreground glyphs, recoloring removed blocks,
 // whole-document deletions, or inline ChangeRemoved spans without reshaping.
 func (e *Editor) drawRowForeground(p *ui.Painter, r row, x, y float32, ink mygostyle.Color, progress float32) {
+	progress = e.markProgress(r.leaf.Owner, progress)
 	if !e.hasChanges || progress <= 0 || r.layout == nil || r.leaf.Block == nil {
 		r.layout.TextLayout.DrawForeground(p, x, y, ink)
 		return
@@ -1013,6 +1057,7 @@ func (e *Editor) drawRowForeground(p *ui.Painter, r row, x, y float32, ink mygos
 // strikethrough lines for removed blocks or spans and dotted underlines for
 // format-only spans.
 func (e *Editor) paintRowChangeSpansForeground(p *ui.Painter, bounds ui.Rect, r row, dx, dy, scrollX, scrollY float32, t *ui.Theme, progress float32) {
+	progress = e.markProgress(r.leaf.Owner, progress)
 	if !e.hasChanges || progress <= 0 || !e.rowShowsChangeSpans(r) {
 		return
 	}
@@ -1091,7 +1136,13 @@ type Slot struct {
 	Key    string  // stable identity: preserves focus, caret, and typed text
 	Before string  // ID of top-level block it stands before; "" appends at the end
 	Height float32 // height to reserve in unzoomed DIPs
-	Build  func()  // mounts the control inside the reserved area
+	// Fit takes the height of what Build mounted once it was laid out; Height
+	// stands in until then.
+	Fit bool
+	// Lead and Tail are the room above and below the content that Height
+	// includes: a Place starts and ends inside them.
+	Lead, Tail float32
+	Build      func() // mounts the control inside the reserved area
 }
 
 type slotSpec struct {
@@ -1119,6 +1170,7 @@ type laidSlot struct {
 type pendingTargetScroll struct {
 	blockID string
 	slotKey string
+	place   Place
 }
 
 func sanitizeSlotHeight(h float32) float32 {
@@ -1149,12 +1201,20 @@ func (e *Editor) setSlots(slots []Slot) {
 		}
 		seen[sl.Key] = true
 		sl.Height = sanitizeSlotHeight(sl.Height)
+		if fit := e.slotFit[sl.Key]; sl.Fit && fit > 0 {
+			sl.Height = fit
+		}
 		clean = append(clean, sl)
 		if sl.Build != nil {
 			e.slotBuilds[sl.Key] = sl.Build
 		}
 	}
 	e.slots = clean
+	for key := range e.slotFit {
+		if !seen[key] {
+			delete(e.slotFit, key)
+		}
+	}
 }
 
 // slotsDisabled reports whether slots should be omitted from layout and
@@ -1519,10 +1579,14 @@ func (e *Editor) SmoothScrollToSlot(key string) bool {
 
 func (e *Editor) runPendingScroll() {
 	p := e.pendingScroll
-	if p.blockID == "" && p.slotKey == "" {
+	if p.blockID == "" && p.slotKey == "" && p.place.empty() {
 		return
 	}
 	e.pendingScroll = pendingTargetScroll{}
+	if !p.place.empty() {
+		e.jumpToPlace(p.place)
+		return
+	}
 	if p.blockID != "" {
 		if rc, ok := e.BlockRect(p.blockID); ok {
 			e.jumpTo(p.blockID, rc.Y)
@@ -1620,8 +1684,12 @@ func (e *Editor) mountSlotControls(layoutUpdate *ui.Signal[uint64]) {
 			mygostyle.Left(func() float32 { return geom().X }),
 			mygostyle.Top(func() float32 { return geom().Y }),
 			mygostyle.Width(func() float32 { return geom().W }),
-			mygostyle.Height(func() float32 { return geom().H }),
 		)
+		if e.slotFits(key) {
+			e.fitSlot(key, box)
+		} else {
+			box.Style(mygostyle.Height(func() float32 { return geom().H }))
+		}
 		ui.Effect(func() {
 			if box.FocusWithin() {
 				if focusedKey.Peek() != key {

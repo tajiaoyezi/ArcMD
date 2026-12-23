@@ -1125,6 +1125,7 @@ func pageStyle(dark bool) editor.Page {
 			RemovedBlock: style.RGBA(220, 38, 38, 0.075),
 			RemovedBar:   style.Hex("#C2410C"),
 			RemovedText:  style.Hex("#8A5A55"),
+			PendingBar:   style.Hex("#D97706"),
 		},
 		// Text colors and highlights, by document.TextColors and
 		// document.TextHighlights name.
@@ -1316,6 +1317,7 @@ func darkPageStyle() editor.Page {
 			RemovedBlock: style.RGBA(248, 113, 113, 0.11),
 			RemovedBar:   style.Hex("#FB923C"),
 			RemovedText:  style.Hex("#C9A3A1"),
+			PendingBar:   style.Hex("#F59E0B"),
 		},
 		TextColors: map[string]style.Color{
 			"gray": style.Hex("#8F959E"), "red": style.Hex("#F76964"), "orange": style.Hex("#FF9A2E"), "yellow": style.Hex("#FFC60A"),
@@ -3134,6 +3136,31 @@ func commentColors(dark bool, look spaceLook) commentPalette {
 		avatarOtherInk: style.Hex("#047857"),
 		btnConfirmBg:   acc,
 		btnCancelBg:    black.Alpha(0.18),
+	}
+}
+
+// stripPalette colors the strip over a document's page.
+type stripPalette struct {
+	warn, warnFill     style.Color
+	failed, failedFill style.Color
+	ok                 style.Color
+	added, removed     style.Color
+}
+
+func stripColors(dark bool) stripPalette {
+	if dark {
+		return stripPalette{
+			warn: style.Hex("#F59E0B"), warnFill: style.Hex("#3A3124"),
+			failed: style.Hex("#EF4444"), failedFill: style.Hex("#3B2629"),
+			ok:    style.Hex("#4ADE80"),
+			added: style.Hex("#4ADE80"), removed: style.Hex("#FB923C"),
+		}
+	}
+	return stripPalette{
+		warn: style.Hex("#D97706"), warnFill: style.Hex("#FBF1E6"),
+		failed: style.Hex("#DC2626"), failedFill: style.Hex("#FCEBEB"),
+		ok:    style.Hex("#15803D"),
+		added: style.Hex("#15803D"), removed: style.Hex("#C2410C"),
 	}
 }
 

@@ -68,6 +68,7 @@ type bookmarkState struct {
 	locateTargetY float32
 	locateFlash   bool
 	flash         string
+	flashPlace    Place
 	flashAt       time.Time
 	// renaming is the outline entry whose label is being typed.
 	renaming, name string
@@ -863,7 +864,7 @@ func (e *Editor) flashBlock(id string) {
 // then lets it fade.
 func (e *Editor) paintFlash(p *ui.Painter, bounds ui.Rect) {
 	b := &e.bookmarks
-	if b.flash == "" {
+	if b.flash == "" && b.flashPlace.empty() {
 		return
 	}
 	if b.flashAt.IsZero() {
@@ -871,10 +872,13 @@ func (e *Editor) paintFlash(p *ui.Painter, bounds ui.Rect) {
 	}
 	since := p.Now().Sub(b.flashAt)
 	if since >= flashHold+flashFade {
-		b.flash = ""
+		b.flash, b.flashPlace = "", Place{}
 		return
 	}
 	r, ok := e.blockSpan(b.flash)
+	if b.flash == "" {
+		r, ok = e.placeFlashRect(b.flashPlace)
+	}
 	if !ok {
 		return
 	}

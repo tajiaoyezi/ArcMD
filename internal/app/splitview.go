@@ -118,7 +118,11 @@ func (a *App) splitLayout(s *splitGroup, bar ui.TitleBar, caption float32) {
 				reserve = caption
 			}
 			e.Children(func() {
-				ui.DynamicOn(func() documentPresentation { return a.pagePresentation(pane.doc) }, func(documentPresentation) {
+				ui.DynamicOn(func() documentPresentation {
+					page := a.pagePresentation(pane.doc)
+					page.review = nil // the card stays, only the page in it changes
+					return page
+				}, func(documentPresentation) {
 					a.splitPaneView(s, pane, i, func() float32 { return rect().W }, reserve)
 				})
 			})
@@ -161,6 +165,7 @@ func (a *App) splitPaneView(s *splitGroup, pane *splitPane, index int, width fun
 			at, history              int
 			dirty, saveErr, conflict bool
 			missing                  bool
+			review                   *docReview
 			options                  uint64
 			width                    int
 			dark                     bool
@@ -181,6 +186,7 @@ func (a *App) splitPaneView(s *splitGroup, pane *splitPane, index int, width fun
 				k.saveErr = d.saveErr != nil
 				k.conflict = d.conflict
 				k.missing = d.missing
+				k.review = d.shownReview()
 			}
 			return k
 		},
@@ -197,7 +203,10 @@ func (a *App) splitPaneView(s *splitGroup, pane *splitPane, index int, width fun
 				})
 			})
 		} else {
-			a.documentContent(d, ui.Untrack(width)-2)
+			a.documentStrip(func() *document { return d })
+			ui.DynamicOn(func() *docReview { a.watchModel(); return d.shownReview() }, func(*docReview) {
+				a.documentContent(d, ui.Untrack(width)-2)
+			})
 		}
 	})
 	card.DrawOver(func(p *ui.Painter, r ui.Rect) {
@@ -237,9 +246,13 @@ func (a *App) paneToolbar(s *splitGroup, pane *splitPane, index int, width, capt
 		address.Children(func() {
 			name := i18n.T("搜索或打开文档…")
 			if d != nil {
+				sp, rel := d.space, d.rel
 				name = d.title()
+				if r := d.shownReview(); r != nil && !r.own() {
+					sp, rel, name = r.space, r.rel, gitFileName(r.rel)
+				}
 				if width >= 325 {
-					fileIcon(d.rel, a.iconTitle(d.space.ID, d.rel), 14)
+					fileIcon(rel, a.iconTitle(sp.ID, rel), 14)
 				}
 			}
 			ui.Text(name).Style(style.FontSize(12), style.SingleLine(true), style.Grow(1), style.MinWidth(0), style.TextColor(style.Palette.TextMuted))

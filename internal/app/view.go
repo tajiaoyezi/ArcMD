@@ -516,8 +516,12 @@ func (a *App) shortcuts() {
 				}
 			} else if len(a.picks) > 0 {
 				a.clearPicks("")
+			} else {
+				a.leaveReview(a.doc)
 			}
 		})
+		a.commandShortcut("change-prev", func() { a.stepChange(a.doc, -1) })
+		a.commandShortcut("change-next", func() { a.stepChange(a.doc, 1) })
 		a.commandShortcut("palette", func() { a.openPalette() })
 		// Library allows switching workspace modes, while a dialog over it
 		// must keep its keyboard focus and pending edits.
@@ -847,6 +851,7 @@ func (a *App) mainWithDock(dock func() float32) {
 				a.splitDropTarget(card)
 				a.tourMark("bookmarks", card)
 				card.Children(func() {
+					a.documentStrip(func() *document { return a.doc })
 					ui.DynamicOn(func() documentPresentation { return a.pagePresentation(a.doc) }, func(state documentPresentation) { a.documentContent(state.doc, ui.Untrack(cardWidth)) })
 				})
 			})
@@ -896,6 +901,7 @@ type documentPresentation struct {
 	draftRoot                            string
 	draftCardOpen                        bool
 	doc                                  *document
+	review                               *docReview
 	space                                *space.Space
 	key                                  string
 	mapView                              *editor.MindMap
@@ -913,6 +919,7 @@ func (a *App) pagePresentation(d *document) documentPresentation {
 		m.draftRoot = a.spaceForm.root
 		m.draftCardOpen = a.spaceForm.cardOpen
 	}
+	m.review = a.reviewFor(d)
 	if d != nil {
 		m.key = d.viewKey()
 		if d.mdz != nil {
@@ -955,6 +962,10 @@ func (a *App) documentContent(d *document, cardWidth float32) {
 	}
 	if a.updates.whatsNewOpen {
 		a.whatsNewDocumentView(cardWidth)
+		return
+	}
+	if r := a.reviewFor(d); r != nil {
+		a.reviewPage(r, cardWidth)
 		return
 	}
 	if d == nil {
@@ -1181,6 +1192,10 @@ func (a *App) address(reserveDrag bool) {
 			ui.Text("v"+ver+" "+i18n.T("更新日志")+".md").Style(style.FontWeight(500), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 			return
 		}
+		if r := a.reviewFor(a.doc); r != nil && !r.own() {
+			a.addressOf(r.space, r.rel)
+			return
+		}
 		if a.doc == nil {
 			if sp := a.state.ActiveSpace(); sp != nil {
 				spaceGlyph(sp.Icon, sp.Symbol, sp.Name, 14, style.Palette.Accent)
@@ -1192,19 +1207,8 @@ func (a *App) address(reserveDrag bool) {
 			}
 			return
 		}
-		fileIcon(a.doc.rel, a.iconTitle(a.doc.space.ID, a.doc.rel), 16)
-		sp := a.doc.space
-		parts := []string{sp.Name}
-		if dir := path.Dir(a.doc.rel); dir != "." {
-			parts = append(parts, strings.Split(dir, "/")...)
-		}
-		ui.Text(strings.Join(parts, " / ")+" /").Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
-		tip := a.doc.rel
-		if sp.IsExternal() {
-			tip = sp.ExternalFiles[a.doc.rel]
-		}
-		ui.Text(path.Base(a.doc.rel)).Style(style.FontWeight(500), style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).Tooltip(tip)
 		d := a.doc
+		a.addressOf(d.space, d.rel)
 		ui.DynamicOn(func() string {
 			a.watchModel()
 			if d.saveErr != nil {
@@ -1229,6 +1233,21 @@ func (a *App) address(reserveDrag bool) {
 	f.OnClick(func() {
 		a.openPalette()
 	})
+}
+
+// addressOf shows where the file rel of sp is.
+func (a *App) addressOf(sp *space.Space, rel string) {
+	fileIcon(rel, a.iconTitle(sp.ID, rel), 16)
+	parts := []string{sp.Name}
+	if dir := path.Dir(rel); dir != "." {
+		parts = append(parts, strings.Split(dir, "/")...)
+	}
+	ui.Text(strings.Join(parts, " / ")+" /").Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+	tip := rel
+	if sp.IsExternal() {
+		tip = sp.ExternalFiles[rel]
+	}
+	ui.Text(path.Base(rel)).Style(style.FontWeight(500), style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).Tooltip(tip)
 }
 
 func (a *App) temporaryExternalControls(t *ui.Theme, sp *space.Space, rel string) {

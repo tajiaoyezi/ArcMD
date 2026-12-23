@@ -180,6 +180,7 @@ type ChangeStyle struct {
 	RemovedBlock s.Color
 	RemovedBar   s.Color
 	RemovedText  s.Color
+	PendingBar   s.Color
 }
 
 // pageOf fills a Page from the theme where the host left it empty.
@@ -265,6 +266,7 @@ func pageOf(p Page, t *ui.Theme) Page {
 		set(&ch.RemovedBlock, t.Danger.Alpha(.11))
 		set(&ch.RemovedBar, t.Warning.Mix(t.Danger, .45))
 		set(&ch.RemovedText, t.TextMuted.Mix(t.Danger, .25))
+		set(&ch.PendingBar, t.Warning)
 	} else {
 		set(&ch.AddedSpan, t.Success.Alpha(.18))
 		set(&ch.AddedBlock, t.Success.Alpha(.10))
@@ -273,6 +275,7 @@ func pageOf(p Page, t *ui.Theme) Page {
 		set(&ch.RemovedBlock, t.Danger.Alpha(.075))
 		set(&ch.RemovedBar, t.Warning.Mix(t.Danger, .55))
 		set(&ch.RemovedText, t.TextMuted.Mix(t.Danger, .30))
+		set(&ch.PendingBar, t.Warning)
 	}
 	set(&p.TagFill, t.Accent.Alpha(.1))
 	if p.Tags == ([TagPaletteSize]TagBadge{}) {

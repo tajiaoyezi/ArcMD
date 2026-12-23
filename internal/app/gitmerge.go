@@ -87,14 +87,12 @@ type gitChangeEntry struct {
 }
 
 type gitChangesState struct {
-	revision      uint64
-	open          bool
-	singleGitDiff bool
-	modalTitle    string
-	items         []gitChangeEntry
-	copiedKey     string
-	copiedUntil   time.Time
-	scroll        uistate.ScrollPosition
+	revision    uint64
+	open        bool
+	items       []gitChangeEntry
+	copiedKey   string
+	copiedUntil time.Time
+	scroll      uistate.ScrollPosition
 }
 
 type threeWayMergeState struct {
@@ -424,8 +422,6 @@ func (a *App) findConflictForDoc(d *document) (persistedConflict, bool) {
 
 // openGitChanges scans synced / active Spaces and opens the Git-style Changes & Diff modal.
 func (a *App) openGitChanges() {
-	a.gitChanges.singleGitDiff = false
-	a.gitChanges.modalTitle = ""
 	a.refreshGitChanges()
 	a.gitChanges.open = true
 }
@@ -732,29 +728,6 @@ func (a *App) openThreeWayMerge(spaceID, spaceName, rel, conflictCopyRel, baseTe
 		editingLine:      -1,
 		focusChunk:       firstConflict,
 	}
-}
-
-func (a *App) openGitFileDiff(sp *space.Space, title, rel, oldText, newText string, status merge.FileStatus) {
-	if sp == nil {
-		return
-	}
-	diff := merge.UnifiedDiff(oldText, newText, 3)
-	a.gitChanges.open = true
-	a.gitChanges.singleGitDiff = true
-	a.gitChanges.modalTitle = title
-	a.gitChanges.items = []gitChangeEntry{{
-		Key:           sp.ID + ":" + title,
-		SpaceID:       sp.ID,
-		SpaceName:     sp.Name,
-		Path:          rel,
-		Status:        status,
-		OldText:       oldText,
-		NewText:       newText,
-		Diff:          diff,
-		ExpandedSkips: map[int]bool{},
-	}}
-	a.gitChanges.revision++
-	a.modelChanged()
 }
 
 func (a *App) openMergeForGitConflict(sp *space.Space, cf spacegit.MergeConflict) {
@@ -1295,17 +1268,13 @@ func (a *App) gitChangesView() {
 					ui.Box().Style(s.Width(32), s.Height(32)).Style(s.NoShrink(true), s.Radius(8), s.Align(s.Center), s.Justify(s.Center), s.Background(t.Accent.Alpha(0.14))).Children(func() {
 						ui.Icon(iconGitCompare).Style(s.FontSize(16), s.TextColor(t.Accent))
 					})
-					headerTitle := i18n.T("变更与冲突")
-					if gc.singleGitDiff && gc.modalTitle != "" {
-						headerTitle = gc.modalTitle
-					}
-					ui.Text(headerTitle).Style(s.FontSize(17), s.FontWeight(600), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+					ui.Text(i18n.T("变更与冲突")).Style(s.FontSize(17), s.FontWeight(600), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 					if conflictCount > 0 {
 						ui.Row().Style(s.Padding(2, 8), s.Radius(6), s.Gap(4), s.Align(s.Center), s.Background(dl.conflictBadgeBg), s.NoShrink(true)).Children(func() {
 							ui.Textf(i18n.T("%d 处冲突"), conflictCount).Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(dl.conflictInk))
 						})
 					}
-					if changeCount > 0 && !gc.singleGitDiff {
+					if changeCount > 0 {
 						ui.Row().Style(s.Padding(2, 8), s.Radius(6), s.Gap(4), s.Align(s.Center), s.Background(dl.modBadgeBg), s.NoShrink(true)).Children(func() {
 							ui.Textf(i18n.T("%d 个文件变更"), changeCount).Style(s.FontSize(11.5), s.FontWeight(500), s.TextColor(dl.modBadgeInk))
 						})
@@ -1315,24 +1284,22 @@ func (a *App) gitChangesView() {
 						ui.Textf("−%d", totalDel).Style(s.Font("monospace"), s.FontSize(12), s.FontWeight(600), s.TextColor(dl.delInk), s.NoShrink(true))
 					}
 					ui.Spacer()
-					if !gc.singleGitDiff {
-						iconButton("refresh-git", iconRefresh, i18n.T("刷新变更"), i18n.T("刷新变更列表"), false).Style(s.Width(28), s.Height(28)).OnClick(func() {
-							a.refreshGitChanges()
+					iconButton("refresh-git", iconRefresh, i18n.T("刷新变更"), i18n.T("刷新变更列表"), false).Style(s.Width(28), s.Height(28)).OnClick(func() {
+						a.refreshGitChanges()
+					})
+					modelView(a, a.cloudStatus, func() {
+						st := a.cloudStatus()
+						if !st.enabled {
+							return
+						}
+						label := i18n.T("立即同步")
+						if st.busy {
+							label = i18n.T("同步中…")
+						}
+						a.button("git-sync-now", label, sbtnPrimary, st.busy).OnClick(func() {
+							a.runPluginCommand(a.findInstalledPlugin(cloudSyncPluginID), "sync-now", nil, false)
 						})
-						modelView(a, a.cloudStatus, func() {
-							st := a.cloudStatus()
-							if !st.enabled {
-								return
-							}
-							label := i18n.T("立即同步")
-							if st.busy {
-								label = i18n.T("同步中…")
-							}
-							a.button("git-sync-now", label, sbtnPrimary, st.busy).OnClick(func() {
-								a.runPluginCommand(a.findInstalledPlugin(cloudSyncPluginID), "sync-now", nil, false)
-							})
-						})
-					}
+					})
 					iconButton("close-git", iconX, i18n.T("关闭"), i18n.T("关闭"), false).Style(s.Width(28), s.Height(28)).OnClick(func() {
 						gc.open = false
 					})

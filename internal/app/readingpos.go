@@ -248,6 +248,9 @@ func preserveDocumentViewState(from, to *document) {
 	if from.baseZoom > 0 {
 		to.baseZoom = from.baseZoom
 	}
+	if from.review != nil {
+		to.review, from.review.over = from.review, to
+	}
 	if from.hasDocZoom && !to.hasDocZoom {
 		to.hasDocZoom = true
 		to.docZoom = from.docZoom

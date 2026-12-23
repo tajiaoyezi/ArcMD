@@ -3,75 +3,87 @@ package spacegit
 import (
 	"os"
 	"path/filepath"
+	"sync"
 
-	"github.com/Ciao1019/ArcMD/internal/merge"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
-// WorkingFileDiff returns HEAD vs working tree content and structured unified diff for rel.
-func WorkingFileDiff(root, rel string) (oldText, newText string, diff merge.FileDiff, err error) {
-	if root == "" {
-		return "", "", merge.FileDiff{}, os.ErrInvalid
-	}
-	dst, err := resolveRepoPath(root, rel)
-	if err != nil {
-		return "", "", merge.FileDiff{}, err
-	}
-	unlock := lockRepo(root)
-	defer unlock()
-	repo, err := openRepo(root)
-	if err != nil {
-		return "", "", merge.FileDiff{}, err
-	}
-	rel = filepath.ToSlash(rel)
-	if head, err := repo.Head(); err == nil && head != nil {
-		if c, err := repo.CommitObject(head.Hash()); err == nil {
-			if tr, err := c.Tree(); err == nil {
-				if data, ok, _ := readTreeFile(tr, rel); ok {
-					oldText = string(data)
-				}
-			}
-		}
-	}
-	if data, err := os.ReadFile(dst); err == nil {
-		newText = string(data)
-	}
-	return oldText, newText, merge.UnifiedDiff(oldText, newText, 3), nil
+// Versions reads files as two versions of a repository have them: a commit and
+// the one before it, or the last commit and the folder as it is.
+//
+// It does not wait for the repository. It only reads commits, which never
+// change, so it answers while a push or a fetch is under way.
+type Versions struct {
+	root     string
+	mu       sync.Mutex // a tree remembers what was looked up in it
+	old, new *object.Tree
+	working  bool
 }
 
-// CommitFileDiff returns first-parent vs commitHash content and unified diff for rel.
-func CommitFileDiff(root, commitHash, rel string) (oldText, newText string, diff merge.FileDiff, err error) {
+// OpenVersions opens the versions around the commit hash, or without one the
+// last commit and the folder.
+func OpenVersions(root, hash string) (*Versions, error) {
 	if root == "" {
-		return "", "", merge.FileDiff{}, os.ErrInvalid
+		return nil, os.ErrInvalid
 	}
-	unlock := lockRepo(root)
-	defer unlock()
 	repo, err := openRepo(root)
 	if err != nil {
-		return "", "", merge.FileDiff{}, err
+		return nil, err
 	}
-	rel = filepath.ToSlash(rel)
-	c, err := repo.CommitObject(plumbing.NewHash(commitHash))
+	v := &Versions{root: root, working: hash == ""}
+	if v.working {
+		head, err := repo.Head()
+		if err != nil { // nothing is committed yet
+			return v, nil
+		}
+		c, err := repo.CommitObject(head.Hash())
+		if err != nil {
+			return nil, err
+		}
+		v.old, err = c.Tree()
+		return v, err
+	}
+	c, err := repo.CommitObject(plumbing.NewHash(hash))
 	if err != nil {
-		return "", "", merge.FileDiff{}, err
+		return nil, err
 	}
-	var oldTree, newTree *object.Tree
-	newTree, _ = c.Tree()
+	if v.new, err = c.Tree(); err != nil {
+		return nil, err
+	}
 	if c.NumParents() > 0 {
-		if parent, err := c.Parent(0); err == nil {
-			oldTree, _ = parent.Tree()
+		parent, err := c.Parent(0)
+		if err != nil {
+			return nil, err
+		}
+		if v.old, err = parent.Tree(); err != nil {
+			return nil, err
 		}
 	}
-	if oldTree != nil {
-		if data, ok, _ := readTreeFile(oldTree, rel); ok {
-			oldText = string(data)
-		}
+	return v, nil
+}
+
+// Old returns rel as it was, and whether there was such a file.
+func (v *Versions) Old(rel string) ([]byte, bool, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return readTreeFile(v.old, filepath.ToSlash(rel))
+}
+
+// New returns rel as the later version has it, and whether it does.
+func (v *Versions) New(rel string) ([]byte, bool, error) {
+	if !v.working {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		return readTreeFile(v.new, filepath.ToSlash(rel))
 	}
-	if newTree != nil {
-		if data, ok, _ := readTreeFile(newTree, rel); ok {
-			newText = string(data)
-		}
+	full, err := resolveRepoPath(v.root, rel)
+	if err != nil {
+		return nil, false, err
 	}
-	return oldText, newText, merge.UnifiedDiff(oldText, newText, 3), nil
+	data, err := os.ReadFile(full)
+	if os.IsNotExist(err) {
+		return nil, false, nil
+	}
+	return data, err == nil, err
 }

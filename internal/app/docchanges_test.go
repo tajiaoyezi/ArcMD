@@ -1,0 +1,550 @@
+package app
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Ciao1019/ArcMD/internal/editor"
+	"github.com/Ciao1019/ArcMD/internal/i18n"
+	"github.com/egoist/mygo/ui"
+)
+
+// review is the page with changes that takes the place of the document's.
+func (d *gitDemo) review() *docReview {
+	d.t.Helper()
+	r := d.a.reviewFor(d.a.doc)
+	if r == nil {
+		d.t.Fatalf("no page with changes, got %v", d.tt.Texts())
+	}
+	return r
+}
+
+// page is the text of the page with changes.
+func (d *gitDemo) page() string { d.t.Helper(); return d.review().ed.Doc.PlainText() }
+
+func (d *gitDemo) noReview() {
+	d.t.Helper()
+	if d.a.reviewFor(d.a.doc) != nil {
+		d.t.Fatal("expected the document itself")
+	}
+	d.lacks("和上次提交相比", "返回编辑", "关闭")
+}
+
+func TestReviewShowsWhatChanged(t *testing.T) {
+	d := newDocDemo(t)
+	d.press("还有 3 个文件")
+	d.click("周会纪要")
+	r := d.review()
+	if d.a.doc.rel != gitDemoMinutes || !r.own() {
+		t.Fatalf("expected the document's own page, got %q", d.a.doc.rel)
+	}
+	d.has("和上次提交相比 +3 −2", "第 1 处，共 3 处", "6 段没有改动", "返回编辑")
+	page := d.page()
+	for _, want := range []string{"完成了两四轮", "灰度期间暂停其他功能发布。", "每天下午五点在群里同步一次数据。", "整理灰度名单，周三前发出"} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("expected %q in %q", want, page)
+		}
+	}
+	if strings.Contains(page, "周二：走一遍") {
+		t.Fatal("expected the paragraphs without changes folded")
+	}
+	if got := d.a.doc.ed.Doc.PlainText(); strings.Contains(got, "两四轮") || d.a.doc.hasUnsavedChanges() {
+		t.Fatal("the document must stay as it is")
+	}
+	// It is only read, and so are the controls over it.
+	if !r.ed.ReadOnly || d.a.doc.ed.ReadOnly {
+		t.Fatal("expected a page that is only read over a document that is not")
+	}
+	if n, ok := d.tt.AccessByRole(ui.RoleButton, "编辑中，点击设为只读"); !ok || !n.Disabled {
+		t.Fatal("expected the lock at rest")
+	}
+	d.tt.Type("不会写进去")
+	d.settle()
+	if strings.Contains(d.page()+d.a.doc.ed.Doc.PlainText(), "不会写进去") {
+		t.Fatal("nothing can be typed")
+	}
+
+	d.press("6 段没有改动")
+	d.lacks("6 段没有改动")
+	d.has("第 1 处，共 3 处")
+	if page = d.page(); !strings.Contains(page, "周二：走一遍升级和回退。") || !strings.Contains(page, "下周安排") {
+		t.Fatalf("expected the paragraphs that were folded, got %q", page)
+	}
+
+	d.press("返回编辑")
+	d.noReview()
+	if !strings.Contains(d.a.doc.ed.Doc.PlainText(), "完成了四轮回归测试") {
+		t.Fatal("expected the document as it is")
+	}
+}
+
+func TestReviewGoesThroughThePlaces(t *testing.T) {
+	d := newDocDemo(t)
+	d.tt.Resize(1360, 420) // the last place is out of view
+	d.a.gitReview(gitDemoMinutes, "")
+	d.settle()
+	r := d.review()
+	bars := func() (at int) {
+		full := 0
+		for i, b := range r.changes().Bars {
+			if b.Bar == editor.ChangeBarAccent {
+				full, at = full+1, i
+			}
+		}
+		if full != 1 && r.at != 1 {
+			t.Fatalf("expected one bar to stand out, got %d", full)
+		}
+		return at
+	}
+	first := bars()
+	d.press("下一处")
+	d.press("下一处")
+	d.has("第 3 处，共 3 处")
+	if bars() == first {
+		t.Fatal("expected the bar of the third place to stand out")
+	}
+	y, h, view, ok := r.ed.PlaceView(r.cmp.Places[2])
+	if !ok || !placeSeen(y, h, view) || r.ed.Scroll.Y() == 0 {
+		t.Fatalf("expected the third place in view, got %v..%v of %v", y, y+h, view)
+	}
+	// Around the ends, by key too.
+	d.tt.Key(0, ui.KeyF7)
+	d.settle()
+	d.has("第 1 处，共 3 处")
+	d.tt.Key(ui.Shift, ui.KeyF7)
+	d.settle()
+	d.has("第 3 处，共 3 处")
+
+	// The document shows the passage the user came to.
+	d.tt.Key(0, ui.KeyEscape)
+	d.settle()
+	d.noReview()
+	ed := d.a.doc.ed
+	last := ed.Doc.Blocks[len(ed.Doc.Blocks)-1]
+	if y, h, view, ok := ed.PlaceView(editor.Place{Blocks: []string{last.ID}}); !ok || y < 0 || y+h > view {
+		t.Fatalf("expected %q in view, got %v..%v of %v", last.Text(), y, y+h, view)
+	}
+}
+
+// Without a step the document is where it was, also when the page of changes
+// went to the first of them by itself.
+func TestReviewLeavesTheDocumentWhereItWas(t *testing.T) {
+	for _, height := range []float32{420, 250} {
+		d := newDocDemo(t)
+		d.tt.Resize(1360, height)
+		d.settle()
+		d.a.doc.ed.SetScrollYImmediate(180)
+		d.settle()
+		was := d.a.doc.ed.Scroll.Y()
+		if was == 0 {
+			t.Fatal("expected the document scrolled")
+		}
+		d.a.gitReview(gitDemoMinutes, "")
+		d.settle()
+		if y := d.review().ed.Scroll.Y(); (y > 0) != (height == 250) {
+			t.Fatalf("expected the first place brought into view when it is not, the page is at %v", y)
+		}
+		d.press("返回编辑")
+		if got := d.a.doc.ed.Scroll.Y(); got != was {
+			t.Fatalf("expected the document at %v, got %v", was, got)
+		}
+	}
+}
+
+func TestReviewOfNewAndDeletedFiles(t *testing.T) {
+	d := newDocDemo(t)
+	d.a.gitReview(gitDemoCheck, "")
+	d.settle()
+	d.has("新建的文档，还没有提交", "返回编辑")
+	if st := d.a.docStripFor(d.a.doc); st.added != 0 || st.place != "" {
+		t.Fatalf("a new document has no numbers and places, got %+v", st)
+	}
+	if !strings.Contains(d.page(), "更新日志和官网下载页") {
+		t.Fatal("expected the new document")
+	}
+	d.press("返回编辑")
+	if d.noReview(); d.a.doc.rel != gitDemoCheck {
+		t.Fatalf("expected the new document to be open, got %q", d.a.doc.rel)
+	}
+
+	// A deleted one shows over the document that was there.
+	d.a.gitReview(gitDemoOld, "")
+	d.settle()
+	d.has("已经删除，提交以后其他人那里也会删除", "关闭", "旧版路线图草稿.md")
+	d.lacks("返回编辑")
+	if !strings.Contains(d.page(), "云端同步只支持坚果云") || d.a.doc.rel != gitDemoCheck {
+		t.Fatalf("expected the deleted document over %q", d.a.doc.rel)
+	}
+	d.press("关闭")
+	if d.noReview(); d.a.doc.rel != gitDemoCheck {
+		t.Fatal("expected the document from before")
+	}
+
+	// Without a document it shows in the place of the space's home.
+	d.a.doc = nil
+	d.a.modelChanged()
+	d.a.gitReview(gitDemoOld, "")
+	d.settle()
+	d.has("已经删除，提交以后其他人那里也会删除", "关闭")
+	d.press("关闭")
+	d.noReview()
+}
+
+func TestReviewOfACommit(t *testing.T) {
+	d := newDocDemo(t)
+	d.click("放大灰度范围")
+	d.click("Q4 产品路线图")
+	r := d.review()
+	if r.hash != d.at("放大灰度范围") || !r.own() {
+		t.Fatalf("expected the file in that commit, got %q %q", r.rel, r.hash)
+	}
+	d.has("周远 · 昨天 15:12 +3 −2", "第 1 处，共 2 处", "返回编辑")
+	d.lacks("回到这个版本") // the space is there
+	if !strings.Contains(d.page(), "每周五汇总一次反馈。") {
+		t.Fatal("expected the removed line")
+	}
+
+	// The document in it is as the commit left it, whatever it is now.
+	d.write(gitDemoRoadmap, "# 全新的路线图\n")
+	d.a.refreshGitState(true)
+	d.settle()
+	if !strings.Contains(d.page(), "放大到一半") || d.review() != r {
+		t.Fatal("a commit does not change")
+	}
+	d.press("返回编辑")
+	d.noReview()
+
+	// From an older one the space can go back, after a question.
+	d.a.gitReview(gitDemoRoadmap, d.at("更新灰度范围"))
+	d.settle()
+	d.has("周远 · 昨天 15:12", "回到这个版本")
+	d.press("回到这个版本")
+	d.has("提交并回到这个版本")
+	d.press("提交并回到这个版本")
+	d.settle()
+	if p := &d.a.gitPanel; p.snap.HeadHash != d.at("更新灰度范围") {
+		t.Fatalf("expected the old version, got %+v", p.snap)
+	}
+	d.noReview()
+}
+
+// Going back is also there when the panel is not.
+func TestReviewGoesBackWithoutThePanel(t *testing.T) {
+	d := newDocDemo(t)
+	d.a.gitReview(gitDemoRoadmap, d.at("更新灰度范围"))
+	d.a.closeGitPanel()
+	d.settle()
+	d.press("回到这个版本")
+	d.settle()
+	if !d.a.gitPanel.open {
+		t.Fatal("expected the panel to ask")
+	}
+	d.press("提交并回到这个版本")
+	d.settle()
+	if p := &d.a.gitPanel; p.snap.HeadHash != d.at("更新灰度范围") {
+		t.Fatalf("expected the old version, got %+v", p.snap)
+	}
+}
+
+func TestReviewFollowsTheFile(t *testing.T) {
+	d := newDocDemo(t)
+	d.a.gitReview(gitDemoMinutes, "")
+	d.settle()
+	d.press("下一处")
+	d.press("6 段没有改动")
+	d.write(gitDemoMinutes, strings.Replace(docDemoMinutesNew, "周三：确认灰度名单。", "周三：确认灰度名单和下载页。", 1))
+	d.a.checkDisk()
+	d.a.refreshGitState(true)
+	d.settle()
+	d.has("第 2 处，共 4 处", "+4 −3")
+	d.lacks("没有改动")
+	if !strings.Contains(d.page(), "名单和下载页。") {
+		t.Fatalf("expected the new text, got %q", d.page())
+	}
+
+	// What is typed shows as well, before it is saved.
+	d.press("返回编辑")
+	d.a.doc.ed.SetSelection(0, 0)
+	d.a.doc.ed.ReplaceText(nil, "十月")
+	if !d.a.doc.hasUnsavedChanges() {
+		t.Fatal("expected something unsaved")
+	}
+	d.a.gitReview(gitDemoMinutes, "")
+	d.tt.Frame()
+	if !strings.Contains(d.page(), "十月周会纪要") {
+		t.Fatalf("expected what was typed, got %q", d.page())
+	}
+
+	// Once it is committed there is nothing to show.
+	d.settle()
+	d.fill("提交说明", "周会")
+	d.click("提交")
+	d.settle()
+	if n := len(d.a.gitPanel.snap.Changes); n != 0 {
+		t.Fatalf("expected everything committed, %d left, %+v %v", n, d.a.gitPanel.failed, d.tt.Texts())
+	}
+	d.noReview()
+}
+
+// A choice about the document itself comes first.
+func TestReviewMakesRoomForAConflict(t *testing.T) {
+	d := newDocDemo(t)
+	d.a.gitReview(gitDemoMinutes, "")
+	d.settle()
+	d.press("返回编辑")
+	d.a.doc.ed.SetSelection(0, 0)
+	d.a.doc.ed.ReplaceText(nil, "十月")
+	d.a.gitReview(gitDemoMinutes, "")
+	d.write(gitDemoMinutes, docDemoMinutesOld+"\n别处写的。\n")
+	d.a.checkDisk()
+	d.a.refreshGitState(true)
+	d.settle()
+	d.noReview()
+	if !d.a.doc.conflict || !strings.Contains(d.a.doc.ed.Doc.PlainText(), "十月周会纪要") {
+		t.Fatal("expected the document with what was typed")
+	}
+	d.has("保留我的修改")
+}
+
+// Only the way it is written changed.
+func TestReviewWithoutChangesInTheText(t *testing.T) {
+	d := newDocDemo(t)
+	d.write(gitDemoMinutes, strings.ReplaceAll(docDemoMinutesOld, "\n- 周", "\n* 周"))
+	d.a.refreshGitState(true)
+	d.a.gitReview(gitDemoMinutes, "")
+	d.settle()
+	d.has("和上次提交相比 +5 −5", "正文内容没有变化", "返回编辑")
+	d.lacks("第 1 处")
+	if !strings.Contains(d.page(), "周二：走一遍升级和回退。") {
+		t.Fatal("expected the whole page")
+	}
+}
+
+func TestReviewEndsWhenTheDocumentIsOpened(t *testing.T) {
+	d := newDocDemo(t)
+	d.a.gitReview(gitDemoMinutes, "")
+	d.settle()
+	d.a.open("Welcome.md")
+	d.settle()
+	d.noReview()
+	d.a.open(gitDemoMinutes)
+	d.settle()
+	d.noReview()
+
+	// An answer that comes after another file was asked for is dropped.
+	var later []func()
+	d.a.gitPanel.background = func(work func() func()) { later = append(later, work()) }
+	d.a.gitReview(gitDemoMinutes, "")
+	d.a.gitReview(gitDemoCheck, "")
+	later[1]()
+	later[0]()
+	d.a.gitPanel.background = nil
+	d.settle()
+	if r := d.review(); r.rel != gitDemoCheck || d.a.doc.rel != gitDemoCheck {
+		t.Fatalf("expected the last file asked for, got %q", r.rel)
+	}
+}
+
+func TestReviewInPanesFocusAndWindows(t *testing.T) {
+	d := newDocDemo(t)
+	d.tt.Resize(1800, 820)
+	d.a.openSplit(d.a.state.ActiveSpace(), "Welcome.md", false, true)
+	d.settle()
+	if len(d.a.split.panes) != 2 {
+		t.Fatal("expected two panes")
+	}
+	minutes, welcome := d.a.split.panes[0].doc, d.a.split.panes[1].doc
+	d.a.focusPane(0, false)
+	d.a.gitReview(gitDemoMinutes, "")
+	d.settle()
+	if minutes.review == nil || welcome.review != nil {
+		t.Fatal("expected the changes in one pane")
+	}
+	d.a.focusPane(1, false)
+	d.a.gitReview(gitDemoOld, "")
+	d.settle()
+	d.has("第 1 处，共 3 处", "已经删除，提交以后其他人那里也会删除")
+	d.press("关闭")
+	if minutes.review == nil || welcome.review != nil {
+		t.Fatal("expected the other pane to stay")
+	}
+	d.press("返回编辑")
+	if minutes.review != nil {
+		t.Fatal("expected the document in its pane")
+	}
+	d.a.closePane(1)
+	d.settle()
+
+	d.a.gitReview(gitDemoMinutes, "")
+	d.a.toggleFocus()
+	d.settle()
+	d.has("和上次提交相比 +3 −2", "第 1 处，共 3 处", "6 段没有改动")
+	d.press("下一处")
+	d.has("第 2 处，共 3 处")
+	d.press("返回编辑")
+	d.noReview()
+	d.a.toggleFocus()
+	d.settle()
+
+	var made *fakeWindow
+	d.a.newWindow = func(title string, view func(), close func() bool) windowHandle {
+		made = &fakeWindow{title: title, view: view, close: close}
+		return made
+	}
+	d.a.openInWindow(d.a.state.ActiveSpace(), gitDemoMinutes)
+	wt := ui.NewTester(made.view, 1000, 700)
+	settle := func() {
+		for range 4 {
+			wt.Frame()
+			wt.Advance(300 * time.Millisecond)
+		}
+	}
+	settle()
+	d.a.gitReview(gitDemoMinutes, "")
+	settle()
+	if made.focused != 1 || !wt.HasText("和上次提交相比 +3 −2") || !wt.HasText("6 段没有改动") {
+		t.Fatalf("expected the changes in the document's window, got %v", wt.Texts())
+	}
+	d.must(wt.Click("下一处"))
+	settle()
+	if !wt.HasText("第 2 处，共 3 处") {
+		t.Fatal(wt.Texts())
+	}
+	d.must(wt.Click("返回编辑"))
+	settle()
+	if wt.HasText("和上次提交相比") || d.a.windows[0].doc.review != nil {
+		t.Fatal(wt.Texts())
+	}
+}
+
+func TestReviewOfOtherKinds(t *testing.T) {
+	d := newDocDemo(t)
+	d.a.gitReview(docDemoKinds, "")
+	d.settle()
+	d.has("第 1 处，共 10 处", "页面图标", "封面", "字数目标", "1000 字")
+	d.review().ed.SetScrollYImmediate(700)
+	d.settle()
+	d.has("上次提交时", "现在", "首页", "旧", "新", "版截图")
+
+	// The wheel moves the page also over what stands side by side, and a
+	// formula there is no page of its own to scroll or write in.
+	for _, slot := range d.review().cmp.Slots {
+		if slot.New == nil || slot.New.Kind != "math" {
+			continue
+		}
+		ed := d.review().ed
+		ed.SmoothScrollToSlot(slot.Key)
+		d.settle()
+		y := ed.Scroll.Y()
+		in, _ := ed.SlotRect(slot.Key)
+		node, _ := d.tt.AccessByRole(ui.RoleTextField, "文档")
+		page := node.Bounds
+		d.tt.Scroll(ui.Point{X: page.X + in.X + in.W*.75, Y: page.Y + in.Y - y + in.H*.6}, 0, 90)
+		d.settle()
+		if got := ed.Scroll.Y(); got <= y {
+			t.Fatalf("expected the page to scroll over the formula, it stayed at %v", got)
+		}
+	}
+
+	d.a.gitReview(docDemoTasks, "")
+	d.settle()
+	d.has("和上次提交相比 +2 −1", "第 1 处，共 1 处", "返回编辑")
+	if page := d.page(); !strings.Contains(page, "| 灰度名单 | 林夏 | 未开始 |") || !strings.Contains(page, "| 灰度名单 | 林夏 | 进行中 |") {
+		t.Fatalf("expected both lines of the table's file, got %q", page)
+	}
+
+	// Of a picture both show, and the file is not one that can be written.
+	d.a.gitReview(gitDemoPicture, "")
+	d.settle()
+	d.has("和上次提交相比", "上次提交时", "现在", "1000 × 600 · ", "关闭", "首页截图.png")
+	d.lacks("第 1 处", "返回编辑")
+	if d.a.pageShows(d.a.doc.space.ID, d.a.doc.rel) {
+		t.Fatal("the side bar marks a document the page does not show")
+	}
+	d.press("关闭")
+	d.noReview()
+	if !d.a.pageShows(d.a.doc.space.ID, docDemoTasks) {
+		t.Fatal("expected the document before back on the page")
+	}
+
+	// A file that is neither has a card with its name and size.
+	d.write("清单.zip", "PK\x03\x04\x00\x00")
+	d.a.refreshGitState(true)
+	d.a.gitReview("清单.zip", "")
+	d.settle()
+	d.has("新加的文件，还没有提交", "清单.zip", "6 B", "关闭")
+	d.lacks("上次提交时")
+}
+
+func TestReviewOfAnArcmdFile(t *testing.T) {
+	d := newDocDemo(t)
+	old := editor.ImportMarkdown("# 旧格式\n\n先写一段。\n")
+	text, err := old.EncodeFile()
+	d.must(err)
+	d.write("旧格式.arcmd", string(text))
+	d.commit("旧格式", "", "林夏", d.now)
+	next := old.Clone()
+	next.Blocks[1].Runs[0].Text = "先写两段。"
+	text, err = next.EncodeFile()
+	d.must(err)
+	d.write("旧格式.arcmd", string(text))
+	d.a.refreshTree()
+	d.a.refreshGitState(true)
+	d.a.gitReview("旧格式.arcmd", "")
+	d.settle()
+	d.has("和上次提交相比 +1 −1", "第 1 处，共 1 处")
+	if page := d.page(); !strings.Contains(page, "先写一两段。") || strings.Contains(page, "\"") {
+		t.Fatalf("expected the text and not the file's code, got %q", page)
+	}
+}
+
+func TestReviewCommands(t *testing.T) {
+	d := newDocDemo(t)
+	d.a.gitReview(gitDemoMinutes, "")
+	d.settle()
+	run := func(query, name string) {
+		t.Helper()
+		d.a.openPalette()
+		d.a.palette.query = query
+		d.settle()
+		d.press(name)
+		d.settle()
+	}
+	run("下一处改动", "下一处改动")
+	d.has("第 2 处，共 3 处")
+	d.a.openPalette()
+	for _, item := range d.a.actions() {
+		if item.title == i18n.T("插入表格") || item.title == i18n.T("粗体") {
+			t.Fatalf("%q would edit a page that is only read", item.title)
+		}
+	}
+	d.a.palette.open = false
+	d.a.modelChanged()
+	run("返回编辑", "返回编辑")
+	d.noReview()
+
+	// The source is the document's, so the page with changes makes room.
+	d.a.gitReview(gitDemoMinutes, "")
+	d.settle()
+	d.a.toggleSource()
+	d.settle()
+	if d.noReview(); !d.a.doc.source {
+		t.Fatal("expected the source")
+	}
+}
+
+func TestReviewInEnglish(t *testing.T) {
+	d := newDocDemo(t)
+	i18n.SetLanguage("en")
+	t.Cleanup(func() { i18n.SetLanguage("zh-Hans") })
+	d.a.gitReview(gitDemoMinutes, "")
+	d.settle()
+	d.has("Changes since the last commit +3 −2", "Change 1 of 3", "6 unchanged paragraphs", "Back to Editing")
+	d.a.gitReview(gitDemoOld, "")
+	d.settle()
+	d.has("Deleted. Others lose it too once this is committed", "Close")
+	d.a.gitReview(docDemoKinds, "")
+	d.settle()
+	d.has("Page icon", "Cover", "Word Goal")
+}

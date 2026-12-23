@@ -964,7 +964,8 @@ func (v *gitView) details(n spacegit.CommitNode) {
 		chip := func(f spacegit.FileChange) {
 			b := ui.ButtonBase().Key(f.Path).Style(s.Height(22), s.Radius(6), s.Padding(0, 7), s.Gap(5), s.Align(s.Center), s.Background(pal.chip),
 				s.Hover(s.Background(pal.chip.Mix(pal.ink, .12))), s.FontSize(12.5), s.Cursor(s.CursorPointer), s.MaxWidth(280)).
-				Label(gitFileName(f.Path)).Tooltip(f.Path).OnClick(func() { a.gitOpenCommitDiff(n.Hash, f.Path) })
+				Label(gitFileName(f.Path)).Tooltip(f.Path).OnClick(func() { a.gitReview(f.Path, n.Hash) })
+			b.Style(s.When(func() bool { a.watchModel(); return a.reviewing(f.Path, n.Hash) }, s.Shadow(s.BoxShadow{Spread: 1.5, Color: pal.current})))
 			b.Children(func() {
 				v.fileIcon(f.Path, 13)
 				name := ui.Text(gitFileName(f.Path)).Style(s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
@@ -1368,7 +1369,7 @@ func (v *gitView) fileRow(rel string, merged, later bool) {
 	} else {
 		row.Style(s.Enter(s.Opacity(0), s.Y(6), s.Collapse(true)))
 	}
-	row.OnClick(func() { a.gitOpenWorkingDiff(rel) })
+	row.OnClick(func() { a.gitReview(rel, "") })
 	menu := ui.NewSignal(false).OwnedWrite() // its menu is open
 	if !merged {
 		a.contextMenu(row, func(m *editor.PopupMenu) {
@@ -1384,9 +1385,10 @@ func (v *gitView) fileRow(rel string, merged, later bool) {
 		})
 	}
 	row.Children(func() {
-		v.marked(row, 1, menu.Get)
+		shown := func() bool { a.watchModel(); return a.reviewing(rel, "") }
+		v.marked(row, 1, func() bool { return menu.Get() || shown() })
 		v.fileIcon(rel, 15)
-		ui.Text(gitFileName(rel)).Style(s.SingleLine(true), s.Shrink(1), s.MinWidth(0), s.When(gone, s.TextColor(pal.dim), s.Strikethrough(true)))
+		ui.Text(gitFileName(rel)).Style(s.SingleLine(true), s.Shrink(1), s.MinWidth(0), s.When(shown, s.FontWeight(600)), s.When(gone, s.TextColor(pal.dim), s.Strikethrough(true)))
 		ui.Text(func() string {
 			v.minute.Get()
 			if a.side.tight && !a.sideBelow() {

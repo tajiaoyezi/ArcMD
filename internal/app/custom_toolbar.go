@@ -341,7 +341,7 @@ func (a *App) customToolbarCorner(d *document, cardWidth float32) {
 				continue
 			}
 			richEd := d.toolbarRichEditor()
-			disabled := id != "source" && (richEd == nil || richEd.ReadOnly)
+			disabled := d.shownReview() != nil || id != "source" && (richEd == nil || richEd.ReadOnly)
 			tip := a.toolbarItemTooltip(def)
 			if id == "source" && d.source {
 				tip = a.withKey(i18n.T("返回富文本编辑"), "source")
@@ -382,7 +382,7 @@ func (a *App) customToolbarCorner(d *document, cardWidth float32) {
 						continue
 					}
 					richEd := d.toolbarRichEditor()
-					disabled := id != "source" && (richEd == nil || richEd.ReadOnly)
+					disabled := d.shownReview() != nil || id != "source" && (richEd == nil || richEd.ReadOnly)
 					label := i18n.T(def.label)
 					if id == "source" && d.source {
 						label = i18n.T("返回富文本编辑")

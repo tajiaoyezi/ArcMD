@@ -3,6 +3,7 @@ package editor
 import (
 	"fmt"
 	"image"
+	"maps"
 	"math"
 	"slices"
 	"sort"
@@ -424,6 +425,9 @@ type Editor struct {
 	changeIdx                   changeIndex
 	slots                       []Slot
 	slotBuilds                  map[string]func()
+	slotFit                     map[string]float32
+	changeNow                   time.Time
+	laidNotes                   map[string]string
 	laidSlots                   []laidSlot
 	slotIDs                     map[string]int
 	laidSlotSpec                []slotSpec
@@ -520,7 +524,9 @@ type row struct {
 	// number is the position of a numbered item in its list, from 1.
 	number int
 	// size is the font size, which sizes the row's hand-drawn marks.
-	size        float32
+	size float32
+	// note says after the text what changed about its formatting.
+	note        *rowNote
 	tableHeader bool
 	quoteItem   *document.Block
 	// emptyColumn uses its outline as the hint, keeping the writing area clear.
@@ -2425,7 +2431,7 @@ func (e *Editor) layout(o Options) {
 	if o.Header != nil {
 		headerSlotH = e.headerSlotH
 	}
-	same := !finishResize && !refreshResize && !embedStale && e.ready && e.width == o.Width && e.cacheTheme == *o.Theme && pageSame && e.laidFM == fmKey && e.laidHeaderSlotH == headerSlotH && e.laidMath == e.mathEditing && e.laidMermaid == e.mermaidEditing && e.laidBoard == e.boardEditing && e.laidModalBoard == e.boardModalID && e.laidPDF == e.pdfBrowsing && e.laidModalPDF == e.pdfModalID && e.laidBook == e.bookBrowsing && e.laidModalBook == e.bookModalID && e.laidFindKey == findKey && e.laidInline == e.inlineEditing
+	same := !finishResize && !refreshResize && !embedStale && e.ready && e.width == o.Width && e.cacheTheme == *o.Theme && pageSame && e.laidFM == fmKey && e.laidHeaderSlotH == headerSlotH && e.laidMath == e.mathEditing && e.laidMermaid == e.mermaidEditing && e.laidBoard == e.boardEditing && e.laidModalBoard == e.boardModalID && e.laidPDF == e.pdfBrowsing && e.laidModalPDF == e.pdfModalID && e.laidBook == e.bookBrowsing && e.laidModalBook == e.bookModalID && e.laidFindKey == findKey && e.laidInline == e.inlineEditing && maps.Equal(e.laidNotes, e.changes.Notes)
 	if same && slotsSame && e.cacheRevision == e.Revision() && e.laidEscape == e.showingEscape() {
 		return
 	}
@@ -2465,6 +2471,7 @@ func (e *Editor) layout(o Options) {
 	e.resizeScroll = e.Scroll.Y()
 	e.ready, e.width, e.cacheRevision, e.cacheTheme, e.laidPage = true, o.Width, e.Revision(), *o.Theme, pageKey
 	e.laidFM = fmKey
+	e.laidNotes = e.changes.Notes
 	e.laidHeaderSlotH = headerSlotH
 	e.laidMath = e.mathEditing
 	e.laidMermaid = e.mermaidEditing
@@ -3102,6 +3109,10 @@ func (e *Editor) blockLayouter(o Options, leafOf func(string) document.Leaf, hid
 			e.hasLayoutImages = true
 		}
 		total := e.applyCodeCompact(&row, top, bottom, gap, h)
+		if note := e.changes.Notes[b.ID]; note != "" && !literalBlock(b.Kind) {
+			total += e.layoutChangeNote(&row, note, shapeWidth)
+			row.rect.H = total
+		}
 		if isNoteSectionEmbed(b) {
 			total = e.layoutNoteSection(&row, o, gap)
 			// Collapse only this occurrence. Shared section caches and the
@@ -3377,7 +3388,7 @@ func (e *Editor) paint(p *ui.Painter, bounds ui.Rect, t *ui.Theme, caret bool) {
 		decSlack = 160
 	}
 	cellSelTable, cellSelRange, hasCellSel := e.cellRange()
-	changeProgress := e.changes.revealProgress()
+	changeProgress := e.beginChangePaint(p)
 	paintDecorationPass := func(draggedOnly bool) {
 		top, bottom := e.dragPaintWindow(plan, draggedOnly, decSlack)
 		for i := range e.decorationSpace.between(top, bottom) {
@@ -3437,7 +3448,7 @@ func (e *Editor) paint(p *ui.Painter, bounds ui.Rect, t *ui.Theme, caret bool) {
 					}
 				}
 				p.Fill(r, look.Fill, 8)
-				e.paintCalloutChangeFill(p, r, d.id, changeProgress)
+				e.paintCalloutChangeFill(p, r, d.id, d.ownerID, changeProgress)
 				p.Border(r, look.Border, 1, 8)
 				icon := e.calloutIconBox(d)
 				icon.X += bounds.X + ddx
@@ -3465,7 +3476,7 @@ func (e *Editor) paint(p *ui.Painter, bounds ui.Rect, t *ui.Theme, caret bool) {
 						p.Fill(bgRect, fill, rad)
 					}
 				}
-				e.paintQuoteChangeFill(p, r, d.id, d.inColumn, changeProgress)
+				e.paintQuoteChangeFill(p, r, d.id, d.ownerID, d.inColumn, changeProgress)
 				p.Fill(ui.Rect{X: r.X, Y: r.Y, W: 2, H: r.H}, e.page.QuoteBar, 1)
 			case "rule":
 				p.Line(r.X, r.Y+12.5, r.X+r.W, r.Y+12.5, 1, e.page.Rule)
@@ -3637,6 +3648,7 @@ func (e *Editor) paint(p *ui.Painter, bounds ui.Rect, t *ui.Theme, caret bool) {
 				e.paintInline(p, bounds, r, t)
 				e.paintAnnotations(p, shiftedBounds, r, false)
 				e.paintRowChangeSpansForeground(p, bounds, r, dx, dy, scrollX, scrollY, t, changeProgress)
+				e.paintChangeNote(p, bounds, r, dx, dy, t, changeProgress)
 				if !e.printing {
 					e.paintEscapeHint(p, r, bounds.X+r.x+dx-scrollX, bounds.Y+r.y+dy-scrollY)
 					e.paintFoldedHeadingEllipsis(p, bounds, r, dx-scrollX, dy-scrollY, t)
@@ -4422,7 +4434,7 @@ func (e *Editor) paintGutterLineNumbers(p *ui.Painter, bounds ui.Rect, d decorat
 					break
 				}
 				if caret.Y+max(caret.H, lineH) >= scrollY-24 {
-					tl := e.cachedTextLayout(strconv.Itoa(i+1), numFont)
+					tl := e.cachedTextLayout(e.codeLineLabel(d.id, i), numFont)
 					w, h := tl.Size()
 					tl.Draw(p, bounds.X+d.rect.X+gutterX-w, bounds.Y+lineY+(lineH-h)/2, numColor)
 				}
@@ -4431,7 +4443,7 @@ func (e *Editor) paintGutterLineNumbers(p *ui.Painter, bounds ui.Rect, d decorat
 					break
 				}
 				if !clip || lineY+max(caret.H, lineH) >= visTop {
-					tl := e.cachedTextLayout(strconv.Itoa(i+1), numFont)
+					tl := e.cachedTextLayout(e.codeLineLabel(d.id, i), numFont)
 					w, h := tl.Size()
 					tl.Draw(p, bounds.X+d.rect.X+gutterX-w, bounds.Y+lineY+(lineH-h)/2, numColor)
 				}

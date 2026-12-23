@@ -152,6 +152,12 @@ func findSourceMatches(text, query string) [][2]int {
 
 // openDocumentFind sends menu commands to the note's visible editing mode.
 func (a *App) openDocumentFind(d *document, replace bool) {
+	if r := a.reviewFor(d); r != nil {
+		if r.ed != nil {
+			r.ed.OpenFind(false)
+		}
+		return
+	}
 	if d.source {
 		a.openSourceFind(d, replace)
 		a.modelChanged()

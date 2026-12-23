@@ -161,11 +161,12 @@ type outlineSlideState struct {
 type outlineJump struct {
 	id             string
 	slot           string
+	place          Place
 	from, to, last float32
 	start          time.Time
 }
 
-func (j outlineJump) active() bool { return j.id != "" || j.slot != "" }
+func (j outlineJump) active() bool { return j.id != "" || j.slot != "" || !j.place.empty() }
 
 // hasHeadings reports whether the outline has more than the page title to
 // list.
@@ -357,7 +358,11 @@ func (e *Editor) stepJump() {
 		*j = outlineJump{}
 		return
 	}
-	if j.slot != "" {
+	if !j.place.empty() {
+		if to, ok := e.PlaceScroll(j.place); ok {
+			j.to = to
+		}
+	} else if j.slot != "" {
 		if rc, ok := e.SlotRect(j.slot); ok {
 			j.to = min(max(0, rc.Y-24), e.outlineState.scrollMax)
 		}

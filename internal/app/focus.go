@@ -464,11 +464,16 @@ func (a *App) focusView() {
 		})
 		card := ui.Themed(func() *ui.Theme { a.watchModel(); return a.documentTheme(a.paperDark) }).Key("card").Style(s.Grow(1), s.MinHeight(0), s.Radius(10), s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 4, Spread: 0, Color: cardShadow(t)}), s.BorderWidth(1), s.BorderColor(s.Palette.Border.Alpha(0.35)), s.Overflow(s.Clip))
 		card.Children(func() {
+			a.documentStrip(func() *document { return a.doc })
 			ui.DynamicOn(func() documentPresentation { return a.pagePresentation(a.doc) }, func(documentPresentation) {
 				if a.updates.whatsNewOpen {
 
 					w := c.Size().Peek().Width
 					a.whatsNewDocumentView(w - 18)
+					return
+				}
+				if r := a.reviewFor(a.doc); r != nil {
+					a.reviewPage(r, c.Size().Peek().Width-18)
 					return
 				}
 				if a.doc == nil || a.doc.loadErr != nil {

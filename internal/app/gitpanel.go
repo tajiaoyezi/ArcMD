@@ -15,7 +15,6 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/comments"
 	"github.com/Ciao1019/ArcMD/internal/fsutil"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
-	"github.com/Ciao1019/ArcMD/internal/merge"
 	"github.com/Ciao1019/ArcMD/internal/space"
 	"github.com/Ciao1019/ArcMD/internal/spacegit"
 	"github.com/Ciao1019/ArcMD/internal/trashbin"
@@ -263,6 +262,7 @@ func (a *App) gitShowCards(d gitData) {
 		p.allFiles = false
 	}
 	a.modelChanged()
+	a.refreshReviews()
 }
 
 func (a *App) gitShowRows(d gitData, cue gitCue) {
@@ -1351,6 +1351,7 @@ func (a *App) gitRewind(hash string, from ui.Element) {
 			a.notify("回到旧版本失败。%v", r.err)
 			return
 		}
+		a.closeReviews(sp)
 		a.gitTab(false)
 		p.expanded = ""
 		if begun == nil {
@@ -1605,60 +1606,6 @@ func (a *App) gitOpenNextConflict() {
 			return
 		}
 	}
-}
-
-func mapGitFileStatus(st spacegit.FileStatus) merge.FileStatus {
-	switch st {
-	case spacegit.StatusAdded, spacegit.StatusUntracked:
-		return merge.StatusAdded
-	case spacegit.StatusDeleted:
-		return merge.StatusDeleted
-	case spacegit.StatusConflicted:
-		return merge.StatusConflict
-	default:
-		return merge.StatusModified
-	}
-}
-
-// gitShowDiff opens the differences read by read in the window for them.
-func (a *App) gitShowDiff(title, rel string, st merge.FileStatus, read func(root string) (oldText, newText string, err error)) {
-	sp := a.gitSpace()
-	if sp == nil {
-		return
-	}
-	type diff struct {
-		from, to string
-		err      error
-	}
-	root := sp.Root
-	gitDo(a, func() diff {
-		from, to, err := read(root)
-		return diff{from, to, err}
-	}, func(d diff) {
-		if d.err != nil {
-			a.notify("无法读取差异：%v", d.err)
-			return
-		}
-		a.openGitFileDiff(sp, title, rel, d.from, d.to, st)
-	})
-}
-
-func (a *App) gitOpenWorkingDiff(rel string) {
-	st := merge.StatusModified
-	if ch, ok := a.gitChange(rel); ok {
-		st = mapGitFileStatus(ch.Status)
-	}
-	a.gitShowDiff(rel, rel, st, func(root string) (string, string, error) {
-		from, to, _, err := spacegit.WorkingFileDiff(root, rel)
-		return from, to, err
-	})
-}
-
-func (a *App) gitOpenCommitDiff(hash, rel string) {
-	a.gitShowDiff(rel+" · "+hash[:min(7, len(hash))], rel, merge.StatusModified, func(root string) (string, string, error) {
-		from, to, _, err := spacegit.CommitFileDiff(root, hash, rel)
-		return from, to, err
-	})
 }
 
 func (a *App) reloadOpenDocsForSpace(sp *space.Space) {

@@ -242,7 +242,10 @@ type App struct {
 	// gitPanel is version control (gitpanel.go, gitview.go), and side the
 	// place of its panel right of the document or below it (sidedock.go).
 	gitPanel gitPanelState
-	side     sideDock
+
+	homeReview  *docReview // shows in the place of the space's home
+	reviewAsked int        // the last review asked for
+	side        sideDock
 	// rightPanelShown is the animated width of what is right of the document:
 	// the assistant, the comments or the side panel. lowerPanelShown is the
 	// height of what is below it.
@@ -1463,9 +1466,11 @@ func (a *App) showIn(sp *space.Space, rel string, shown ...func(*document)) bool
 	if sp == nil {
 		return false
 	}
-	then := func(*document) {}
-	if len(shown) > 0 {
-		then = shown[0]
+	then := func(d *document) {
+		d.review, a.homeReview = nil, nil // opened again, it is there to be written
+		if len(shown) > 0 {
+			shown[0](d)
+		}
 	}
 	if a.paneNavigation && a.split != nil {
 		a.syncSplit()
@@ -1784,6 +1789,7 @@ func (a *App) toggleSource() {
 	if a.doc == nil {
 		return
 	}
+	a.leaveReview(a.doc)
 	a.doc.toggleMode()
 	a.modelChanged()
 }

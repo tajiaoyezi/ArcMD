@@ -250,10 +250,15 @@ func (a *App) documentCornerWidth(d *document, cardWidth float32) {
 	type controls struct {
 		revision uint64
 		source   bool
+		review   *docReview
 	}
-	ui.DynamicOn(func() controls { a.watchModel(); return controls{a.optionsRevision, d.source} }, func(controls) { a.documentCornerContents(d, cardWidth) })
+	ui.DynamicOn(func() controls { a.watchModel(); return controls{a.optionsRevision, d.source, d.shownReview()} }, func(controls) { a.documentCornerContents(d, cardWidth) })
 }
 func (a *App) documentCornerContents(d *document, cardWidth float32) {
+	if d.shownReview() != nil {
+		a.reviewCorner(d, cardWidth)
+		return
+	}
 	if d == nil || d.loadErr != nil {
 		return
 	}

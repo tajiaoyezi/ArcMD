@@ -319,7 +319,7 @@ func (a *App) favoriteTile(i int, f space.Favorite, grid *ui.Memo[favoriteGrid],
 }
 
 func (a *App) favoriteOpen(f space.Favorite) bool {
-	return !a.updates.whatsNewOpen && a.doc != nil && a.doc.space.ID == f.Space && a.doc.rel == f.Path
+	return a.pageShows(f.Space, f.Path)
 }
 
 // Both presentations operate on the document's own space, including

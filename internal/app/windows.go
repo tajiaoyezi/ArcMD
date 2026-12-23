@@ -281,6 +281,9 @@ func (a *App) windowDocument(w *docWindow, d *document, paperTheme *ui.Signal[*u
 
 	ui.Themed(paperTheme).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.DynamicOn(a.shortcutGeneration, func(uint64) {
+			ui.Shortcut(0, ui.KeyEscape, func() { a.leaveReview(d) })
+			a.commandShortcut("change-prev", func() { a.stepChange(d, -1) })
+			a.commandShortcut("change-next", func() { a.stepChange(d, 1) })
 			a.commandShortcut("save", func() { a.withDocument(d, func() { a.flushCurrent() }) })
 			a.commandShortcut("reveal", func() {
 				if !a.modalBlocksLibraryEsc() {
@@ -352,6 +355,7 @@ func (a *App) windowDocument(w *docWindow, d *document, paperTheme *ui.Signal[*u
 				})
 				ui.Box().Style(s.Width(func() float32 { return c.TitleBar().Get().Right })).Hidden(func() bool { return c.TitleBar().Get().Right <= 0 })
 			})
+			a.documentStrip(func() *document { return d })
 			type winDocState struct {
 				pres documentPresentation
 				w    float32
@@ -367,6 +371,10 @@ func (a *App) windowDocument(w *docWindow, d *document, paperTheme *ui.Signal[*u
 			}, func(state winDocState) {
 				d := state.pres.doc
 				if d == nil {
+					return
+				}
+				if r := d.shownReview(); r != nil {
+					a.reviewPage(r, c.Size().Peek().Width)
 					return
 				}
 				if d.loadErr != nil {

@@ -394,7 +394,7 @@ func (a *App) bindTopTab(tab ui.Element, sp *space.Space, rel string, dim bool, 
 }
 
 func (a *App) topDocTab(sp *space.Space, n *vault.Node, limit func() float32) {
-	chosen := !a.updates.whatsNewOpen && a.doc != nil && a.doc.space == sp && a.doc.rel == n.Path
+	chosen := a.pageShows(sp.ID, n.Path)
 	pinned := inPins(sp, n.Path)
 	dim := pinned && !a.isOpen(sp, n.Path) || (sp.IsExternal() && n.Missing)
 	dirty := a.doc != nil && a.doc.space == sp && a.doc.rel == n.Path && a.doc.hasUnsavedChanges()

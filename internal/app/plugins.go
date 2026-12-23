@@ -2386,7 +2386,7 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 }
 
 func pluginRichDoc(d *document) bool {
-	return d != nil && d.loadErr == nil && !d.source &&
+	return d != nil && d.shownReview() == nil && d.loadErr == nil && !d.source &&
 		!d.isWhiteboard() && !d.isDatabase() && !d.isPDF() && !d.isBook() && !d.isMDZ() &&
 		d.ed != nil
 }

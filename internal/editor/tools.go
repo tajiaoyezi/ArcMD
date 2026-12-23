@@ -106,13 +106,27 @@ func (e *Editor) Corner(setReadOnly func(bool)) {
 		} else {
 			toolButton("more", iconFormat, i18n.T("只读时不能修改格式"), false).Disabled(true).Style(mygostyle.Opacity(.4))
 		}
-		icon, tip := iconUnlocked, i18n.T("编辑中，点击设为只读")
-		if e.ReadOnly {
-			icon, tip = iconLocked, i18n.T("只读，点击恢复编辑")
-		}
+		icon, tip := e.lockLook()
 		toolButton("reading-lock", icon, tip, e.ReadOnly).OnClick(func() {
 			setReadOnly(!e.ReadOnly)
 		})
+	})
+}
+
+func (e *Editor) lockLook() (icon *ui.SVG, tip string) {
+	if e.ReadOnly {
+		return iconLocked, i18n.T("只读，点击恢复编辑")
+	}
+	return iconUnlocked, i18n.T("编辑中，点击设为只读")
+}
+
+// CornerAtRest keeps the places of Corner's controls while the page shows
+// something else than the text of the editor.
+func (e *Editor) CornerAtRest() {
+	ui.Row().Key("page-corner").Style(mygostyle.Gap(2), mygostyle.Align(mygostyle.Center), mygostyle.Opacity(.38)).Children(func() {
+		toolButton("more", iconFormat, i18n.T("更多格式"), false).Disabled(true)
+		icon, tip := e.lockLook()
+		toolButton("reading-lock", icon, tip, false).Disabled(true)
 	})
 }
 
