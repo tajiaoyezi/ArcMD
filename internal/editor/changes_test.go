@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"image"
 	"image/color"
+	"image/png"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -437,5 +440,555 @@ func TestChangeSpanProgressParameter(t *testing.T) {
 	}
 	if countChangedPixels(plainImg, defaultImg, rightHalf, nil) == 0 {
 		t.Fatal("full progress did not paint right half of span")
+	}
+}
+
+func TestChangeBlocksWholeAndContinuousDocumentBar(t *testing.T) {
+	doc := &document.Document{
+		Blocks: []*document.Block{
+			document.NewBlock("paragraph", "Added whole paragraph"),
+			document.NewBlock("bullet", "Removed whole bullet"),
+			document.NewBlock("paragraph", "Inline bar only paragraph"),
+			{Kind: "callout", ID: "co-add", Color: "", Runs: []document.Run{{Text: "Added callout block"}}},
+			{Kind: "blockquote", ID: "bq-rem", Children: []*document.Block{
+				document.NewBlock("paragraph", "Removed blockquote child"),
+			}},
+		},
+	}
+
+	e, tt, pg, th := newChangesTester(doc, false, 900, 560, nil)
+	baseImg := cloneRGBA(tt.Image())
+
+	changeOptions(e, func(o *Options) {
+		o.Changes = Changes{
+			Blocks: []ChangeBlock{
+				{BlockID: doc.Blocks[0].ID, Kind: ChangeAdded, LeftBar: ChangeBarAccent},
+				{BlockID: doc.Blocks[1].ID, Kind: ChangeRemoved, LeftBar: ChangeBarMuted},
+				{BlockID: doc.Blocks[2].ID, LeftBar: ChangeBarAccent, BarOnly: true},
+				{BlockID: "co-add", Kind: ChangeAdded},
+				{BlockID: "bq-rem", Kind: ChangeRemoved, LeftBar: ChangeBarRemoved},
+			},
+		}
+	})
+	tt.Frame()
+	markedImg := tt.Image()
+
+	bounds, ok := tt.Find("文档")
+	if !ok {
+		t.Fatal("missing writing surface")
+	}
+
+	// Whole added paragraph has green fill and active blue left bar.
+	r0 := e.rows[0]
+	wantAddBg := blendOver(th.Background, pg.Changes.AddedBlock)
+	bgProbe := ui.Rect{X: bounds.X + r0.rect.X + r0.rect.W - 30, Y: bounds.Y + r0.y + 4, W: 20, H: 14}
+	if n := countMatchingPixels(markedImg, bgProbe, wantAddBg, 5); n == 0 {
+		t.Fatalf("whole added paragraph missing green fill %+v in %+v", wantAddBg, bgProbe)
+	}
+	barProbe := ui.Rect{X: bounds.X + r0.rect.X - 16, Y: bounds.Y + r0.y + 2, W: 5, H: 16}
+	if n := countChangedPixels(baseImg, markedImg, barProbe, func(_, a color.RGBA) bool {
+		return closeColor(a, th.Accent, 20)
+	}); n == 0 {
+		t.Fatalf("whole added paragraph missing active blue left bar in %+v", barProbe)
+	}
+
+	// Whole removed bullet has red fill and strikethrough.
+	r1 := e.rows[1]
+	wantRemBg := blendOver(th.Background, pg.Changes.RemovedBlock)
+	remBgProbe := ui.Rect{X: bounds.X + r1.rect.X + r1.rect.W - 30, Y: bounds.Y + r1.y + 4, W: 20, H: 14}
+	if n := countMatchingPixels(markedImg, remBgProbe, wantRemBg, 5); n == 0 {
+		t.Fatalf("whole removed bullet missing red fill %+v in %+v", wantRemBg, remBgProbe)
+	}
+	remTextRc := rowSubstrRect(t, e, tt, 1, "Removed whole bullet")
+	strikeBand := ui.Rect{X: remTextRc.X + 2, Y: remTextRc.Y + remTextRc.H*0.44, W: remTextRc.W - 4, H: max(3, remTextRc.H*0.22)}
+	if n := countChangedPixels(baseImg, markedImg, strikeBand, func(_, a color.RGBA) bool {
+		return closeColor(a, pg.Changes.RemovedText, 55)
+	}); n == 0 {
+		t.Fatalf("whole removed bullet missing strikethrough in %+v", strikeBand)
+	}
+
+	// BarOnly paragraph has left bar and NO block background fill.
+	r2 := e.rows[2]
+	barOnlyBg := ui.Rect{X: bounds.X + r2.rect.X + r2.rect.W - 30, Y: bounds.Y + r2.y + 4, W: 20, H: 14}
+	if n := countChangedPixels(baseImg, markedImg, barOnlyBg, nil); n != 0 {
+		t.Fatalf("BarOnly block unexpectedly painted %d fill pixels in %+v", n, barOnlyBg)
+	}
+	barOnlyLeft := ui.Rect{X: bounds.X + r2.rect.X - 16, Y: bounds.Y + r2.y + 2, W: 5, H: 16}
+	if n := countChangedPixels(baseImg, markedImg, barOnlyLeft, func(_, a color.RGBA) bool {
+		return closeColor(a, th.Accent, 20)
+	}); n == 0 {
+		t.Fatalf("BarOnly block missing left bar in %+v", barOnlyLeft)
+	}
+
+	// Removed blockquote container strikes through its child paragraph.
+	bqChildRc := rowSubstrRect(t, e, tt, 4, "Removed blockquote child")
+	bqStrike := ui.Rect{X: bqChildRc.X + 2, Y: bqChildRc.Y + bqChildRc.H*0.44, W: bqChildRc.W - 4, H: max(3, bqChildRc.H*0.22)}
+	if n := countChangedPixels(baseImg, markedImg, bqStrike, func(_, a color.RGBA) bool {
+		return closeColor(a, pg.Changes.RemovedText, 55)
+	}); n == 0 {
+		t.Fatalf("removed blockquote child missing strikethrough in %+v", bqStrike)
+	}
+
+	// Whole-document continuous bar (new document) spans across inter-block gaps.
+	changeOptions(e, func(o *Options) {
+		o.Changes = Changes{
+			Blocks: []ChangeBlock{
+				{BlockID: "", Kind: ChangeAdded},
+			},
+		}
+	})
+	tt.Frame()
+	newDocImg := tt.Image()
+	gapY := (r0.rect.Y + r0.rect.H + r1.rect.Y) / 2
+	gapBar := ui.Rect{X: bounds.X + e.padding - 16, Y: bounds.Y + gapY - 3, W: 5, H: 6}
+	wantNewBar := blendOver(th.Background, pg.Changes.AddedBar.Alpha(0.70))
+	if n := countMatchingPixels(newDocImg, gapBar, wantNewBar, 12); n == 0 {
+		t.Fatalf("whole-document added bar did not span gap continuously at %+v (want %+v)", gapBar, wantNewBar)
+	}
+
+	// Whole-document removed bar spans continuously in RemovedBar color and mutes text.
+	changeOptions(e, func(o *Options) {
+		o.Changes = Changes{
+			Blocks: []ChangeBlock{
+				{BlockID: "", Kind: ChangeRemoved},
+			},
+		}
+	})
+	tt.Frame()
+	delDocImg := tt.Image()
+	wantDelBar := blendOver(th.Background, pg.Changes.RemovedBar.Alpha(0.70))
+	if n := countMatchingPixels(delDocImg, gapBar, wantDelBar, 12); n == 0 {
+		t.Fatalf("whole-document removed bar did not span gap continuously at %+v (want %+v)", gapBar, wantDelBar)
+	}
+	// Whole-document deletion should not fill paragraph background red.
+	if n := countChangedPixels(baseImg, delDocImg, bgProbe, nil); n != 0 {
+		t.Fatalf("whole-document deletion unexpectedly painted block fill (%d pixels)", n)
+	}
+}
+
+func TestChangeTableRowsAndCells(t *testing.T) {
+	doc := &document.Document{
+		Blocks: []*document.Block{
+			{Kind: "table", ID: "tbl", Children: []*document.Block{
+				{Kind: "table_row", ID: "r0", Children: []*document.Block{
+					document.NewBlock("cell", "Task"),
+					document.NewBlock("cell", "Status"),
+				}},
+				{Kind: "table_row", ID: "r1", Children: []*document.Block{
+					document.NewBlock("cell", "OldRow"),
+					document.NewBlock("cell", "Idle"),
+				}},
+				{Kind: "table_row", ID: "r2", Children: []*document.Block{
+					document.NewBlock("cell", "NewRow"),
+					document.NewBlock("cell", "Ready"),
+				}},
+				{Kind: "table_row", ID: "r3", Children: []*document.Block{
+					document.NewBlock("cell", "Mixed"),
+					document.NewBlock("cell", "CellOnly"),
+				}},
+			}},
+		},
+	}
+	cellOnlyID := doc.Blocks[0].Children[3].Children[1].ID
+
+	e, tt, pg, th := newChangesTester(doc, false, 840, 360, nil)
+	baseImg := cloneRGBA(tt.Image())
+
+	changeOptions(e, func(o *Options) {
+		o.Changes = Changes{
+			Blocks: []ChangeBlock{
+				{BlockID: "tbl", Target: ChangeTableRow, Row: 1, Kind: ChangeRemoved, LeftBar: ChangeBarAccent},
+				{BlockID: "tbl", Target: ChangeTableRow, Row: 2, Kind: ChangeAdded, LeftBar: ChangeBarMuted},
+				{BlockID: "tbl", Target: ChangeTableCell, Row: 3, Col: 0, Kind: ChangeRemoved},
+				{BlockID: cellOnlyID, Kind: ChangeAdded},
+				// Out-of-bounds rows and columns must be ignored safely.
+				{BlockID: "tbl", Target: ChangeTableRow, Row: -1, Kind: ChangeAdded},
+				{BlockID: "tbl", Target: ChangeTableRow, Row: 99, Kind: ChangeRemoved},
+				{BlockID: "tbl", Target: ChangeTableCell, Row: 99, Col: 99, Kind: ChangeAdded},
+			},
+		}
+	})
+	tt.Frame()
+	markedImg := tt.Image()
+
+	bounds, ok := tt.Find("文档")
+	if !ok {
+		t.Fatal("missing writing surface")
+	}
+
+	findCellRow := func(text string) (int, row) {
+		for i, r := range e.rows {
+			if r.leaf.Block.Kind == "cell" && r.leaf.Block.Text() == text {
+				return i, r
+			}
+		}
+		t.Fatalf("missing cell %q", text)
+		return -1, row{}
+	}
+
+	// Row 1 removed: red fill and strikethrough in both cells + left bar.
+	iOld, rOld := findCellRow("OldRow")
+	wantRemBg := blendOver(th.Background, pg.Changes.RemovedBlock)
+	oldCellPad := ui.Rect{X: bounds.X + rOld.rect.X + rOld.rect.W - 24, Y: bounds.Y + rOld.rect.Y + 6, W: 16, H: 16}
+	if n := countMatchingPixels(markedImg, oldCellPad, wantRemBg, 5); n == 0 {
+		t.Fatalf("removed table row cell missing red fill %+v in %+v", wantRemBg, oldCellPad)
+	}
+	oldTxtRc := rowSubstrRect(t, e, tt, iOld, "OldRow")
+	oldStrike := ui.Rect{X: oldTxtRc.X + 1, Y: oldTxtRc.Y + oldTxtRc.H*0.44, W: oldTxtRc.W - 2, H: max(3, oldTxtRc.H*0.22)}
+	if n := countChangedPixels(baseImg, markedImg, oldStrike, func(_, a color.RGBA) bool {
+		return closeColor(a, pg.Changes.RemovedText, 55)
+	}); n == 0 {
+		t.Fatalf("removed table row missing strikethrough in %+v", oldStrike)
+	}
+	rowBarProbe := ui.Rect{X: bounds.X + rOld.rect.X - 13, Y: bounds.Y + rOld.rect.Y + 8, W: 5, H: 18}
+	if n := countChangedPixels(baseImg, markedImg, rowBarProbe, func(_, a color.RGBA) bool {
+		return closeColor(a, th.Accent, 20)
+	}); n == 0 {
+		t.Fatalf("removed table row missing active left bar in %+v", rowBarProbe)
+	}
+
+	// Row 2 added: green fill.
+	_, rNew := findCellRow("NewRow")
+	wantAddBg := blendOver(th.Background, pg.Changes.AddedBlock)
+	newCellPad := ui.Rect{X: bounds.X + rNew.rect.X + rNew.rect.W - 24, Y: bounds.Y + rNew.rect.Y + 6, W: 16, H: 16}
+	if n := countMatchingPixels(markedImg, newCellPad, wantAddBg, 5); n == 0 {
+		t.Fatalf("added table row cell missing green fill %+v in %+v", wantAddBg, newCellPad)
+	}
+
+	// Row 3 Col 0 marked via ChangeTableCell (removed), Row 3 Col 1 marked via cell BlockID (added).
+	_, rMixed := findCellRow("Mixed")
+	mixedPad := ui.Rect{X: bounds.X + rMixed.rect.X + rMixed.rect.W - 24, Y: bounds.Y + rMixed.rect.Y + 6, W: 16, H: 16}
+	if n := countMatchingPixels(markedImg, mixedPad, wantRemBg, 5); n == 0 {
+		t.Fatalf("ChangeTableCell(3,0) missing red fill in %+v", mixedPad)
+	}
+	_, rCellOnly := findCellRow("CellOnly")
+	cellOnlyPad := ui.Rect{X: bounds.X + rCellOnly.rect.X + rCellOnly.rect.W - 24, Y: bounds.Y + rCellOnly.rect.Y + 6, W: 16, H: 16}
+	if n := countMatchingPixels(markedImg, cellOnlyPad, wantAddBg, 5); n == 0 {
+		t.Fatalf("cell BlockID mark missing green fill in %+v", cellOnlyPad)
+	}
+}
+
+func TestChangeCodeLinesWrapAndHorizontalScroll(t *testing.T) {
+	longLine := `  "rollout": "` + strings.Repeat("segment_", 14) + `CHANGED_TOKEN",`
+	codeText := "{\n  \"channel\": \"beta\",\n" + longLine + "\n  \"notify\": true,\n}"
+	doc := &document.Document{
+		Blocks: []*document.Block{
+			{Kind: "code", ID: "c1", Language: "json", Runs: []document.Run{{Text: codeText}}},
+		},
+	}
+	tokStart, tokEnd := utf16SubstrRange(t, codeText, "CHANGED_TOKEN")
+
+	// 1. Soft-wrapped code block: wrapped line fill spans all visual lines; + / - stays aligned in gutter.
+	eWrap, ttWrap, pg, _ := newChangesTester(doc.Clone(), false, 640, 420, nil)
+	baseWrap := cloneRGBA(ttWrap.Image())
+	rWrap := eWrap.rows[0]
+	starts := eWrap.codeBlockLineStarts(rWrap.leaf.Block)
+	topY, botY, firstH := codeLogicalLineSpan(&rWrap, starts, rWrap.layout.Lines(), 2, 22)
+	if botY-topY < firstH*1.5 {
+		t.Fatalf("expected logical line 2 to wrap across >= 2 visual lines, span=%.1f firstH=%.1f", botY-topY, firstH)
+	}
+
+	changeOptions(eWrap, func(o *Options) {
+		o.Changes = Changes{
+			Blocks: []ChangeBlock{
+				{BlockID: "c1", Target: ChangeCodeLines, LineStart: 2, LineEnd: 3, Kind: ChangeRemoved},
+				{BlockID: "c1", Target: ChangeCodeLines, LineStart: 3, LineEnd: 4, Kind: ChangeAdded},
+				// Out-of-bounds line ranges must be ignored cleanly.
+				{BlockID: "c1", Target: ChangeCodeLines, LineStart: -5, LineEnd: 0, Kind: ChangeAdded},
+				{BlockID: "c1", Target: ChangeCodeLines, LineStart: 50, LineEnd: 60, Kind: ChangeRemoved},
+			},
+			Spans: []ChangeSpan{
+				{BlockID: "c1", Start: tokStart, End: tokEnd, Kind: ChangeRemoved},
+			},
+		}
+	})
+	ttWrap.Frame()
+	wrapImg := ttWrap.Image()
+
+	bounds, ok := ttWrap.Find("文档")
+	if !ok {
+		t.Fatal("missing writing surface")
+	}
+	dc := eWrap.decorations[eWrap.decorationIDs["c1"]]
+	wantCodeRem := blendOver(pg.CodeFill, pg.Changes.RemovedBlock)
+	// Verify second wrapped visual line of logical line 2 also gets the removed line fill.
+	secondLineProbe := ui.Rect{
+		X: bounds.X + dc.rect.X + dc.rect.W - 36,
+		Y: bounds.Y + rWrap.y + topY + firstH + 4,
+		W: 20,
+		H: 10,
+	}
+	if n := countMatchingPixels(wrapImg, secondLineProbe, wantCodeRem, 6); n == 0 {
+		t.Fatalf("wrapped continuation line missing code line fill %+v in %+v", wantCodeRem, secondLineProbe)
+	}
+	// Verify '-' gutter symbol renders on the first visual line of logical line 2.
+	gutterProbe := ui.Rect{
+		X: bounds.X + dc.rect.X + 40,
+		Y: bounds.Y + rWrap.y + topY + 2,
+		W: 14,
+		H: firstH - 4,
+	}
+	if n := countChangedPixels(baseWrap, wrapImg, gutterProbe, func(_, a color.RGBA) bool {
+		return int(a.R) > int(a.B)+30
+	}); n == 0 {
+		t.Fatalf("expected '-' gutter symbol in %+v", gutterProbe)
+	}
+	// Verify '+' gutter symbol renders on logical line 3.
+	top3, _, h3 := codeLogicalLineSpan(&rWrap, starts, rWrap.layout.Lines(), 3, 22)
+	plusProbe := ui.Rect{
+		X: bounds.X + dc.rect.X + 40,
+		Y: bounds.Y + rWrap.y + top3 + 2,
+		W: 14,
+		H: h3 - 4,
+	}
+	if n := countChangedPixels(baseWrap, wrapImg, plusProbe, func(_, a color.RGBA) bool {
+		return int(a.G) > int(a.R)+20
+	}); n == 0 {
+		t.Fatalf("expected '+' gutter symbol in %+v", plusProbe)
+	}
+
+	// 2. Unwrapped code block with horizontal scrolling: gutter stays fixed while inline token highlight scrolls into view.
+	eNoWrap, ttNoWrap, pg2, _ := newChangesTester(doc.Clone(), false, 640, 340, func(o *Options) {
+		o.CodeNoWrap = true
+		o.Changes = Changes{
+			Blocks: []ChangeBlock{
+				{BlockID: "c1", Target: ChangeCodeLines, LineStart: 2, LineEnd: 3, Kind: ChangeRemoved},
+			},
+			Spans: []ChangeSpan{
+				{BlockID: "c1", Start: tokStart, End: tokEnd, Kind: ChangeRemoved},
+			},
+		}
+	})
+	rNW := eNoWrap.rows[0]
+	_, _, availW, contentW, _, noWrap := eNoWrap.codeScrollFor(rNW)
+	if !noWrap || contentW <= availW {
+		t.Fatalf("expected horizontal overflow in unwrapped code block: noWrap=%v contentW=%.1f availW=%.1f", noWrap, contentW, availW)
+	}
+	// Scroll all the way right so CHANGED_TOKEN enters the visible code clip.
+	eNoWrap.setCodeScrollX("c1", contentW-availW, contentW-availW)
+	eNoWrap.invalidate()
+	ttNoWrap.Frame()
+	nwImg := ttNoWrap.Image()
+	boundsNW, _ := ttNoWrap.Find("文档")
+	dcNW := eNoWrap.decorations[eNoWrap.decorationIDs["c1"]]
+	_, _, _, _, scrollX, _ := eNoWrap.codeScrollFor(eNoWrap.rows[0])
+
+	// Gutter '-' symbol remains fixed on the left despite horizontal scroll.
+	startsNW := eNoWrap.codeBlockLineStarts(rNW.leaf.Block)
+	topNW, _, hNW := codeLogicalLineSpan(&rNW, startsNW, rNW.layout.Lines(), 2, 22)
+	gutterNW := ui.Rect{X: boundsNW.X + dcNW.rect.X + 40, Y: boundsNW.Y + rNW.y + topNW + 2, W: 14, H: hNW - 4}
+	if n := countMatchingPixels(nwImg, gutterNW, blendOver(blendOver(pg2.CodeFill, pg2.Changes.RemovedBlock), pg2.Changes.RemovedBar), 85); n == 0 {
+		// Check any warm orange-red glyph pixel in the gutter.
+		hits := 0
+		for y := int(gutterNW.Y); y < int(gutterNW.Y+gutterNW.H); y++ {
+			for x := int(gutterNW.X); x < int(gutterNW.X+gutterNW.W); x++ {
+				px := nwImg.RGBAAt(x, y)
+				if int(px.R) > int(px.B)+30 {
+					hits++
+				}
+			}
+		}
+		if hits == 0 {
+			t.Fatalf("horizontal scroll moved or hid '-' gutter symbol at %+v", gutterNW)
+		}
+	}
+
+	// Inline CHANGED_TOKEN deeper highlight sits at its scrolled screen position.
+	tokRects := rNW.layout.SelectionRects(ui.TextInputRange{Start: tokStart, End: tokEnd})
+	if len(tokRects) == 0 {
+		t.Fatal("missing token rect in unwrapped code")
+	}
+	tokScreen := ui.Rect{
+		X: boundsNW.X + rNW.x - scrollX + tokRects[0].X,
+		Y: boundsNW.Y + rNW.y + tokRects[0].Y,
+		W: tokRects[0].W,
+		H: tokRects[0].H,
+	}
+	wantDeeper := blendOver(blendOver(pg2.CodeFill, pg2.Changes.RemovedBlock), pg2.Changes.RemovedSpan)
+	if n := countMatchingPixels(nwImg, tokScreen, wantDeeper, 10); n == 0 {
+		t.Fatalf("scrolled inline code token missing deeper highlight %+v at %+v (scrollX=%.1f)", wantDeeper, tokScreen, scrollX)
+	}
+}
+
+func TestChangesVisualSnapshots(t *testing.T) {
+	dir := os.Getenv("ARCMD_CHANGES_SNAP")
+	if dir == "" {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	savePNG := func(name string, img image.Image) {
+		f, err := os.Create(filepath.Join(dir, name+".png"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, img); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, dark := range []bool{false, true} {
+		suffix := "light"
+		if dark {
+			suffix = "dark"
+		}
+
+		// 1. Document view changes (matching shared-02-view-changes).
+		h1 := document.NewBlock("heading", "周会纪要")
+		h1.Level = 1
+		h2a := document.NewBlock("heading", "本周进展")
+		h2a.Level = 2
+		p1 := document.NewBlock("paragraph", "桌面端完成了两四轮回归测试，剩下 12 5 个问题，都不影响上线。周四前把安装包发给内测用户，收集启动速度和同步稳定性的反馈。")
+		h2b := document.NewBlock("heading", "决定")
+		h2b.Level = 2
+		li1 := document.NewBlock("bullet", "十月第三周开始灰度，先覆盖 10% 的用户。")
+		li2 := document.NewBlock("bullet", "每天下午五点在群里同步一次数据。")
+		li3 := document.NewBlock("bullet", "灰度期间暂停其他功能发布。")
+		h2c := document.NewBlock("heading", "待办")
+		h2c.Level = 2
+		td1 := document.NewBlock("task", "补充升级失败时的回退步骤")
+		td2 := document.NewBlock("task", "整理灰度名单，周三前发出")
+		doc1 := &document.Document{Blocks: []*document.Block{h1, h2a, p1, h2b, li1, li2, li3, h2c, td1, td2}}
+
+		p1t := p1.Text()
+		sOld1, eOld1 := utf16SubstrRange(t, p1t, "两")
+		sNew1, eNew1 := utf16SubstrRange(t, p1t, "四")
+		sOld2, eOld2 := utf16SubstrRange(t, p1t, "12")
+		sNew2, eNew2 := utf16SubstrRange(t, p1t, "5")
+		sNew3, eNew3 := utf16SubstrRange(t, p1t, "，都不影响上线")
+
+		_, tt1, _, _ := newChangesTester(doc1, dark, 760, 620, func(o *Options) {
+			o.Changes = Changes{
+				Spans: []ChangeSpan{
+					{BlockID: p1.ID, Start: sOld1, End: eOld1, Kind: ChangeRemoved},
+					{BlockID: p1.ID, Start: sNew1, End: eNew1, Kind: ChangeAdded},
+					{BlockID: p1.ID, Start: sOld2, End: eOld2, Kind: ChangeRemoved},
+					{BlockID: p1.ID, Start: sNew2, End: eNew2, Kind: ChangeAdded},
+					{BlockID: p1.ID, Start: sNew3, End: eNew3, Kind: ChangeAdded},
+				},
+				Blocks: []ChangeBlock{
+					{BlockID: p1.ID, LeftBar: ChangeBarAccent, BarOnly: true},
+					{BlockID: li2.ID, Kind: ChangeAdded, LeftBar: ChangeBarMuted},
+					{BlockID: li3.ID, Kind: ChangeRemoved, LeftBar: ChangeBarMuted},
+					{BlockID: td2.ID, Kind: ChangeAdded, LeftBar: ChangeBarMuted},
+				},
+			}
+		})
+		savePNG("changes-doc-"+suffix, tt1.Image())
+
+		// 2. Table, code block, format-only, callout, and quote (matching shared-03).
+		cellStatus := document.NewBlock("cell", "进行中 已完成")
+		tbl := &document.Block{Kind: "table", ID: "snap-tbl", Children: []*document.Block{
+			{Kind: "table_row", ID: "st0", Children: []*document.Block{
+				document.NewBlock("cell", "任务"),
+				document.NewBlock("cell", "负责人"),
+				document.NewBlock("cell", "状态"),
+				document.NewBlock("cell", "截止"),
+			}},
+			{Kind: "table_row", ID: "st1", Children: []*document.Block{
+				document.NewBlock("cell", "回归测试"),
+				document.NewBlock("cell", "林夏"),
+				cellStatus,
+				document.NewBlock("cell", "12 月 18 日"),
+			}},
+			{Kind: "table_row", ID: "st2", Children: []*document.Block{
+				document.NewBlock("cell", "旧版安装包"),
+				document.NewBlock("cell", "周远"),
+				document.NewBlock("cell", "未开始"),
+				document.NewBlock("cell", "12 月 20 日"),
+			}},
+			{Kind: "table_row", ID: "st3", Children: []*document.Block{
+				document.NewBlock("cell", "整理灰度名单"),
+				document.NewBlock("cell", "林夏"),
+				document.NewBlock("cell", "未开始"),
+				document.NewBlock("cell", "12 月 24 日"),
+			}},
+			{Kind: "table_row", ID: "st4", Children: []*document.Block{
+				document.NewBlock("cell", "写发布说明"),
+				document.NewBlock("cell", "周远"),
+				document.NewBlock("cell", "未开始"),
+				document.NewBlock("cell", "12 月 26 日"),
+			}},
+		}}
+		codeSrc := "{\n  \"channel\": \"beta\",\n  \"rollout\": 5,\n  \"rollout\": 10,\n  \"notify\": true,\n}"
+		codeBlk := &document.Block{Kind: "code", ID: "snap-code", Language: "json", Runs: []document.Run{{Text: codeSrc}}}
+		fmtPara := &document.Block{Kind: "paragraph", ID: "snap-fmt", Runs: []document.Run{
+			{Text: "灰度范围先定为 10%，"},
+			{Text: "出现严重问题立即停止", Style: document.Style{Bold: true}},
+			{Text: "。"},
+		}}
+		coBlk := &document.Block{Kind: "callout", ID: "snap-co", Color: "", Runs: []document.Run{
+			{Text: "灰度期间每天看一次崩溃率，超过 1% 就暂停 超过 0.5% 就暂停，并在群里说明原因。"},
+		}}
+		qChild := document.NewBlock("paragraph", "用户说启动快了很多，希望同步失败时能看到原因，也希望能一键重试，不用每次都去设置页里找。")
+		bqBlk := &document.Block{Kind: "blockquote", ID: "snap-bq", Children: []*document.Block{qChild}}
+		doc2 := &document.Document{Blocks: []*document.Block{tbl, codeBlk, fmtPara, coBlk, bqBlk}}
+
+		stOld0, stOld1 := utf16SubstrRange(t, cellStatus.Text(), "进行中")
+		stNew0, stNew1 := utf16SubstrRange(t, cellStatus.Text(), "已完成")
+		c5s, c5e := utf16SubstrRange(t, codeSrc, "5")
+		c10s, c10e := utf16SubstrRange(t, codeSrc, "10")
+		fm0, fm1 := utf16SubstrRange(t, fmtPara.Text(), "出现严重问题立即停止")
+		coOld0, coOld1 := utf16SubstrRange(t, coBlk.Text(), "超过 1% 就暂停")
+		coNew0, coNew1 := utf16SubstrRange(t, coBlk.Text(), "超过 0.5% 就暂停，并在群里说明原因")
+		qNew0, qNew1 := utf16SubstrRange(t, qChild.Text(), "，也希望能一键重试，不用每次都去设置页里找")
+
+		_, tt2, _, _ := newChangesTester(doc2, dark, 760, 860, func(o *Options) {
+			o.Changes = Changes{
+				Spans: []ChangeSpan{
+					{BlockID: cellStatus.ID, Start: stOld0, End: stOld1, Kind: ChangeRemoved},
+					{BlockID: cellStatus.ID, Start: stNew0, End: stNew1, Kind: ChangeAdded},
+					{BlockID: codeBlk.ID, Start: c5s, End: c5e, Kind: ChangeRemoved},
+					{BlockID: codeBlk.ID, Start: c10s, End: c10e, Kind: ChangeAdded},
+					{BlockID: fmtPara.ID, Start: fm0, End: fm1, Kind: ChangeFormat},
+					{BlockID: coBlk.ID, Start: coOld0, End: coOld1, Kind: ChangeRemoved},
+					{BlockID: coBlk.ID, Start: coNew0, End: coNew1, Kind: ChangeAdded},
+					{BlockID: qChild.ID, Start: qNew0, End: qNew1, Kind: ChangeAdded},
+				},
+				Blocks: []ChangeBlock{
+					{BlockID: tbl.ID, Target: ChangeTableRow, Row: 1, LeftBar: ChangeBarAccent, BarOnly: true},
+					{BlockID: tbl.ID, Target: ChangeTableRow, Row: 2, Kind: ChangeRemoved, LeftBar: ChangeBarMuted},
+					{BlockID: tbl.ID, Target: ChangeTableRow, Row: 3, Kind: ChangeAdded, LeftBar: ChangeBarMuted},
+					{BlockID: codeBlk.ID, Target: ChangeCodeLines, LineStart: 2, LineEnd: 3, Kind: ChangeRemoved},
+					{BlockID: codeBlk.ID, Target: ChangeCodeLines, LineStart: 3, LineEnd: 5, Kind: ChangeAdded},
+					{BlockID: fmtPara.ID, LeftBar: ChangeBarMuted, BarOnly: true},
+					{BlockID: coBlk.ID, LeftBar: ChangeBarMuted, BarOnly: true},
+					{BlockID: bqBlk.ID, LeftBar: ChangeBarMuted, BarOnly: true},
+				},
+			}
+		})
+		savePNG("changes-blocks-"+suffix, tt2.Image())
+
+		// 3. Whole-document added and whole-document deleted (matching shared-04).
+		nh1 := document.NewBlock("heading", "发布清单")
+		nh1.Level = 1
+		docNew := &document.Document{Blocks: []*document.Block{
+			nh1,
+			document.NewBlock("task", "安装包签名和公证"),
+			document.NewBlock("task", "更新日志和官网下载页"),
+			document.NewBlock("task", "给内测用户发通知"),
+		}}
+		_, tt3, _, _ := newChangesTester(docNew, dark, 760, 290, func(o *Options) {
+			o.Changes = Changes{
+				Blocks: []ChangeBlock{{BlockID: "", Kind: ChangeAdded}},
+			}
+		})
+		savePNG("changes-newdoc-"+suffix, tt3.Image())
+
+		dh1 := document.NewBlock("heading", "旧版路线图草稿")
+		dh1.Level = 1
+		docDel := &document.Document{Blocks: []*document.Block{
+			dh1,
+			document.NewBlock("paragraph", "先做桌面端的编辑和空间管理，移动端放到明年。云端同步只支持坚果云，其他服务等收到反馈后再考虑。"),
+			document.NewBlock("paragraph", "这份草稿已经被「Q4 产品路线图」代替。"),
+		}}
+		_, tt4, _, _ := newChangesTester(docDel, dark, 760, 290, func(o *Options) {
+			o.Changes = Changes{
+				Blocks: []ChangeBlock{{BlockID: "", Kind: ChangeRemoved}},
+			}
+		})
+		savePNG("changes-deldoc-"+suffix, tt4.Image())
 	}
 }

@@ -3323,6 +3323,7 @@ func (e *Editor) paint(p *ui.Painter, bounds ui.Rect, t *ui.Theme, caret bool) {
 		decSlack = 160
 	}
 	cellSelTable, cellSelRange, hasCellSel := e.cellRange()
+	changeProgress := e.changes.revealProgress()
 	paintDecorationPass := func(draggedOnly bool) {
 		top, bottom := e.dragPaintWindow(plan, draggedOnly, decSlack)
 		for i := range e.decorationSpace.between(top, bottom) {
@@ -3382,6 +3383,7 @@ func (e *Editor) paint(p *ui.Painter, bounds ui.Rect, t *ui.Theme, caret bool) {
 					}
 				}
 				p.Fill(r, look.Fill, 8)
+				e.paintCalloutChangeFill(p, r, d.id, changeProgress)
 				p.Border(r, look.Border, 1, 8)
 				icon := e.calloutIconBox(d)
 				icon.X += bounds.X + ddx
@@ -3409,6 +3411,7 @@ func (e *Editor) paint(p *ui.Painter, bounds ui.Rect, t *ui.Theme, caret bool) {
 						p.Fill(bgRect, fill, rad)
 					}
 				}
+				e.paintQuoteChangeFill(p, r, d.id, d.inColumn, changeProgress)
 				p.Fill(ui.Rect{X: r.X, Y: r.Y, W: 2, H: r.H}, e.page.QuoteBar, 1)
 			case "rule":
 				p.Line(r.X, r.Y+12.5, r.X+r.W, r.Y+12.5, 1, e.page.Rule)
@@ -3426,6 +3429,7 @@ func (e *Editor) paint(p *ui.Painter, bounds ui.Rect, t *ui.Theme, caret bool) {
 				if fill, ok := e.page.CellFills[d.tone]; ok {
 					p.Clip(tb, rad, func() { p.Fill(r, fill, 0) })
 				}
+				e.paintTableCellChangeFill(p, r, d, tb, rad, changeProgress)
 			case "table":
 				e.paintTableOuterFrame(p, r, d, t)
 			}
@@ -3456,6 +3460,8 @@ func (e *Editor) paint(p *ui.Painter, bounds ui.Rect, t *ui.Theme, caret bool) {
 	if e.motion.moving || plan.active || e.tableDrag.active || e.tableColDrag.active {
 		rowSlack = 200
 	}
+	e.paintWholeBlockChangeFills(p, bounds, rowSlack, plan, false, changeProgress)
+	e.paintChangeLeftBars(p, bounds, rowSlack, plan, false, t, changeProgress)
 	e.seedOpenRevealOrder(rowSlack)
 	for i := range e.visibleRows(rowSlack) {
 		r := *e.indexedRow(i)
@@ -3514,7 +3520,6 @@ func (e *Editor) paint(p *ui.Painter, bounds ui.Rect, t *ui.Theme, caret bool) {
 					// The source well is a background, below the selection and TeX.
 					e.paintMath(p, bounds, r, t)
 				}
-				changeProgress := e.changes.revealProgress()
 				e.paintRowChangeSpansBackground(p, bounds, r, dx, dy, scrollX, scrollY, changeProgress)
 				previewSelected := e.sourcePreview.selected && r.leaf.Block.ID == e.sourcePreview.id && (r.mathHidden && r.math != nil || r.mermaidHidden && r.mermaid != nil) && (e.focused || e.ctxMenuOpen) && !e.ReadOnly && !e.printing
 				textSelected := !hasCellSel && (e.focused || e.ctxMenuOpen || e.selMenuOpen()) && selection.End > r.leaf.Start && selection.Start < r.leaf.End && e.inlineMath.blockID != r.leaf.Block.ID
@@ -4190,6 +4195,10 @@ func (e *Editor) paintMarker(p *ui.Painter, bounds ui.Rect, r row, t *ui.Theme) 
 	}
 	x := bounds.X + r.x + dx
 	pg := e.page
+	markerInk, taskBorderInk := pg.Marker, pg.TaskBorder
+	if chInk, ok := e.rowMarkerChangeColor(r, e.changes.revealProgress()); ok {
+		markerInk, taskBorderInk = chInk, chInk
+	}
 	switch kind {
 	case "bullet":
 		// Nested lists cycle disc, circle and square.
@@ -4204,16 +4213,16 @@ func (e *Editor) paintMarker(p *ui.Painter, bounds ui.Rect, r row, t *ui.Theme) 
 		dot := ui.Rect{X: x - dotOffset, Y: cy - dotSize/2, W: dotSize, H: dotSize}
 		switch r.leaf.Block.Indent % 3 {
 		case 0:
-			p.Fill(dot, pg.Marker, dotSize/2)
+			p.Fill(dot, markerInk, dotSize/2)
 		case 1:
-			p.Border(dot, pg.Marker, max(1, z), dotSize/2)
+			p.Border(dot, markerInk, max(1, z), dotSize/2)
 		default:
 			sq := dotSize - 0.5*z
-			p.Fill(ui.Rect{X: x - dotOffset + 0.25*z, Y: cy - sq/2, W: sq, H: sq}, pg.Marker, 0)
+			p.Fill(ui.Rect{X: x - dotOffset + 0.25*z, Y: cy - sq/2, W: sq, H: sq}, markerInk, 0)
 		}
 	case "numbered":
 		label := e.numberedMarkerLabel(r)
-		fg := pg.Marker
+		fg := markerInk
 		if !e.printing && !e.ReadOnly {
 			marker := numberedMarkerLine(r, line, z)
 			open := e.listNumOpen && e.listNumID == r.leaf.Block.ID
@@ -4274,15 +4283,15 @@ func (e *Editor) paintMarker(p *ui.Painter, bounds ui.Rect, r row, t *ui.Theme) 
 				}
 			}
 			drawChecked := func() {
-				p.Fill(box, pg.Marker.Alpha(0.10), 4*z)
-				p.Border(box, pg.Marker, max(1, 1.2*z), 4*z)
+				p.Fill(box, markerInk.Alpha(0.10), 4*z)
+				p.Border(box, markerInk, max(1, 1.2*z), 4*z)
 				iconRect := ui.Rect{X: box.X + 2*z, Y: box.Y + 2*z, W: iconSize, H: iconSize}
 				if revealW < iconSize-0.1 {
 					p.Clip(ui.Rect{X: iconRect.X, Y: iconRect.Y, W: max(0.5, revealW), H: iconRect.H}, 0, func() {
-						p.Icon(iconCheck, iconRect, pg.Marker)
+						p.Icon(iconCheck, iconRect, markerInk)
 					})
 				} else {
-					p.Icon(iconCheck, iconRect, pg.Marker)
+					p.Icon(iconCheck, iconRect, markerInk)
 				}
 			}
 			if scale != 1 {
@@ -4291,8 +4300,10 @@ func (e *Editor) paintMarker(p *ui.Painter, bounds ui.Rect, r row, t *ui.Theme) 
 				drawChecked()
 			}
 		} else {
-			p.Fill(box, t.Background, 4*z)
-			p.Border(box, pg.TaskBorder, max(1, z), 4*z)
+			if !e.rowHasWholeBlockFill(r) {
+				p.Fill(box, t.Background, 4*z)
+			}
+			p.Border(box, taskBorderInk, max(1, z), 4*z)
 		}
 	}
 }

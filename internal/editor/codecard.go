@@ -502,6 +502,7 @@ func (e *Editor) paintCodeCardDecoration(p *ui.Painter, bounds ui.Rect, d decora
 				H: max(0, card.H-headerH-1),
 			}
 			p.Clip(bodyClip, 0, func() {
+				e.paintCodeLineChanges(p, ui.Rect{X: bounds.X + ddx, Y: bounds.Y + ddy, W: bounds.W, H: bounds.H}, d, openT)
 				e.paintCodeLineNumbers(p, ui.Rect{X: bounds.X + ddx, Y: bounds.Y + ddy, W: bounds.W, H: bounds.H}, d, openT)
 			})
 		}
