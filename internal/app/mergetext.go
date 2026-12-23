@@ -9,6 +9,7 @@ import (
 
 	model "github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/Ciao1019/ArcMD/internal/editor"
+	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/merge"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 )
@@ -38,6 +39,7 @@ type mergePlace struct {
 	part   int
 	key    string // the same for the same texts, so that a choice outlives them being read again
 	name   string // the heading it stands under
+	page   bool   // it is about the page itself, in the YAML at the top
 	old    mergeVersion
 	sides  [2]mergeVersion // this device's and the other one
 	choice mergeChoice
@@ -50,7 +52,7 @@ type mergeVersion struct {
 	first  int // the number of its first line in the whole text
 	blocks []*model.Block
 	starts []int               // the numbers its list items begin a list with, 0 to go on counting
-	page   []editor.PageChange // what it says about the page itself, as New
+	page   []editor.PageChange // what it says about the page itself, as New, where the sides differ
 	marks  editor.Changes      // what is new in it
 }
 
@@ -135,13 +137,10 @@ func newMergeText(base, local, remote, name string) *mergeText {
 	return m
 }
 
-// blockLines are the lines of each block of a document, and of its YAML.
+// blockLines are the lines of each block of a document.
 func blockLines(text string) []merge.LineRange {
 	source := editor.BuildMarkdownSourceMap(text)
 	var out []merge.LineRange
-	if end := source.FrontmatterEndLine(); end >= 0 {
-		out = append(out, merge.LineRange{To: end + 1})
-	}
 	for _, sp := range source.BlockLineSpans(source.Document()) {
 		out = append(out, merge.LineRange{From: sp.StartLine, To: sp.EndLine + 1})
 	}
@@ -254,7 +253,7 @@ func (p *mergeParse) read(m *mergeText, lines []string) {
 		return
 	}
 	source := editor.BuildMarkdownSourceMap(merge.JoinLines(lines, m.newline))
-	p.doc, p.yaml = source.Document(), source.FrontmatterEndLine()+1
+	p.doc, p.yaml = source.Document(), merge.FrontMatter(lines)
 	spans := map[string][2]int{}
 	for _, sp := range source.BlockLineSpans(p.doc) {
 		spans[sp.BlockID] = [2]int{sp.StartLine, sp.EndLine + 1}
@@ -311,10 +310,10 @@ func (m *mergeText) readPlaces() {
 	}
 	local := fill("a", func(p *mergePlace) *mergeVersion { return &p.sides[0] })
 	remote := fill("b", func(p *mergePlace) *mergeVersion { return &p.sides[1] })
-	old := fill("o", func(p *mergePlace) *mergeVersion { return &p.old })
-	for i, p := range m.places {
-		if m.name == "" && i == 0 && local.at[p.part][0] == 0 && max(local.yaml, remote.yaml) > 0 {
-			m.readPage(p, old.doc, local.doc, remote.doc)
+	fill("o", func(p *mergePlace) *mergeVersion { return &p.old })
+	for _, p := range m.places {
+		if m.name == "" && max(local.yaml, remote.yaml) > 0 && local.at[p.part][1] <= local.yaml && remote.at[p.part][1] <= remote.yaml {
+			m.readPage(p)
 		}
 		for k := range p.sides {
 			before := p.old.blocks
@@ -326,23 +325,74 @@ func (m *mergeText) readPlaces() {
 	}
 }
 
-// readPage puts into a place at the top of the text what the versions say
-// about the page itself, where they differ.
-func (m *mergeText) readPage(p *mergePlace, old, local, remote *model.Document) {
-	p.sides[0].page, p.sides[1].page = editor.PageChanges(remote, local), editor.PageChanges(local, remote)
-	if local.Frontmatter == remote.Frontmatter {
+// readPage puts into p, a place in the YAML at the top, what the versions say
+// about the page itself.
+func (m *mergeText) readPage(p *mergePlace) {
+	page := func(v *mergeVersion) *model.Document {
+		return m.parse(func(q *mergePlace) []string {
+			if q == p {
+				return v.lines
+			}
+			return q.sides[0].lines
+		}, notUndone).doc
+	}
+	old, local, remote := page(&p.old), page(&p.sides[0]), page(&p.sides[1])
+	p.page, p.name = true, i18n.T("元数据")
+	p.sides[0].page, p.sides[1].page = pageChanges(remote, local), pageChanges(local, remote)
+	if len(p.sides[0].page) == 0 { // they only differ in how it is written
+		for k := range p.sides {
+			p.sides[k].page = []editor.PageChange{{Name: p.name, New: strings.Join(p.sides[k].lines, "\n")}}
+		}
 		return
 	}
-	yaml := func(v *mergeVersion, text, id string) {
-		if text != "" {
-			b := model.NewBlock("code", text)
-			b.ID, b.Language = id, "yaml"
-			v.blocks, v.starts = append([]*model.Block{b}, v.blocks...), append([]int{0}, v.starts...)
+	was := pageChanges(local, old)
+	for _, row := range p.sides[0].page {
+		if i := slices.IndexFunc(was, func(c editor.PageChange) bool { return c.Name == row.Name }); i >= 0 {
+			row.New = was[i].New
+		}
+		p.old.page = append(p.old.page, row)
+	}
+	if len(p.old.page) == 1 {
+		p.name = p.old.page[0].Name
+	}
+}
+
+// pageChanges are what two versions say differently about the page itself: its
+// icon and the like, and every other property of its YAML.
+func pageChanges(old, new *model.Document) []editor.PageChange {
+	out := editor.PageChanges(old, new)
+	before, ok := merge.Properties(merge.SplitLines(old.Frontmatter))
+	after, also := merge.Properties(merge.SplitLines(new.Frontmatter))
+	if !ok || !also {
+		before, after = []merge.Property{{Lines: merge.SplitLines(old.Frontmatter)}}, []merge.Property{{Lines: merge.SplitLines(new.Frontmatter)}}
+	}
+	value := func(props []merge.Property, name string) string {
+		i := slices.IndexFunc(props, func(p merge.Property) bool { return p.Name == name })
+		if i < 0 {
+			return i18n.T("无")
+		}
+		lines := slices.Clone(props[i].Lines)
+		if name != "" {
+			lines[0] = lines[0][len(name)+1:]
+		}
+		for k := range lines {
+			lines[k] = strings.TrimSpace(lines[k])
+		}
+		return strings.TrimSpace(strings.Join(lines, "\n"))
+	}
+	for i, p := range slices.Concat(before, after) {
+		if i >= len(before) && slices.ContainsFunc(before, func(q merge.Property) bool { return q.Name == p.Name }) {
+			continue
+		}
+		row := editor.PageChange{Name: p.Name, Old: value(before, p.Name), New: value(after, p.Name)}
+		if row.Name == "" {
+			row.Name = i18n.T("元数据")
+		}
+		if row.Old != row.New {
+			out = append(out, row)
 		}
 	}
-	yaml(&p.old, old.Frontmatter, "oy")
-	yaml(&p.sides[0], local.Frontmatter, "ay")
-	yaml(&p.sides[1], remote.Frontmatter, "by")
+	return out
 }
 
 // stampBlock gives b and all in it IDs that stay the same when the text is put
@@ -413,7 +463,7 @@ func (m *mergeText) readAutos(key func(...[]string) string) {
 	for _, auto := range m.autos {
 		if auto.page != nil {
 			before := m.parse(local, func(x *mergeAuto) bool { return x == auto })
-			auto.page = append([]editor.PageChange{}, editor.PageChanges(before.doc, whole.doc)...)
+			auto.page = pageChanges(before.doc, whole.doc) // none for text taken out at the top
 		}
 	}
 }

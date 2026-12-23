@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -632,6 +633,54 @@ func TestPullAsksNothingAboutTheTableOfADatabase(t *testing.T) {
 	d.tap("完成合并")
 	settleGit(d.tt)
 	d.settledTasks("回归测试 未开始，灰度名单 已完成，官网文案 未开始")
+}
+
+// setOwner writes who is to do a record, which stands next to its status.
+func setOwner(t *testing.T, root, name, owner string) {
+	t.Helper()
+	rel := "任务/" + name + ".md"
+	b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := slices.DeleteFunc(strings.Split(string(b), "\n"), func(line string) bool { return strings.HasPrefix(line, "负责人:") })
+	writeGitTestDoc(t, root, rel, strings.Join(slices.Insert(lines, 1, "负责人: "+owner), "\n"))
+}
+
+// Two devices that changed different properties of a record did not meet. The
+// same property is one passage, which has the value of one side or the other.
+func TestPullAsksAboutTheSamePropertyOnly(t *testing.T) {
+	d := newDatabaseDemo(t, func(root string) { setTask(t, root, "灰度名单", "进行中") }, func(root string) { setOwner(t, root, "灰度名单", "周远") })
+	d.settledTasks("回归测试 未开始，灰度名单 进行中，官网文案 未开始")
+	if got := d.read(taskRecord); !strings.Contains(got, "负责人: 周远\n") || !strings.Contains(got, "进行中\n") {
+		t.Fatalf("a property is missing:\n%s", got)
+	}
+
+	d = newDatabaseDemo(t, func(root string) {
+		setTask(t, root, "灰度名单", "进行中")
+		setOwner(t, root, "灰度名单", "林夏")
+	}, func(root string) { setTask(t, root, "灰度名单", "已完成") })
+	was := d.read(taskRecord)
+	d.a.gitResolve(taskRecord)
+	settleMerge(d.tt)
+	m := d.merge()
+	if len(m.places) != 1 || !m.places[0].page || m.places[0].name != "status" {
+		t.Fatalf("expected one place about the status, got %+v", m.places)
+	}
+	d.has("status", "未开始", "进行中", "已完成")
+	d.lacks("两段都保留", "自己改", "status: 进行中", "status: 已完成", "---")
+	d.tap("采用远端")
+	d.has("status", "已采用远端的写法")
+	d.lacks("两段都保留", "自己改", "status: 已完成", "进行中")
+	if got, want := m.text(), strings.Replace(was, "进行中", "已完成", 1); got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+	d.tap("完成合并")
+	settleGit(d.tt)
+	d.settledTasks("回归测试 未开始，灰度名单 已完成，官网文案 未开始")
+	if got, want := d.read(taskRecord), strings.Replace(was, "进行中", "已完成", 1); got != want {
+		t.Fatalf("the file has\n%s\nwant\n%s", got, want)
+	}
 }
 
 // The lines of a file that is no document show as code. What is written

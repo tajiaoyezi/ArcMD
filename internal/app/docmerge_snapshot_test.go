@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -73,6 +74,12 @@ var mergeShots = []mergeShot{
 		d.merge().choose(d.merge().places[0], chooseBoth)
 		settleMerge(d.tt)
 	}},
+	{"props", newRecordDemo, func(d *gitDemo) { d.a.gitResolve(taskRecord) }},
+	{"props2", newRecordDemo, func(d *gitDemo) {
+		d.a.gitResolve(taskRecord)
+		settleMerge(d.tt)
+		d.tap("采用远端")
+	}},
 	{"image", mergeOf(gitDemoPicture), func(d *gitDemo) { d.a.gitResolve(gitDemoPicture) }},
 	{"picked", mergeOf(gitDemoPicture, gitDemoMinutes), func(d *gitDemo) {
 		d.a.gitResolve(gitDemoPicture)
@@ -130,6 +137,23 @@ var mergeShots = []mergeShot{
 		d.a.toggleSource()
 		return d
 	}, nil},
+}
+
+// newRecordDemo is about a record of which both devices changed the status and
+// the tags, and wrote what it is about.
+func newRecordDemo(t *testing.T) *gitDemo {
+	change := func(status, tags, text string) func(root string) {
+		return func(root string) {
+			setTask(t, root, "灰度名单", status)
+			b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(taskRecord)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, rest, _ := strings.Cut(string(b), "---\n")
+			writeGitTestDoc(t, root, taskRecord, "---\nicon: 📋\ntags:\n"+tags+strings.TrimRight(rest, "\n")+"\n\n"+text+"\n")
+		}
+	}
+	return newDatabaseDemo(t, change("进行中", "  - 灰度\n  - 名单\n", "名单先从客服登记的 40 位里选。"), change("已完成", "  - 灰度\n", "名单已经选好，共 36 位。"))
 }
 
 // writtenAt writes a file as if at that time of the demo's day.

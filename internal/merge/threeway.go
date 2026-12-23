@@ -44,14 +44,52 @@ func NewSession(baseText, localText, remoteText string) *Session {
 	local := SplitLines(localText)
 	remote := SplitLines(remoteText)
 
+	// What a document says about itself at its top is not compared with its text.
+	b, l, r := FrontMatter(base), FrontMatter(local), FrontMatter(remote)
+
 	// When no prior baseline exists (e.g. two devices independently created the
 	// same filename before their first sync), synthesize common LCS lines of
 	// local and remote as the anchor spine so unchanged paragraphs are not
 	// painted as one monolithic conflict block.
 	if len(base) == 0 && len(local) > 0 && len(remote) > 0 {
-		base = lcsLines(local, remote)
+		base = lcsLines(local[:l], remote[:r])
+		b = len(base)
+		base = append(base, lcsLines(local[l:], remote[r:])...)
 	}
 
+	chunks := append(alignProperties(base[:b], local[:l], remote[:r]), alignLines(base[b:], local[l:], remote[r:])...)
+	left := 0
+	for i := range chunks {
+		chunks[i].LeftStart = left
+		left += len(chunks[i].LeftLines)
+	}
+	return &Session{BaseLines: base, Chunks: chunks, TrailingNewline: trailingNL}
+}
+
+// newChunk is a region where three versions have these lines.
+func newChunk(base, left, right []string) Chunk {
+	kind := ChunkConflict
+	switch sameLeft, sameRight := slices.Equal(left, base), slices.Equal(right, base); {
+	case sameLeft && sameRight:
+		kind = ChunkUnchanged
+	case sameRight:
+		kind = ChunkLeftOnly
+	case sameLeft:
+		kind = ChunkRightOnly
+	case slices.Equal(left, right):
+		kind = ChunkBothSame
+	}
+	return Chunk{
+		Kind:        kind,
+		BaseLines:   slices.Clone(base),
+		LeftLines:   slices.Clone(left),
+		RightLines:  slices.Clone(right),
+		ResultLines: slices.Clone(base),
+	}
+}
+
+// alignLines aligns three versions at the lines that all of them have.
+func alignLines(base, local, remote []string) []Chunk {
 	b2l := matchAnchors(base, local)
 	b2r := matchAnchors(base, remote)
 
@@ -70,38 +108,9 @@ func NewSession(baseText, localText, remoteText string) *Session {
 	pb, pl, pr := 0, 0, 0
 
 	emitChange := func(bEnd, lEnd, rEnd int) {
-		bSlice := slices.Clone(base[pb:bEnd])
-		lSlice := slices.Clone(local[pl:lEnd])
-		rSlice := slices.Clone(remote[pr:rEnd])
-		if len(bSlice) == 0 && len(lSlice) == 0 && len(rSlice) == 0 {
-			return
+		if bEnd > pb || lEnd > pl || rEnd > pr {
+			chunks = append(chunks, newChunk(base[pb:bEnd], local[pl:lEnd], remote[pr:rEnd]))
 		}
-		lEqB := slices.Equal(lSlice, bSlice)
-		rEqB := slices.Equal(rSlice, bSlice)
-		lEqR := slices.Equal(lSlice, rSlice)
-
-		var kind ChunkKind
-		switch {
-		case lEqB && rEqB:
-			kind = ChunkUnchanged
-		case !lEqB && rEqB:
-			kind = ChunkLeftOnly
-		case lEqB && !rEqB:
-			kind = ChunkRightOnly
-		case lEqR:
-			kind = ChunkBothSame
-		default:
-			kind = ChunkConflict
-		}
-
-		initRes := slices.Clone(bSlice)
-		chunks = append(chunks, Chunk{
-			Kind:        kind,
-			BaseLines:   bSlice,
-			LeftLines:   lSlice,
-			RightLines:  rSlice,
-			ResultLines: initRes,
-		})
 	}
 
 	i := 0
@@ -119,14 +128,8 @@ func NewSession(baseText, localText, remoteText string) *Session {
 			j++
 		}
 		runLen := j - i
-		sameSlice := slices.Clone(base[a.b : a.b+runLen])
-		chunks = append(chunks, Chunk{
-			Kind:        ChunkUnchanged,
-			BaseLines:   sameSlice,
-			LeftLines:   slices.Clone(sameSlice),
-			RightLines:  slices.Clone(sameSlice),
-			ResultLines: slices.Clone(sameSlice),
-		})
+		same := base[a.b : a.b+runLen]
+		chunks = append(chunks, newChunk(same, same, same))
 		pb = a.b + runLen
 		pl = a.l + runLen
 		pr = a.r + runLen
@@ -135,13 +138,7 @@ func NewSession(baseText, localText, remoteText string) *Session {
 	if pb < len(base) || pl < len(local) || pr < len(remote) {
 		emitChange(len(base), len(local), len(remote))
 	}
-
-	left := 0
-	for i := range chunks {
-		chunks[i].LeftStart = left
-		left += len(chunks[i].LeftLines)
-	}
-	return &Session{BaseLines: base, Chunks: chunks, TrailingNewline: trailingNL}
+	return chunks
 }
 
 // ApplyNonConflicting takes what only one side changed, and what both changed

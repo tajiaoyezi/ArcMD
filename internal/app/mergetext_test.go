@@ -320,14 +320,13 @@ func TestMergeTextPageProperties(t *testing.T) {
 	local := strings.Replace(base, "icon: 📋", "icon: 🌲", 1)
 	remote := strings.Replace(base, "goal: 500", "goal: 800", 1)
 	m := newMergeText(base, local, remote, "")
-	for _, p := range m.places {
-		if p.part != 0 {
-			t.Fatalf("a place outside the YAML: %q", p.sides[0].lines)
-		}
-		if len(p.sides[0].page) == 0 || len(p.sides[1].page) == 0 {
-			t.Fatalf("the place does not say what changed about the page: %+v", p.sides)
-		}
+	if len(m.places) != 0 || len(m.autos) != 2 || m.text() != strings.Replace(local, "goal: 500", "goal: 800", 1) {
+		t.Fatalf("each side changed another property, and the user is asked: %d places in\n%s", len(m.places), m.text())
 	}
+	if rows := m.autos[1].page; len(rows) != 1 || rows[0].Name != "字数目标" || rows[0].New != "800 字" {
+		t.Fatalf("got %+v", rows)
+	}
+
 	remote = strings.Replace(base, "正文。", "正文改过。", 1)
 	m = newMergeText(base, local, remote, "")
 	if len(m.places) != 0 || len(m.autos) != 2 || len(m.autos[0].page) != 1 || m.autos[0].page[0].New != "🌲" {
@@ -336,6 +335,71 @@ func TestMergeTextPageProperties(t *testing.T) {
 	m.autos[0].undone = true
 	if got := m.text(); !strings.Contains(got, "📋") || strings.Contains(got, "🌲") {
 		t.Fatalf("the icon was not taken back:\n%s", got)
+	}
+
+	// Text that went from the top of a page is no property of it.
+	m = newMergeText("开头。\n\n正文。\n\n结尾。\n", "开头。\n\n正文。\n\n结尾改过。\n", "正文。\n\n结尾。\n", "")
+	if len(m.places) != 0 || len(m.autos) != 2 || m.autos[0].page != nil {
+		t.Fatalf("places %d, changes %+v", len(m.places), m.autos)
+	}
+}
+
+// A place in the YAML is a single property, with its value on both sides. The
+// title below it stays one.
+func TestMergeTextProperties(t *testing.T) {
+	rows := func(v mergeVersion) string {
+		var out []string
+		for _, row := range v.page {
+			out = append(out, row.Name+"="+strings.ReplaceAll(row.New, "\n", "/"))
+		}
+		return strings.Join(out, " ")
+	}
+	of := func(yaml, title string) string {
+		if yaml != "" {
+			yaml = "---\n" + yaml + "\n---\n\n"
+		}
+		return yaml + "# " + title + "\n\n正文。\n"
+	}
+	m := newMergeText(of("icon: 📋\nowner: 林夏\nstatus: 进行中\ntags:\n  - 甲", "任务"),
+		of("icon: 🌲\nowner: 周远\nstatus: 未开始\ntags:\n  - 甲\n  - 乙", "任务一"),
+		of("icon: 🎉\nowner: 林夏\nstatus: 已完成\ntags:\n  - 甲\n  - 丙", "任务二"), "")
+	var got []string
+	for _, p := range m.places {
+		got = append(got, p.name+": "+rows(p.old)+" | "+rows(p.sides[0])+" | "+rows(p.sides[1]))
+	}
+	want := []string{
+		"页面图标: 页面图标=📋 | 页面图标=🌲 | 页面图标=🎉",
+		"status: status=进行中 | status=未开始 | status=已完成",
+		"tags: tags=- 甲 | tags=- 甲/- 乙 | tags=- 甲/- 丙",
+		"任务一:  |  | ",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if m.places[2].page != true || m.places[3].page {
+		t.Fatal("only what stands in the YAML is about the page")
+	}
+	m.places[0].choice, m.places[1].choice, m.places[2].choice, m.places[3].choice = chooseLocal, chooseRemote, chooseLocal, chooseRemote
+	if got, want := m.text(), of("icon: 🌲\nowner: 周远\nstatus: 已完成\ntags:\n  - 甲\n  - 乙", "任务二"); got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+	if doc := m.page().doc; doc.Icon != "🌲" || !strings.Contains(doc.Frontmatter, "已完成") {
+		t.Fatalf("the page has %q %q", doc.Icon, doc.Frontmatter)
+	}
+
+	// One deleted it, and one side has no YAML at all.
+	m = newMergeText(of("a: 1\nb: 1", "T"), of("a: 1", "T"), of("a: 1\nb: 2", "T"), "")
+	if len(m.places) != 1 || !m.places[0].sides[0].gone() || rows(m.places[0].sides[1]) != "b=2" {
+		t.Fatalf("got %+v", m.places)
+	}
+	m = newMergeText(of("a: 1\nb: 1", "T"), of("", "T"), of("a: 1\nb: 2", "T"), "")
+	if len(m.places) != 1 || m.places[0].name != "元数据" || rows(m.places[0].old) != "a=1 b=1" || rows(m.places[0].sides[1]) != "a=1 b=2" {
+		t.Fatalf("got %+v", m.places)
+	}
+	// They say the same in other words.
+	m = newMergeText(of("a: 1", "T"), of("a:  1", "T"), of("a:   1", "T"), "")
+	if len(m.places) != 1 || rows(m.places[0].sides[0]) != "元数据=a:  1" {
+		t.Fatalf("got %+v", m.places)
 	}
 }
 
@@ -459,13 +523,47 @@ func TestMergeTextRandomDocuments(t *testing.T) {
 		return out
 	}
 	join := func(blocks []string) string { return strings.Join(blocks, "\n\n") + "\n" }
+	// Some have YAML at the top, with a property that stands there or not.
+	head := func(props []int) string {
+		if props == nil {
+			return ""
+		}
+		out := "---\n"
+		for i, v := range props {
+			if v > 0 {
+				out += []string{"icon: 🌲", "goal: ", "状态: ", "tags:\n  - 甲"}[i] + []string{"", fmt.Sprint(v), fmt.Sprint(v), strings.Repeat("\n  - 乙", v)}[i] + "\n"
+			}
+		}
+		return out + "---\n\n"
+	}
+	props := func(was []int) []int {
+		out := slices.Clone(was)
+		for i := range out {
+			if rng.Intn(3) == 0 {
+				out[i] = rng.Intn(4)
+			}
+		}
+		if rng.Intn(12) == 0 {
+			return nil
+		}
+		return out
+	}
 	for round := range 300 {
 		var blocks []string
 		for range 1 + rng.Intn(9) {
 			blocks = append(blocks, block())
 		}
 		base, local, remote := join(blocks), join(change(blocks)), join(change(blocks))
+		if round%3 == 0 {
+			was := props(make([]int, 4))
+			base, local, remote = head(was)+base, head(props(was))+local, head(props(was))+remote
+		}
 		m := newMergeText(base, local, remote, "")
+		for _, p := range m.places {
+			if p.page && (len(p.sides[0].page) == 0 || len(p.sides[1].page) == 0 || p.name == "") {
+				t.Fatalf("round %d: a place does not say what it is about: %+v", round, p)
+			}
+		}
 		for side, choice := range map[int]mergeChoice{0: chooseLocal, 1: chooseRemote} {
 			for _, p := range m.places {
 				p.choice = choice
@@ -494,6 +592,12 @@ func TestMergeTextRandomDocuments(t *testing.T) {
 			}
 			shown = slices.DeleteFunc(append(shown, at[""]...), func(s string) bool { return s == "" })
 			saved := editor.ImportMarkdown(m.text())
+			if page.doc.Frontmatter != saved.Frontmatter || page.doc.Icon != saved.Icon || page.doc.Goal != saved.Goal {
+				t.Fatalf("round %d, side %d: the page has %q, the text %q", round, side, page.doc.Frontmatter, saved.Frontmatter)
+			}
+			if want := editor.ImportMarkdown([]string{local, remote}[side]); saved.Frontmatter != want.Frontmatter || saved.Icon != want.Icon || saved.Goal != want.Goal {
+				t.Fatalf("round %d, side %d: the text has %q, and the side %q", round, side, saved.Frontmatter, want.Frontmatter)
+			}
 			for i, n := range model.ListNumbers(saved.Blocks) {
 				if saved.Blocks[i].Kind == "numbered" {
 					saved.Blocks[i].Start = n

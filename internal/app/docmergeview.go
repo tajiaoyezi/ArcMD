@@ -108,7 +108,8 @@ func (m *docMerge) guess(p *mergePlace) float32 {
 	}
 	switch p.choice {
 	case chooseNone:
-		return 14 + 28 + 2*(48+8+12) + text(p.sides[0]) + text(p.sides[1]) + 30
+		rows := len(p.sides[0].page) + len(p.sides[1].page)
+		return 14 + 28 + 2*(48+8+12) + text(p.sides[0]) + text(p.sides[1]) + 24*float32(rows) + 30
 	case chooseOwn:
 		return 14 + 26 + text(p.own)
 	}
@@ -200,16 +201,16 @@ func folds(open func() bool, build func()) {
 
 func (m *docMerge) oldText(p *mergePlace) {
 	row := ui.RichText(func() {
-		if blankLines(p.old.lines) {
-			if m.source == mergeCloud && m.from[0] == "" {
-				ui.Text(i18n.T("两边第一次同步，没有上次的版本可以对照，只标出不一样的字。"))
-				return
-			}
-			ui.Text(m.source.oldLabel()).Style(s.FontWeight(600), s.MarginRight(9))
-			ui.Text(i18n.T("没有这一段"))
+		none := blankLines(p.old.lines)
+		if none && m.source == mergeCloud && m.from[0] == "" {
+			ui.Text(i18n.T("两边第一次同步，没有上次的版本可以对照，只标出不一样的字。"))
 			return
 		}
 		ui.Text(m.source.oldLabel()).Style(s.FontWeight(600), s.MarginRight(9))
+		if none && !p.page {
+			ui.Text(i18n.T("没有这一段"))
+			return
+		}
 		ui.Text(plainText(p.old))
 	})
 	row.Style(s.PaddingBottom(8), s.FontSize(13), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted))
@@ -219,7 +220,13 @@ func (m *docMerge) oldText(p *mergePlace) {
 func plainText(v mergeVersion) string {
 	const most = 12
 	lines := plainLines(v.blocks)
-	if len(v.blocks) == 0 {
+	if len(v.page) == 1 {
+		return v.page[0].New
+	}
+	for _, row := range v.page {
+		lines = append(lines, row.Name+" "+row.New)
+	}
+	if len(lines) == 0 {
 		lines = slices.DeleteFunc(slices.Clone(v.lines), func(l string) bool { return strings.TrimSpace(l) == "" })
 	}
 	if len(lines) > most {
@@ -320,16 +327,26 @@ func (m *docMerge) removedInk() s.Color {
 // pageRows lists what a side says about the page itself.
 func (m *docMerge) pageRows(rows []editor.PageChange) {
 	added := m.a.pageStyle(ui.Untrack(func() bool { return ui.Current().Theme().Dark })).Changes.AddedSpan
-	ui.Column().Style(s.Gap(2), s.PaddingBottom(10), s.FontSize(13.5), s.FixedLineHeight(22)).Children(func() {
+	even := evenNames(66)
+	ui.Column().Style(s.PaddingBottom(10), s.Gap(2), s.FontSize(13.5), s.FixedLineHeight(22)).Children(func() {
 		for _, row := range rows {
-			ui.Row().Style(s.Align(s.Center)).Children(func() {
-				ui.Text(row.Name).Style(s.Width(78), s.NoShrink(true), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+			ui.Row().Style(s.Align(s.Start), s.Gap(12)).Children(func() {
+				even(ui.Text(row.Name).Style(s.NoShrink(true), s.TextColor(s.Palette.TextMuted), s.NoWrap(true)))
 				ui.RichText(func() {
 					ui.Text(row.New).Style(s.Radius(4), s.Padding(.5, 0), s.Background(added))
-				}).Style(s.TextColor(s.Palette.Text))
+				}).Style(s.MinWidth(0), s.Shrink(1), s.TextColor(s.Palette.Text))
 			})
 		}
 	})
+}
+
+// evenNames has the texts behind names start where the longest name ends.
+func evenNames(least float32) func(name ui.Element) {
+	widest := ui.NewSignal(least)
+	return func(name ui.Element) {
+		size := name.Style(s.MinWidth(widest)).Size()
+		ui.Watch(func() float32 { return size.Get().Width }, func(width, _ float32) { widest.Set(max(width, widest.Peek())) })
+	}
 }
 
 // quietButton is a small button without a frame.
@@ -347,8 +364,12 @@ func textLink(key, label string) ui.Element {
 	return b
 }
 
-// otherWays are what else the user can do than take a side.
+// otherWays are what else the user can do than take a side. A property of the
+// page has one value.
 func (m *docMerge) otherWays(p *mergePlace) {
+	if p.page {
+		return
+	}
 	ui.Row().Style(s.Gap(2), s.Margin(-2, 0, 2)).Children(func() {
 		if !p.sides[0].gone() && !p.sides[1].gone() {
 			quietButton("merge-both", i18n.T("两段都保留")).OnClick(func() { m.choose(p, chooseBoth) })
@@ -359,13 +380,11 @@ func (m *docMerge) otherWays(p *mergePlace) {
 
 // sideLines shows both texts small, over the one the user writes.
 func (m *docMerge) sideLines(p *mergePlace) {
-	names := ui.NewSignal(float32(0)) // both texts start where the longer name ends
+	even := evenNames(0)
 	for k, w := range m.words() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Start), s.MarginBottom(4), s.FontSize(13), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted)).Children(func() {
 			ui.Icon(w.icon).Style(s.FontSize(15), s.NoShrink(true), s.AlignSelf(s.Start), s.MarginTop(2.5))
-			name := ui.Text(i18n.T(w.name)).Style(s.FontWeight(600), s.TextColor(s.Palette.Text), s.NoWrap(true), s.NoShrink(true), s.MinWidth(names))
-			size := name.Size()
-			ui.Watch(func() float32 { return size.Get().Width }, func(width, _ float32) { names.Set(max(width, names.Peek())) })
+			even(ui.Text(i18n.T(w.name)).Style(s.FontWeight(600), s.TextColor(s.Palette.Text), s.NoWrap(true), s.NoShrink(true)))
 			text := i18n.T(w.gone)
 			if !p.sides[k].gone() {
 				text = plainText(p.sides[k])
@@ -380,6 +399,9 @@ func (m *docMerge) doneRow(p *mergePlace) {
 	text := ""
 	ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Padding(3, 0), s.FontSize(12.5), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted)).Children(func() {
 		ui.Icon(iconCheck).Style(s.FontSize(15), s.TextColor(func() s.Color { return stripColors(ui.Current().Theme().Dark).ok }))
+		if p.page { // what it has now shows at the top of the page
+			ui.Text(p.name).Style(s.FontWeight(600), s.NoWrap(true))
+		}
 		ui.Text(func() string {
 			m.a.watchModel()
 			if t := m.decision(p); t != "" {
@@ -508,7 +530,8 @@ func (m *docMerge) lay(p *mergePlace, name string, v *mergeVersion, at passageAt
 
 // opensPage reports whether p stands where the page begins.
 func (m *docMerge) opensPage(p *mergePlace) bool {
-	if len(m.places) == 0 || m.places[0] != p {
+	first := slices.IndexFunc(m.places, func(q *mergePlace) bool { return !q.page })
+	if first < 0 || m.places[first] != p {
 		return false
 	}
 	for _, sl := range m.page.slots {
@@ -770,6 +793,9 @@ func (m *docMerge) autoRow(auto *mergeAuto) {
 		}
 		ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Padding(3, 0), s.FontSize(12.5), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted)).Children(func() {
 			ui.Icon(icon).Style(s.FontSize(14), s.NoShrink(true))
+			for _, row := range auto.page {
+				ui.Text(row.Name).Style(s.FontWeight(600), s.NoWrap(true))
+			}
 			ui.Text(text).Style(s.MinWidth(0), s.Shrink(1))
 			textLink("merge-redo", link).Style(s.MarginLeft(6)).OnClick(func() { m.undo(auto, !auto.undone) })
 		})
