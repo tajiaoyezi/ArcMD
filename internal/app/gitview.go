@@ -317,7 +317,7 @@ func (v *gitView) moreMenu(m *editor.PopupMenu) {
 		if n == 0 {
 			return ""
 		}
-		return fmt.Sprintf(i18n.T("%d 个提交"), n)
+		return gitPlural("%d 个提交", n)
 	}
 	menuItem(m, iconDownload, i18n.T("拉取")).Trailing(commits(p.timeline.Behind)).
 		Disabled(busy || p.snap.PendingMerge != nil).OnClick(a.gitPull)
@@ -419,7 +419,7 @@ func (a *App) gitCountText() gitCountText {
 		return gitCountText{}
 	}
 	if p.activity {
-		return gitCountText{fmt.Sprintf(i18n.T("%d 条动态"), p.events.done()), false}
+		return gitCountText{gitPlural("%d 条动态", p.events.done()), false}
 	}
 	n := p.timeline.Total
 	for _, c := range p.timeline.Nodes {
@@ -427,7 +427,7 @@ func (a *App) gitCountText() gitCountText {
 			n++
 		}
 	}
-	return gitCountText{fmt.Sprintf(i18n.T("%d 个版本 · %d 个分支"), n, max(1, p.timeline.BranchCount)), false}
+	return gitCountText{gitPlural("%d 个版本 · %d 个分支", n, max(1, p.timeline.BranchCount)), false}
 }
 
 func (v *gitView) count(dim s.Color) {
@@ -650,7 +650,7 @@ func (v *gitView) quietRow(list *gitList, key string, r func() *gitRow, indent f
 		}
 		ui.Icon(iconGitBranch).Style(s.FontSize(14), s.NoShrink(true))
 		ui.Text(func() string { return r().title }).Style(s.SingleLine(true), s.Shrink(1), s.MinWidth(0), s.TextColor(pal.ink), s.Margin(0, 7, 0, 5))
-		ui.Text(func() string { return fmt.Sprintf(i18n.T("%d 个提交"), r().count) }).Style(s.NoWrap(true), s.NoShrink(true))
+		ui.Text(func() string { return gitPlural("%d 个提交", r().count) }).Style(s.NoWrap(true), s.NoShrink(true))
 		ui.Box().Style(s.Grow(1))
 		turn := ui.AnimateTo(func() float32 {
 			if r().open {
@@ -661,7 +661,7 @@ func (v *gitView) quietRow(list *gitList, key string, r func() *gitRow, indent f
 		ui.Icon(iconChevronRight).Style(s.FontSize(14), s.NoShrink(true), ui.LivePose(func() s.Transform { return s.Transform{Rotate: turn.Get()} }))
 	})
 	if fold {
-		row.Label(func() string { return r().title + "，" + fmt.Sprintf(i18n.T("%d 个提交"), r().count) })
+		row.Label(func() string { return r().title + i18n.T("，") + gitPlural("%d 个提交", r().count) })
 		row.Expanded(func() bool { return r().open }).OnClick(func() { v.a.gitFold(r().title) })
 	} else {
 		row.OnClick(v.a.gitMore)
@@ -707,7 +707,7 @@ func (v *gitView) commitRow(list *gitList, key string, r func() *gitRow, indent 
 		if x.up {
 			parts = append(parts, i18n.T("还没推送"))
 		}
-		return strings.Join(append(parts, gitWhen(x.when, a.gitNow())), "，")
+		return strings.Join(append(parts, gitWhen(x.when, a.gitNow())), i18n.T("，"))
 	})
 	row.Style(s.Height(35), s.Align(s.Center), s.PaddingStart(func() float32 { return 40 + indent() }), s.PaddingEnd(17),
 		s.FontSize(13.5), s.Cursor(s.CursorPointer))
@@ -824,6 +824,10 @@ func (v *gitView) commitRow(list *gitList, key string, r func() *gitRow, indent 
 // many files it has, and when it was made.
 func (v *gitView) meta(r func() *gitRow, hides *ui.Memo[bool], dimmed func() float32) {
 	fx, pal := v.fx, v.pal
+	wide := float32(64) // "昨天 15:12", so that what is before the times stays in line
+	if i18n.Language() == "en" {
+		wide = 88 // "Yesterday 15:12"
+	}
 	ui.Row().Style(s.Align(s.Center), s.FontSize(12.5), s.TextColor(pal.dim), s.NoShrink(true), fades(110), s.Opacity(func() float32 {
 		if hides.Get() {
 			return 0
@@ -855,7 +859,7 @@ func (v *gitView) meta(r func() *gitRow, hides *ui.Memo[bool], dimmed func() flo
 			})
 		})
 		ui.Text(func() string { v.minute.Get(); return gitWhen(r().when, v.a.gitNow()) }).
-			Style(s.MinWidth(64), s.TextAlign(s.End), s.NoWrap(true), s.FontFeatures("tnum"))
+			Style(s.MinWidth(wide), s.TextAlign(s.End), s.NoWrap(true), s.FontFeatures("tnum"))
 	})
 }
 
@@ -958,7 +962,7 @@ func (v *gitView) details(n spacegit.CommitNode) {
 				chip(f)
 			}
 		}, func() {
-			more := fmt.Sprintf(i18n.T("还有 %d 个文件"), len(n.Files)-few)
+			more := gitPlural("还有 %d 个文件", len(n.Files)-few)
 			ui.ButtonBase().Style(s.Height(22), s.Radius(6), s.Padding(0, 7), s.Align(s.Center), s.FontSize(12.5), s.TextColor(pal.dim),
 				s.Hover(s.Background(pal.chip)), s.Cursor(s.CursorPointer)).OnClick(func() { all.Set(true) }).
 				Children(func() { ui.Text(more).Style(s.NoWrap(true)) })
@@ -1080,6 +1084,7 @@ func (v *gitView) eventRow(list *gitList, key string, r func() *gitRow, indent f
 							first = false
 							return
 						}
+						ui.Text(" ")
 						el := v.badge(b.text, ui.Untrack(func() gitTone { return r().tone }))
 						if !first || !ui.Untrack(func() time.Time { return r().m.badged }).IsZero() {
 							el.Style(fx.rises(func() gitRise { return gitRise{r().m.badged, 0, 90, 0, 4} }))
@@ -1150,7 +1155,7 @@ func (v *gitView) badge(text string, tone gitTone) ui.Element {
 	case gitToneFailed:
 		bg, ink = v.pal.failedBg, v.pal.failedInk
 	}
-	return ui.Row().Style(s.Height(22), s.Radius(6), s.Padding(0, 7), s.Margin(gitInline, 2, gitInline, 4), s.Align(s.Center), s.Background(bg), s.TextColor(ink), s.FontSize(12.5)).
+	return ui.Row().Style(s.Height(22), s.Radius(6), s.Padding(0, 7), s.Margin(gitInline, 2, gitInline, 0), s.Align(s.Center), s.Background(bg), s.TextColor(ink), s.FontSize(12.5)).
 		Children(func() { ui.Text(text).Style(s.NoWrap(true)) })
 }
 
@@ -1304,7 +1309,7 @@ func (v *gitView) moreFiles() {
 			if all() {
 				return i18n.T("收起")
 			}
-			return fmt.Sprintf(i18n.T("还有 %d 个文件"), len(p.snap.Changes)-gitFewFiles)
+			return gitPlural("还有 %d 个文件", len(p.snap.Changes)-gitFewFiles)
 		}).Style(s.NoWrap(true))
 	})
 }
@@ -1501,6 +1506,15 @@ func (v *gitView) message(line, tall func() bool) {
 	})
 }
 
+// gitCommitWord is on the button that commits. The forms of a database use
+// the same Chinese word, for which English has another.
+func gitCommitWord() string {
+	if i18n.Language() == "en" {
+		return "Commit"
+	}
+	return i18n.T("提交")
+}
+
 // commitButton commits, and its arrow chooses whether that also pushes.
 func (v *gitView) commitButton() {
 	a, p := v.a, v.p
@@ -1523,7 +1537,7 @@ func (v *gitView) commitButton() {
 			if p.pushAfter {
 				return i18n.T("提交并推送")
 			}
-			return i18n.T("提交")
+			return gitCommitWord()
 		}
 		commit.Label(label)
 		commit.Children(func() { ui.Text(label).Style(s.NoWrap(true)) })
@@ -1535,7 +1549,7 @@ func (v *gitView) commitButton() {
 					a.gitSubmitCommit()
 				}
 			}
-			menuItem(m, iconCheck, i18n.T("提交")).OnClick(choose(false))
+			menuItem(m, iconCheck, gitCommitWord()).OnClick(choose(false))
 			menuItem(m, iconUpload, i18n.T("提交并推送")).OnClick(choose(true))
 		}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.End, Offset: 6}})
 		how.Key("git-commit-how").Style(s.Height(30), s.Padding(0, 7), s.Radius(r), s.Align(s.Center), s.TextColor(pal.primaryText),
@@ -1660,7 +1674,7 @@ func (v *gitView) conflictCard(rel string) {
 				case c.binary:
 					return i18n.T("两边都换过这个文件")
 				default:
-					return fmt.Sprintf(i18n.T("两边都改过 · %d 处冲突"), c.places)
+					return gitPlural("两边都改过 · %d 处冲突", c.places)
 				}
 			}, 0, 130, 4, s.FontSize(12), s.FixedLineHeight(17), s.SingleLine(true), s.TextColor(func() s.Color {
 				if done() {
@@ -1758,11 +1772,11 @@ func (a *App) gitFoot() gitFoot {
 	case p.snap.PendingMerge != nil && p.busy == gitCommitting:
 		return gitFoot{icon: iconLoader, tone: gitFootBusy, title: i18n.T("正在提交合并…"), sub: i18n.T("都决定好了")}
 	case p.snap.PendingMerge != nil:
-		return gitFoot{icon: iconGitMerge, title: i18n.T("冲突都解决了"), sub: i18n.T("提交以后合并就完成了"), button: i18n.T("提交"), do: gitDoFinish}
+		return gitFoot{icon: iconGitMerge, title: i18n.T("冲突都解决了"), sub: i18n.T("提交以后合并就完成了"), button: gitCommitWord(), do: gitDoFinish}
 	case p.busy == gitPushing:
 		title := i18n.T("正在推送这个分支…")
 		if pushing > 0 {
-			title = fmt.Sprintf(i18n.T("正在推送 %d 个提交…"), pushing)
+			title = gitPlural("正在推送 %d 个提交…", pushing)
 		}
 		return gitFoot{icon: iconLoader, tone: gitFootBusy, title: title, sub: origin, button: i18n.T("取消"), do: gitDoCancel}
 	case p.busy == gitPulling:
@@ -1779,9 +1793,9 @@ func (a *App) gitFoot() gitFoot {
 	case p.snap.RemoteURL == "":
 		return gitFoot{icon: iconCloud, title: i18n.T("还没有设置远端"), sub: i18n.T("提交只保存在本机"), button: i18n.T("设置…"), do: gitDoRemote}
 	case behind > 0:
-		f := gitFoot{icon: iconDownload, title: fmt.Sprintf(i18n.T("远端有 %d 个新提交"), behind), sub: origin, button: i18n.T("拉取"), do: gitDoPull}
+		f := gitFoot{icon: iconDownload, title: gitPlural("远端有 %d 个新提交", behind), sub: origin, button: i18n.T("拉取"), do: gitDoPull}
 		if n > 0 {
-			f.sub = fmt.Sprintf(i18n.T("先拉取，再推送本机的 %d 个"), n)
+			f.sub = gitPlural("先拉取，再推送本机的 %d 个", n)
 		}
 		return f
 	case !p.snap.HasHead:
@@ -1789,7 +1803,7 @@ func (a *App) gitFoot() gitFoot {
 	case !p.timeline.Published:
 		return gitFoot{icon: iconUpload, title: i18n.T("这个分支还没推送过"), sub: origin, button: i18n.T("推送"), do: gitDoPush}
 	case n > 0:
-		return gitFoot{icon: iconUpload, title: fmt.Sprintf(i18n.T("%d 个提交还没推送"), n), sub: origin, button: i18n.T("推送"), do: gitDoPush}
+		return gitFoot{icon: iconUpload, title: gitPlural("%d 个提交还没推送", n), sub: origin, button: i18n.T("推送"), do: gitDoPush}
 	}
 	return gitFoot{icon: iconCheck, tone: gitFootOK, title: i18n.T("和远端一致"), sub: origin, button: i18n.T("拉取"), do: gitDoPull}
 }
@@ -2116,7 +2130,7 @@ func (a *App) gitToolbarTooltip() string {
 	tip := i18n.T("版本控制")
 	switch b := a.gitBadge(); b.kind {
 	case gitBadgeConflicts:
-		tip += " · " + fmt.Sprintf(i18n.T("%d 个文件有冲突"), b.count)
+		tip += " · " + gitPlural("%d 个文件有冲突", b.count)
 	case gitBadgeBusy:
 		tip += " · " + i18n.T("正在推送或拉取")
 	case gitBadgeFailed:
@@ -2129,7 +2143,7 @@ func (a *App) gitToolbarTooltip() string {
 			tip += " · " + i18n.T("合并还没有提交")
 		}
 	case gitBadgeChanges:
-		tip += " · " + fmt.Sprintf(i18n.T("%d 个文件有改动"), b.count)
+		tip += " · " + gitPlural("%d 个文件有改动", b.count)
 	}
 	return a.withKey(tip, "git")
 }

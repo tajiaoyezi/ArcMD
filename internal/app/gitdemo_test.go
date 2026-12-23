@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/spacegit"
 	"github.com/egoist/mygo/ui"
 	"github.com/go-git/go-git/v5"
@@ -282,12 +284,17 @@ func (d *gitDemo) at(title string) string {
 // named gives the remote an address that is the same in every run.
 func (d *gitDemo) named() { d.must(spacegit.SetRemote(d.root, "origin", gitDemoURL)) }
 
-// spot returns the middle of the button or field in the panel with a name.
+// spot returns the middle of the button or field in the panel with a name,
+// which is translated when it is one of the interface's.
 func (d *gitDemo) spot(name string) ui.Point {
 	d.t.Helper()
+	if branch, ok := strings.CutPrefix(name, "当前分支："); ok {
+		name = fmt.Sprintf(i18n.T("当前分支：%s"), branch)
+	}
+	name = i18n.T(name)
 	// The panel comes after the document, which may show the same name.
 	for _, n := range slices.Backward(d.tt.AccessAll()) {
-		if (n.Name == name || strings.HasPrefix(n.Name, name+"，")) && n.Bounds.X >= 230 && n.Bounds.Y > 0 && n.Bounds.W > 0 {
+		if (n.Name == name || strings.HasPrefix(n.Name, name+i18n.T("，"))) && n.Bounds.X >= 230 && n.Bounds.Y > 0 && n.Bounds.W > 0 {
 			return ui.Point{X: n.Bounds.X + n.Bounds.W/2, Y: n.Bounds.Y + n.Bounds.H/2}
 		}
 	}

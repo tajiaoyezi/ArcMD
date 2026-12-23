@@ -666,7 +666,7 @@ func (a *App) gitAsk(q gitQuestion, from ui.Element) {
 // gitAskCommit offers to commit n changes before what would overwrite them.
 func (a *App) gitAskCommit(n int, text, action string, from ui.Element, then func()) {
 	a.gitAsk(gitQuestion{
-		title: fmt.Sprintf(i18n.T("先提交现在的 %d 个改动？"), n), text: text, action: action,
+		title: gitPlural("先提交现在的 %d 个改动？", n), text: text, action: action,
 		run: func() {
 			a.gitCommit(strings.TrimSpace(a.gitPanel.commitMsg), strings.TrimSpace(a.gitPanel.commitBody), func() {
 				a.clearGitDraft()
@@ -763,7 +763,7 @@ func (a *App) gitCommit(title, body string, done func()) {
 		node spacegit.CommitNode
 		err  error
 	}
-	merged, updated := i18n.T("合并 %s"), i18n.T("更新 %d 个文件")
+	merged := i18n.T("合并 %s")
 	gitRun(a, gitCommitting, func(_ context.Context, root string) result {
 		if title == "" {
 			snap, err := spacegit.Status(root)
@@ -775,7 +775,7 @@ func (a *App) gitCommit(title, body string, done func()) {
 			case len(snap.Changes) == 0:
 				return result{err: spacegit.ErrNothingToCommit}
 			default:
-				title = fmt.Sprintf(updated, len(snap.Changes))
+				title = gitPlural("更新 %d 个文件", len(snap.Changes))
 			}
 		}
 		node, err := spacegit.CommitAll(root, title, body, "", "")
@@ -850,7 +850,7 @@ func (a *App) gitFinishMerge() {
 func (a *App) gitMergedToast(n int, by string) {
 	sub := ""
 	if n > 0 && by != "" {
-		sub = fmt.Sprintf(i18n.T("来自 %s 的 %d 个提交"), by, n)
+		sub = gitPlural("来自 %s 的 %d 个提交", by, n)
 	}
 	a.gitToast(i18n.T("合并完成，已经自动提交"), sub, i18n.T("推送"), a.gitPush)
 }
@@ -999,7 +999,7 @@ func (a *App) gitPull() {
 					if by != "" {
 						sub = fmt.Sprintf(i18n.T("来自 %s"), by)
 					}
-					a.gitToast(fmt.Sprintf(i18n.T("已拉取 %d 个新提交"), r.count), sub, "", nil)
+					a.gitToast(gitPlural("已拉取 %d 个新提交", r.count), sub, "", nil)
 				}
 			})
 		})
@@ -1015,7 +1015,7 @@ func gitPeople(authors []string) string {
 		}
 	}
 	if len(names) > 3 {
-		return fmt.Sprintf(i18n.T("%s 等 %d 人"), names[0], len(names))
+		return gitPlural("%s 等 %d 人", names[0], len(names))
 	}
 	return strings.Join(names, i18n.T("、"))
 }
@@ -1057,7 +1057,7 @@ func (a *App) gitAbortMerge() {
 		}
 		sub := i18n.T("文档回到了拉取之前的样子")
 		if r.kept > 0 {
-			sub = fmt.Sprintf(i18n.T("文档回到了拉取之前的样子，合并时改过的 %d 篇在「最近删除」里"), r.kept)
+			sub = gitPlural("文档回到了拉取之前的样子，合并时改过的 %d 篇在「最近删除」里", r.kept)
 		}
 		a.gitToast(i18n.T("已放弃合并"), sub, "", nil)
 	})
@@ -1359,7 +1359,7 @@ func (a *App) gitRewind(hash string, from ui.Element) {
 		a.gitEnd(d, gitCue{})
 		sub := ""
 		if r.after > 0 {
-			sub = fmt.Sprintf(i18n.T("%s 后面的 %d 个提交还在"), old, r.after)
+			sub = gitPlural("%s 后面的 %d 个提交还在", old, r.after)
 		}
 		a.gitLater(260, func() {
 			a.gitToast(gitFill(i18n.T("已回到%s的版本"), when), sub, fmt.Sprintf(i18n.T("切回 %s"), old), func() { a.gitSwitchBranch(old) })
@@ -1503,7 +1503,7 @@ func (a *App) gitAskDelete(name string) {
 	}, func(n int) {
 		text := i18n.T("这个分支上的提交在别的分支上也有，删除以后不会丢内容。")
 		if n > 0 {
-			text = fmt.Sprintf(i18n.T("有 %d 个提交只在这个分支上，删除以后就找不回来了。"), n)
+			text = gitPlural("有 %d 个提交只在这个分支上，删除以后就找不回来了。", n)
 		} else if n < 0 {
 			text = i18n.T("只在这个分支上的提交，删除以后就找不回来了。")
 		}

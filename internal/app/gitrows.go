@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -97,7 +98,7 @@ func gitCount(by []int, merge int) int {
 // how much it brought, unless someone wrote it.
 func gitMergeTitle(n spacegit.CommitNode, brought int) string {
 	if brought > 0 && slices.ContainsFunc([]string{"Merge ", "合并 ", "合併 "}, func(p string) bool { return strings.HasPrefix(n.Title, p) }) {
-		return fmt.Sprintf(i18n.T("合并远端的 %d 个提交"), brought)
+		return gitPlural("合并远端的 %d 个提交", brought)
 	}
 	return n.Title
 }
@@ -138,7 +139,7 @@ func (a *App) gitCommitRows() []gitRow {
 
 	rows := make([]gitRow, 0, len(tl.Nodes)+4)
 	if older := tl.Total + gitCount(by, len(tl.Nodes)) - len(tl.Nodes); older > 0 {
-		rows = append(rows, gitRow{key: gitOlderKey, kind: gitOlderRow, title: fmt.Sprintf(i18n.T("更早的 %d 个版本"), older)})
+		rows = append(rows, gitRow{key: gitOlderKey, kind: gitOlderRow, title: gitPlural("更早的 %d 个版本", older)})
 	}
 	ends := 0
 	for i := range tl.Nodes {
@@ -193,7 +194,7 @@ func (a *App) gitCommitRows() []gitRow {
 	if pm := p.pending; pm != nil {
 		rows = append(rows, gitRow{
 			key: gitMergeKey(pm), kind: gitMergeRow, icon: iconGitMerge, dot: gitDotWarn, when: pm.Since,
-			title:   fmt.Sprintf(i18n.T("合并远端的 %d 个提交"), pm.Count),
+			title:   gitPlural("合并远端的 %d 个提交", pm.Count),
 			count:   len(pm.Conflicts) + len(pm.WrittenPaths),
 			parents: []string{key(pm.LocalHash), key(pm.RemoteHash)},
 		})
@@ -225,12 +226,24 @@ func gitChip(icon *ui.SVG, text string) gitWord {
 	return gitWord{kind: gitWordChip, icon: icon, text: text}
 }
 
+// gitOne finds a number of one before a word for many.
+var gitOne = regexp.MustCompile(`\b1 ((?:new |more |older |later )?(?:commit|version|branch|file|change|conflict|event))(?:es|s)\b`)
+
+// gitPlural fills numbers into a text. English says "1 commit" but "2
+// commits", and its texts are written for many.
+func gitPlural(text string, args ...any) string {
+	return gitOne.ReplaceAllString(fmt.Sprintf(i18n.T(text), args...), "1 $1")
+}
+
 // gitFill puts text into a sentence, with a space where a Chinese character
 // meets a letter or a digit.
 func gitFill(sentence, text string) string {
 	before, after, ok := strings.Cut(sentence, "%s")
 	if !ok {
 		return sentence
+	}
+	if strings.HasPrefix(text, "Today") || strings.HasPrefix(text, "Yesterday") {
+		text = strings.ToLower(text)
 	}
 	join := func(a, b string) string {
 		l, _ := utf8.DecodeLastRuneInString(a)
@@ -293,7 +306,7 @@ func gitPlainTitle(title string) bool {
 	}
 	for _, format := range []string{"更新 %d 个文件", i18n.T("更新 %d 个文件")} {
 		var n int
-		if k, err := fmt.Sscanf(title, format, &n); err == nil && k == 1 && fmt.Sprintf(format, n) == title {
+		if k, _ := fmt.Sscanf(title, format, &n); k == 1 && gitPlural(format, n) == title {
 			return true
 		}
 	}
@@ -349,7 +362,7 @@ func gitActivityRow(act spacegit.Activity, now time.Time) gitRow {
 	case spacegit.ActivityPush:
 		to := gitChip(iconCloud, act.Remote)
 		if act.Count > 0 {
-			r.says = gitSay(fmt.Sprintf(i18n.T("推送 %d 个提交到 {}"), act.Count), to)
+			r.says = gitSay(gitPlural("推送 %d 个提交到 {}", act.Count), to)
 		} else {
 			r.says = gitSay(i18n.T("推送这个分支到 {}"), to)
 		}
@@ -470,9 +483,9 @@ func (a *App) gitEventRows() []gitRow {
 		}
 		until(n.When, n.Hash)
 		if _, ok := started[n.Hash]; ok {
-			r.says = gitSay(i18n.T("开启了 Git，提交了 {}"), gitWord{kind: gitWordChip, text: fmt.Sprintf(i18n.T("%d 个文件"), n.FileCount)})
+			r.says = gitSay(i18n.T("开启了 Git，提交了 {}"), gitWord{kind: gitWordChip, text: gitPlural("%d 个文件", n.FileCount)})
 		} else if c := gitCount(by, i); n.IsMerge && c > 0 {
-			r.says = gitSay(fmt.Sprintf(i18n.T("合并了远端的 %d 个提交"), c))
+			r.says = gitSay(gitPlural("合并了远端的 %d 个提交", c))
 			r.parents = []string{key(n.Parents[1])}
 			if r.key != gitCommitKey(n.Hash) { // it had conflicts a moment ago
 				r.badge, r.tone = i18n.T("已完成"), gitToneOK
@@ -489,11 +502,11 @@ func (a *App) gitEventRows() []gitRow {
 	if pm := p.pending; pm != nil {
 		r := gitRow{
 			key: gitMergeKey(pm), kind: gitEventRow, author: p.author, when: pm.Since, dot: gitDotWarn,
-			says:    gitSay(fmt.Sprintf(i18n.T("合并远端的 %d 个提交"), pm.Count)),
+			says:    gitSay(gitPlural("合并远端的 %d 个提交{}", pm.Count)),
 			parents: []string{key(pm.RemoteHash)},
 		}
 		if n := len(pm.Conflicts); n > 0 {
-			r.badge, r.tone = fmt.Sprintf(i18n.T("%d 个文件有冲突"), n), gitToneWarn
+			r.badge, r.tone = gitPlural("%d 个文件有冲突", n), gitToneWarn
 		}
 		own(r)
 	}

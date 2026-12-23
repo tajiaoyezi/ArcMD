@@ -74,7 +74,7 @@ var gitShots = []gitShot{
 	{"askdel", newGitDemo, func(d *gitDemo) { d.named(); d.show(); d.a.gitAskDelete("checkpoint-2"); d.settle() }},
 	{"note", newGitDemo, func(d *gitDemo) { d.changes(3); d.named(); d.show(); d.click("添加备注") }},
 	{"many", newGitDemo, func(d *gitDemo) { d.many(); d.named(); d.show() }},
-	{"manyall", newGitDemo, func(d *gitDemo) { d.many(); d.named(); d.show(); d.click("还有 14 个文件") }},
+	{"manyall", newGitDemo, func(d *gitDemo) { d.many(); d.named(); d.show(); d.click(gitPlural("还有 %d 个文件", 14)) }},
 	{"toast", newGitDemo, func(d *gitDemo) {
 		d.named()
 		d.show()

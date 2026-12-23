@@ -609,7 +609,7 @@ func (a *App) actions() []action {
 		if a.sideBelow() {
 			place = i18n.T("面板：移到右边")
 		}
-		cmdKey(open, a.keyLabel("git"), "git 提交 历史 分支", a.toggleGitPanel)
+		cmdKey(open, a.keyLabel("git"), "git 提交 历史 分支 version control commit history branch", a.toggleGitPanel)
 		if a.gitPanel.snap.IsRepo {
 			cmd(i18n.T("Git：提交改动…"), "", a.gitWriteMessage)
 			cmd(i18n.T("Git：拉取"), "", func() { a.gitCommand(a.gitPull) })
@@ -617,7 +617,7 @@ func (a *App) actions() []action {
 		} else {
 			cmd(i18n.T("Git：在这个空间开启 Git"), "", func() { a.gitCommand(a.gitInitRepo) })
 		}
-		cmdKey(place, a.keyLabel("panel-place"), "面板 位置 git 右边 下边", a.switchSidePlace)
+		cmdKey(place, a.keyLabel("panel-place"), "面板 位置 git 右边 下边 panel place right bottom", a.switchSidePlace)
 	}
 	cmd(i18n.T("设置…"), a.keyLabel("settings"), func() { a.openSettings(tabGeneral) })
 	cmd(i18n.T("键盘快捷键"), "", func() { a.openSettings(tabShortcuts) })
