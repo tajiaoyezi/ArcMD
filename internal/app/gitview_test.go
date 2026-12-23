@@ -797,6 +797,28 @@ func TestGitPushFailureTellsWhyAndRetries(t *testing.T) {
 	})
 }
 
+// To push again fails again when the remote has more. What helps is to pull.
+func TestGitPushRefusedOffersToPull(t *testing.T) {
+	bothPlaces(t, func(t *testing.T, d *gitDemo) {
+		d.push()
+		d.theirs()
+		d.write(gitDemoMinutes, d.read(gitDemoMinutes)+"\n补充：下周再看。\n")
+		d.commit("记下补充", "", "林夏", d.now)
+		d.must(spacegit.SetRemote(d.root, "origin", d.bare))
+		d.show()
+		d.a.gitPush()
+		settleGit(d.tt)
+		d.has("推送失败", "提交还在本机，没有丢", "远端有这台电脑还没有的提交，先拉取，再推送。", "拉取")
+		d.lacks("重试", "打开远端设置")
+		d.press("拉取")
+		settleGit(d.tt)
+		d.lacks("推送失败")
+		if at := d.a.gitPanel.timeline; at.Behind != 0 {
+			t.Fatalf("expected the remote's commits, it still has %d more", at.Behind)
+		}
+	})
+}
+
 func TestGitPullBringsNewVersions(t *testing.T) {
 	bothPlaces(t, func(t *testing.T, d *gitDemo) {
 		d.push()

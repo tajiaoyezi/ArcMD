@@ -1935,8 +1935,12 @@ func (a *App) gitFoot() gitFoot {
 	case p.busy == gitPulling:
 		return gitFoot{icon: iconLoader, tone: gitFootBusy, title: i18n.T("正在拉取远端的提交…"), sub: origin, button: i18n.T("取消"), do: gitDoCancel}
 	case p.failed != nil && p.failed.kind == gitPushing:
-		return gitFoot{icon: iconAlert, tone: gitFootFailed, title: i18n.T("推送失败"), sub: i18n.T("提交还在本机，没有丢"),
+		f := gitFoot{icon: iconAlert, tone: gitFootFailed, title: i18n.T("推送失败"), sub: i18n.T("提交还在本机，没有丢"),
 			button: i18n.T("重试"), do: gitDoPush, reason: p.failed.why, remoteButton: p.failed.remote}
+		if p.failed.behind { // to push again would fail again
+			f.button, f.do = i18n.T("拉取"), gitDoPull
+		}
+		return f
 	case p.failed != nil:
 		return gitFoot{icon: iconAlert, tone: gitFootFailed, title: i18n.T("拉取失败"), sub: i18n.T("本机的内容没有变"),
 			button: i18n.T("重试"), do: gitDoPull, reason: p.failed.why, remoteButton: p.failed.remote}

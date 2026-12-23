@@ -70,6 +70,7 @@ type gitFailure struct {
 	kind   gitBusy
 	why    string
 	remote bool // the settings of the remote may help
+	behind bool // the remote has to be pulled first
 }
 
 // gitQuestion asks before something that changes files or loses commits.
@@ -899,7 +900,7 @@ func (a *App) gitStartPush(committed bool) {
 		a.gitLater(a.gitShownFor(start), func() {
 			if err != nil {
 				why, remote := gitReason(err, cfg)
-				p.failed = &gitFailure{gitPushing, why, remote}
+				p.failed = &gitFailure{gitPushing, why, remote, spacegit.ProblemOf(err) == spacegit.ProblemBehind}
 				a.gitEnd(d, gitCue{})
 				return
 			}
@@ -966,7 +967,7 @@ func (a *App) gitPull() {
 				return
 			case r.err != nil:
 				why, remote := gitReason(r.err, cfg)
-				p.failed = &gitFailure{gitPulling, why, remote}
+				p.failed = &gitFailure{kind: gitPulling, why: why, remote: remote}
 				a.gitEnd(d, gitCue{})
 				return
 			case r.AlreadyUpToDate:
