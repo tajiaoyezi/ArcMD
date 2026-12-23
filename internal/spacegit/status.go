@@ -78,7 +78,7 @@ type PendingMerge struct {
 	RemoteAuthor string   `json:"remoteAuthor,omitempty"`
 	WrittenPaths []string `json:"writtenPaths,omitempty"`
 	// Written holds the hash of what the merge wrote to each path, which
-	// tells later edits apart (EditedDuringMerge).
+	// tells later edits apart (AbortMerge).
 	Written   map[string]string `json:"written,omitempty"`
 	Conflicts []MergeConflict   `json:"conflicts"`
 	// Resolved are the files that were among Conflicts.

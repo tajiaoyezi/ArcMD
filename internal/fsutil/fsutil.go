@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 )
 
 var linkFile = os.Link
@@ -44,6 +45,18 @@ func IsMissingFile(path string, err error) bool {
 // links remain connected to the same underlying file.
 func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return writeAtomic(path, data, perm, false, true)
+}
+
+var replacing sync.Mutex
+
+// Exclusive keeps apart the parts of ArcMD that look at a file before they
+// write it. The autosave, the sync and Git do so at the same time, each to
+// leave alone what it does not know, and what one of them wrote between the
+// look and the write of another would be gone. It waits for its turn, which
+// ends when the returned function is called.
+func Exclusive() (done func()) {
+	replacing.Lock()
+	return replacing.Unlock
 }
 
 // WriteFileAtomicNoSync writes atomically via temp file and rename without fsync,

@@ -415,7 +415,7 @@ func TestAbortMergeRollbackAndBinaryConflict(t *testing.T) {
 		t.Fatalf("expected 1 binary conflict, got %+v", res.Conflicts)
 	}
 	// AbortMerge must delete remote-only.md and restore cloneB cleanly.
-	if err := AbortMerge(cloneB); err != nil {
+	if err := AbortMerge(cloneB, nil); err != nil {
 		t.Fatalf("AbortMerge: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(cloneB, "remote-only.md")); !errors.Is(err, os.ErrNotExist) {
@@ -430,7 +430,7 @@ func TestAbortMergeRollbackAndBinaryConflict(t *testing.T) {
 	if err != nil || len(res2.Conflicts) != 1 {
 		t.Fatalf("second Pull: res=%+v err=%v", res2, err)
 	}
-	rem, err := ResolveBinaryConflict(cloneB, "logo.png", true)
+	rem, err := ResolveBinaryConflict(cloneB, "logo.png", true, nil)
 	if err != nil || len(rem) != 0 {
 		t.Fatalf("ResolveBinaryConflict: rem=%v err=%v", rem, err)
 	}
@@ -450,20 +450,20 @@ func TestDiscardBranchOpsAndPathSecurity(t *testing.T) {
 	}
 
 	// Path traversal blocked.
-	if err := DiscardFile(dir, "../escape.md"); err == nil {
+	if err := DiscardFile(dir, "../escape.md", nil); err == nil {
 		t.Fatal("expected path traversal blocked in DiscardFile")
 	}
 
 	// Modify tracked file and add untracked file, then discard both.
 	writeTestFile(t, dir, "a.md", "modified\n")
 	writeTestFile(t, dir, "scratch.md", "temp\n")
-	if err := DiscardFile(dir, "a.md"); err != nil {
+	if err := DiscardFile(dir, "a.md", []byte("modified\n")); err != nil {
 		t.Fatalf("DiscardFile tracked: %v", err)
 	}
 	if got := readTestFile(t, dir, "a.md"); got != "original\n" {
 		t.Fatalf("expected original content restored, got %q", got)
 	}
-	if err := DiscardFile(dir, "scratch.md"); err != nil {
+	if err := DiscardFile(dir, "scratch.md", []byte("temp\n")); err != nil {
 		t.Fatalf("DiscardFile untracked: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "scratch.md")); !errors.Is(err, os.ErrNotExist) {

@@ -15,6 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Ciao1019/ArcMD/internal/fsutil"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/search"
 	"github.com/Ciao1019/ArcMD/internal/space"
@@ -247,14 +248,14 @@ func (a *App) undoReplace(files []replacedFile, edited []*document) {
 			kept++
 			continue
 		}
+		done := fsutil.Exclusive()
 		now, err := readFile(sp, f.rel)
 		if err != nil || now != f.after {
 			kept++ // changed since: leave it
-			continue
-		}
-		if err := writeFile(sp, f.rel, f.before); err != nil {
+		} else if err := writeFile(sp, f.rel, f.before); err != nil {
 			kept++
 		}
+		done()
 	}
 	a.refreshSearch()
 	if kept > 0 {

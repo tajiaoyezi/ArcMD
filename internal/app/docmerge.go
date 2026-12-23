@@ -19,6 +19,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/database"
 	model "github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/Ciao1019/ArcMD/internal/editor"
+	"github.com/Ciao1019/ArcMD/internal/fsutil"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/merge"
 	"github.com/Ciao1019/ArcMD/internal/space"
@@ -1034,7 +1035,7 @@ func (m *docMerge) finish() {
 	m.failed, m.from = "", m.texts() // what it wrote itself is no change to it
 	switch m.source {
 	case mergeGit:
-		m.tellGit(func(root string) ([]spacegit.MergeConflict, error) { return spacegit.MarkConflictResolved(root, m.rel) })
+		m.tellGit(func(root string) ([]spacegit.MergeConflict, error) { return spacegit.MarkConflictResolved(root, m.rel) }, nil)
 	case mergeCloud:
 		m.ended = true
 		m.tellCloud()
@@ -1134,9 +1135,9 @@ func (m *docMerge) settled(left int) {
 	}
 }
 
-// tellGit takes the file off what the pull left to decide. When it was the
-// last one the merge is committed.
-func (m *docMerge) tellGit(resolve func(root string) ([]spacegit.MergeConflict, error)) {
+// tellGit takes the file off what the pull left to decide, and runs done. When
+// it was the last one the merge is committed.
+func (m *docMerge) tellGit(resolve func(root string) ([]spacegit.MergeConflict, error), done func()) {
 	a := m.a
 	type result struct {
 		left []spacegit.MergeConflict
@@ -1161,6 +1162,9 @@ func (m *docMerge) tellGit(resolve func(root string) ([]spacegit.MergeConflict, 
 			}
 			a.modelChanged()
 			return
+		}
+		if done != nil {
+			done()
 		}
 		if len(r.left) == 0 {
 			a.gitFinishMerge()
@@ -1259,30 +1263,43 @@ func (w *mergeWhole) text(m *docMerge) string {
 	return fmt.Sprintf(i18n.T("两边都换过「%s」"), name)
 }
 
-// readWhole reads both sides from their commits.
+// readWhole reads both sides: this device's as the file is by now, and the
+// other one's from its commit.
 func (m *docMerge) readWhole(done func()) {
 	a := m.a
 	pm := a.gitPanel.snap.PendingMerge
 	if pm == nil {
 		return
 	}
-	root, rel, hashes := m.space.Root, m.rel, [2]string{pm.LocalHash, pm.RemoteHash}
+	if d := a.residentDocument(m.space.ID, m.rel); d != nil && !a.flushDocs([]*document{d}) {
+		return
+	}
+	root, rel, hash := m.space.Root, m.rel, pm.RemoteHash
 	type result struct {
 		whole *mergeWhole
 		err   error
 	}
 	gitDo(a, func() result {
 		w := &mergeWhole{}
-		for i, hash := range hashes {
-			v, err := spacegit.OpenVersions(root, hash)
-			if err != nil {
-				return result{err: err}
-			}
-			side := &w.sides[i]
-			if side.data, side.exists, err = v.New(rel); err != nil {
-				return result{err: err}
-			}
-			if side.exists && (vault.IsWhiteboard(rel) || isDisplayImageExt(rel)) {
+		full, err := vault.Resolve(root, rel)
+		if err != nil {
+			return result{err: err}
+		}
+		switch w.sides[0].data, err = os.ReadFile(full); {
+		case err == nil:
+			w.sides[0].exists = true
+		case !fsutil.IsMissingFile(full, err):
+			return result{err: err}
+		}
+		v, err := spacegit.OpenVersions(root, hash)
+		if err != nil {
+			return result{err: err}
+		}
+		if w.sides[1].data, w.sides[1].exists, err = v.New(rel); err != nil {
+			return result{err: err}
+		}
+		for i := range w.sides {
+			if side := &w.sides[i]; side.exists && (vault.IsWhiteboard(rel) || isDisplayImageExt(rel)) {
 				side.picture = versionImage(rel, side.data)
 			}
 		}
@@ -1311,8 +1328,13 @@ func (m *docMerge) take(side int) {
 			a.modelChanged()
 			return
 		}
+		kept, keep := a.gitKeeps(m.space)
 		m.tellGit(func(root string) ([]spacegit.MergeConflict, error) {
-			return spacegit.ResolveBinaryConflict(root, m.rel, side == 1)
+			return spacegit.ResolveBinaryConflict(root, m.rel, side == 1, keep)
+		}, func() {
+			if len(kept) > 0 {
+				a.notify("「%s」后来改过的内容在「最近删除」里。", gitFileName(m.rel))
+			}
 		})
 	})
 }

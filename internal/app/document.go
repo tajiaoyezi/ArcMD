@@ -1386,6 +1386,7 @@ func (d *document) write(force bool) error {
 			return d.flushPendingCommentsIfClean()
 		}
 	}
+	defer fsutil.Exclusive()()
 	if !force {
 		disk, err := readFile(d.space, d.rel)
 		switch {
@@ -1464,6 +1465,7 @@ func (d *document) writeSource(force bool) error {
 		d.saveErr = nil
 		return d.flushPendingCommentsIfClean()
 	}
+	defer fsutil.Exclusive()()
 	if !force {
 		disk, err := readFile(d.space, d.rel)
 		switch {
@@ -1531,6 +1533,7 @@ func (d *document) writeWhiteboard(force bool) error {
 		d.saveErr = nil
 		return nil
 	}
+	defer fsutil.Exclusive()()
 	if !force {
 		disk, err := readFile(d.space, d.rel)
 		switch {
@@ -1737,6 +1740,7 @@ func (d *document) startAsyncAutosave(post func(func())) {
 			post(func() { d.pollAsyncSave() })
 			return
 		}
+		done := fsutil.Exclusive()
 		disk, err := readFile(&spClone, rel)
 		switch {
 		case isMissingDocFile(&spClone, rel, err):
@@ -1767,6 +1771,7 @@ func (d *document) startAsyncAutosave(post func(func())) {
 				}
 			}
 		}
+		done()
 		ch <- res
 		post(func() { d.pollAsyncSave() })
 	}()
@@ -1839,6 +1844,7 @@ func (d *document) startAsyncSourceAutosave(post func(func())) {
 			post(func() { d.pollAsyncSave() })
 			return
 		}
+		done := fsutil.Exclusive()
 		disk, err := readFile(&spClone, rel)
 		switch {
 		case isMissingDocFile(&spClone, rel, err):
@@ -1865,6 +1871,7 @@ func (d *document) startAsyncSourceAutosave(post func(func())) {
 				res.historyRecorded = true
 			}
 		}
+		done()
 		ch <- res
 		post(func() { d.pollAsyncSave() })
 	}()
@@ -1920,6 +1927,7 @@ func (d *document) startAsyncWhiteboardAutosave(post func(func())) {
 			post(func() { d.pollAsyncSave() })
 			return
 		}
+		done := fsutil.Exclusive()
 		disk, err := readFile(&spClone, rel)
 		switch {
 		case isMissingDocFile(&spClone, rel, err):
@@ -1946,6 +1954,7 @@ func (d *document) startAsyncWhiteboardAutosave(post func(func())) {
 				res.historyRecorded = true
 			}
 		}
+		done()
 		ch <- res
 		post(func() { d.pollAsyncSave() })
 	}()
@@ -2003,6 +2012,7 @@ func (d *document) startAsyncDatabaseAutosave(post func(func())) {
 			post(func() { d.pollAsyncSave() })
 			return
 		}
+		done := fsutil.Exclusive()
 		disk, err := readFile(&spClone, rel)
 		switch {
 		case isMissingDocFile(&spClone, rel, err):
@@ -2029,6 +2039,7 @@ func (d *document) startAsyncDatabaseAutosave(post func(func())) {
 				res.historyRecorded = true
 			}
 		}
+		done()
 		ch <- res
 		post(func() { d.pollAsyncSave() })
 	}()

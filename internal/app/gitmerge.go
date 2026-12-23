@@ -625,7 +625,7 @@ func (a *App) refreshGitChanges() {
 
 // saveMerged gives the open document the merged text and saves it. It writes
 // the file first, so that when that fails the editor still has what the user
-// left in it.
+// left in it. What another program wrote there since is a new conflict.
 func (d *document) saveMerged(text string) error {
 	var (
 		view *dbview.State
@@ -645,7 +645,7 @@ func (d *document) saveMerged(text string) error {
 		text = editor.NormalizeLineEndings(text, d.targetLineEnding())
 	}
 	if err == nil {
-		err = writeFile(d.space, d.rel, text)
+		err = d.replaceKnown(text)
 	}
 	if err != nil {
 		return err
@@ -657,6 +657,27 @@ func (d *document) saveMerged(text string) error {
 		d.refreshSourceFromModel()
 	}
 	return d.write(true)
+}
+
+// replaceKnown writes text over the file, as long as it still holds what the
+// document knows of it.
+func (d *document) replaceKnown(text string) error {
+	d.waitAsyncSave()
+	defer fsutil.Exclusive()()
+	known := d.diskText
+	if d.conflict {
+		known = d.diskNow
+	}
+	disk, err := readFile(d.space, d.rel)
+	switch {
+	case isMissingDocFile(d.space, d.rel, err):
+	case err != nil:
+		return err
+	case disk != known:
+		d.conflict, d.diskNow = true, disk
+		return errConflict
+	}
+	return writeFile(d.space, d.rel, text)
 }
 
 // spaceModal is every dialog: a Space-themed frosted glass panel instead of a
