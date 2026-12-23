@@ -3829,6 +3829,7 @@ var en = map[string]string{
 	"合并到原文档":                 "Merge into the Original",
 	"还有 **%d** 处需要你决定":       "**%d** passages left for you to decide",
 	"%d 处都决定好了":              "%d passages decided",
+	"已经决定好了":                 "1 passage decided",
 	"两边改的地方不重叠，已经合到一起":       "The two sides changed different passages, and both changes are in",
 	"全部采用":                   "Use All",
 	"完成合并":                   "Finish Merge",

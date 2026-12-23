@@ -827,7 +827,11 @@ func (m *docMerge) says() docStrip {
 	case len(m.places) == 0:
 		return docStrip{tone: stripOK, icon: iconCheck, text: i18n.T("两边改的地方不重叠，已经合到一起"), buttons: [3]stripButton{later, finish}}
 	}
-	return docStrip{tone: stripOK, icon: iconCheck, text: gitPlural("%d 处都决定好了", len(m.places)), buttons: [3]stripButton{later, finish}}
+	text := gitPlural("%d 处都决定好了", len(m.places))
+	if len(m.places) == 1 {
+		text = i18n.T("已经决定好了")
+	}
+	return docStrip{tone: stripOK, icon: iconCheck, text: text, buttons: [3]stripButton{later, finish}}
 }
 
 func lockedStrip() docStrip {

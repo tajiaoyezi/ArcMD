@@ -216,7 +216,7 @@ func TestThreeWayMergeCloudSyncConflict(t *testing.T) {
 
 	// 5. Keep both texts of the Milestone.
 	m.click(t, "两段都保留")
-	if !tt.HasText("1 处都决定好了") || !tt.HasText("两段都保留了") {
+	if !tt.HasText("已经决定好了") || !tt.HasText("两段都保留了") {
 		t.Fatalf("nothing says that all is decided: %q", tt.Texts())
 	}
 
