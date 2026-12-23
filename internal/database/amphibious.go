@@ -140,13 +140,17 @@ func withSnapshotOf(text, other string) string {
 // MergeTexts returns three versions of a database file as they are merged:
 // alike in what ArcMD writes there for the records. The table is made from them
 // and never read back, and that a record came or went on both sides is nothing
-// to ask about the order of the rows.
+// to ask about the order of the rows. base is empty when nobody knows what both
+// sides started from.
 func MergeTexts(base, local, remote string) (string, string, string) {
 	base, remote = withSnapshotOf(base, local), withSnapshotOf(remote, local)
 	texts := [3]string{base, local, remote}
 	var dbs [3]*Database
 	var schemas [3]string
 	for i, text := range texts {
+		if i == 0 && text == "" {
+			continue
+		}
 		var err error
 		if dbs[i], err = DecodeDatabaseMarkdown(text); err != nil {
 			return base, local, remote
@@ -159,7 +163,10 @@ func MergeTexts(base, local, remote string) (string, string, string) {
 		view := &dbs[1].Views[i]
 		was, _ := dbs[0].ViewByID(view.ID)
 		other, _ := dbs[2].ViewByID(view.ID)
-		if was == nil || other == nil {
+		if was == nil {
+			was = &ViewConfig{} // it is new on both sides
+		}
+		if other == nil {
 			continue
 		}
 		if order, ok := mergeOrders(was.ManualOrder, view.ManualOrder, other.ManualOrder); ok {
@@ -167,6 +174,9 @@ func MergeTexts(base, local, remote string) (string, string, string) {
 		}
 	}
 	for i := range texts {
+		if dbs[i] == nil {
+			continue
+		}
 		schema, err := encodeSchema(dbs[i])
 		if err != nil {
 			return base, local, remote

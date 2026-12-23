@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/database"
+	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/merge"
 	"github.com/Ciao1019/ArcMD/internal/plugin"
@@ -135,6 +137,42 @@ func TestCloudPanelKnowsWhatChanged(t *testing.T) {
 	if _, ok := got["Welcome.md"]; ok || len(got) != 4 {
 		t.Fatalf("got %+v", got)
 	}
+}
+
+// TestCloudPanelComparesDatabases checks the files of which only ArcMD keeps
+// what they were when they were last synced.
+func TestCloudPanelComparesDatabases(t *testing.T) {
+	d := newCloudDemo(t)
+	const old = "旧格式.arcmd"
+	writeTasks(t, d.root)
+	text, err := editor.ImportMarkdown("# 旧格式\n\n第一段。\n").EncodeFile()
+	d.must(err)
+	d.write(old, text)
+	d.sync()
+	addTask(t, d.root, "发布说明")
+	d.write(old, strings.Replace(text, "第一段", "第二段", 1))
+	d.show()
+	for _, rel := range []string{docDemoTasks, old} {
+		if f := d.files(d.here())[rel]; !f.counted || f.added == 0 {
+			t.Fatalf("%s: got %+v", rel, f)
+		}
+		d.a.cloudReview(d.here(), rel)
+		settleGit(d.tt)
+		d.has("和上次同步时相比")
+	}
+
+	// What an earlier sync left is not what was last synced.
+	d.sync()
+	writeCloudBaseSnapshot(d.a.cloudSyncStateDir(), d.here(), docDemoTasks, "# 任务\n")
+	addTask(t, d.root, "定价说明")
+	d.click("重新读取")
+	settleGit(d.tt)
+	if f, ok := d.files(d.here())[docDemoTasks]; !ok || f.counted {
+		t.Fatalf("got %+v", f)
+	}
+	d.a.cloudReview(d.here(), docDemoTasks)
+	settleGit(d.tt)
+	d.has("没有保留上次同步时的内容，看不到改了哪里。")
 }
 
 func TestCloudPanelShowsAChange(t *testing.T) {
@@ -425,6 +463,111 @@ func TestCloudPanelFindsConflictCopies(t *testing.T) {
 	}
 }
 
+// TestCloudCopyOfWhatWasSynced checks a copy beside a document that was synced
+// since, so that what the sync keeps of it is just one of the two sides: each
+// difference is asked about, and none is taken for what only the other changed.
+func TestCloudCopyOfWhatWasSynced(t *testing.T) {
+	for _, take := range []string{"本机", "云端"} {
+		d := newCloudDemo(t)
+		const kept = "Journal/周会纪要 (冲突副本 2026-10-15).md"
+		d.a.trashFile = os.Remove
+		sides := map[string]string{"本机": mergeDemoMinutes[1], "云端": mergeDemoMinutes[2]}
+		d.write(gitDemoMinutes, sides["本机"])
+		d.write(kept, sides["云端"])
+		d.sync()
+		d.show()
+		id := d.a.cloudConflicts()[0].id()
+		asks := d.a.cloud.spaces[d.here()].places[id]
+		d.click("解决「周会纪要」的冲突")
+		settleMerge(d.tt)
+		d.has("没有上次同步时的版本可以对照，只标出不一样的字。")
+		d.lacks("两边第一次同步")
+		m := d.merge()
+		if n := len(m.left()); n < 3 || n != asks {
+			t.Fatalf("%d places are asked about, and the card says %d", n, asks)
+		}
+		for len(m.left()) > 0 {
+			d.tap("采用" + take)
+		}
+		d.tap("完成合并")
+		if got := d.read(gitDemoMinutes); got != sides[take] || d.exists(kept) {
+			t.Fatalf("got %q, the copy is there: %v", got, d.exists(kept))
+		}
+		if f := d.files(d.here())[gitDemoMinutes]; take == "云端" && !f.counted || f.path != "" && take == "本机" {
+			t.Fatalf("what waits for the next sync is %+v", f)
+		}
+	}
+}
+
+// TestCloudConflictInADatabase has a sync make a copy of a database both sides
+// changed, for the plugin does not put it together.
+func TestCloudConflictInADatabase(t *testing.T) {
+	const other = "任务/定价说明.md"
+	d := newCloudDemo(t)
+	d.a.trashFile = os.Remove
+	writeTasks(t, d.root)
+	d.sync()
+	was := d.read(docDemoTasks)
+	addTask(t, d.root, "定价说明")
+	theirs, record := d.read(docDemoTasks), d.read(other)
+	d.write(docDemoTasks, was)
+	d.must(os.Remove(filepath.Join(d.root, filepath.FromSlash(other))))
+	addTask(t, d.root, "发布说明")
+	d.cloudGets(d.a.state.ActiveSpace(), docDemoTasks, theirs)
+	d.a.closeGitToast()
+	d.sync()
+	settleGit(d.tt)
+	d.has("同步完成，1 篇文档需要你决定", "任务")
+	if got := d.a.cloudBadge(); got != (gitBadge{gitBadgeConflicts, 1}) {
+		t.Fatalf("the button shows %+v", got)
+	}
+	d.write(other, record)
+
+	d.tap("查看")
+	settleGit(d.tt)
+	d.has("需要你决定")
+	for rel := range d.files(d.here()) {
+		if _, ok := parseConflictCopyPath(rel); ok || rel == docDemoTasks {
+			t.Fatalf("%q is listed as changed", rel)
+		}
+	}
+	d.click("解决「任务」的冲突")
+	settleMerge(d.tt)
+	d.lacks("需要你决定") // the order of the rows is nothing to ask about
+	db, err := database.DecodeDatabaseMarkdown(d.read(docDemoTasks))
+	d.must(err)
+	if got, want := strings.Join(db.Views[0].ManualOrder, " "), "任务/回归测试.md 任务/灰度名单.md 任务/官网文案.md 任务/发布说明.md 任务/定价说明.md"; got != want {
+		t.Fatalf("the order is %q, want %q", got, want)
+	}
+	if items := d.deleted(); len(items) != 1 || !strings.HasPrefix(items[0].Path, "任务 (冲突副本 ") {
+		t.Fatalf("expected the copy kept, got %+v", items)
+	}
+	d.sync()
+	if got := d.cloudHas(d.a.state.ActiveSpace(), docDemoTasks); got != d.read(docDemoTasks) {
+		t.Fatalf("the cloud has %q", got)
+	}
+}
+
+func TestConflictCopyNames(t *testing.T) {
+	folder := plugin.NewFolderSpaces([]plugin.SpaceSnapshot{{ID: "a", Root: t.TempDir()}}, nil, nil)
+	for _, rel := range []string{"周会纪要.md", "Journal/例会 (一).md", "任务.db.md", "图/草图.excalidraw.svg"} {
+		for range 2 {
+			made, err := folder.WriteConflict("a", rel, []byte("x"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := parseConflictCopyPath(made.Path); !ok || got != rel {
+				t.Fatalf("%q is taken for a copy of %q", made.Path, got)
+			}
+		}
+	}
+	for _, rel := range []string{"周会纪要.md", "周会纪要 (冲突副本).md", " (冲突副本 2026-10-15).md", "关于 (冲突副本 2026-10-15) 的说明.md"} {
+		if got, ok := parseConflictCopyPath(rel); ok {
+			t.Fatalf("%q is taken for a copy of %q", rel, got)
+		}
+	}
+}
+
 // TestCloudPanelAsksInOtherSpaces checks a conflict in a space that is not the
 // current one.
 func TestCloudPanelAsksInOtherSpaces(t *testing.T) {
@@ -580,6 +723,30 @@ func TestCloudPanelSyncFails(t *testing.T) {
 	})
 }
 
+// TestCloudReason has what the plugin says when it reaches no server, and when
+// one answers.
+func TestCloudReason(t *testing.T) {
+	const asked = `工作: PROPFIND https://dav.example.com/dav/ArcMD/%E5%B7%A5%E4%BD%9C/: Propfind "https://dav.example.com/dav/ArcMD/%E5%B7%A5%E4%BD%9C/": `
+	const unreached, silent = "连接不上云端，请检查网络和服务器地址。", "云端没有回应，请检查网络，稍后再试一次。"
+	for said, want := range map[string]string{
+		asked + "dial tcp: lookup dav.example.com: no such host":                                                                unreached,
+		asked + "dial tcp 10.0.0.2:443: connectex: No connection could be made because the target machine actively refused it.": unreached,
+		asked + "EOF": unreached,
+		asked + "http: server gave HTTP response to HTTPS client":                                                                     unreached,
+		asked + "context deadline exceeded (Client.Timeout exceeded while awaiting headers)":                                          silent,
+		asked + "net/http: TLS handshake timeout":                                                                                     silent,
+		asked + "tls: failed to verify certificate: x509: certificate signed by unknown authority":                                    "云端的安全证书没有通过检查，所以没有连接。",
+		`工作: GET http://nas.example.com/notes: plugin: "http://nas.example.com/notes" requires https (or enable Allow Insecure HTTP)`: "服务器地址没有加密。请换成 https 开头的地址，或者在云端同步设置里打开「允许非加密 HTTP」。",
+		"工作: WebDAV 认证或权限失败 (HTTP 401)":                                                                                               "工作: WebDAV 认证或权限失败 (HTTP 401)",
+		"工作: S3 错误 403 (AccessDenied): Access Denied.":                                                                                "工作: S3 错误 403 (AccessDenied): Access Denied.",
+		"": "",
+	} {
+		if got := cloudReason(said); got != want {
+			t.Errorf("%q is said as %q", said, got)
+		}
+	}
+}
+
 // TestCloudSyncFailsUnseen checks who tells of a sync that failed while the
 // panel does not show.
 func TestCloudSyncFailsUnseen(t *testing.T) {
@@ -630,6 +797,31 @@ func TestCloudPanelWhileItSyncs(t *testing.T) {
 	d.a.modelChanged()
 	d.settle()
 	d.foot("上次同步 14:20", "3 篇文档等待上传", "立即同步")
+}
+
+// TestCloudPanelReadsAfterTheSync checks that what a sync writes on this device
+// is not taken for a change made here while the sync goes on.
+func TestCloudPanelReadsAfterTheSync(t *testing.T) {
+	d := newCloudDemo(t)
+	d.changes(3)
+	d.show()
+	st := d.a.pluginRunState(cloudSyncPluginID)
+	st.busy, st.busyCmd = true, "sync-now"
+	d.a.modelChanged()
+	d.write(gitDemoOld, gitLines("旧版路线图草稿", 9)+"从云端来的一行。\n")
+	d.a.onCloudFilesChanged(d.here())
+	d.settle()
+	if n := len(d.a.cloudRows(d.here())); n != 3 {
+		t.Fatalf("%d files are listed", n)
+	}
+	d.foot("正在同步…", "3 篇文档等待上传", "立即同步")
+
+	// All is read again when it ends.
+	st.busy, st.busyCmd = false, ""
+	d.a.cloudSyncEnds("", "", false)
+	d.settle()
+	d.has("旧版路线图草稿")
+	d.foot("上次同步 14:20", "4 篇文档等待上传", "立即同步")
 }
 
 // TestCloudPanelRowsLeave checks that the files a sync took leave one after

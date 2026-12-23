@@ -22,7 +22,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-var conflictCopyPattern = regexp.MustCompile(`^(.*) \(冲突副本 [^)]+\)(\.[^./]+)$`)
+var conflictCopyPattern = regexp.MustCompile(`^(.+) \(冲突副本 [^)]+\)(-\d+)?$`)
 
 // persistedConflict matches plugins/cloud-sync's conflicts.json schema.
 type persistedConflict struct {
@@ -57,28 +57,13 @@ type persistedBaselineRow struct {
 // parseConflictCopyPath checks whether rel is a "(冲突副本 ...)" file and
 // returns the original target document path if so.
 func parseConflictCopyPath(rel string) (origRel string, ok bool) {
-	dir := path.Dir(rel)
 	base := path.Base(rel)
-	// Handle compound extensions like .excalidraw.svg first.
-	if strings.HasSuffix(strings.ToLower(base), ".excalidraw.svg") {
-		stem := base[:len(base)-len(".excalidraw.svg")]
-		if idx := strings.LastIndex(stem, " (冲突副本 "); idx > 0 && strings.HasSuffix(stem, ")") {
-			orig := stem[:idx] + ".excalidraw.svg"
-			if dir != "." {
-				return dir + "/" + orig, true
-			}
-			return orig, true
-		}
-	}
-	m := conflictCopyPattern.FindStringSubmatch(base)
-	if len(m) != 3 {
+	ext := vault.FileExt(base)
+	m := conflictCopyPattern.FindStringSubmatch(strings.TrimSuffix(base, ext))
+	if m == nil {
 		return "", false
 	}
-	orig := m[1] + m[2]
-	if dir != "." {
-		return dir + "/" + orig, true
-	}
-	return orig, true
+	return path.Join(path.Dir(rel), m[1]+ext), true
 }
 
 func (a *App) cloudSyncStateDir() string {
@@ -229,6 +214,52 @@ func writeCloudBaseSnapshot(stateDir, spaceID, rel, content string) {
 	sum := sha256.Sum256([]byte(spaceID + "\x00" + rel))
 	key := "base_" + hex.EncodeToString(sum[:])[:32] + ".txt"
 	_ = fsutil.WriteFileAtomic(filepath.Join(stateDir, key), []byte(content), 0o600)
+}
+
+// lastSynced is the text of the file rel when it was last synced. The one that
+// is kept can be another: a sync that broke off leaves a newer one, and an
+// older version of the plugin those of files it no longer keeps any of. While
+// a merged text still has to be uploaded, was does not tell.
+func lastSynced(stateDir, spaceID, rel string, was persistedBaselineRow) (string, bool) {
+	text, ok := readCloudBaseSnapshot(stateDir, spaceID, rel)
+	if !ok || len(was.LocalSHA256) == 2*sha256.Size && was.LocalSHA256 != textSum(text) {
+		return "", false
+	}
+	return text, true
+}
+
+func textSum(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
+}
+
+// keepSyncedTexts keeps what the databases and the .arcmd files were when they
+// were last synced, for the plugin does so only for other texts.
+func (a *App) keepSyncedTexts() {
+	dir := a.cloudSyncStateDir()
+	var spaces []space.Space
+	for _, sp := range a.state.Spaces {
+		if a.cloudSyncs(sp.ID) {
+			spaces = append(spaces, *sp)
+		}
+	}
+	a.inBackground(func() func() {
+		for _, sp := range spaces {
+			last, _ := readCloudBaseline(dir, sp.ID)
+			for rel, was := range last.Files {
+				if !vault.IsDatabase(rel) && !isArcmdFile(rel) || was.LocalSize > maxReviewedText {
+					continue
+				}
+				if _, ok := lastSynced(dir, sp.ID, rel, was); ok {
+					continue
+				}
+				if text, err := vault.Read(sp.Root, rel); err == nil && textSum(text) == was.LocalSHA256 {
+					writeCloudBaseSnapshot(dir, sp.ID, rel, text)
+				}
+			}
+		}
+		return func() {}
+	})
 }
 
 // cloudBaselineFile is where the sync keeps how the files of a space were.

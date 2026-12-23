@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"io/fs"
 	"maps"
@@ -156,6 +155,9 @@ func (a *App) onCloudFilesChanged(spaceID string) {
 	run := func() {
 		extent := p.queued
 		p.queued = cloudNone
+		if a.cloudRuns() {
+			return // it writes files of its own, and all is read when it ends
+		}
 		a.refreshReviews(true)
 		a.refreshCloud(extent)
 	}
@@ -350,6 +352,7 @@ func (a *App) cloudTells(trigger string, failed bool) bool {
 // toolbar's button.
 func (a *App) cloudSyncEnds(reason, trigger string, quiet bool) {
 	p := &a.cloud
+	reason = cloudReason(reason)
 	p.failed, p.synced = reason, p.open
 	a.invalidateConflictsCache()
 	a.refreshReviews(true)
@@ -378,6 +381,26 @@ func (a *App) cloudSyncEnds(reason, trigger string, quiet bool) {
 	}
 }
 
+// cloudReason says in plain words why the cloud could not be reached: the
+// plugin passes on what the network said, with the whole address in it. What a
+// server answered, the plugin says well enough.
+func cloudReason(said string) string {
+	has := func(parts ...string) bool {
+		return slices.ContainsFunc(parts, func(part string) bool { return strings.Contains(said, part) })
+	}
+	switch {
+	case has("requires https"):
+		return i18n.T("服务器地址没有加密。请换成 https 开头的地址，或者在云端同步设置里打开「允许非加密 HTTP」。")
+	case has("x509: "):
+		return i18n.T("云端的安全证书没有通过检查，所以没有连接。")
+	case has("Client.Timeout", "deadline exceeded", "i/o timeout", "handshake timeout"):
+		return i18n.T("云端没有回应，请检查网络，稍后再试一次。")
+	case has("dial tcp", ": EOF", "connection reset", "forcibly closed", "server gave HTTP response"):
+		return i18n.T("连接不上云端，请检查网络和服务器地址。")
+	}
+	return said
+}
+
 // cloudNames names the first files of waits.
 func cloudNames(waits []persistedConflict) string {
 	var names []string
@@ -390,12 +413,17 @@ func cloudNames(waits []persistedConflict) string {
 	return strings.Join(names, i18n.T("、"))
 }
 
+// cloudRuns reports whether a sync is under way.
+func (a *App) cloudRuns() bool {
+	st := a.pluginRunState(cloudSyncPluginID)
+	return st.busy && st.busyCmd == "sync-now"
+}
+
 // cloudSyncing reports whether a sync is under way, or what it did still
 // shows.
 func (a *App) cloudSyncing() bool {
 	p := &a.cloud
-	st := a.pluginRunState(cloudSyncPluginID)
-	return st.busy && st.busyCmd == "sync-now" || p.synced || p.reading != nil && p.reading.synced || p.sending
+	return a.cloudRuns() || p.synced || p.reading != nil && p.reading.synced || p.sending
 }
 
 // cloudHere is what is known about the current space.
@@ -628,9 +656,6 @@ func (r *cloudRoot) texts(cf persistedConflict) [3]string {
 		if theirs, ok := r.text(cf.ConflictCopyPath); ok {
 			out[2] = string(theirs)
 		}
-		if out[0] == "" {
-			out[0], _ = readCloudBaseSnapshot(r.stateDir, r.ID, cf.Path)
-		}
 	}
 	return out
 }
@@ -651,10 +676,10 @@ func (r *cloudRoot) sinceSync(f plugin.SpaceFileEntry, last persistedBaseline) (
 	if !ok {
 		return cloudFile{}, false
 	}
-	if sum := sha256.Sum256(now); hex.EncodeToString(sum[:]) == was.LocalSHA256 {
+	if textSum(string(now)) == was.LocalSHA256 {
 		return cloudFile{}, false
 	}
-	if old, ok := readCloudBaseSnapshot(r.stateDir, r.ID, f.Path); ok {
+	if old, ok := lastSynced(r.stateDir, r.ID, f.Path, was); ok {
 		out.added, out.removed, out.counted = changedLines([]byte(old), now)
 	}
 	return out, true
@@ -864,6 +889,30 @@ func (a *App) syncedConflicts() []persistedConflict {
 		}
 	}
 	return out
+}
+
+// cloudCopied notes the conflict copies among the files a sync wrote. It makes
+// one of a file whose sides it does not put together, or gets the one that
+// another device made.
+func (a *App) cloudCopied(wrote []plugin.SpaceFileKey) {
+	p := &a.cloud
+	for _, f := range wrote {
+		rel, ok := parseConflictCopyPath(f.Path)
+		sp := a.state.Get(f.SpaceID)
+		if !ok || sp == nil || !isDiffableDocPath(rel) || !fileThere(sp, rel) || !fileThere(sp, f.Path) {
+			continue
+		}
+		known := p.spaces[sp.ID]
+		if slices.ContainsFunc(known.copies, func(cf persistedConflict) bool { return cf.Path == rel }) {
+			continue
+		}
+		known.copies = append(slices.Clone(known.copies), persistedConflict{SpaceID: sp.ID, SpaceName: sp.Name, Path: rel, ConflictCopyPath: f.Path})
+		known.synced = lastCloudSync(a.cloudSyncStateDir(), sp.ID)
+		if p.spaces == nil {
+			p.spaces = map[string]cloudSpace{}
+		}
+		p.spaces[sp.ID] = known
+	}
 }
 
 func fileThere(sp *space.Space, rel string) bool {

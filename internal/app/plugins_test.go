@@ -30,6 +30,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/space"
 	"github.com/Ciao1019/ArcMD/internal/uitest"
 	"github.com/Ciao1019/ArcMD/internal/update"
+	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -314,6 +315,17 @@ func (m *mockCloudSyncInstance) listDAVFiles(spaceURL, user, pass string) (map[s
 	return files, nil
 }
 
+// mockSyncMerges reports whether the plugin puts two versions of a file
+// together and keeps what they started from. Of any other one that changed on
+// both sides it makes a copy.
+func mockSyncMerges(rel string) bool {
+	switch strings.ToLower(path.Ext(rel)) {
+	case ".md", ".markdown", ".mdx", ".txt":
+		return !vault.IsDatabase(rel)
+	}
+	return false
+}
+
 func (m *mockCloudSyncInstance) syncNow(ctx context.Context) (*plugin.Response, error) {
 	spaceSvc := plugin.SpaceServiceFromContext(ctx)
 	if spaceSvc == nil {
@@ -338,7 +350,7 @@ func (m *mockCloudSyncInstance) syncNow(ctx context.Context) (*plugin.Response, 
 		selectedSpaces[id] = true
 	}
 
-	uploaded := 0
+	uploaded, copies := 0, 0
 	var conflicts []persistedConflict
 
 	for _, sp := range spaceSvc.ListSpaces() {
@@ -360,6 +372,12 @@ func (m *mockCloudSyncInstance) syncNow(ctx context.Context) (*plugin.Response, 
 			_ = json.Unmarshal(raw, &baseline)
 			if baseline.Files == nil {
 				baseline.Files = map[string]persistedBaselineRow{}
+			}
+		}
+
+		keep := func(rel string, data []byte) {
+			if mockSyncMerges(rel) {
+				writeCloudBaseSnapshot(filepath.Dir(basePath), sp.ID, rel, string(data))
 			}
 		}
 
@@ -416,7 +434,7 @@ func (m *mockCloudSyncInstance) syncNow(ctx context.Context) (*plugin.Response, 
 					RemoteSize:   int64(len(data)),
 					RemoteETag:   etag,
 				}
-				writeCloudBaseSnapshot(filepath.Dir(basePath), sp.ID, rel, string(data))
+				keep(rel, data)
 				uploaded++
 
 			case hasLocal && !hasRemote && hasBase:
@@ -461,7 +479,7 @@ func (m *mockCloudSyncInstance) syncNow(ctx context.Context) (*plugin.Response, 
 						RemoteETag:    rMeta.ETag,
 						RemoteModUnix: rMeta.ModUnix,
 					}
-					writeCloudBaseSnapshot(filepath.Dir(basePath), sp.ID, rel, string(rBody))
+					keep(rel, rBody)
 				} else if localChanged && !remoteChanged && !meta.Dirty {
 					if dir := path.Dir(rel); dir != "." {
 						_ = m.ensureDAVDir(spaceURL, dir, user, pass)
@@ -477,14 +495,41 @@ func (m *mockCloudSyncInstance) syncNow(ctx context.Context) (*plugin.Response, 
 						RemoteSize:   int64(len(data)),
 						RemoteETag:   strings.Trim(hdr.Get("ETag"), "\""),
 					}
-					writeCloudBaseSnapshot(filepath.Dir(basePath), sp.ID, rel, string(data))
+					keep(rel, data)
 					uploaded++
 				} else if localChanged && remoteChanged {
 					code, _, rBody, err := m.davReq(http.MethodGet, fileURL, user, pass, "", nil)
 					if err != nil || code >= 400 {
 						return nil, fmt.Errorf("GET conflict %s failed: %d %v", rel, code, err)
 					}
-					baseSnap, _ := readCloudBaseSnapshot(filepath.Dir(basePath), sp.ID, rel)
+					if !mockSyncMerges(rel) {
+						if meta.Dirty {
+							continue
+						}
+						made, err := spaceSvc.WriteConflict(sp.ID, rel, rBody)
+						if err != nil {
+							return nil, err
+						}
+						for _, side := range []struct {
+							plugin.SpaceFileMeta
+							data []byte
+						}{{made, rBody}, {meta, data}} {
+							code, hdr, _, err := m.davReq(http.MethodPut, spaceURL+escapeAppDAVPath(side.Path), user, pass, "", side.data)
+							if err != nil || code >= 400 {
+								return nil, fmt.Errorf("PUT %s failed: %d %v", side.Path, code, err)
+							}
+							baseline.Files[side.Path] = persistedBaselineRow{
+								LocalSize:    side.Size,
+								LocalModNano: side.ModTimeUnixNano,
+								LocalSHA256:  side.SHA256,
+								RemoteSize:   int64(len(side.data)),
+								RemoteETag:   strings.Trim(hdr.Get("ETag"), "\""),
+							}
+						}
+						copies++
+						continue
+					}
+					baseSnap, _ := lastSynced(filepath.Dir(basePath), sp.ID, rel, bRow)
 					conflicts = append(conflicts, persistedConflict{
 						SpaceID:       sp.ID,
 						SpaceName:     sp.Name,
@@ -519,6 +564,9 @@ func (m *mockCloudSyncInstance) syncNow(ctx context.Context) (*plugin.Response, 
 		}
 	}
 	msg := fmt.Sprintf("云端同步完成：上传 %d", uploaded)
+	if copies > 0 {
+		msg += fmt.Sprintf("，待合并冲突 %d", copies)
+	}
 	return &plugin.Response{Status: msg, Toast: msg}, nil
 }
 

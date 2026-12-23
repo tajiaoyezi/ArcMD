@@ -173,6 +173,16 @@ func TestMergeTexts(t *testing.T) {
 		t.Fatalf("something is left to merge:\n%s\n---\n%s\n---\n%s", base, local, remote)
 	}
 
+	// Where nobody knows what both sides started from, no record counts as
+	// deleted, and the order of the rows is asked about once it differs.
+	base, local, remote = MergeTexts("", version("Doing", "a", "b"), version("Done", "a", "c"))
+	if want := version("Doing", "a", "b", "c"); base != "" || local != want || remote != want {
+		t.Fatalf("something is left to merge:\n%s\n---\n%s\n---\n%s", base, local, remote)
+	}
+	if _, local, remote = MergeTexts("", version("Doing", "a", "b"), version("Doing", "b", "a")); local == remote {
+		t.Fatal("one of two orders was taken")
+	}
+
 	// Only the table is made alike in a file that is not as ArcMD writes it,
 	// and nothing in one without a table or with half of one.
 	byHand := func(text string) string { return strings.Replace(text, `"title": "Tasks"`, `"title":"Tasks"`, 1) }

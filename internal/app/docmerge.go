@@ -418,9 +418,6 @@ func (m *docMerge) texts() [3]string {
 			if text, ok := a.currentDocumentText(m.space, copy); ok {
 				out[2] = text
 			}
-			if out[0] == "" {
-				out[0], _ = readCloudBaseSnapshot(a.cloudSyncStateDir(), m.space.ID, m.rel)
-			}
 		}
 	case mergeDisk:
 		if d := a.residentDocument(m.space.ID, m.rel); d != nil {
@@ -1209,12 +1206,8 @@ func (m *docMerge) tellCloud() {
 		}
 	}
 	a.removePersistedConflict(sp.ID, m.rel)
-	dir := a.cloudSyncStateDir()
 	if m.cloud.remoteKnown() {
-		markBaselineResolvedAgainstRemote(dir, sp.ID, m.rel, m.cloud.RemoteSize, m.cloud.RemoteETag, m.cloud.RemoteModUnix)
-	} else {
-		text, _ := a.currentDocumentText(sp, m.rel)
-		writeCloudBaseSnapshot(dir, sp.ID, m.rel, text)
+		markBaselineResolvedAgainstRemote(a.cloudSyncStateDir(), sp.ID, m.rel, m.cloud.RemoteSize, m.cloud.RemoteETag, m.cloud.RemoteModUnix)
 	}
 	delete(a.pageTrees, sp.ID)
 	a.saveState()

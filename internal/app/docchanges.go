@@ -146,8 +146,9 @@ func (r *cloudRoot) fileVersions(rel string, open map[string]bool) *fileVersions
 	var old string
 	if synced {
 		v.base = sinceSync
-		if _, v.existed = last.Files[rel]; v.existed {
-			old, synced = readCloudBaseSnapshot(r.stateDir, r.ID, rel)
+		var was persistedBaselineRow
+		if was, v.existed = last.Files[rel]; v.existed {
+			old, synced = lastSynced(r.stateDir, r.ID, rel, was)
 			v.lost = !synced
 		}
 	} else {

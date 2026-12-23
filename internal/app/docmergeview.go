@@ -203,7 +203,11 @@ func (m *docMerge) oldText(p *mergePlace) {
 	row := ui.RichText(func() {
 		none := blankLines(p.before.lines)
 		if none && m.source == mergeCloud && m.from[0] == "" {
-			ui.Text(i18n.T("两边第一次同步，没有上次的版本可以对照，只标出不一样的字。"))
+			said := i18n.T("两边第一次同步，没有上次的版本可以对照，只标出不一样的字。")
+			if m.cloud.ConflictCopyPath != "" {
+				said = i18n.T("没有上次同步时的版本可以对照，只标出不一样的字。")
+			}
+			ui.Text(said)
 			return
 		}
 		ui.Text(m.source.oldLabel()).Style(s.FontWeight(600), s.MarginRight(9))

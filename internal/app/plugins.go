@@ -2261,6 +2261,10 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 		st.busyCmd = ""
 		st.busyLabel = ""
 		defer a.runQueuedPluginSync(p.Manifest.ID, st)
+		if isCloudSync {
+			a.cloudCopied(spaceSvc.Touched())
+			defer a.keepSyncedTexts()
+		}
 		showDiscovery := p.Manifest.ID == cloudSyncPluginID && cmdID == "test-connection" && a.cloudDiscoveryCurrent(discoveryGen)
 		if err != nil {
 			st.err = err.Error()
@@ -2365,6 +2369,7 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 		case isCloudSync && !isPull:
 			a.cloudSyncEnds(strings.TrimPrefix(st.err, "同步失败："), trigger, quiet)
 		case len(touched) > 0 || isPull:
+			a.refreshReviews(true)
 			a.refreshCloud(cloudAll)
 		}
 	}
