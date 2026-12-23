@@ -406,12 +406,18 @@ func settingsGroup(key string, rows func()) {
 // settingsBtn renders a sculpted tactile button (elevated warm-white/satin secondary,
 // luminous satin-blue primary, soft rose danger, or quiet ghost).
 func settingsBtn(pal settingsLook, key, label string, variant int, disabled bool) ui.Element {
+	return dressButton(ui.ButtonBase(), pal, key, label, variant, disabled, nil)
+}
+
+// dressButton gives b, a button without a look, that of variant, with the icon
+// after its label.
+func dressButton(b ui.Element, pal settingsLook, key, label string, variant int, disabled bool, icon *ui.SVG) ui.Element {
 	const r float32 = 8.5
 	padX := float32(12.5)
 	if variant == sbtnPrimary {
 		padX = 14
 	}
-	b := ui.ButtonBase().Key(key).Style(style.Height(30), style.Padding(0, padX, 0, padX), style.Radius(r), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Focusable().Role(ui.RoleButton).Label(label).Disabled(disabled)
+	b.Key(key).Style(style.Height(30), style.Padding(0, padX, 0, padX), style.Radius(r), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Focusable().Role(ui.RoleButton).Label(label).Disabled(disabled)
 	if !disabled {
 
 		b.Style(style.Cursor(style.CursorPointer))
@@ -457,14 +463,14 @@ func settingsBtn(pal settingsLook, key, label string, variant int, disabled bool
 		raised(style.BoxShadow{Y: 1, Blur: 2.5, Color: pal.btnShadow})
 		paintSecondaryButton(b, pal, r, disabled)
 	}
-	if disabled {
-
-		b.Style(ui.LiveOpacity(0.45))
-	}
+	b.Style(style.Disabled(style.Opacity(0.45))) // else it is dimmed once more
 	if label != "" {
 		b.Children(func() {
 
 			ui.Text(label).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(fg), style.NoWrap(true))
+			if icon != nil {
+				ui.Icon(icon).Style(style.FontSize(12), style.TextColor(fg), style.MarginLeft(5), style.MarginRight(-2))
+			}
 		})
 	}
 	return b

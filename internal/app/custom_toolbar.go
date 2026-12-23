@@ -123,7 +123,7 @@ func (a *App) toolbarItemActive(d *document, id string) bool {
 	if id == "source" {
 		return d.source
 	}
-	ed := d.toolbarRichEditor()
+	ed := a.toolbarRichEditor(d)
 	if ed == nil || ed.ReadOnly {
 		return false
 	}
@@ -191,7 +191,7 @@ func (a *App) runToolbarItem(d *document, id string) {
 		run(a.toggleSource)
 		return
 	}
-	ed := d.toolbarRichEditor()
+	ed := a.toolbarRichEditor(d)
 	if ed == nil || ed.ReadOnly {
 		return
 	}
@@ -340,8 +340,8 @@ func (a *App) customToolbarCorner(d *document, cardWidth float32) {
 				toolbarControl(t, def, fmt.Sprintf("quick-divider-%d", i), "", false)
 				continue
 			}
-			richEd := d.toolbarRichEditor()
-			disabled := d.shownReview() != nil || id != "source" && (richEd == nil || richEd.ReadOnly)
+			richEd := a.toolbarRichEditor(d)
+			disabled := a.coverFor(d) != nil || id != "source" && (richEd == nil || richEd.ReadOnly)
 			tip := a.toolbarItemTooltip(def)
 			if id == "source" && d.source {
 				tip = a.withKey(i18n.T("返回富文本编辑"), "source")
@@ -381,8 +381,8 @@ func (a *App) customToolbarCorner(d *document, cardWidth float32) {
 					if !ok {
 						continue
 					}
-					richEd := d.toolbarRichEditor()
-					disabled := d.shownReview() != nil || id != "source" && (richEd == nil || richEd.ReadOnly)
+					richEd := a.toolbarRichEditor(d)
+					disabled := a.coverFor(d) != nil || id != "source" && (richEd == nil || richEd.ReadOnly)
 					label := i18n.T(def.label)
 					if id == "source" && d.source {
 						label = i18n.T("返回富文本编辑")

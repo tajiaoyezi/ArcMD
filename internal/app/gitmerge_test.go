@@ -184,47 +184,46 @@ func TestThreeWayMergeCloudSyncConflict(t *testing.T) {
 	}
 	dav.mu.Unlock()
 
-	// 4. Sync -> detects 3-way conflict, creates ZERO "(冲突副本)" files, and opens IDEA 3-Way Merge modal directly!
+	// 4. Sync -> detects 3-way conflict, creates ZERO "(冲突副本)" files, and says so: nothing opens by itself.
 	a.runPluginCommand(p, "sync-now", nil, false)
-	tt.Frame()
+	settleMerge(tt)
 
 	matches, _ := filepath.Glob(filepath.Join(sp.Root, "Welcome (冲突副本*).md"))
 	if len(matches) != 0 {
 		t.Fatalf("expected ZERO conflict copy files on disk, got %v", matches)
 	}
-	if !a.mergeUI.open || a.mergeUI.session == nil {
-		t.Fatal("3-way merge modal did not open automatically upon sync conflict")
+	for _, want := range []string{"1 篇文档在本机和云端都改过", "这篇文档在本机和云端都改过", "解决冲突"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q after a sync with a conflict, got %q", want, tt.Texts())
+		}
 	}
-	if !tt.HasText("剩余 1 处冲突") {
-		t.Fatalf("expected exactly 1 unresolved conflict (non-conflicting sections auto-applied), got: %q", tt.Texts())
+	if a.openMerge(a.doc) != nil {
+		t.Fatal("the merge opened by itself")
 	}
-	// Non-conflicting edits from both sides are already in ResultText!
-	initialMerged := a.mergeUI.session.ResultText()
-	if !strings.Contains(initialMerged, "Owner: Core & Desktop Team") || !strings.Contains(initialMerged, "Synced across S3 and WebDAV.") {
-		t.Fatalf("non-conflicting changes were not auto-merged:\n%s", initialMerged)
+	m := waitingMerge{a: a, tt: tt}
+	m.click(t, "解决冲突")
+	at := m.open()
+	if at == nil || len(at.places) != 1 || !tt.HasText("还有 1 处需要你决定") {
+		t.Fatalf("expected exactly 1 place to decide (non-conflicting sections auto-applied), got: %q", tt.Texts())
+	}
+	// Non-conflicting edits from both sides are on the page and in the text already.
+	if text := at.text(); !strings.Contains(text, "Owner: Core & Desktop Team") || !strings.Contains(text, "Synced across S3 and WebDAV.") {
+		t.Fatalf("non-conflicting changes were not auto-merged:\n%s", text)
+	}
+	if n := at.taken(); n != [2]int{1, 1} {
+		t.Fatalf("expected one change taken from each side, got %v", n)
 	}
 
-	// 5. Accept Yours (») then Append Theirs («) on the conflicting Milestone chunk!
-	if err := tt.Click("采纳左侧修改"); err != nil {
-		t.Fatal(err)
+	// 5. Keep both texts of the Milestone.
+	m.click(t, "两段都保留")
+	if !tt.HasText("1 处都决定好了") || !tt.HasText("两段都保留了") {
+		t.Fatalf("nothing says that all is decided: %q", tt.Texts())
 	}
-	tt.Frame()
-	if !tt.HasText("✓ 所有冲突已解决") {
-		t.Fatalf("conflict badge should turn resolved after accepting left: %q", tt.Texts())
-	}
-	if err := tt.Click("追加右侧修改（保留双方）"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
 
-	// 6. Commit merge & save -> writes merged document locally, clears conflicts.json, AND pushes merged result to WebDAV!
-	if err := tt.Click("完成合并并保存"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-
-	if a.mergeUI.open {
-		t.Fatal("merge modal remained open after save")
+	// 6. Finish -> writes merged document locally, clears conflicts.json, AND pushes merged result to WebDAV!
+	m.click(t, "完成合并")
+	if m.open() != nil {
+		t.Fatal("the merge remained open after save")
 	}
 	saved, err := vault.Read(sp.Root, "Welcome.md")
 	if err != nil {
@@ -289,30 +288,22 @@ func TestThreeWayMergeDiskConflict(t *testing.T) {
 	writeElsewhere(t, a, "Welcome.md", "# Welcome\n\nEdited externally by another tool.\n")
 	w.fire(t, a, tt, written("Welcome.md"))
 
-	if !a.doc.conflict || !tt.HasText("三栏合并…") {
-		t.Fatalf("disk conflict bar with 3-way merge button not shown: conflict=%v texts=%q", a.doc.conflict, tt.Texts())
+	m := waitingMerge{a: a, tt: tt}
+	settleMerge(tt)
+	for _, want := range []string{"文件在别处改过，这里还有没保存的修改", "用磁盘上的版本", "保留我的修改", "逐处选择"} {
+		if !a.doc.conflict || !tt.HasText(want) {
+			t.Fatalf("strip of a disk conflict without %q: conflict=%v texts=%q", want, a.doc.conflict, tt.Texts())
+		}
 	}
-
-	if err := tt.Click("三栏合并…"); err != nil {
-		t.Fatal(err)
+	m.click(t, "逐处选择")
+	at := m.open()
+	if at == nil {
+		t.Fatal("the merge did not open for a disk conflict")
 	}
-	tt.Frame()
-	if !a.mergeUI.open {
-		t.Fatal("3-way merge modal did not open for disk conflict")
+	for len(at.left()) > 0 {
+		m.click(t, "两段都保留")
 	}
-
-	// Resolve any remaining conflict by accepting left then appending right if conflict exists.
-	if a.mergeUI.session.UnresolvedConflicts() > 0 {
-		_ = tt.Click("采纳左侧修改")
-		tt.Frame()
-		_ = tt.Click("追加右侧修改（保留双方）")
-		tt.Frame()
-	}
-
-	if err := tt.Click("完成合并并保存"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
+	m.click(t, "完成合并")
 
 	if a.doc.conflict {
 		t.Fatal("document conflict flag was not cleared after 3-way merge save")
@@ -327,7 +318,7 @@ func TestThreeWayMergeDiskConflict(t *testing.T) {
 }
 
 func TestGitMergeSnapshot(t *testing.T) {
-	dir := snapshotDir(t, "set ARCMD_SNAPSHOT to render Git Diff & 3-Way Merge snapshots")
+	dir := snapshotDir(t, "set ARCMD_SNAPSHOT to render the list of changes")
 
 	saveShot := func(tt *ui.Tester, name string) {
 		t.Helper()
@@ -431,31 +422,9 @@ func TestGitMergeSnapshot(t *testing.T) {
 	a.notices = nil
 	tt.Frame()
 
-	// Snapshot 1: Git Changes & Diff Viewer (fredrikalindh/ui style — collapse 1st card slightly or show both).
-	a.mergeUI.open = false
 	a.openGitChanges()
 	if len(a.gitChanges.items) > 1 {
 		a.gitChanges.items[0].Collapsed = true
 	}
 	saveShot(tt, "git-changes-diff.png")
-
-	// Snapshot 2: IDEA 3-Way Merge (Light).
-	a.gitChanges.open = false
-	if cf, ok := a.findConflictForDoc(a.doc); ok {
-		a.openMergeForConflict(cf)
-	}
-	saveShot(tt, "idea-three-way-merge.png")
-
-	// Snapshot 3: IDEA 3-Way Merge (Dark).
-	tt.SetDark(true)
-	if sp != nil {
-		sp.SetTheme(space.Theme{
-			Colors:     []string{"#EAB8C2", "#F1D4C2"},
-			Intensity:  0.72,
-			Noise:      0.20,
-			Appearance: space.AppearanceDark,
-		})
-		a.paperDark = true
-	}
-	saveShot(tt, "idea-three-way-merge-dark.png")
 }

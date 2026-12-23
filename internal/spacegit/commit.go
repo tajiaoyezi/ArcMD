@@ -79,6 +79,7 @@ func CommitAll(root, title, body, authorName, authorEmail string) (CommitNode, e
 		if herr != nil || head == nil || head.Hash().String() != pm.LocalHash {
 			return CommitNode{}, ErrMergeHeadMoved
 		}
+		refreshTables(root, pm.Tables)
 	}
 
 	if err := stageAllFiles(root, wt); err != nil {

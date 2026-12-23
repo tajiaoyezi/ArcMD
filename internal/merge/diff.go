@@ -1,6 +1,6 @@
 // Package merge provides Git-style unified diff hunks (with collapsible context
-// skip blocks and grapheme-accurate inline spans) and an interactive three-way
-// merge engine modeled after JetBrains IntelliJ IDEA's three-pane merge tool.
+// skip blocks and grapheme-accurate inline spans) and a three-way merge by
+// lines, whose conflicts grow to the whole blocks of a document (Places).
 // It has no dependency on MyGo or any UI package.
 package merge
 

@@ -1167,12 +1167,6 @@ type laidSlot struct {
 	yApplied     float64
 }
 
-type pendingTargetScroll struct {
-	blockID string
-	slotKey string
-	place   Place
-}
-
 func sanitizeSlotHeight(h float32) float32 {
 	if h <= 0 || math.IsNaN(float64(h)) || math.IsInf(float64(h), 0) {
 		return 0
@@ -1525,76 +1519,10 @@ func (e *Editor) SlotRect(key string) (ui.Rect, bool) {
 	return ui.Rect{X: e.padding, Y: s.y, W: e.bodyWidth(), H: s.h}, true
 }
 
-// SmoothScrollToBlock smoothly scrolls to bring blockID into view, unfolding
-// any folded ancestor first. It returns false when blockID is not in the document.
-func (e *Editor) SmoothScrollToBlock(blockID string) bool {
-	if e == nil || blockID == "" || e.blockByID(blockID) == nil {
-		return false
-	}
-	if e.Engine.Reveal(blockID) {
-		e.unfoldPending = true
-		e.sync()
-		e.ready = false
-	}
-	e.pendingScroll = pendingTargetScroll{blockID: blockID}
-	e.invalidate()
-	return true
-}
-
-// SmoothScrollToSlot smoothly scrolls to bring the slot with key into view,
-// unfolding its anchor block if needed. It returns false when no active slot
-// has that key.
-func (e *Editor) SmoothScrollToSlot(key string) bool {
-	if e == nil || key == "" || e.printing || e.staticPreview {
-		return false
-	}
-	found := false
-	before := ""
-	if si, ok := e.slotIDs[key]; ok && si >= 0 && si < len(e.laidSlots) {
-		found = true
-		before = e.laidSlots[si].before
-	} else {
-		for _, sl := range e.slots {
-			if sl.Key == key {
-				if sl.Before == "" || e.blockByID(sl.Before) != nil {
-					found = true
-					before = sl.Before
-				}
-				break
-			}
-		}
-	}
-	if !found {
-		return false
-	}
-	if before != "" && e.Engine.Reveal(before) {
-		e.unfoldPending = true
-		e.sync()
-		e.ready = false
-	}
-	e.pendingScroll = pendingTargetScroll{slotKey: key}
-	e.invalidate()
-	return true
-}
-
 func (e *Editor) runPendingScroll() {
-	p := e.pendingScroll
-	if p.blockID == "" && p.slotKey == "" && p.place.empty() {
-		return
-	}
-	e.pendingScroll = pendingTargetScroll{}
-	if !p.place.empty() {
-		e.jumpToPlace(p.place)
-		return
-	}
-	if p.blockID != "" {
-		if rc, ok := e.BlockRect(p.blockID); ok {
-			e.jumpTo(p.blockID, rc.Y)
-		}
-		return
-	}
-	if rc, ok := e.SlotRect(p.slotKey); ok {
-		e.jumpToSlot(p.slotKey, rc.Y)
+	if p := e.pendingScroll; !p.empty() {
+		e.pendingScroll = Place{}
+		e.jumpToPlace(p)
 	}
 }
 
@@ -1690,11 +1618,9 @@ func (e *Editor) mountSlotControls(layoutUpdate *ui.Signal[uint64]) {
 		} else {
 			box.Style(mygostyle.Height(func() float32 { return geom().H }))
 		}
-		ui.Effect(func() {
-			if box.FocusWithin() {
-				if focusedKey.Peek() != key {
-					focusedKey.Set(key)
-				}
+		ui.Watch(box.FocusWithin, func(within, _ bool) {
+			if within {
+				focusedKey.Set(key)
 			} else if focusedKey.Peek() == key {
 				focusedKey.Set("")
 			}

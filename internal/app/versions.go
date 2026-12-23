@@ -570,10 +570,4 @@ func (a *App) releaseClosedModals() {
 	if !a.gitChanges.open {
 		a.gitChanges.items = nil
 	}
-	ms := &a.mergeUI
-	if !ms.open && (ms.session != nil || ms.diskConflictDoc != nil || ms.rawResult != "") {
-		old := ms.diskConflictDoc
-		*ms = threeWayMergeState{}
-		a.retireClosedDocuments(old)
-	}
 }

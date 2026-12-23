@@ -11,6 +11,7 @@ import (
 	"time"
 
 	model "github.com/Ciao1019/ArcMD/internal/document"
+	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/spacegit"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/egoist/mygo/ui"
@@ -24,18 +25,19 @@ const (
 	mergeRemote = "# Plan\n\nTarget: REMOTE\n\nTail\n"
 )
 
-// waitingMerge is Welcome.md with one conflict in the open merge window.
+// waitingMerge is Welcome.md with one place to decide about on its page.
 type waitingMerge struct {
 	a  *App
 	tt *ui.Tester
-	// pending counts the conflicts still to be merged; shared is the copy the
+	// pending counts the files still to be merged; shared is the copy the
 	// other devices get: the cloud's file, or the one in the last Git commit.
 	pending func() int
 	shared  func() string
+	theirs  string // the button that takes the other side
 }
 
 // eachMerge runs test for a conflict of Cloud Sync and for one of a Git pull,
-// which finish in the same window.
+// which are settled in the same way.
 func eachMerge(t *testing.T, test func(t *testing.T, m waitingMerge)) {
 	t.Helper()
 	for name, open := range map[string]func(*testing.T) waitingMerge{
@@ -44,14 +46,23 @@ func eachMerge(t *testing.T, test func(t *testing.T, m waitingMerge)) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := open(t)
-			m.tt.Frame()
-			if !m.a.mergeUI.open || m.a.mergeUI.session.UnresolvedConflicts() != 1 || m.pending() != 1 {
-				t.Fatalf("setup: open=%v pending=%d", m.a.mergeUI.open, m.pending())
+			m.click(t, "解决冲突")
+			if at := m.open(); at == nil || len(at.left()) != 1 || m.pending() != 1 {
+				t.Fatalf("setup: open=%v pending=%d, %q", at != nil, m.pending(), m.tt.Texts())
 			}
 			test(t, m)
 		})
 	}
 }
+
+// settleMerge lets everything that moves on a page come to rest.
+func settleMerge(tt *ui.Tester) {
+	tt.Advance(1200 * time.Millisecond)
+	tt.Frame()
+}
+
+// open is the merge on the page of the current document.
+func (m waitingMerge) open() *docMerge { return m.a.openMerge(m.a.doc) }
 
 func cloudMerge(t *testing.T, files ...string) waitingMerge {
 	a, tt, dav := setupSyncedWebDAVApp(t)
@@ -81,7 +92,7 @@ func cloudMerge(t *testing.T, files ...string) waitingMerge {
 		dav.mu.Lock()
 		defer dav.mu.Unlock()
 		return string(dav.files[cloud+files[0]].data)
-	}}
+	}, "采用云端"}
 }
 
 func gitMerge(t *testing.T) waitingMerge {
@@ -115,8 +126,7 @@ func gitMerge(t *testing.T) waitingMerge {
 	a.checkDisk()
 	a.openGitPanel()
 	a.gitPull()
-	tt.Frame()
-	a.gitOpenNextConflict()
+	settleGit(tt)
 	return waitingMerge{a, tt, a.gitPanelConflictCount, func() string {
 		repo, err := git.PlainOpen(dir)
 		must(err)
@@ -129,25 +139,34 @@ func gitMerge(t *testing.T) waitingMerge {
 		text, err := file.Contents()
 		must(err)
 		return text
-	}}
+	}, "采用远端"}
 }
 
 func (m waitingMerge) click(t *testing.T, label string) {
 	t.Helper()
+	settleMerge(m.tt)
 	if err := m.tt.Click(label); err != nil {
 		t.Fatal(err)
 	}
-	m.tt.Frame()
+	settleMerge(m.tt)
 }
 
 // finishAnyway checks that the finish button is off, then does what it does.
 func (m waitingMerge) finishAnyway(t *testing.T) {
 	t.Helper()
-	if button, ok := m.tt.AccessNamed("完成合并并保存"); !ok || !button.Disabled {
+	if button, ok := m.tt.AccessNamed("完成合并"); !ok || !button.Disabled {
 		t.Errorf("the finish button is on: %+v", button)
 	}
-	m.a.commitThreeWayMerge()
-	m.tt.Frame()
+	m.open().finish()
+	settleMerge(m.tt)
+}
+
+// writeOwn has the user write text in the one place there is.
+func (m waitingMerge) writeOwn(t *testing.T, text string) {
+	t.Helper()
+	m.click(t, "自己改")
+	m.tt.Type(text)
+	m.click(t, "用这段")
 }
 
 func (m waitingMerge) file(t *testing.T) string {
@@ -159,12 +178,12 @@ func (m waitingMerge) file(t *testing.T) string {
 	return text
 }
 
-// wantWaiting checks that nothing was merged: the window, the conflict, the
+// wantWaiting checks that nothing was merged: the page, the conflict, the
 // file and the other devices' copy are as they were.
 func (m waitingMerge) wantWaiting(t *testing.T, why, shared string) {
 	t.Helper()
-	if !m.a.mergeUI.open || m.pending() != 1 {
-		t.Fatalf("%s: window open=%v, conflicts waiting=%d", why, m.a.mergeUI.open, m.pending())
+	if m.open() == nil || m.pending() != 1 {
+		t.Fatalf("%s: page open=%v, conflicts waiting=%d", why, m.open() != nil, m.pending())
 	}
 	if got := m.file(t); got != mergeLocal {
 		t.Fatalf("%s: file is %q", why, got)
@@ -177,8 +196,8 @@ func (m waitingMerge) wantWaiting(t *testing.T, why, shared string) {
 // wantMerged checks that the merge finished with text everywhere.
 func (m waitingMerge) wantMerged(t *testing.T, text string) {
 	t.Helper()
-	if m.a.mergeUI.open || m.pending() != 0 {
-		t.Fatalf("window open=%v, conflicts waiting=%d", m.a.mergeUI.open, m.pending())
+	if m.open() != nil || len(m.a.merges) != 0 || m.pending() != 0 {
+		t.Fatalf("page open=%v, kept %d, conflicts waiting=%d", m.open() != nil, len(m.a.merges), m.pending())
 	}
 	if file, shared, doc := m.file(t), m.shared(), m.a.doc.text(); file != text || shared != text || doc != text {
 		t.Fatalf("want %q\nfile   %q\nshared %q\neditor %q", text, file, shared, doc)
@@ -190,156 +209,204 @@ func TestMergeWaitsForEveryConflict(t *testing.T) {
 		shared := m.shared()
 		m.finishAnyway(t)
 		m.wantWaiting(t, "nothing decided", shared)
-		if !m.tt.HasText("还有 1 处冲突没有决定，决定后才能保存。") {
+		if !m.tt.HasText("还有 1 处需要你决定") {
 			t.Fatalf("nothing says what is missing: %q", m.tt.Texts())
 		}
 
-		m.click(t, "Target: OLD")
+		m.click(t, "自己改")
 		m.finishAnyway(t)
-		m.wantWaiting(t, "old line only clicked", shared)
+		m.wantWaiting(t, "own text only begun", shared)
 
-		m.click(t, "自由编辑结果")
+		m.click(t, "用这段")
 		m.finishAnyway(t)
-		m.wantWaiting(t, "free editor only opened", shared)
+		m.wantWaiting(t, "own text empty", shared)
 
-		m.click(t, "三栏对比")
-		m.click(t, "采纳右侧修改")
-		m.click(t, "完成合并并保存")
+		m.click(t, "返回选择")
+		m.click(t, m.theirs)
+		m.click(t, "重新选择")
+		m.finishAnyway(t)
+		m.wantWaiting(t, "decision taken back", shared)
+
+		m.click(t, m.theirs)
+		m.click(t, "完成合并")
 		m.wantMerged(t, mergeRemote)
 	})
 }
 
-// Finishing a file goes on to the next one, which waits for its own answer.
+// Finishing a file offers the next one, which waits for its own answer.
 func TestMergeNextFileWaitsToo(t *testing.T) {
 	m := cloudMerge(t, "Welcome.md", "Journal/Ideas.md")
+	seen := map[string]bool{}
+	m.click(t, "解决冲突")
 	for left := 2; left > 0; left-- {
-		rel := m.a.mergeUI.rel
-		if !m.tt.HasText("三栏合并 · " + vault.Title(rel)) {
-			t.Errorf("the window does not show %s: %q", rel, m.tt.Texts())
+		at := m.open()
+		if at == nil || !at.own() || seen[at.rel] {
+			t.Fatalf("no other file opened after %v", seen)
 		}
+		rel := at.rel
+		seen[rel] = true
 		m.finishAnyway(t)
-		if !m.a.mergeUI.open || m.a.mergeUI.rel != rel || m.pending() != left {
-			t.Fatalf("%s: open=%v rel=%q pending=%d, want %d", rel, m.a.mergeUI.open, m.a.mergeUI.rel, m.pending(), left)
+		if m.open() != at || m.pending() != left {
+			t.Fatalf("%s: open=%v pending=%d, want %d", rel, m.open() == at, m.pending(), left)
 		}
-		m.click(t, "Target: OLD")
-		m.tt.Key(ui.Cmd, ui.KeyA)
-		m.tt.Type("Target: BOTH")
-		m.tt.Key(0, ui.KeyEnter)
-		m.click(t, "完成合并并保存")
+		m.writeOwn(t, "Target: BOTH")
+		m.click(t, "完成合并")
 		text, err := vault.Read(root(m.a), rel)
-		if err != nil || text != "# Plan\n\nTarget: BOTH\n\nTail\n" || m.pending() != left-1 {
-			t.Fatalf("%s: file=%q err=%v pending=%d", rel, text, err, m.pending())
+		if err != nil || text != "# Plan\n\nTarget: BOTH\n\nTail\n" || m.pending() != left-1 || m.open() != nil {
+			t.Fatalf("%s: file=%q err=%v pending=%d open=%v", rel, text, err, m.pending(), m.open() != nil)
+		}
+		if left == 2 {
+			if !m.tt.HasText("这篇已合并并保存，还有 1 篇需要你决定") {
+				t.Fatalf("nothing tells of the next file: %q", m.tt.Texts())
+			}
+			m.click(t, "下一篇")
 		}
 	}
-	if m.a.mergeUI.open {
-		t.Fatal("window still open")
+	if m.tt.HasText("需要你决定") || m.tt.HasText("下一篇") {
+		t.Fatalf("something still waits: %q", m.tt.Texts())
 	}
 }
 
-func TestMergeTypedLineDecidesConflict(t *testing.T) {
+func TestMergeOwnTextDecidesConflict(t *testing.T) {
 	eachMerge(t, func(t *testing.T, m waitingMerge) {
-		m.click(t, "Target: OLD")
-		m.tt.Key(ui.Cmd, ui.KeyA)
-		m.tt.Type("Target: BOTH")
-		m.click(t, "完成合并并保存")
+		m.writeOwn(t, "Target: BOTH")
+		m.click(t, "完成合并")
 		m.wantMerged(t, "# Plan\n\nTarget: BOTH\n\nTail\n")
 	})
 }
 
-// The free editor starts from a text with both versions of a conflict, so
-// that a change elsewhere cannot finish the merge without either.
-func TestMergeFreeEditorKeepsBothVersions(t *testing.T) {
+func TestMergeKeepsBothVersions(t *testing.T) {
 	eachMerge(t, func(t *testing.T, m waitingMerge) {
-		m.click(t, "自由编辑结果")
-		if err := m.tt.Focus("合并结果全文编辑"); err != nil {
-			t.Fatal(err)
-		}
-		m.tt.Type("!")
-		m.click(t, "完成合并并保存")
-		if m.a.mergeUI.open || m.pending() != 0 {
-			t.Fatalf("window open=%v, conflicts waiting=%d", m.a.mergeUI.open, m.pending())
-		}
-		for _, text := range []string{m.file(t), m.shared()} {
-			if !strings.Contains(text, "Target: LOCAL") || !strings.Contains(text, "Target: REMOTE") || strings.Contains(text, "OLD") {
-				t.Fatalf("saved %q", text)
-			}
-		}
+		m.click(t, "两段都保留")
+		m.click(t, "完成合并")
+		m.wantMerged(t, "# Plan\n\nTarget: LOCAL\n\nTarget: REMOTE\n\nTail\n")
 	})
 }
 
+const mergeLockedText = "两边都改过，但这篇文档已锁定，解锁后才能合并"
+
 func TestMergeWaitsForLockedDocument(t *testing.T) {
-	const locked = "文档已锁定，解锁后才能保存合并结果。"
 	eachMerge(t, func(t *testing.T, m waitingMerge) {
 		shared := m.shared()
 		m.a.setDocumentReadOnly(m.a.doc, true)
-		m.click(t, "采纳右侧修改")
-		if !m.tt.HasText(locked) {
+		m.click(t, m.theirs)
+		if !m.tt.HasText(mergeLockedText) {
 			t.Errorf("nothing says that the document is locked: %q", m.tt.Texts())
 		}
-		m.finishAnyway(t)
+		if _, ok := m.tt.AccessNamed("完成合并"); ok {
+			t.Error("the merge can be finished")
+		}
+		m.open().finish()
+		settleMerge(m.tt)
 		m.wantWaiting(t, "document locked", shared)
-		m.click(t, "解锁文档")
+		m.click(t, "解锁并解决")
 		if m.a.doc.ed.ReadOnly || m.a.doc.space.IsReadOnly("Welcome.md") {
 			t.Fatal("document still locked")
 		}
-		m.click(t, "完成合并并保存")
+		m.click(t, "完成合并")
 		m.wantMerged(t, mergeRemote)
 	})
+}
+
+// A document that was locked before is not opened for merging at all.
+func TestMergeOfLockedDocumentAsksToUnlock(t *testing.T) {
+	for name, open := range map[string]func(*testing.T) waitingMerge{
+		"cloud": func(t *testing.T) waitingMerge { return cloudMerge(t, "Welcome.md") },
+		"git":   gitMerge,
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := open(t)
+			m.a.setDocumentReadOnly(m.a.doc, true)
+			settleMerge(m.tt)
+			m.a.settleOn(m.a.doc)
+			settleMerge(m.tt)
+			if m.open() != nil || !m.tt.HasText(mergeLockedText) {
+				t.Fatalf("open=%v, %q", m.open() != nil, m.tt.Texts())
+			}
+			m.click(t, "解锁并解决")
+			m.click(t, m.theirs)
+			m.click(t, "完成合并")
+			m.wantMerged(t, mergeRemote)
+		})
+	}
 }
 
 // A locked document that no editor shows is as locked as an open one.
 func TestMergeWaitsForLockedClosedDocument(t *testing.T) {
 	m := cloudMerge(t, "Welcome.md")
-	m.a.openIn(m.a.state.ActiveSpace(), "Journal/Ideas.md")
-	m.tt.Frame()
-	sp := m.a.state.ActiveSpace()
+	m.click(t, "解决冲突")
+	at, sp := m.open(), m.a.state.ActiveSpace()
+	m.a.openIn(sp, "Journal/Ideas.md")
+	settleMerge(m.tt)
 	if m.a.residentDocument(sp.ID, "Welcome.md") != nil {
 		t.Fatal("Welcome.md is still open")
 	}
 	sp.SetReadOnly("Welcome.md", true)
-	m.a.mergeUI.session.AcceptAllRight()
-	m.a.modelChanged()
-	m.tt.Frame()
-	m.finishAnyway(t)
-	m.wantWaiting(t, "document locked", mergeRemote)
-	m.click(t, "解锁文档")
-	m.click(t, "完成合并并保存")
-	if sp.IsReadOnly("Welcome.md") || m.a.mergeUI.open || m.pending() != 0 || m.file(t) != mergeRemote {
-		t.Fatalf("open=%v pending=%d file=%q", m.a.mergeUI.open, m.pending(), m.file(t))
+	at.chooseRest(1)
+	settleMerge(m.tt)
+	if len(at.left()) != 0 {
+		t.Fatal("setup: nothing decided")
 	}
+	at.finish()
+	settleMerge(m.tt)
+	if m.pending() != 1 || m.file(t) != mergeLocal || m.shared() != mergeRemote {
+		t.Fatalf("pending=%d file=%q", m.pending(), m.file(t))
+	}
+	m.a.openIn(sp, "Welcome.md")
+	settleMerge(m.tt)
+	if m.open() != at || !m.tt.HasText(mergeLockedText) {
+		t.Fatalf("the merge does not go on: open=%v, %q", m.open() == at, m.tt.Texts())
+	}
+	m.click(t, "解锁并解决")
+	m.click(t, "完成合并")
+	if sp.IsReadOnly("Welcome.md") {
+		t.Fatal("still locked")
+	}
+	m.wantMerged(t, mergeRemote)
 }
 
-func TestDiskMergeWaitsForLockedDocument(t *testing.T) {
+// diskMerge is Welcome.md with unsaved edits, changed on disk to theirs.
+func diskMerge(t *testing.T, theirs string) (*App, *ui.Tester) {
+	t.Helper()
 	a, tt, w := watchApp(t)
 	a.doc.ed.SetSelection(0, 0)
 	a.doc.ed.ReplaceText(nil, "Mine ")
 	tt.Frame()
-	const theirs = "# Theirs\n\nEdited by another tool.\n"
 	writeElsewhere(t, a, "Welcome.md", theirs)
 	w.fire(t, a, tt, written("Welcome.md"))
+	settleMerge(tt)
+	if !a.doc.conflict {
+		t.Fatal("setup: no conflict")
+	}
+	return a, tt
+}
+
+func TestDiskMergeWaitsForLockedDocument(t *testing.T) {
+	const theirs = "# Theirs\n\nEdited by another tool.\n"
+	a, tt := diskMerge(t, theirs)
+	m := waitingMerge{a: a, tt: tt}
 	a.setDocumentReadOnly(a.doc, true)
-	a.openMergeForDiskConflict(a.doc)
-	a.mergeUI.session.AcceptAllRight()
-	a.modelChanged()
-	tt.Frame()
+	m.click(t, "逐处选择")
+	at := m.open()
+	if at == nil || !tt.HasText(mergeLockedText) {
+		t.Fatalf("open=%v, %q", at != nil, tt.Texts())
+	}
+	at.chooseRest(1)
+	settleMerge(tt)
 	mine := a.doc.text()
-	a.commitThreeWayMerge()
-	tt.Frame()
+	at.finish()
+	settleMerge(tt)
 	disk, err := vault.Read(root(a), "Welcome.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !a.mergeUI.open || !a.doc.conflict || disk != theirs || a.doc.text() != mine {
-		t.Fatalf("open=%v conflict=%v disk=%q editor=%q", a.mergeUI.open, a.doc.conflict, disk, a.doc.text())
+	if m.open() != at || !a.doc.conflict || disk != theirs || a.doc.text() != mine {
+		t.Fatalf("open=%v conflict=%v disk=%q editor=%q", m.open() == at, a.doc.conflict, disk, a.doc.text())
 	}
-	if err := tt.Click("解锁文档"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tt.Click("完成合并并保存"); err != nil {
-		t.Fatal(err)
-	}
-	if a.mergeUI.open || a.doc.conflict || a.doc.text() != theirs {
-		t.Fatalf("open=%v conflict=%v editor=%q", a.mergeUI.open, a.doc.conflict, a.doc.text())
+	m.click(t, "解锁并解决")
+	m.click(t, "完成合并")
+	if m.open() != nil || a.doc.conflict || a.doc.text() != theirs || m.file(t) != theirs {
+		t.Fatalf("open=%v conflict=%v editor=%q", m.open() != nil, a.doc.conflict, a.doc.text())
 	}
 }
 
@@ -354,44 +421,36 @@ func failWrites(t *testing.T, a *App) (restore func()) {
 	}
 	dir := sp.Root
 	sp.Root = filepath.Join(blocker, "space")
-	return func() { sp.Root = dir }
-}
-
-func TestMergeSaveFailureKeepsConflict(t *testing.T) {
-	for _, source := range []bool{false, true} {
-		name := "rich"
-		if source {
-			name = "source"
-		}
-		t.Run(name, func(t *testing.T) {
-			eachMerge(t, func(t *testing.T, m waitingMerge) {
-				shared := m.shared()
-				if source {
-					m.a.toggleSource()
-				}
-				m.click(t, "采纳右侧修改")
-				restore := failWrites(t, m.a)
-				m.click(t, "完成合并并保存")
-				if !m.tt.HasText("保存合并结果失败") {
-					t.Fatalf("nothing says that saving failed: %q", m.tt.Texts())
-				}
-				restore()
-				m.wantWaiting(t, "file not written", shared)
-				if m.a.mergeUI.session.UnresolvedConflicts() != 0 {
-					t.Fatal("the user's choice is gone")
-				}
-				if m.a.doc.text() != mergeLocal || m.a.doc.dirty() || m.a.doc.saveErr != nil {
-					t.Fatalf("editor kept the unsaved merge: %q dirty=%v err=%v", m.a.doc.text(), m.a.doc.dirty(), m.a.doc.saveErr)
-				}
-				m.click(t, "完成合并并保存")
-				m.wantMerged(t, mergeRemote)
-			})
-		})
+	return func() {
+		sp.Root = dir
+		a.invalidateConflictsCache()
 	}
 }
 
-// In source mode the rich model lags behind the text, which a failed merge
-// must not bring back.
+func TestMergeSaveFailureKeepsConflict(t *testing.T) {
+	eachMerge(t, func(t *testing.T, m waitingMerge) {
+		shared := m.shared()
+		m.click(t, m.theirs)
+		restore := failWrites(t, m.a)
+		m.click(t, "完成合并")
+		if !m.tt.HasText("没有保存成功：") || !m.tt.HasText("你的选择都还在") {
+			t.Fatalf("nothing says that saving failed: %q", m.tt.Texts())
+		}
+		restore()
+		m.wantWaiting(t, "file not written", shared)
+		if len(m.open().left()) != 0 {
+			t.Fatal("the user's choice is gone")
+		}
+		if m.a.doc.text() != mergeLocal || m.a.doc.dirty() || m.a.doc.saveErr != nil {
+			t.Fatalf("editor kept the unsaved merge: %q dirty=%v err=%v", m.a.doc.text(), m.a.doc.dirty(), m.a.doc.saveErr)
+		}
+		m.click(t, "重试")
+		m.wantMerged(t, mergeRemote)
+	})
+}
+
+// In source mode the rich model lags behind the text, which a merge must not
+// bring back: neither when it begins nor when it cannot be saved.
 func TestMergeSaveFailureKeepsSourceEdits(t *testing.T) {
 	a, tt, w := watchApp(t)
 	a.toggleSource()
@@ -402,77 +461,113 @@ func TestMergeSaveFailureKeepsSourceEdits(t *testing.T) {
 	tt.Frame()
 	writeElsewhere(t, a, "Welcome.md", theirs)
 	w.fire(t, a, tt, written("Welcome.md"))
+	settleMerge(tt)
 	if !a.doc.conflict {
 		t.Fatal("setup: no conflict")
 	}
-	a.openMergeForDiskConflict(a.doc)
-	a.mergeUI.session.AcceptAllRight()
+	m := waitingMerge{a: a, tt: tt}
+	m.click(t, "逐处选择")
+	at := m.open()
+	if at == nil || a.doc.source || a.doc.text() != mine {
+		t.Fatalf("open=%v source=%v editor=%q", at != nil, a.doc.source, a.doc.text())
+	}
+	at.chooseRest(1)
+	settleMerge(tt)
 	restore := failWrites(t, a)
-	a.commitThreeWayMerge()
+	at.finish()
 	restore()
-	tt.Frame()
-	if !a.mergeUI.open || !a.doc.conflict || a.doc.text() != mine {
-		t.Fatalf("open=%v conflict=%v editor=%q", a.mergeUI.open, a.doc.conflict, a.doc.text())
+	settleMerge(tt)
+	if m.open() != at || !a.doc.conflict || a.doc.text() != mine {
+		t.Fatalf("open=%v conflict=%v editor=%q", m.open() == at, a.doc.conflict, a.doc.text())
 	}
-	a.commitThreeWayMerge()
-	tt.Frame()
-	if a.mergeUI.open || a.doc.conflict || a.doc.text() != theirs {
-		t.Fatalf("open=%v conflict=%v editor=%q", a.mergeUI.open, a.doc.conflict, a.doc.text())
+	m.click(t, "重试")
+	if m.open() != nil || a.doc.conflict || a.doc.text() != theirs {
+		t.Fatalf("open=%v conflict=%v editor=%q", m.open() != nil, a.doc.conflict, a.doc.text())
 	}
+}
+
+// cloudConflict has the sync leave a conflict about rel, whose text now is what
+// both sides had, and has the user settle it.
+func cloudConflict(t *testing.T, a *App, rel, remote string) *docMerge {
+	t.Helper()
+	sp := a.state.ActiveSpace()
+	old, ok := a.currentDocumentText(sp, rel)
+	if !ok {
+		t.Fatalf("no text of %s", rel)
+	}
+	a.savePersistedConflicts([]persistedConflict{{SpaceID: sp.ID, SpaceName: sp.Name, Path: rel, BaseText: old, RemoteText: remote}})
+	a.settleOn(a.doc)
+	m := a.openMerge(a.doc)
+	if m == nil {
+		t.Fatal("the merge did not open")
+	}
+	return m
 }
 
 // An open database is left alone when the merged text is no database, and
 // when it cannot be saved.
 func TestMergeSaveFailureKeepsDatabase(t *testing.T) {
-	a, tt := newTestApp(t)
+	a, tt, _ := setupSyncedWebDAVApp(t)
 	a.newDatabase("")
 	tt.Frame()
 	d := a.doc
 	old := d.diskText
-	merged := strings.Replace(old, "icon:", "goal: 7\nicon:", 1)
+	merged := strings.Replace(old, `"name": "状态"`, `"name": "进度"`, 1)
 	view := d.dbView
-	finish := func(text string) {
-		a.openThreeWayMerge(d.space.ID, d.space.Name, d.rel, "", old, old, text, "", "", nil)
-		a.commitThreeWayMerge()
-	}
 	untouched := func(why string) {
 		t.Helper()
-		if disk, err := vault.Read(root(a), d.rel); err != nil || disk != old || !a.mergeUI.open || d.dbView != view || d.loadErr != nil || d.saveErr != nil {
-			t.Fatalf("%s: open=%v same view=%v load=%v save=%v read=%v disk=%q", why, a.mergeUI.open, d.dbView == view, d.loadErr, d.saveErr, err, disk)
+		m := a.openMerge(d)
+		if disk, err := vault.Read(root(a), d.rel); err != nil || disk != old || m == nil || m.failed == "" || d.dbView != view || d.loadErr != nil || d.saveErr != nil {
+			t.Fatalf("%s: merge=%+v same view=%v load=%v save=%v read=%v disk=%q", why, m != nil, d.dbView == view, d.loadErr, d.saveErr, err, disk)
 		}
 	}
-	finish("# No database\n")
+	cloudConflict(t, a, d.rel, "# No database\n").finish()
 	untouched("not a database")
+	m := cloudConflict(t, a, d.rel, merged)
 	restore := failWrites(t, a)
-	finish(merged)
+	m.finish()
 	restore()
 	untouched("file not written")
-	a.commitThreeWayMerge()
-	if a.mergeUI.open || d.dbView == view || d.loadErr != nil || d.dirty() {
-		t.Fatalf("open=%v same view=%v load=%v dirty=%v", a.mergeUI.open, d.dbView == view, d.loadErr, d.dirty())
+	m.finish()
+	settleMerge(tt)
+	if a.openMerge(d) != nil || d.dbView == view || d.loadErr != nil || d.dirty() {
+		t.Fatalf("open=%v same view=%v load=%v dirty=%v", a.openMerge(d) != nil, d.dbView == view, d.loadErr, d.dirty())
+	}
+	if disk, err := vault.Read(root(a), d.rel); err != nil || !strings.Contains(disk, `"name": "进度"`) {
+		t.Fatalf("err=%v disk=%q", err, disk)
 	}
 }
 
+// A native document stays one: what is merged is its text and not its file.
 func TestMergeSavesNativeDocument(t *testing.T) {
-	a, tt := newTestApp(t)
-	old, err := model.New().EncodeFile()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := vault.Write(root(a), "Old.arcmd", old); err != nil {
-		t.Fatal(err)
-	}
-	a.open("Old.arcmd")
-	tt.Frame()
-	sp := a.state.ActiveSpace()
-	a.openThreeWayMerge(sp.ID, sp.Name, "Old.arcmd", "", "", "", "# Merged\n", "", "", nil)
-	a.commitThreeWayMerge()
-	text, err := vault.Read(root(a), "Old.arcmd")
-	if err != nil {
-		t.Fatal(err)
-	}
-	doc, err := model.Decode(text)
-	if err != nil || len(doc.Blocks) == 0 || doc.Blocks[0].Text() != "Merged" || a.doc.dirty() {
-		t.Fatalf("dirty=%v err=%v file=%q", a.doc.dirty(), err, text)
+	for _, closed := range []bool{false, true} {
+		a, tt, _ := setupSyncedWebDAVApp(t)
+		native := func(md string) string {
+			text, err := editor.ImportMarkdown(md).EncodeFile()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return text
+		}
+		if err := vault.Write(root(a), "Old.arcmd", native(mergeOld)); err != nil {
+			t.Fatal(err)
+		}
+		a.open("Old.arcmd")
+		tt.Frame()
+		m := cloudConflict(t, a, "Old.arcmd", native(mergeRemote))
+		if closed {
+			a.openIn(m.space, "Welcome.md")
+		}
+		settleMerge(tt)
+		m.finish()
+		settleMerge(tt)
+		text, err := vault.Read(root(a), "Old.arcmd")
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc, err := model.Decode(text)
+		if err != nil || editor.ExportMarkdown(doc) != mergeRemote || a.doc.dirty() || len(a.merges) != 0 {
+			t.Fatalf("closed=%v: dirty=%v err=%v merges=%d file=%q", closed, a.doc.dirty(), err, len(a.merges), text)
+		}
 	}
 }

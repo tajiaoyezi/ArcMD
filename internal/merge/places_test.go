@@ -218,15 +218,7 @@ func checkPlacesInvariants(t *testing.T, base, local, remote string, blocks func
 	sAuto.ApplyNonConflicting()
 	bStar := sAuto.ResultText()
 
-	sLocal := NewSession(base, local, remote)
-	sLocal.ApplyNonConflicting()
-	sLocal.AcceptAllLeft()
-	lStar := sLocal.ResultText()
-
-	sRemote := NewSession(base, local, remote)
-	sRemote.ApplyNonConflicting()
-	sRemote.AcceptAllRight()
-	rStar := sRemote.ResultText()
+	lStar, rStar := sideText(sAuto, false), sideText(sAuto, true)
 
 	if trailingNL != sAuto.TrailingNewline {
 		t.Fatalf("trailingNewline = %v, want %v", trailingNL, sAuto.TrailingNewline)
@@ -2239,7 +2231,6 @@ func TestPlacesLargeInputLinearPerformance(t *testing.T) {
 					pre[k] = fmt.Sprintf("b%d_pre%d", b, k)
 				}
 				chunks = append(chunks, Chunk{
-					Index:       len(chunks),
 					Kind:        ChunkUnchanged,
 					BaseLines:   pre,
 					LeftLines:   pre,
@@ -2247,7 +2238,6 @@ func TestPlacesLargeInputLinearPerformance(t *testing.T) {
 					ResultLines: pre,
 				})
 				chunks = append(chunks, Chunk{
-					Index:       len(chunks),
 					Kind:        ChunkConflict,
 					BaseLines:   []string{fmt.Sprintf("b%d_mid", b)},
 					LeftLines:   []string{fmt.Sprintf("b%d_midL", b)},
@@ -2259,7 +2249,6 @@ func TestPlacesLargeInputLinearPerformance(t *testing.T) {
 					post[k] = fmt.Sprintf("b%d_post%d", b, k)
 				}
 				chunks = append(chunks, Chunk{
-					Index:       len(chunks),
 					Kind:        ChunkUnchanged,
 					BaseLines:   post,
 					LeftLines:   post,
@@ -2272,7 +2261,6 @@ func TestPlacesLargeInputLinearPerformance(t *testing.T) {
 					same[k] = fmt.Sprintf("b%d_same%d", b, k)
 				}
 				chunks = append(chunks, Chunk{
-					Index:       len(chunks),
 					Kind:        ChunkUnchanged,
 					BaseLines:   same,
 					LeftLines:   same,
@@ -2280,7 +2268,6 @@ func TestPlacesLargeInputLinearPerformance(t *testing.T) {
 					ResultLines: same,
 				})
 				chunks = append(chunks, Chunk{
-					Index:       len(chunks),
 					Kind:        ChunkLeftOnly,
 					BaseLines:   []string{fmt.Sprintf("b%d_old", b)},
 					LeftLines:   []string{fmt.Sprintf("b%d_auto", b)},
@@ -2294,7 +2281,6 @@ func TestPlacesLargeInputLinearPerformance(t *testing.T) {
 
 			// Blank separator line between blocks.
 			chunks = append(chunks, Chunk{
-				Index:       len(chunks),
 				Kind:        ChunkUnchanged,
 				BaseLines:   []string{""},
 				LeftLines:   []string{""},
@@ -2343,7 +2329,6 @@ func TestPlacesLargeInputLinearPerformance(t *testing.T) {
 		for i := 0; i < totalLines; i++ {
 			if i%conflictEvery == 20 {
 				chunks = append(chunks, Chunk{
-					Index:       i,
 					Kind:        ChunkConflict,
 					BaseLines:   []string{"b"},
 					LeftLines:   []string{"l"},
@@ -2353,7 +2338,6 @@ func TestPlacesLargeInputLinearPerformance(t *testing.T) {
 			} else {
 				line := []string{"s"}
 				chunks = append(chunks, Chunk{
-					Index:       i,
 					Kind:        ChunkUnchanged,
 					BaseLines:   line,
 					LeftLines:   line,
@@ -2473,18 +2457,18 @@ func BenchmarkPlacesFromSession10k(b *testing.B) {
 			pre := []string{"p0", "p1", "p2", "p3"}
 			post := []string{"q0", "q1", "q2", "q3"}
 			chunks = append(chunks,
-				Chunk{Index: len(chunks), Kind: ChunkUnchanged, BaseLines: pre, LeftLines: pre, RightLines: pre, ResultLines: pre},
-				Chunk{Index: len(chunks), Kind: ChunkConflict, BaseLines: []string{"m"}, LeftLines: []string{"ml"}, RightLines: []string{"mr"}, ResultLines: []string{"m"}},
-				Chunk{Index: len(chunks), Kind: ChunkUnchanged, BaseLines: post, LeftLines: post, RightLines: post, ResultLines: post},
+				Chunk{Kind: ChunkUnchanged, BaseLines: pre, LeftLines: pre, RightLines: pre, ResultLines: pre},
+				Chunk{Kind: ChunkConflict, BaseLines: []string{"m"}, LeftLines: []string{"ml"}, RightLines: []string{"mr"}, ResultLines: []string{"m"}},
+				Chunk{Kind: ChunkUnchanged, BaseLines: post, LeftLines: post, RightLines: post, ResultLines: post},
 			)
 		} else {
 			same := []string{"s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8"}
-			chunks = append(chunks, Chunk{Index: len(chunks), Kind: ChunkUnchanged, BaseLines: same, LeftLines: same, RightLines: same, ResultLines: same})
+			chunks = append(chunks, Chunk{Kind: ChunkUnchanged, BaseLines: same, LeftLines: same, RightLines: same, ResultLines: same})
 		}
 		lBlocks = append(lBlocks, LineRange{From: bStart, To: bStart + blockLines})
 		rBlocks = append(rBlocks, LineRange{From: bStart, To: bStart + blockLines})
 		lineIdx += blockLines
-		chunks = append(chunks, Chunk{Index: len(chunks), Kind: ChunkUnchanged, BaseLines: []string{""}, LeftLines: []string{""}, RightLines: []string{""}, ResultLines: []string{""}})
+		chunks = append(chunks, Chunk{Kind: ChunkUnchanged, BaseLines: []string{""}, LeftLines: []string{""}, RightLines: []string{""}, ResultLines: []string{""}})
 		lineIdx++
 	}
 	s := &Session{Chunks: chunks, TrailingNewline: true}

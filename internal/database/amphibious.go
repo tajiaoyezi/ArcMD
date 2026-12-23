@@ -71,13 +71,10 @@ func EncodeDatabaseMarkdownRelative(dbDir string, db *Database, snapshot *QueryR
 		out.WriteByte('\n')
 	}
 
-	rawJSON, err := json.MarshalIndent(db, "", "  ")
+	safeJSON, err := encodeSchema(db)
 	if err != nil {
-		return "", fmt.Errorf("database: encode schema: %w", err)
+		return "", err
 	}
-	// Escape HTML comment sequences inside JSON string literals so the outer comment cannot close prematurely.
-	safeJSON := strings.ReplaceAll(string(rawJSON), "-->", `--\u003e`)
-	safeJSON = strings.ReplaceAll(safeJSON, "<!--", `\u003c!--`)
 
 	out.WriteByte('\n')
 	out.WriteString(schemaStartMarker)
@@ -97,17 +94,133 @@ func EncodeDatabaseMarkdownRelative(dbDir string, db *Database, snapshot *QueryR
 	return out.String(), nil
 }
 
+// encodeSchema writes db down as it stands in the comment of its file.
+func encodeSchema(db *Database) (string, error) {
+	rawJSON, err := json.MarshalIndent(db, "", "  ")
+	if err != nil {
+		return "", fmt.Errorf("database: encode schema: %w", err)
+	}
+	// Escape HTML comment sequences inside JSON string literals so the outer comment cannot close prematurely.
+	safeJSON := strings.ReplaceAll(string(rawJSON), "-->", `--\u003e`)
+	return strings.ReplaceAll(safeJSON, "<!--", `\u003c!--`), nil
+}
+
 // SnapshotMarkdown returns the generated GFM table between the snapshot markers.
 func SnapshotMarkdown(raw string) string {
+	from, to := snapshotSpan(raw)
+	return strings.TrimSpace(raw[from:to])
+}
+
+// snapshotSpan is where the table between the snapshot markers stands in raw,
+// empty when there is none.
+func snapshotSpan(raw string) (from, to int) {
 	start := strings.LastIndex(raw, snapshotStartMarker)
 	if start < 0 {
-		return ""
+		return 0, 0
 	}
-	table, _, ok := strings.Cut(raw[start+len(snapshotStartMarker):], snapshotEndMarker)
-	if !ok {
-		return ""
+	from = start + len(snapshotStartMarker)
+	size := strings.Index(raw[from:], snapshotEndMarker)
+	if size < 0 {
+		return 0, 0
 	}
-	return strings.TrimSpace(table)
+	return from, from + size
+}
+
+// withSnapshotOf returns text with the table of other, another version of the
+// same file.
+func withSnapshotOf(text, other string) string {
+	from, to := snapshotSpan(text)
+	otherFrom, otherTo := snapshotSpan(other)
+	if to == 0 || otherTo == 0 {
+		return text
+	}
+	return text[:from] + other[otherFrom:otherTo] + text[to:]
+}
+
+// MergeTexts returns three versions of a database file as they are merged:
+// alike in what ArcMD writes there for the records. The table is made from them
+// and never read back, and that a record came or went on both sides is nothing
+// to ask about the order of the rows.
+func MergeTexts(base, local, remote string) (string, string, string) {
+	base, remote = withSnapshotOf(base, local), withSnapshotOf(remote, local)
+	texts := [3]string{base, local, remote}
+	var dbs [3]*Database
+	var schemas [3]string
+	for i, text := range texts {
+		var err error
+		if dbs[i], err = DecodeDatabaseMarkdown(text); err != nil {
+			return base, local, remote
+		}
+		if schemas[i], err = encodeSchema(dbs[i]); err != nil || !strings.Contains(text, schemas[i]) {
+			return base, local, remote // written by hand
+		}
+	}
+	for i := range dbs[1].Views {
+		view := &dbs[1].Views[i]
+		was, _ := dbs[0].ViewByID(view.ID)
+		other, _ := dbs[2].ViewByID(view.ID)
+		if was == nil || other == nil {
+			continue
+		}
+		if order, ok := mergeOrders(was.ManualOrder, view.ManualOrder, other.ManualOrder); ok {
+			was.ManualOrder, view.ManualOrder, other.ManualOrder = order, order, order
+		}
+	}
+	for i := range texts {
+		schema, err := encodeSchema(dbs[i])
+		if err != nil {
+			return base, local, remote
+		}
+		texts[i] = strings.Replace(texts[i], schemas[i], schema, 1)
+	}
+	return texts[0], texts[1], texts[2]
+}
+
+// mergeOrders puts the rows of two views in one order: as the side has them
+// that moved some, with those the other one added, and without those it
+// deleted. Where both moved rows, that is not for ArcMD to decide.
+func mergeOrders(base, local, remote []string) ([]string, bool) {
+	set := func(ids []string) map[string]bool {
+		in := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			in[id] = true
+		}
+		return in
+	}
+	inBase, inLocal, inRemote := set(base), set(local), set(remote)
+	common := func(ids []string, other map[string]bool) []string {
+		return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !other[id] })
+	}
+	order, other, inOrder, inOther := local, remote, inLocal, inRemote
+	switch {
+	case slices.Equal(common(local, inRemote), common(remote, inLocal)):
+	case len(base) > 0 && slices.Equal(common(remote, inBase), common(base, inRemote)):
+	case len(base) > 0 && slices.Equal(common(local, inBase), common(base, inLocal)):
+		order, other, inOrder, inOther = remote, local, inRemote, inLocal
+	default:
+		return nil, false
+	}
+	added := map[string][]string{} // by the row before
+	before := ""
+	for _, id := range other {
+		if inOrder[id] {
+			before = id
+		} else if !inBase[id] {
+			added[before] = append(added[before], id)
+		}
+	}
+	var out []string
+	next := added[""]
+	for _, id := range order {
+		if inOther[id] {
+			out = append(out, next...)
+			next = added[id]
+		} else if inBase[id] {
+			continue
+		}
+		out = append(out, id)
+	}
+	return append(out, next...), true
 }
 
 // DecodeDatabaseMarkdown parses an amphibious .db.md document into a validated Database.

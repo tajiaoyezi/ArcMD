@@ -1,6 +1,8 @@
 package editor
 
 import (
+	"bytes"
+	"image"
 	"image/color"
 	"strings"
 	"testing"
@@ -30,16 +32,16 @@ func TestChangeNoteStandsAfterTheTextOrBelowIt(t *testing.T) {
 	changeOptions(e, func(o *Options) { o.Changes = Changes{Notes: map[string]string{id: "加粗"}} })
 	tt.Frame()
 	bounds, _ := tt.Find("文档")
-	r := e.rows[0]
+	r, note := e.rows[0], e.rowNotes[id].rect
 	lines := r.layout.Lines()
 	end := lines[0].Rect.X + lines[0].Rect.W
-	if r.note.rect.X < end+11 || r.note.rect.X > end+13 {
-		t.Fatalf("the note starts at %.1f, 12 after the text would be %.1f", r.note.rect.X, end+12)
+	if note.X < end+11 || note.X > end+13 {
+		t.Fatalf("the note starts at %.1f, 12 after the text would be %.1f", note.X, end+12)
 	}
 	if e.rows[1].y != second {
 		t.Fatalf("a note beside the text moved the next block from %.1f to %.1f", second, e.rows[1].y)
 	}
-	box := ui.Rect{X: bounds.X + r.x + r.note.rect.X, Y: bounds.Y + r.y + r.note.rect.Y, W: r.note.rect.W, H: r.note.rect.H}
+	box := ui.Rect{X: bounds.X + r.x + note.X, Y: bounds.Y + r.y + note.Y, W: note.W, H: note.H}
 	if n := countChangedPixels(base, tt.Image(), box, func(_, a color.RGBA) bool { return closeColor(a, th.Accent, 60) }); n == 0 {
 		t.Fatal("the note's text is not drawn")
 	}
@@ -61,11 +63,16 @@ func TestChangeNoteStandsAfterTheTextOrBelowIt(t *testing.T) {
 	second = e.rows[1].y
 	changeOptions(e, func(o *Options) { o.Changes = Changes{Notes: map[string]string{"long": "标题 3 → 标题 2"}} })
 	tt.Frame()
-	if e.rows[0].note.rect.X != 0 || e.rows[0].note.rect.Y < lines[len(lines)-1].Rect.Y+20 {
-		t.Fatalf("the note is at %+v", e.rows[0].note.rect)
+	if note := e.rowNotes["long"].rect; note.X != 0 || note.Y < lines[len(lines)-1].Rect.Y+20 {
+		t.Fatalf("the note is at %+v", note)
 	}
 	if got := e.rows[1].y - second; got < 23 || got > 25 {
 		t.Fatalf("the next block moved by %.1f, want 24", got)
+	}
+	changeOptions(e, func(o *Options) { o.Changes = Changes{} })
+	tt.Frame()
+	if e.rows[1].y != second || len(e.rowNotes) != 0 {
+		t.Fatalf("without the note the next block is at %.1f, want %.1f", e.rows[1].y, second)
 	}
 }
 
@@ -277,5 +284,26 @@ func TestFitSlotTakesTheHeightOfItsContent(t *testing.T) {
 	}
 	if got := e.rows[1].y - y; got != 90 {
 		t.Fatalf("the next block moved by %.1f, want 90", got)
+	}
+}
+
+func TestPlaceholderOfAnEmptyPage(t *testing.T) {
+	page := func(text, hint string, focus bool) *image.RGBA {
+		e, tt, _, _ := newChangesTester(ImportMarkdown(text), false, 640, 200, func(o *Options) { o.Placeholder = hint })
+		if focus {
+			e.Focus()
+		}
+		tt.Frame()
+		tt.Frame()
+		return tt.Image()
+	}
+	same := func(a, b *image.RGBA) bool { return bytes.Equal(a.Pix, b.Pix) }
+	for _, focus := range []bool{false, true} {
+		if same(page("", "写下这一段", focus), page("", "写下别的话", focus)) {
+			t.Errorf("focus %v: an empty page does not say what to write", focus)
+		}
+		if !same(page("有字了", "写下这一段", focus), page("有字了", "", focus)) {
+			t.Errorf("focus %v: the hint stays beside a text", focus)
+		}
 	}
 }

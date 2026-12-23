@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Ciao1019/ArcMD/internal/document"
+	"github.com/egoist/mygo/ui"
 )
 
 // comparedLines writes a comparison down, one line for each block or slot:
@@ -469,6 +470,11 @@ func TestCompareFrontmatter(t *testing.T) {
 	wantCompared(t, c, "code", "  1  author: 林夏", "  2- status: [-draft-]", "  2+ status: [+done+]", "h1 标题")
 	if c.Doc.Frontmatter != "" || len(c.Places) != 1 {
 		t.Fatalf("frontmatter %q, places %v", c.Doc.Frontmatter, c.Places)
+	}
+	e := FromDocument(c.Doc)
+	e.layout(Options{Width: 900, Theme: ui.LightTheme()})
+	if size := e.rows[len(e.rows)-1].size; size != 34 {
+		t.Fatalf("the title below the YAML is %v high", size)
 	}
 	c = compareMarkdown("---\nauthor: 林夏\n---\n\n# 标题\n\n甲\n", "---\nauthor: 林夏\n---\n\n# 标题\n\n乙\n")
 	if c.Doc.Frontmatter == "" {

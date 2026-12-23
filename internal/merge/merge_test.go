@@ -1,6 +1,9 @@
 package merge
 
 import (
+	"fmt"
+	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -37,7 +40,23 @@ func TestUnifiedDiffHunksAndSkipBlocks(t *testing.T) {
 	}
 }
 
-func TestThreeWayAutoMergeAndConflictResolution(t *testing.T) {
+// sideText is the merged text with the lines of one side for each conflict.
+func sideText(s *Session, right bool) string {
+	var lines []string
+	for _, ch := range s.Chunks {
+		switch {
+		case ch.Kind != ChunkConflict:
+			lines = append(lines, ch.ResultLines...)
+		case right:
+			lines = append(lines, ch.RightLines...)
+		default:
+			lines = append(lines, ch.LeftLines...)
+		}
+	}
+	return JoinLines(lines, s.TrailingNewline)
+}
+
+func TestThreeWayAutoMerge(t *testing.T) {
 	base := "# 标题\n\n第一段原文\n\n中间公共段\n\n最后一段原文\n"
 	local := "# 标题（本地微调）\n\n第一段本地修改\n\n中间公共段\n\n最后一段原文\n"
 	remote := "# 标题\n\n第一段云端修改\n\n中间公共段\n\n最后一段云端补充\n"
@@ -46,43 +65,21 @@ func TestThreeWayAutoMergeAndConflictResolution(t *testing.T) {
 	if s.UnresolvedConflicts() != 1 {
 		t.Fatalf("expected 1 conflict, got %d (chunks=%+v)", s.UnresolvedConflicts(), s.Chunks)
 	}
-	if s.PendingChanges() != 2 {
-		t.Fatalf("expected 2 non-conflicting changes, got %d", s.PendingChanges())
+	if got := s.ResultText(); got != base {
+		t.Fatalf("nothing is taken yet, got %q", got)
 	}
-
-	applied := s.ApplyNonConflicting()
-	if applied != 2 || s.PendingChanges() != 0 || s.UnresolvedConflicts() != 1 {
-		t.Fatalf("after ApplyNonConflicting: applied=%d pending=%d conflicts=%d", applied, s.PendingChanges(), s.UnresolvedConflicts())
+	if applied := s.ApplyNonConflicting(); applied != 2 || s.UnresolvedConflicts() != 1 {
+		t.Fatalf("after ApplyNonConflicting: applied=%d conflicts=%d", applied, s.UnresolvedConflicts())
 	}
-
-	// Locate the conflict chunk and accept Left then append Right (keep both).
-	conflictIdx := -1
-	for i := range s.Chunks {
-		if s.Chunks[i].Kind == ChunkConflict {
-			conflictIdx = i
-			break
+	for _, ch := range s.Chunks {
+		if ch.Kind == ChunkConflict && (ch.LeftStart != 2 || strings.Join(ch.LeftLines, "|") != "第一段本地修改" || strings.Join(ch.RightLines, "|") != "第一段云端修改") {
+			t.Fatalf("got %+v", ch)
 		}
 	}
-	if conflictIdx < 0 {
-		t.Fatal("missing conflict chunk")
-	}
-	s.AcceptLeft(conflictIdx)
-	if !s.Chunks[conflictIdx].Resolved() || s.UnresolvedConflicts() != 0 {
-		t.Fatal("expected conflict to resolve after AcceptLeft")
-	}
-	// Clicking AcceptRight after AcceptLeft appends Right's lines (IDEA keep-both).
-	s.AcceptRight(conflictIdx)
-
-	res := s.ResultText()
-	for _, want := range []string{
-		"# 标题（本地微调）",
-		"第一段本地修改",
-		"第一段云端修改",
-		"中间公共段",
-		"最后一段云端补充",
-	} {
-		if !strings.Contains(res, want) {
-			t.Fatalf("merged result missing %q:\n%s", want, res)
+	merged := "# 标题（本地微调）\n\n%s\n\n中间公共段\n\n最后一段云端补充\n"
+	for got, want := range map[string]string{s.ResultText(): "第一段原文", sideText(s, false): "第一段本地修改", sideText(s, true): "第一段云端修改"} {
+		if got != fmt.Sprintf(merged, want) {
+			t.Fatalf("got %q, want it with %q", got, want)
 		}
 	}
 }
@@ -95,38 +92,89 @@ func TestThreeWayBaselessSyntheticAnchors(t *testing.T) {
 	if s.UnresolvedConflicts() != 1 {
 		t.Fatalf("expected 1 pinpoint conflict without base, got %d", s.UnresolvedConflicts())
 	}
-	s.AcceptAllRight()
-	if s.UnresolvedConflicts() != 0 || s.ResultText() != remote {
-		t.Fatalf("AcceptAllRight mismatch:\n%s", s.ResultText())
+	if got := sideText(s, true); got != remote {
+		t.Fatalf("the remote text comes out as\n%s", got)
+	}
+	if got := sideText(s, false); got != local {
+		t.Fatalf("the local text comes out as\n%s", got)
 	}
 }
 
-func TestDraftTextHasBothVersionsOfOpenConflicts(t *testing.T) {
-	s := NewSession("one\n.\ntwo\n..\nthree\n", "one\n.\ntwo L\n..\nthree L\n", "one R\n.\ntwo R\n..\nthree R\n")
-	s.ApplyNonConflicting()
-	var conflicts []int
-	for i := range s.Chunks {
-		if s.Chunks[i].Kind == ChunkConflict {
-			conflicts = append(conflicts, i)
+// Changes far apart in a long text are places of their own.
+func TestThreeWayLongText(t *testing.T) {
+	text := func(changed map[int]string) string {
+		var b strings.Builder
+		for i := range 3000 {
+			line, ok := changed[i]
+			if !ok {
+				line = fmt.Sprintf("Paragraph %d", i)
+			}
+			b.WriteString(line + "\n\n")
 		}
+		return b.String()
 	}
-	if len(conflicts) != 2 {
-		t.Fatalf("%d conflicts", len(conflicts))
+	sess := NewSession(text(nil), text(map[int]string{3: "mine", 1500: "left", 2990: "end"}), text(map[int]string{3: "theirs", 700: "right"}))
+	kinds := map[ChunkKind]int{}
+	for _, ch := range sess.Chunks {
+		kinds[ch.Kind]++
 	}
-	check := func(step, want string) {
-		t.Helper()
-		if got := s.DraftText(); got != want {
-			t.Fatalf("%s: %q, want %q", step, got, want)
+	if kinds[ChunkConflict] != 1 || kinds[ChunkLeftOnly] != 2 || kinds[ChunkRightOnly] != 1 {
+		t.Fatalf("got %v", kinds)
+	}
+	sess.ApplyNonConflicting()
+	if got := sess.UnresolvedConflicts(); got != 1 {
+		t.Fatalf("%d conflicts", got)
+	}
+	// Without a line that stands once there is nothing to hold on to.
+	same := strings.Repeat("a\nb\n", 1500)
+	sess = NewSession("x\n"+same+"x\n", "y\n"+same+"y\n", "x\n"+same+"x\n")
+	sess.ApplyNonConflicting()
+	if got := sess.ResultText(); got != "y\n"+same+"y\n" {
+		t.Fatal("the text of the only side that changed is gone")
+	}
+}
+
+func TestUniqueAnchors(t *testing.T) {
+	rng := rand.New(rand.NewPCG(7, 11))
+	for range 2000 {
+		random := func() []string {
+			out := make([]string, rng.IntN(12))
+			for i := range out {
+				out[i] = string(rune('a' + rng.IntN(16)))
+			}
+			return out
 		}
-	}
-	check("open", "one R\n.\ntwo L\ntwo R\n..\nthree L\nthree R\n")
-	s.IgnoreLeft(conflicts[0])
-	check("left dismissed", "one R\n.\ntwo R\n..\nthree L\nthree R\n")
-	s.AcceptRight(conflicts[1])
-	check("one resolved", "one R\n.\ntwo R\n..\nthree R\n")
-	s.IgnoreRight(conflicts[0])
-	check("both dismissed", "one R\n.\ntwo\n..\nthree R\n")
-	if s.DraftText() != s.ResultText() {
-		t.Fatal("a resolved merge has another draft than its result")
+		a, b := random(), random()
+		count := func(in []string, line string) (n int) {
+			for _, l := range in {
+				if l == line {
+					n++
+				}
+			}
+			return n
+		}
+		// best[i] is the longest run that ends with line i of a.
+		best, want := make([]int, len(a)), 0
+		for i, line := range a {
+			if count(a, line) != 1 || count(b, line) != 1 {
+				continue
+			}
+			best[i] = 1
+			for k := range i {
+				if best[k] > 0 && slices.Index(b, a[k]) < slices.Index(b, line) {
+					best[i] = max(best[i], best[k]+1)
+				}
+			}
+			want = max(want, best[i])
+		}
+		got := uniqueAnchors(a, b)
+		if len(got) != want {
+			t.Fatalf("%v and %v: %d pairs, want %d", a, b, len(got), want)
+		}
+		for n, p := range got {
+			if a[p[0]] != b[p[1]] || count(a, a[p[0]]) != 1 || count(b, a[p[0]]) != 1 || n > 0 && (p[0] <= got[n-1][0] || p[1] <= got[n-1][1]) {
+				t.Fatalf("%v and %v: %v", a, b, got)
+			}
+		}
 	}
 }

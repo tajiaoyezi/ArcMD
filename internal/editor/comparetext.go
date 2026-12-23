@@ -196,7 +196,53 @@ func editTokens(a, b []textToken) []textEdit {
 		out = slices.Delete(out, k, k+2)
 		k = max(1, k-2)
 	}
+	for k := 1; k+1 < len(out); k++ {
+		switch e := out[k]; {
+		case e.same:
+		case e.a0 == e.a1:
+			slideEdit(out[k-1:k+2], b, e.b0, e.b1)
+		case e.b0 == e.b1:
+			slideEdit(out[k-1:k+2], a, e.a0, e.a1)
+		}
+	}
 	return out
+}
+
+// slideEdit moves what only one text has, tokens[from:to], to where it reads
+// best. "for users[, only testers who are users]." is the same change as "for
+// [users, only testers who are ]users.", but one can tell what was added.
+func slideEdit(around []textEdit, tokens []textToken, from, to int) {
+	before, edit, after := &around[0], &around[1], &around[2]
+	best, by := edgeScore(tokens, from, to), 0
+	try := func(shift int) {
+		if score := edgeScore(tokens, from+shift, to+shift); score > best {
+			best, by = score, shift
+		}
+	}
+	for n := 1; n < before.a1-before.a0 && tokens[from-n].text == tokens[to-n].text; n++ {
+		try(-n)
+	}
+	for n := 1; n < after.a1-after.a0 && tokens[from+n-1].text == tokens[to+n-1].text; n++ {
+		try(n)
+	}
+	before.a1, before.b1 = before.a1+by, before.b1+by
+	edit.a0, edit.a1, edit.b0, edit.b1 = edit.a0+by, edit.a1+by, edit.b0+by, edit.b1+by
+	after.a0, after.b0 = after.a0+by, after.b0+by
+}
+
+// edgeScore is how well tokens[from:to] stands alone: a whole sentence best,
+// then a clause with the mark before or after it.
+func edgeScore(tokens []textToken, from, to int) int {
+	first, last := tokens[from].text, tokens[to-1].text
+	switch {
+	case strings.ContainsAny(last, "。！？.!?\n"):
+		return 3
+	case strings.ContainsAny(first, "，、；：,;:（(") || strings.ContainsAny(last, "，、；：,;:）)"):
+		return 2
+	case strings.TrimSpace(first) == "" || strings.TrimSpace(last) == "":
+		return 1
+	}
+	return 0
 }
 
 // commonShare is how much of two texts is the same, from 0 to 1.

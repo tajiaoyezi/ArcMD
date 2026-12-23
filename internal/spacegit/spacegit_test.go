@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 )
@@ -276,6 +277,86 @@ func TestRemotePushPullAutoMergeAndConflict(t *testing.T) {
 	}
 	if pm, _ := LoadPendingMerge(cloneB); pm != nil {
 		t.Fatalf("expected PendingMerge cleared after merge commit")
+	}
+}
+
+// Lines that both sides changed in different places are not always a file when
+// they are put together. A pull leaves those to the user.
+func TestPullLeavesWhatLinesCannotMerge(t *testing.T) {
+	const board = "a.excalidraw.svg"
+	lines := func(text ...string) string { return strings.Join(text, "\n") + "\n" }
+	native := func(blocks ...string) string {
+		doc := document.New()
+		doc.Blocks = nil
+		for _, id := range blocks {
+			b := document.NewBlock("paragraph", "Text of "+id)
+			b.ID = id
+			doc.Blocks = append(doc.Blocks, b)
+		}
+		text, err := doc.EncodeFile()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+	for name, c := range map[string]struct {
+		rel, base, local, remote string // a side without text deleted the file
+		whole                    bool
+	}{
+		"drawing": {rel: board, base: lines("<svg>", "a", "b", "c", "d", "</svg>"), local: lines("<svg>", "A", "b", "c", "d", "</svg>"),
+			remote: lines("<svg>", "a", "b", "c", "D", "</svg>"), whole: true},
+		"native document": {rel: "a.arcmd", base: native("moved", "b", "c", "d", "e", "f", "g"), local: native("b", "c", "moved", "d", "e", "f", "g"), remote: native("b", "c", "d", "e", "moved", "f", "g")},
+		"deleted here":    {rel: "a.md", base: lines("a", "b"), remote: lines("new", "a", "b")},
+		"deleted there":   {rel: "a.md", base: lines("a", "b"), local: lines("a", "b", "new")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, remote := context.Background(), RemoteConfig{Name: "origin"}
+			bare, mine, theirs := t.TempDir(), t.TempDir(), t.TempDir()
+			check := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := git.PlainInit(bare, true)
+			check(err)
+			writeTestFile(t, mine, c.rel, c.base)
+			check(Init(mine))
+			check(SetRemote(mine, "origin", bare))
+			_, err = Push(ctx, mine, remote)
+			check(err)
+			_, err = git.PlainClone(theirs, false, &git.CloneOptions{URL: bare, ReferenceName: plumbing.NewBranchReferenceName("main")})
+			check(err)
+			change := func(root, text string) {
+				t.Helper()
+				if text == "" {
+					check(os.Remove(filepath.Join(root, c.rel)))
+				} else {
+					writeTestFile(t, root, c.rel, text)
+				}
+				_, err := CommitAll(root, "Change", "", "Ann", "ann@example.com")
+				check(err)
+			}
+			change(theirs, c.remote)
+			_, err = Push(ctx, theirs, remote)
+			check(err)
+			change(mine, c.local)
+			got, err := Pull(ctx, mine, remote)
+			check(err)
+			if len(got.Conflicts) != 1 {
+				t.Fatalf("expected the user to decide, got %+v", got)
+			}
+			cf := got.Conflicts[0]
+			if cf.Path != c.rel || cf.Binary != c.whole || cf.LocalExists != (c.local != "") || cf.RemoteExists != (c.remote != "") {
+				t.Fatalf("got %+v", cf)
+			}
+			if !c.whole && (cf.BaseText != c.base || cf.LocalText != c.local || cf.RemoteText != c.remote) {
+				t.Fatalf("expected the texts of both sides, got %+v", cf)
+			}
+			if c.local != "" && readTestFile(t, mine, c.rel) != c.local {
+				t.Fatal("the file here changed before the user decided")
+			}
+		})
 	}
 }
 

@@ -58,6 +58,8 @@ type gitPending struct {
 	*spacegit.PendingMerge
 	Since time.Time
 	Count int // the commits it brings
+	// Places counts where the user has to decide in each file.
+	Places map[string]int
 }
 
 // gitOp is a push on its way, as the activity tells it.
@@ -220,6 +222,7 @@ func readGit(root string, limit int) gitData {
 	if pm := d.snap.PendingMerge; pm != nil {
 		d.pending = &gitPending{PendingMerge: pm, Since: spacegit.MergeSince(root)}
 		d.pending.Count, _ = spacegit.CommitsAfter(root, pm.LocalHash, pm.RemoteHash)
+		d.pending.Places = countPlaces(pm.Conflicts)
 	}
 	d.author, _ = spacegit.Author(root)
 	d.log = spacegit.ReadActivity(root)
@@ -262,6 +265,7 @@ func (a *App) gitShowCards(d gitData) {
 		p.allFiles = false
 	}
 	a.modelChanged()
+	a.refreshMerges()
 	a.refreshReviews()
 }
 
@@ -790,6 +794,9 @@ func (a *App) gitCommit(title, body string, done func()) {
 		}
 		if r.err == nil {
 			p.expanded, p.allFiles = "", false
+			if merging != nil {
+				a.reloadOpenDocsForSpace(a.gitSpace()) // the tables of databases were written anew
+			}
 		}
 		a.gitEnd(d, gitCue{})
 		switch {
@@ -812,7 +819,7 @@ func (a *App) gitSubmitCommit() {
 		return
 	}
 	if a.gitPanelConflictCount() > 0 {
-		a.gitOpenNextConflict()
+		a.settleNext(mergeGit)
 		return
 	}
 	if p.pushAfter && p.snap.RemoteURL == "" {
@@ -1063,62 +1070,6 @@ func (a *App) gitAbortMerge() {
 	})
 }
 
-// gitDecided takes a conflict off the merge once its file is written.
-func (a *App) gitDecided(rel string, left []spacegit.MergeConflict) {
-	p := &a.gitPanel
-	merges := []*spacegit.PendingMerge{p.snap.PendingMerge}
-	if p.pending != nil && p.pending.PendingMerge != p.snap.PendingMerge {
-		merges = append(merges, p.pending.PendingMerge)
-	}
-	for _, pm := range merges {
-		if pm == nil {
-			continue
-		}
-		if len(left) < len(pm.Conflicts) && !slices.Contains(pm.Resolved, rel) {
-			pm.Resolved = append(pm.Resolved, rel)
-		}
-		pm.Conflicts = left
-	}
-	a.gitRows(gitCue{})
-}
-
-// gitResolveBinaryConflict takes one side of a file whose sides cannot be put
-// together.
-func (a *App) gitResolveBinaryConflict(rel string, chooseRemote bool) {
-	sp := a.gitReady()
-	if sp == nil {
-		return
-	}
-	type result struct {
-		left []spacegit.MergeConflict
-		err  error
-	}
-	gitRun(a, gitWorking, func(_ context.Context, root string) result {
-		left, err := spacegit.ResolveBinaryConflict(root, rel, chooseRemote)
-		return result{left, err}
-	}, func(r result, d gitData) {
-		a.reloadOpenDocsForSpace(sp)
-		a.refreshTree()
-		a.gitEnd(d, gitCue{})
-		if r.err != nil {
-			a.notify("保存合并结果失败。%v", r.err)
-			return
-		}
-		if len(r.left) == 0 {
-			a.gitFinishMerge()
-		}
-	})
-}
-
-// finalizeGitMergeCommit commits the merge after the last file was decided in
-// the merge window.
-func (a *App) finalizeGitMergeCommit(sp *space.Space) {
-	if cur := a.gitSpace(); cur == nil || sp == nil || cur.ID != sp.ID {
-		return
-	}
-	a.gitFinishMerge()
-}
-
 // gitAskDiscard asks before the changes of a file are thrown away.
 func (a *App) gitAskDiscard(rel string, from ui.Element) {
 	ch, ok := a.gitChange(rel)
@@ -1238,7 +1189,7 @@ func (a *App) gitDiscardFile(rel string) {
 func (a *App) gitTrashFile(sp *space.Space, rel, full string) (trashbin.Item, bool) {
 	kept, ok, comment, err := a.keepDeletedChecked(sp.ID, sp.Name, sp.Root, rel)
 	if err != nil {
-		a.notify("将 %s 移到废纸篓失败：%v", path.Base(rel), err)
+		a.notify("将 %s 移到废纸篓失败。%v", path.Base(rel), err)
 		return kept, false
 	}
 	a.releasePDFHandles(sp, rel)
@@ -1579,32 +1530,10 @@ func (a *App) gitMore() {
 	a.refreshGitPanel()
 }
 
-// gitResolve opens a file that both sides changed for the user to decide.
+// gitResolve has the user decide about a file that both sides changed.
 func (a *App) gitResolve(rel string) {
-	sp, pm := a.gitReady(), a.gitPanel.snap.PendingMerge
-	if sp == nil || pm == nil {
-		return
-	}
-	for _, cf := range pm.Conflicts {
-		if cf.Path == rel {
-			a.openMergeForGitConflict(sp, cf)
-			return
-		}
-	}
-}
-
-// gitOpenNextConflict opens the first file whose sides can be put together.
-func (a *App) gitOpenNextConflict() {
-	sp := a.gitSpace()
-	pm := a.gitPanel.snap.PendingMerge
-	if sp == nil || pm == nil {
-		return
-	}
-	for _, cf := range pm.Conflicts {
-		if !cf.Binary {
-			a.openMergeForGitConflict(sp, cf)
-			return
-		}
+	if c, ok := a.gitConflictAt(rel); ok && a.gitReady() != nil {
+		a.openConflict(c)
 	}
 }
 

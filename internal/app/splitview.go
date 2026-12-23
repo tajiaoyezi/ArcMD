@@ -120,7 +120,7 @@ func (a *App) splitLayout(s *splitGroup, bar ui.TitleBar, caption float32) {
 			e.Children(func() {
 				ui.DynamicOn(func() documentPresentation {
 					page := a.pagePresentation(pane.doc)
-					page.review = nil // the card stays, only the page in it changes
+					page.cover = nil // the card stays, only the page in it changes
 					return page
 				}, func(documentPresentation) {
 					a.splitPaneView(s, pane, i, func() float32 { return rect().W }, reserve)
@@ -165,7 +165,7 @@ func (a *App) splitPaneView(s *splitGroup, pane *splitPane, index int, width fun
 			at, history              int
 			dirty, saveErr, conflict bool
 			missing                  bool
-			review                   *docReview
+			cover                    pageCover
 			options                  uint64
 			width                    int
 			dark                     bool
@@ -186,7 +186,7 @@ func (a *App) splitPaneView(s *splitGroup, pane *splitPane, index int, width fun
 				k.saveErr = d.saveErr != nil
 				k.conflict = d.conflict
 				k.missing = d.missing
-				k.review = d.shownReview()
+				k.cover = a.coverFor(d)
 			}
 			return k
 		},
@@ -204,7 +204,7 @@ func (a *App) splitPaneView(s *splitGroup, pane *splitPane, index int, width fun
 			})
 		} else {
 			a.documentStrip(func() *document { return d })
-			ui.DynamicOn(func() *docReview { a.watchModel(); return d.shownReview() }, func(*docReview) {
+			ui.DynamicOn(func() pageCover { a.watchModel(); return a.coverFor(d) }, func(pageCover) {
 				a.documentContent(d, ui.Untrack(width)-2)
 			})
 		}
@@ -248,8 +248,9 @@ func (a *App) paneToolbar(s *splitGroup, pane *splitPane, index int, width, capt
 			if d != nil {
 				sp, rel := d.space, d.rel
 				name = d.title()
-				if r := d.shownReview(); r != nil && !r.own() {
-					sp, rel, name = r.space, r.rel, gitFileName(r.rel)
+				if c := a.coverFor(d); c != nil && !c.own() {
+					sp, rel = c.file()
+					name = gitFileName(rel)
 				}
 				if width >= 325 {
 					fileIcon(rel, a.iconTitle(sp.ID, rel), 14)

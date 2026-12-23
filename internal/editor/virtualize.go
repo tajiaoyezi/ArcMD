@@ -787,8 +787,10 @@ func (e *Editor) blockMetrics(b *document.Block, w float32, header bool) blockMe
 			m.font.LineHeight = []float32{36.4, 30.8, 28, 25.2, 26, 26}[level-1] / baseH
 			m.top = []float32{26, 22, 20, 18, 18, 16}[level-1] * z
 			m.bottom = []float32{10, 8, 8, 8, 8, 8}[level-1] * z
-			if len(e.Doc.Blocks) > 0 && e.Doc.Blocks[0].ID == b.ID {
-				m.top = 0
+			if e.isFirstBlock(b) {
+				if e.Doc.Blocks[0].ID == b.ID {
+					m.top = 0
+				}
 				if b.Level <= 1 {
 					// A level-1 first heading is the page title: 34 on 55.25.
 					m.font.Size, m.font.LineHeight = 34*z, 55.25/34

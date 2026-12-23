@@ -1221,8 +1221,8 @@ func TestSlotsLayoutPositionsOutlineMinimapAndScroll(t *testing.T) {
 		t.Fatalf("click below slots placed caret in block %q, want %q", got, p2.ID)
 	}
 
-	// SmoothScrollToSlot and SmoothScrollToBlock (including unfolding a folded
-	// section) must smoothly animate scroll toward target using tt.Advance.
+	// GlideToPlace scrolls to a slot and to a block, and unfolds the section
+	// that hides it.
 	var tallBlocks []*document.Block
 	tallBlocks = append(tallBlocks, h1, p1, h2, p2)
 	for i := range 30 {
@@ -1236,48 +1236,40 @@ func TestSlotsLayoutPositionsOutlineMinimapAndScroll(t *testing.T) {
 			{Key: "tail-slot", Before: "", Height: 60},
 		}
 	})
+	tt2.SetPreferences(ui.Preferences{})
 	e2.toggleFold(h3.ID)
 	tt2.Frame()
 	if _, visible := e2.BlockRect(p3.ID); visible {
 		t.Fatal("expected p3 to be hidden while h3 is folded")
 	}
-	if e2.SmoothScrollToSlot("does-not-exist") {
-		t.Fatal("SmoothScrollToSlot should return false for unknown key")
+	glide := func(name string, p Place) {
+		t.Helper()
+		e2.GlideToPlace(p)
+		tt2.Frame()
+		tt2.Advance(80 * time.Millisecond)
+		half := e2.Scroll.Y()
+		tt2.Advance(420 * time.Millisecond)
+		want, ok := e2.PlaceScroll(p)
+		if !ok {
+			t.Fatalf("%s does not show", name)
+		}
+		assertNear32(t, name+" settled Scroll.Y", e2.Scroll.Y(), want, 1)
+		if half <= 0 || half >= want {
+			t.Fatalf("%s: at %v on the way to %v", name, half, want)
+		}
 	}
-	if e2.SmoothScrollToBlock("does-not-exist") {
-		t.Fatal("SmoothScrollToBlock should return false for unknown block")
+	e2.GlideToPlace(Place{Slots: []string{"does-not-exist"}, Blocks: []string{"neither"}})
+	tt2.Advance(500 * time.Millisecond)
+	if y := e2.Scroll.Y(); y != 0 {
+		t.Fatalf("scrolled to %v for nothing", y)
 	}
-
-	if !e2.SmoothScrollToSlot("deep-slot") {
-		t.Fatal("SmoothScrollToSlot(deep-slot) returned false")
+	glide("deep-slot", Place{Slots: []string{"deep-slot"}})
+	if _, visible := e2.BlockRect(p3.ID); visible {
+		t.Fatal("the slot stands before the folded section, which stays folded")
 	}
-	tt2.Frame()
-	for range 20 {
-		tt2.Advance(25 * time.Millisecond)
-	}
-	deepRc, ok := e2.SlotRect("deep-slot")
-	if !ok {
-		t.Fatal("missing deep-slot rect")
-	}
-	wantSlotScroll := min(max(0, deepRc.Y-24), e2.outlineState.scrollMax)
-	assertNear32(t, "SmoothScrollToSlot settled Scroll.Y", e2.Scroll.Y(), wantSlotScroll, 4)
-
-	// Reset to top and SmoothScrollToBlock(p3.ID) which is currently folded.
 	e2.Scroll.SetY(0)
 	tt2.Frame()
-	if !e2.SmoothScrollToBlock(p3.ID) {
-		t.Fatal("SmoothScrollToBlock(p3) returned false")
-	}
-	tt2.Frame()
-	for range 20 {
-		tt2.Advance(25 * time.Millisecond)
-	}
-	p3Rc, ok := e2.BlockRect(p3.ID)
-	if !ok {
-		t.Fatal("SmoothScrollToBlock did not unfold p3")
-	}
-	wantBlockScroll := min(max(0, p3Rc.Y-24), e2.outlineState.scrollMax)
-	assertNear32(t, "SmoothScrollToBlock settled Scroll.Y", e2.Scroll.Y(), wantBlockScroll, 4)
+	glide("p3", Place{Blocks: []string{p3.ID}})
 }
 
 func TestSlotsHeightChangeAboveViewportKeepsContentSteady(t *testing.T) {

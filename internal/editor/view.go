@@ -253,6 +253,7 @@ type Editor struct {
 	revealLink                    func(string)
 	directLinks                   bool
 	disableFind                   bool
+	placeholder                   string
 	hideReadOnlyNotice            bool
 	readOnlyNotice                string
 	hideFrontmatter               bool
@@ -429,12 +430,13 @@ type Editor struct {
 	changeNow                   time.Time
 	laidNotes                   map[string]string
 	laidSlots                   []laidSlot
+	rowNotes                    map[string]rowNote // by the ID of the text they follow
 	slotIDs                     map[string]int
 	laidSlotSpec                []slotSpec
 	laidSlotsDisabled           bool
 	staticPreview               bool
 	slotLayoutRev               uint64
-	pendingScroll               pendingTargetScroll
+	pendingScroll               Place
 	codeMaxHeight               float32
 	imageMaxHeight              float32
 	codeExpanded                map[string]bool
@@ -524,9 +526,7 @@ type row struct {
 	// number is the position of a numbered item in its list, from 1.
 	number int
 	// size is the font size, which sizes the row's hand-drawn marks.
-	size float32
-	// note says after the text what changed about its formatting.
-	note        *rowNote
+	size        float32
 	tableHeader bool
 	quoteItem   *document.Block
 	// emptyColumn uses its outline as the hint, keeping the writing area clear.
@@ -774,7 +774,7 @@ func CalloutName(tone string) string {
 // blockHandle is the grip beside a top-level block, with the add button
 // before it; top is where the block begins, where a dragged block drops.
 type blockSliceEnd struct {
-	rowEnd, decEnd, resEnd, foldEnd, outEnd, slotEnd int
+	rowEnd, decEnd, resEnd, foldEnd, outEnd int
 }
 
 type blockHandle struct {
@@ -901,6 +901,9 @@ const (
 )
 
 type Options struct {
+	// Placeholder says in an empty document what to write, in place of the
+	// hints about the slash menu.
+	Placeholder string
 	// OnDocumentChange wakes the host after a content or selection change.
 	OnDocumentChange func()
 	// Resizing keeps offscreen shaping cached during an interactive resize.
@@ -1383,7 +1386,7 @@ func View(e *Editor, o Options) ui.Element {
 		e.openWiki, e.openTag, e.openLink = o.OpenWiki, o.OpenTag, o.OpenLink
 		e.canRevealLink, e.revealLink = o.CanRevealLink, o.RevealLink
 		e.directLinks, e.disableFind, e.hideReadOnlyNotice, e.hideFrontmatter, e.hideHeader, e.compactMargins = o.DirectLinks, o.DisableFind, o.HideReadOnlyNotice, o.HideFrontmatter, o.HideHeader, o.CompactMargins
-		e.readOnlyNotice = o.ReadOnlyNotice
+		e.readOnlyNotice, e.placeholder = o.ReadOnlyNotice, o.Placeholder
 		e.loadWhiteboard = o.LoadWhiteboard
 		e.createWhiteboard = o.CreateWhiteboard
 		e.saveWhiteboard = o.SaveWhiteboard
@@ -2566,6 +2569,7 @@ func (e *Editor) layout(o Options) {
 	e.foldButtons = e.foldButtons[:0]
 	e.handleEnds = e.handleEnds[:0]
 	e.laidSlots = e.laidSlots[:0]
+	clear(e.rowNotes)
 	slotGroups := e.buildSlotGroups(o)
 	for i := 0; i < len(e.Doc.Blocks); i++ {
 		b := e.Doc.Blocks[i]
@@ -2648,7 +2652,6 @@ func (e *Editor) layout(o Options) {
 					resEnd:  len(e.resizers),
 					foldEnd: len(e.foldButtons),
 					outEnd:  len(e.outline),
-					slotEnd: len(e.laidSlots),
 				})
 			}
 			if nb != nil {
@@ -2674,7 +2677,6 @@ func (e *Editor) layout(o Options) {
 						resEnd:  len(e.resizers),
 						foldEnd: len(e.foldButtons),
 						outEnd:  len(e.outline),
-						slotEnd: len(e.laidSlots),
 					})
 				}
 				i = nextIdx
@@ -2760,7 +2762,6 @@ func (e *Editor) layout(o Options) {
 				resEnd:  len(e.resizers),
 				foldEnd: len(e.foldButtons),
 				outEnd:  len(e.outline),
-				slotEnd: len(e.laidSlots),
 			})
 		}
 		y += h
@@ -3110,7 +3111,7 @@ func (e *Editor) blockLayouter(o Options, leafOf func(string) document.Leaf, hid
 		}
 		total := e.applyCodeCompact(&row, top, bottom, gap, h)
 		if note := e.changes.Notes[b.ID]; note != "" && !literalBlock(b.Kind) {
-			total += e.layoutChangeNote(&row, note, shapeWidth)
+			total += e.layoutChangeNote(row, note, shapeWidth)
 			row.rect.H = total
 		}
 		if isNoteSectionEmbed(b) {
@@ -3864,7 +3865,7 @@ func (e *Editor) paint(p *ui.Painter, bounds ui.Rect, t *ui.Theme, caret bool) {
 	if e.fileOver >= 0 {
 		e.paintFileDropPreview(p, bounds, t)
 	}
-	if len(e.Doc.Blocks) == 1 && e.Doc.Blocks[0].Kind == "paragraph" && e.Len() == 0 && !e.focused {
+	if len(e.Doc.Blocks) == 1 && e.Doc.Blocks[0].Kind == "paragraph" && e.Len() == 0 && !e.focused && e.placeholder == "" {
 		// The starter below says the rest.
 		p.Text(p.ShapeText(i18n.T("开始写作"), s.FontSize(16*e.zoomFactor()), 0), bounds.X+e.padding, bounds.Y+e.header.titleTop+4, t.TextMuted.Alpha(.8))
 	}
@@ -4152,7 +4153,16 @@ func (e *Editor) isPageTitle(b *document.Block) bool {
 	if e.compactCardMode() || e.cardDigest || e.cardExpanded {
 		return false
 	}
-	return b != nil && len(e.Doc.Blocks) > 0 && e.Doc.Blocks[0].ID == b.ID && b.Kind == "heading" && b.Level <= 1
+	return e.isFirstBlock(b) && b.Kind == "heading" && b.Level <= 1
+}
+
+// isFirstBlock reports whether the page begins with b.
+func (e *Editor) isFirstBlock(b *document.Block) bool {
+	blocks := e.Doc.Blocks
+	if len(blocks) > 1 && blocks[0].ID == comparedYAML {
+		blocks = blocks[1:]
+	}
+	return b != nil && len(blocks) > 0 && blocks[0].ID == b.ID
 }
 
 func (e *Editor) isTableCellSelected(d decoration, hasCellSel bool, rangeTableID string, cr document.CellRange) bool {
@@ -4208,6 +4218,12 @@ func (e *Editor) paintHint(p *ui.Painter, bounds ui.Rect, r row, t *ui.Theme) {
 		hint = i18n.T("折叠块")
 	case e.focused && e.Caret == r.leaf.Start && (b.Kind == "paragraph" || b.Kind == "bullet" || b.Kind == "numbered" || b.Kind == "task"):
 		hint = i18n.T("输入「/」插入内容")
+	}
+	if e.placeholder != "" {
+		hint = ""
+		if len(e.Doc.Blocks) == 1 && e.Len() == 0 {
+			hint = e.placeholder
+		}
 	}
 	if hint == "" {
 		return

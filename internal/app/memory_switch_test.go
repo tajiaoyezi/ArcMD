@@ -17,7 +17,6 @@ import (
 
 	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/history"
-	"github.com/Ciao1019/ArcMD/internal/merge"
 	"github.com/Ciao1019/ArcMD/internal/search"
 	"github.com/Ciao1019/ArcMD/internal/space"
 	"github.com/Ciao1019/ArcMD/internal/vault"
@@ -451,12 +450,6 @@ func TestClosedModalsReleaseDocumentAndDiffState(t *testing.T) {
 		open:  false,
 		items: []gitChangeEntry{{Path: "ModalDoc.md", OldText: "old", NewText: "new"}},
 	}
-	a.mergeUI = threeWayMergeState{
-		open:            false,
-		diskConflictDoc: conflictDoc,
-		session:         merge.NewSession("base", "yours", "theirs"),
-		rawResult:       "merged",
-	}
 	conflictDoc = nil
 	a.modelChanged()
 	tt.Frame()
@@ -467,9 +460,6 @@ func TestClosedModalsReleaseDocumentAndDiffState(t *testing.T) {
 	}
 	if a.gitChanges.items != nil {
 		t.Fatalf("expected closed gitChanges items cleared")
-	}
-	if a.mergeUI.session != nil || a.mergeUI.diskConflictDoc != nil || a.mergeUI.rawResult != "" {
-		t.Fatalf("expected closed mergeUI state cleared")
 	}
 	if conflictWeak.Value() != nil {
 		t.Fatalf("expected conflict document referenced only by closed modals to be reclaimed")

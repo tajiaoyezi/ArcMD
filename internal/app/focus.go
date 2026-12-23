@@ -472,8 +472,8 @@ func (a *App) focusView() {
 					a.whatsNewDocumentView(w - 18)
 					return
 				}
-				if r := a.reviewFor(a.doc); r != nil {
-					a.reviewPage(r, c.Size().Peek().Width-18)
+				if cover := a.coverFor(a.doc); cover != nil {
+					cover.view(c.Size().Peek().Width - 18)
 					return
 				}
 				if a.doc == nil || a.doc.loadErr != nil {
@@ -494,7 +494,6 @@ func (a *App) focusView() {
 
 				w := c.Size().Peek().Width
 				ui.Column().Key("page").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
-					a.documentConflictBars(a.doc)
 					if a.doc.isWhiteboard() {
 						editor.BoardView(a.doc.board, a.boardOptionsFor(a.doc)).Key(a.doc.viewKey())
 					} else if a.doc.isPDF() {
@@ -675,7 +674,7 @@ func (a *App) editorOptionsFor(width float32, focus bool, d *document) editor.Op
 		PluginMenuItems: func(hasSelection bool) []editor.PluginMenuItem {
 			// Source previews and inline records share these options, but cannot
 			// supply a matching rich-text selection or accept range edits.
-			if !pluginRichDoc(d) || d.ed.Composing() {
+			if !a.pluginRichDoc(d) || d.ed.Composing() {
 				return nil
 			}
 			return a.editorPluginMenuItems(hasSelection, run)

@@ -5,7 +5,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
+	"github.com/Ciao1019/ArcMD/internal/space"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -13,6 +15,34 @@ import (
 // A strip over the page says what the page shows instead of the text being
 // written: what changed about a document, or what two sides both changed. Each
 // pane, the focus mode and a document's own window have one of their own.
+
+// pageCover is a page that shows in the place of a document's own: what
+// changed about a file (docchanges.go), or what two sides changed
+// (docmerge.go).
+type pageCover interface {
+	own() bool // it is about the document whose page it takes
+	file() (*space.Space, string)
+	pageEditor() *editor.Editor // nil when the file is no text
+	view(width float32)
+	strip() docStrip
+	do(what string, from ui.Element)
+	menu(what string, m *editor.PopupMenu)
+	step(by int)
+	leave()
+	commands(cmd func(title, hint string, run func()))
+}
+
+// coverFor is what shows in the place of the page of d, or without a document
+// of the space's home. It is nil while the page is the document.
+func (a *App) coverFor(d *document) pageCover {
+	if m := a.openMerge(d); m != nil {
+		return m
+	}
+	if r := a.reviewFor(d); r != nil {
+		return r
+	}
+	return nil
+}
 
 type stripTone uint8
 
@@ -57,10 +87,16 @@ func (a *App) docStripFor(d *document) docStrip {
 	if a.pageHidden() {
 		return docStrip{}
 	}
-	if r := a.reviewFor(d); r != nil {
-		return r.strip()
+	if c := a.coverFor(d); c != nil {
+		return c.strip()
 	}
-	return docStrip{}
+	if d != nil && d.missing {
+		return missingStrip()
+	}
+	if st := a.nextStrip(placeOfDoc(d)); st.shown() || d == nil {
+		return st
+	}
+	return a.offerStrip(d)
 }
 
 // pageHidden reports whether the main card shows something else than a
@@ -72,8 +108,23 @@ func (a *App) pageHidden() bool {
 // docStripDo does what the button do of the strip over d says. from is the
 // button.
 func (a *App) docStripDo(d *document, do string, from ui.Element) {
-	if r := a.reviewFor(d); r != nil {
-		r.do(do, from)
+	switch do {
+	case stripDoSettle:
+		a.settleOn(d)
+	case stripDoUnlock:
+		a.unlockAndSettle(d)
+	case stripDoDisk:
+		a.onPage(d, a.useDisk)
+	case stripDoMine:
+		a.onPage(d, a.keepMine)
+	case stripDoNextFile:
+		if n := a.mergeNote; n != nil {
+			a.settleNext(n.source)
+		}
+	default:
+		if c := a.coverFor(d); c != nil {
+			c.do(do, from)
+		}
 	}
 	a.modelChanged()
 }
@@ -125,56 +176,58 @@ func (a *App) stripRow(doc func() *document, strip func() docStrip, fx *gitFX) {
 		return fx.comes(delay, 140, y, 4)
 	}
 	row.Children(func() {
-		type mark struct {
-			icon *ui.SVG
-			tone stripTone
-		}
-		ui.DynamicOn(func() mark { return mark{strip().icon, tone()} }, func(m mark) {
-			if m.icon == nil {
-				return
+		ui.Row().Key("strip-says").Style(s.Gap(9), s.Align(s.Start), s.Shrink(1), s.MinWidth(0), s.Dynamic(func() s.Attr {
+			if follows() {
+				return s.MarginRight(0)
 			}
-			ui.Icon(m.icon).Style(s.FontSize(16), s.NoShrink(true), s.MarginRight(1), s.TextColor(func() s.Color {
-				pal := stripColors(dark())
-				switch m.tone {
-				case stripWarn:
-					return pal.warn
-				case stripOK:
-					return pal.ok
-				case stripFailed:
-					return pal.failed
-				case stripGone:
-					return pal.removed
-				default:
-					return s.Palette.TextMuted
+			return s.MarginRight(s.AutoMargin)
+		})).Children(func() {
+			type mark struct {
+				icon *ui.SVG
+				tone stripTone
+			}
+			ui.DynamicOn(func() mark { return mark{strip().icon, tone()} }, func(m mark) {
+				if m.icon == nil {
+					return
 				}
-			}), comes(0, 0, 0))
-		})
-		type words struct {
-			text           string
-			added, removed int
-		}
-		ui.DynamicOn(func() words { st := strip(); return words{st.text, st.added, st.removed} }, func(w words) {
-			ui.RichText(func() {
-				for i, part := range strings.Split(w.text, "**") {
-					run := ui.Text(part)
-					if i%2 == 1 {
-						run.Style(s.FontWeight(600))
+				ui.Icon(m.icon).Style(s.FontSize(16), s.NoShrink(true), s.AlignSelf(s.Start), s.MarginTop(7), s.TextColor(func() s.Color {
+					pal := stripColors(dark())
+					switch m.tone {
+					case stripWarn:
+						return pal.warn
+					case stripOK:
+						return pal.ok
+					case stripFailed:
+						return pal.failed
+					case stripGone:
+						return pal.removed
+					default:
+						return s.Palette.TextMuted
 					}
-				}
-				if w.added > 0 {
-					ui.Text(fmt.Sprintf(" +%d", w.added)).Style(s.FontWeight(600), s.TextColor(func() s.Color { return stripColors(dark()).added }))
-				}
-				if w.removed > 0 {
-					ui.Text(fmt.Sprintf(" −%d", w.removed)).Style(s.FontWeight(600), s.TextColor(func() s.Color { return stripColors(dark()).removed }))
-				}
-			}).Style(s.Shrink(1), s.MinWidth(0), s.Padding(5, 0), s.FixedLineHeight(20), comes(1, 0, 4), s.Dynamic(func() s.Attr {
-				if follows() {
-					return s.MarginRight(0)
-				}
-				return s.MarginRight(s.AutoMargin)
-			}))
+				}), comes(0, 0, 0))
+			})
+			type words struct {
+				text           string
+				added, removed int
+			}
+			ui.DynamicOn(func() words { st := strip(); return words{st.text, st.added, st.removed} }, func(w words) {
+				ui.RichText(func() {
+					for i, part := range strings.Split(w.text, "**") {
+						run := ui.Text(part)
+						if i%2 == 1 {
+							run.Style(s.FontWeight(700))
+						}
+					}
+					if w.added > 0 {
+						ui.Text(fmt.Sprintf(" +%d", w.added)).Style(s.FontWeight(600), s.TextColor(func() s.Color { return stripColors(dark()).added }))
+					}
+					if w.removed > 0 {
+						ui.Text(fmt.Sprintf(" −%d", w.removed)).Style(s.FontWeight(600), s.TextColor(func() s.Color { return stripColors(dark()).removed }))
+					}
+				}).Style(s.Shrink(1), s.MinWidth(0), s.Padding(5, 0), s.FixedLineHeight(20), comes(1, 0, 4))
+			})
 		})
-		ui.Show(func() bool { return strip().place != "" }, func() {
+		ui.Show(func() bool { st := strip(); return st.place != "" || st.steps }, func() {
 			a.stripSteps(doc, strip).Style(comes(2, 30, 4))
 		})
 		ui.DynamicOn(func() [3]stripButton { return strip().buttons }, func(buttons [3]stripButton) {
@@ -202,6 +255,17 @@ func (a *App) stripButton(doc func() *document, b stripButton) {
 	if b.primary {
 		variant = sbtnPrimary
 	}
+	if b.menu {
+		btn := a.menuButton(func(m *editor.PopupMenu) {
+			if c := a.coverFor(doc()); c != nil {
+				c.menu(b.do, m)
+			}
+		}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.End, Offset: 6}})
+		t, look := ui.Untrack(ui.Current().Theme), a.look
+		look.Dark = t.Dark
+		dressButton(btn, settingsColors(t, look), "strip-"+b.do, b.label, variant, b.off, iconChevronDown)
+		return
+	}
 	btn := a.button("strip-"+b.do, b.label, variant, b.off)
 	btn.OnClick(func() { a.docStripDo(doc(), b.do, btn) })
 }
@@ -211,7 +275,7 @@ func (a *App) stripSteps(doc func() *document, strip func() docStrip) ui.Element
 	row := ui.Row().Key("strip-steps").Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true), s.FontSize(12.5), s.TextColor(s.Palette.TextMuted),
 		s.Dynamic(func() s.Attr {
 			if strip().tone == stripWarn {
-				return s.Of(s.MarginLeft(-2), s.MarginRight(s.AutoMargin))
+				return s.Of(s.MarginLeft(6), s.MarginRight(s.AutoMargin))
 			}
 			return s.Of(s.MarginLeft(0), s.MarginRight(0))
 		}))
@@ -223,7 +287,9 @@ func (a *App) stripSteps(doc func() *document, strip func() docStrip) ui.Element
 		btn.OnClick(func() { a.docStripDo(doc(), do, btn) })
 	}
 	row.Children(func() {
-		ui.Text(func() string { return strip().place }).Style(s.NoWrap(true))
+		ui.Show(func() bool { return strip().place != "" }, func() {
+			ui.Text(func() string { return strip().place }).Style(s.NoWrap(true))
+		})
 		ui.Show(func() bool { return strip().steps }, func() {
 			step(stripDoPrev, i18n.T("上一处"), "change-prev", iconArrowUp)
 			step(stripDoNext, i18n.T("下一处"), "change-next", iconArrowDown)

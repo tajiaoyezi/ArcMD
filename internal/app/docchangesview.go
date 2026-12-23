@@ -21,8 +21,9 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// reviewPage shows r in a card or a window width wide.
-func (a *App) reviewPage(r *docReview, width float32) {
+// view shows r in a card or a window width wide.
+func (r *docReview) view(width float32) {
+	a := r.a
 	page := ui.Column().Key("page").Style(s.Grow(1), s.MinHeight(0))
 	if r.came {
 		r.came = false
@@ -37,9 +38,9 @@ func (a *App) reviewPage(r *docReview, width float32) {
 	})
 }
 
-// reviewCorner keeps the controls of the page of d in their places while it
-// shows a review. Those that edit rest.
-func (a *App) reviewCorner(d *document, cardWidth float32) {
+// coveredCorner keeps the controls of the page of d in their places while
+// something else shows there. Those that edit rest.
+func (a *App) coveredCorner(d *document, cardWidth float32) {
 	ui.Row().Key("doc-corner").Style(s.Gap(2), s.Align(s.Center)).Children(func() {
 		if a.showPageZoomButton(d) {
 			a.pageZoomButton(d)
@@ -99,31 +100,38 @@ func placeSeen(y, h, view float32) bool {
 	return y >= 0 && y+min(h, view-20) <= view-4
 }
 
-// options are those of a page that is only read: nothing in them edits.
 func (r *docReview) options(width float32, dark bool) editor.Options {
-	a, d := r.a, r.files
+	o := r.a.coverOptions(r, r.files, r.over, width, dark)
+	o.Changes, o.Slots = r.changes(), r.slots()
+	r.loads(&o)
+	return o
+}
+
+// coverOptions are those of a page that takes the place of the one of over:
+// nothing in them edits. d has the pictures and what else the text embeds.
+func (a *App) coverOptions(c pageCover, d, over *document, width float32, dark bool) editor.Options {
 	here := func(fn func()) {
-		if r.over == nil {
+		if over == nil {
 			fn()
 			return
 		}
-		a.navigateInPane(r.over, fn)
+		a.navigateInPane(over, fn)
 	}
 	o := a.readingOptions(dark)
 	o.Width = width
-	o.Zoom = a.pageZoomFor(r.over)
-	o.OnZoom = func(z float32) { a.setPageZoomFor(r.over, z) }
-	o.Page = a.pageStyleFor(r.over, dark)
+	o.Zoom = a.pageZoomFor(over)
+	o.OnZoom = func(z float32) { a.setPageZoomFor(over, z) }
+	o.Page = a.pageStyleFor(over, dark)
 	o.Resizing = a.pageResizing()
 	o.Column, o.FullWidth = a.prefs.Column(), a.prefs.FullWidth()
-	o.DocTitle = path.Base(r.rel)
+	o.DocTitle = path.Base(d.rel)
 	o.HideReadOnlyNotice = true
 	o.Outline, o.SetOutline = !a.prefs.OutlineClosed, a.setOutline
 	o.OutlineWidth, o.SetOutlineWidth = a.prefs.EffectiveOutlineWidth(), a.setOutlineWidth
 	o.OutlineDensity, o.OutlineRight = a.prefs.OutlineDensity, a.prefs.OutlineOnRight()
 	o.TrimImages, o.LoadRawImage = d.trimImages, d.rawImage
 	o.OpenLink = func(url string) {
-		if r.own() || strings.Contains(url, "://") {
+		if c.own() || strings.Contains(url, "://") {
 			here(func() { a.followLink(url) })
 		}
 	}
@@ -143,8 +151,6 @@ func (r *docReview) options(width float32, dark bool) editor.Options {
 	}
 	o.DatabaseSnapshot = func(target, view string) string { return a.databaseSnapshotFor(d, target, view) }
 	o.CardGeneration = a.cardGen
-	o.Changes, o.Slots = r.changes(), r.slots()
-	r.loads(&o)
 	return o
 }
 
@@ -466,7 +472,7 @@ func (r *docReview) caption(c editor.ComparedSlot) {
 
 // reviewFiles shows a file that is no text as it was beside what it is.
 func (a *App) reviewFiles(r *docReview) {
-	uiscroll.Wrap("review-files", uiscroll.Options{}, []s.Attr{s.Grow(1), s.MinHeight(0)}, nil, func() {
+	uiscroll.Wrap("review-files", uiscroll.Options{NoGutter: true}, []s.Attr{s.Grow(1), s.MinHeight(0)}, nil, func() {
 		ui.Row().Style(s.Justify(s.Center), s.Padding(28, 40, 40)).Children(func() {
 			column := ui.Column().Style(s.Grow(1), s.MaxWidth(820), s.MinWidth(0))
 			size := column.Size()

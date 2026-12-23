@@ -281,9 +281,9 @@ func (a *App) windowDocument(w *docWindow, d *document, paperTheme *ui.Signal[*u
 
 	ui.Themed(paperTheme).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.DynamicOn(a.shortcutGeneration, func(uint64) {
-			ui.Shortcut(0, ui.KeyEscape, func() { a.leaveReview(d) })
-			a.commandShortcut("change-prev", func() { a.stepChange(d, -1) })
-			a.commandShortcut("change-next", func() { a.stepChange(d, 1) })
+			ui.Shortcut(0, ui.KeyEscape, func() { a.leaveCover(d) })
+			a.commandShortcut("change-prev", func() { a.stepPlace(d, -1) })
+			a.commandShortcut("change-next", func() { a.stepPlace(d, 1) })
 			a.commandShortcut("save", func() { a.withDocument(d, func() { a.flushCurrent() }) })
 			a.commandShortcut("reveal", func() {
 				if !a.modalBlocksLibraryEsc() {
@@ -373,8 +373,8 @@ func (a *App) windowDocument(w *docWindow, d *document, paperTheme *ui.Signal[*u
 				if d == nil {
 					return
 				}
-				if r := d.shownReview(); r != nil {
-					a.reviewPage(r, c.Size().Peek().Width)
+				if cover := state.pres.cover; cover != nil {
+					cover.view(c.Size().Peek().Width)
 					return
 				}
 				if d.loadErr != nil {

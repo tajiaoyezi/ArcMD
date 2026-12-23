@@ -96,6 +96,10 @@ type comparer struct {
 	oldNumbers, newNumbers []int
 }
 
+// comparedYAML is the block with the YAML of both versions, where that
+// changed. It stands above the page.
+const comparedYAML = "frontmatter"
+
 // Compare puts old and new into one page. A nil document stands for a file
 // that is not there: the other version then shows whole, marked as new or as
 // deleted.
@@ -110,7 +114,7 @@ func Compare(old, new *document.Document, o CompareOptions) *Comparison {
 	page.Icon, page.Cover, page.CoverY, page.Goal = new.Icon, new.Cover, new.CoverY, new.Goal
 	page.HeadingNumbering, page.ListNumbering = new.HeadingNumbering, new.ListNumbering
 	c.oldNumbers, c.newNumbers = document.ListNumbers(old.Blocks), document.ListNumbers(new.Blocks)
-	if changes := pageChanges(old, new); len(changes) > 0 {
+	if changes := PageChanges(old, new); len(changes) > 0 {
 		c.slot(ComparedSlot{Key: "page", Page: changes})
 		c.place(Place{Slots: []string{"page"}})
 	}
@@ -119,8 +123,8 @@ func Compare(old, new *document.Document, o CompareOptions) *Comparison {
 	} else {
 		before, after := document.NewBlock("code", old.Frontmatter), document.NewBlock("code", new.Frontmatter)
 		before.Language, after.Language = "yaml", "yaml"
-		c.block(c.code(before, after, "frontmatter"))
-		c.place(Place{Blocks: []string{"frontmatter"}})
+		c.block(c.code(before, after, comparedYAML))
+		c.place(Place{Blocks: []string{comparedYAML}})
 	}
 	units := matchBlocks(old.Blocks, new.Blocks)
 	keep := shownUnits(units, len(c.out.Places) > 0)
@@ -927,8 +931,8 @@ func textLikeness(a, b string) float32 {
 	return 2 * float32(common) / float32(total)
 }
 
-// pageChanges lists what changed about the page itself.
-func pageChanges(old, new *document.Document) []PageChange {
+// PageChanges lists what changed about the page itself.
+func PageChanges(old, new *document.Document) []PageChange {
 	var out []PageChange
 	none := i18n.T("无")
 	add := func(name, before, after string) {

@@ -577,7 +577,7 @@ func (a *App) actions() []action {
 	if sp := a.state.ActiveSpace(); sp != nil && !sp.IsExternal() {
 		cmd(i18n.T("重试恢复评论"), "", a.retryPendingCommentRestores)
 	}
-	if a.doc != nil && a.doc.supportsComments() && a.doc.shownReview() == nil {
+	if a.doc != nil && a.doc.supportsComments() && a.coverFor(a.doc) == nil {
 		cmd(i18n.T("显示/隐藏批注栏"), a.keyLabel("comments"), a.toggleCommentsPanel)
 		if a.canStartComment(a.doc) && a.doc.ed.CanCommentSelection() {
 			cmd(i18n.T("为选中文本添加批注"), "Cmd+Alt+C", func() {
@@ -640,9 +640,9 @@ func (a *App) actions() []action {
 	if a.canGo(1) {
 		cmd(i18n.T("前进"), "⌘]", func() { a.goHistory(1) })
 	}
-	review := a.reviewFor(a.doc)
-	if review != nil {
-		a.reviewCommands(review, cmd)
+	cover := a.coverFor(a.doc)
+	if cover != nil {
+		cover.commands(cmd)
 	}
 	if a.doc != nil {
 		rel := a.doc.rel
@@ -678,9 +678,10 @@ func (a *App) actions() []action {
 			cmd(i18n.T("关闭并保持置顶"), "", func() { a.closeOpen(sp, rel) })
 		}
 		switch {
+		case cover != nil:
 		case a.doc.conflict:
 			if a.doc.supportsThreeWayMerge() {
-				cmd(i18n.T("三栏合并当前冲突…"), "", func() { a.openMergeForDiskConflict(a.doc) })
+				cmd(i18n.T("逐处选择文件和这里的修改"), "", func() { a.settleOn(a.doc) })
 			}
 			cmd(i18n.T("保留我的修改"), "", a.keepMine)
 			danger(i18n.T("使用磁盘上的版本（放弃我的修改）"), "⌘R", a.useDisk)
@@ -688,11 +689,15 @@ func (a *App) actions() []action {
 			cmd(i18n.T("重新保存到原位置"), "", a.keepMine)
 			danger(i18n.T("放弃修改并关闭"), "", a.useDisk)
 		default:
-			if cf, ok := a.findConflictForDoc(a.doc); ok {
-				cmd(i18n.T("三栏合并当前冲突…"), "", func() { a.openMergeForConflict(cf) })
+			if c, ok := a.conflictOf(a.doc); ok {
+				label := i18n.T("解决冲突")
+				if a.conflictLocked(c) {
+					label = i18n.T("解锁并解决冲突")
+				}
+				cmd(label, "", func() { a.unlockAndSettle(a.doc) })
 			}
 		}
-		if review != nil {
+		if cover != nil {
 			// The page shows something else than the document.
 		} else if a.doc.isPDF() {
 			cmd(i18n.T("在 PDF 中查找…"), a.keyLabel("find"), func() { a.doc.pdf.OpenFind() })
@@ -853,7 +858,7 @@ func (a *App) actions() []action {
 				cmd(i18n.T("重置页面缩放"), a.keyLabel("zoom-reset"), a.resetPageZoom)
 			}
 		}
-		if review != nil {
+		if cover != nil {
 			// Its editor is not there to be written in.
 		} else if a.doc.loadErr == nil && !a.doc.source && !a.doc.isWhiteboard() && !a.doc.isPDF() && !a.doc.isBook() && !a.doc.isMDZ() && !a.doc.isDatabase() {
 			a.editorActions(cmd)
@@ -896,7 +901,7 @@ func (a *App) actions() []action {
 					continue
 				}
 			case "selection":
-				if !pluginRichDoc(a.doc) || a.doc.ed.Composing() {
+				if !a.pluginRichDoc(a.doc) || a.doc.ed.Composing() {
 					continue
 				}
 				s, e := a.doc.ed.Positions()
@@ -1295,13 +1300,13 @@ func (a *App) editorActions(cmd func(string, string, func())) {
 	cmd(i18n.T("下划线"), a.keyLabel("underline"), after(func() { ed.Wrap("_") }))
 	cmd(i18n.T("高亮"), a.keyLabel("highlight"), after(func() { ed.Wrap("==") }))
 	cmd(i18n.T("文字颜色"), a.keyLabel("inline-color"), func() {
-		if a.doc == d && d.toolbarRichEditor() == ed {
+		if a.doc == d && a.toolbarRichEditor(d) == ed {
 			ed.OpenInlineColors()
 		}
 	})
 	for i := range 4 {
 		cmd(fmt.Sprintf(i18n.T("常用配色 %d"), i+1), a.keyLabel(fmt.Sprintf("inline-color-%d", i+1)), func() {
-			if a.doc == d && d.toolbarRichEditor() == ed {
+			if a.doc == d && a.toolbarRichEditor(d) == ed {
 				ed.ApplyColorPreset(i)
 			}
 		})

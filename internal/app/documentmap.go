@@ -39,7 +39,7 @@ func (a *App) toggleActiveDocumentMap() {
 	if a.focus {
 		a.focus = false
 	}
-	a.leaveReview(a.doc)
+	a.leaveCover(a.doc)
 	a.clearLibraryState()
 	a.toggleDocumentMap(a.doc)
 }

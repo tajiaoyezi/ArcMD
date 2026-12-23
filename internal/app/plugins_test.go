@@ -873,17 +873,14 @@ func TestPluginCloudSyncWebDAVLiveReloadConflictAndTrash(t *testing.T) {
 	if len(matches) != 0 {
 		t.Fatalf("expected 0 conflict copy files for text merge, got %v", matches)
 	}
-	if !a.mergeUI.open {
-		t.Fatal("expected 3-way merge modal to open automatically on sync conflict")
+	merge := waitingMerge{a: a, tt: tt}
+	merge.click(t, "解决冲突")
+	merge.click(t, "全部采用")
+	merge.click(t, "剩下的都采用本机的写法")
+	merge.click(t, "完成合并")
+	if len(a.loadPersistedConflicts()) != 0 {
+		t.Fatalf("the conflict was not settled: %q", tt.Texts())
 	}
-	if err := tt.Click("全部采用本地"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if err := tt.Click("完成合并并保存"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
 
 	// 5. Remote deletion of Journal/Ideas.md moves local copy into ArcMD trashbin ("最近删除").
 	dav.mu.Lock()

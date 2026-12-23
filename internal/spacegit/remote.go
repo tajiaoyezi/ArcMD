@@ -12,9 +12,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/database"
+	"github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/Ciao1019/ArcMD/internal/fsutil"
 	"github.com/Ciao1019/ArcMD/internal/merge"
 	"github.com/Ciao1019/ArcMD/internal/sysproxy"
+	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -462,6 +465,7 @@ func Pull(ctx context.Context, root string, cfg RemoteConfig) (PullResult, error
 	allPaths := collectTreePaths(baseTree, localTree, remoteTree)
 	var actions []fileAction
 	var conflicts []MergeConflict
+	var tables []string
 	for _, rel := range allPaths {
 		if isIgnoredPath(rel) {
 			continue
@@ -494,7 +498,8 @@ func Pull(ctx context.Context, root string, cfg RemoteConfig) (PullResult, error
 		}
 
 		// Both sides changed: handle binary conflict without destroying binary bytes, or 3-way text merge.
-		if (baseOK && isBinaryBytes(baseBytes)) || (localOK && isBinaryBytes(localBytes)) || (remoteOK && isBinaryBytes(remoteBytes)) {
+		// A drawing is text, but lines of both sides put together are no drawing.
+		if vault.IsWhiteboard(rel) || (baseOK && isBinaryBytes(baseBytes)) || (localOK && isBinaryBytes(localBytes)) || (remoteOK && isBinaryBytes(remoteBytes)) {
 			conflicts = append(conflicts, MergeConflict{
 				Path:         rel,
 				Binary:       true,
@@ -504,9 +509,32 @@ func Pull(ctx context.Context, root string, cfg RemoteConfig) (PullResult, error
 			continue
 		}
 
-		sess := merge.NewSession(string(baseBytes), string(localBytes), string(remoteBytes))
+		base, local, remote := string(baseBytes), string(localBytes), string(remoteBytes)
+		table := vault.IsDatabase(rel) && localOK && remoteOK
+		if table {
+			// Two people who changed neighbouring records did not meet anywhere
+			// but in the table, which is no text of theirs.
+			base, local, remote = database.MergeTexts(base, local, remote)
+			tables = append(tables, rel)
+		}
+		sess := merge.NewSession(base, local, remote)
 		sess.ApplyNonConflicting()
-		if sess.UnresolvedConflicts() == 0 {
+		// What one side deleted is not put together with what the other one
+		// wrote. An old .arcmd document cannot be opened when a block that both
+		// moved stands in it twice.
+		apart := localOK != remoteOK
+		if strings.EqualFold(filepath.Ext(rel), ".arcmd") {
+			_, err := document.Decode(sess.ResultText())
+			apart = apart || err != nil
+		}
+		if table && sess.UnresolvedConflicts() == 0 {
+			// Nor can a database that shows a view the other side deleted.
+			if _, err := database.DecodeDatabaseMarkdown(sess.ResultText()); err != nil {
+				conflicts = append(conflicts, MergeConflict{Path: rel, Binary: true, LocalExists: true, RemoteExists: true})
+				continue
+			}
+		}
+		if sess.UnresolvedConflicts() == 0 && !apart {
 			actions = append(actions, fileAction{
 				rel:  rel,
 				dst:  dst,
@@ -515,14 +543,14 @@ func Pull(ctx context.Context, root string, cfg RemoteConfig) (PullResult, error
 			continue
 		}
 
-		snippets := extractConflictSnippets(string(baseBytes), string(localBytes), string(remoteBytes), 4)
+		snippets := extractConflictSnippets(base, local, remote, 4)
 		conflicts = append(conflicts, MergeConflict{
 			Path:         rel,
 			LocalExists:  localOK,
 			RemoteExists: remoteOK,
-			BaseText:     string(baseBytes),
-			LocalText:    string(localBytes),
-			RemoteText:   string(remoteBytes),
+			BaseText:     base,
+			LocalText:    local,
+			RemoteText:   remote,
 			Snippets:     snippets,
 		})
 	}
@@ -570,6 +598,7 @@ func Pull(ctx context.Context, root string, cfg RemoteConfig) (PullResult, error
 			WrittenPaths: writtenPaths,
 			Written:      written,
 			Conflicts:    conflicts,
+			Tables:       tables,
 		}
 		if err := savePendingMerge(root, pm); err != nil {
 			rollback()
@@ -579,6 +608,7 @@ func Pull(ctx context.Context, root string, cfg RemoteConfig) (PullResult, error
 	}
 
 	// All files merged cleanly: stage and create a two-parent merge commit.
+	refreshTables(root, tables)
 	if err := stageAllFiles(root, wt); err != nil {
 		rollback()
 		return PullResult{}, err
@@ -592,6 +622,25 @@ func Pull(ctx context.Context, root string, cfg RemoteConfig) (PullResult, error
 		return PullResult{}, err
 	}
 	return PullResult{AutoMerged: true, CommitHash: mergeHash.String()}, nil
+}
+
+// refreshTables writes the tables of the databases rels anew, now that their
+// records are merged. They are for readers outside ArcMD, so one that cannot
+// be written stays as it is, and does not keep the merge from being committed.
+func refreshTables(root string, rels []string) {
+	for _, rel := range rels {
+		dst, err := resolveRepoPath(root, rel)
+		if err != nil {
+			continue
+		}
+		was, err := os.ReadFile(dst)
+		if err != nil {
+			continue
+		}
+		if text, err := database.RefreshSnapshot(root, rel, string(was), time.Now()); err == nil && text != string(was) {
+			_ = fsutil.WriteFileAtomic(dst, []byte(text), 0o644)
+		}
+	}
 }
 
 func collectTreePaths(trees ...*object.Tree) []string {

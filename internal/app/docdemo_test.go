@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Ciao1019/ArcMD/internal/database"
 )
 
 // The documents of the design of the pages that show changes, each as it was
@@ -149,26 +151,44 @@ var docDemoKindsNew = strings.NewReplacer(
 
 const docDemoTasks = "任务.db.md"
 
-var docDemoTasksOld = `---
-arcmd-database: 1
----
-
-# 任务
-
-| 任务 | 负责人 | 状态 |
-| --- | --- | --- |
-| 发布清单 | 林夏 | 已完成 |
-| 内测名单 | 周远 | 已完成 |
-| 回归测试 | 林夏 | 已完成 |
-| 灰度名单 | 林夏 | 未开始 |
-| 官网文案 | 周远 | 未开始 |
-| 视频脚本 | 周远 | 未开始 |
-| 定价说明 | 林夏 | 未开始 |
-`
-
-var docDemoTasksNew = strings.NewReplacer(
-	"| 灰度名单 | 林夏 | 未开始 |", "| 灰度名单 | 林夏 | 进行中 |\n| 发布说明 | 周远 | 未开始 |",
-).Replace(docDemoTasksOld)
+// docDemoTables writes a database into the space at root as ArcMD does, and
+// returns its file with one record more, and another one begun.
+func docDemoTables(t *testing.T, root string) (changed string) {
+	t.Helper()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	db := database.NewDefault("任务", database.SourceConfig{Type: database.SourceFolder})
+	owner := database.Property{ID: "prop_owner", Key: "owner", Name: "负责人", Type: database.PropText, Width: 120}
+	db.Properties = []database.Property{db.Properties[0], owner, db.Properties[1]}
+	db.Views[0].Properties = nil
+	for _, p := range db.Properties {
+		db.Views[0].Properties = append(db.Views[0].Properties, database.ViewProperty{PropertyID: p.ID, Visible: true, Width: p.Width})
+	}
+	store := database.NewStore(root, docDemoTasks, db)
+	add := func(name, owner, status string) {
+		_, err := store.CreateRecord(name, map[string]database.Value{"prop_owner": database.TextValue(owner), "prop_status": database.TextValue(status)}, "")
+		must(err)
+	}
+	add("发布清单", "林夏", "已完成")
+	add("内测名单", "周远", "已完成")
+	add("回归测试", "林夏", "已完成")
+	add("灰度名单", "林夏", "未开始")
+	add("官网文案", "周远", "未开始")
+	text, err := store.EncodeMarkdown(time.Now())
+	must(err)
+	writeGitTestDoc(t, root, docDemoTasks, text)
+	_, err = store.SetCell("任务/灰度名单.md", "prop_status", database.TextValue("进行中"))
+	must(err)
+	add("发布说明", "周远", "未开始")
+	changed, err = store.EncodeMarkdown(time.Now())
+	must(err)
+	must(os.Remove(filepath.Join(root, "任务", "发布说明.md")))
+	return changed
+}
 
 // docDemoPicture is a picture of hills by day or in the evening.
 func docDemoPicture(t *testing.T, evening bool) []byte {
@@ -215,7 +235,7 @@ func newDocDemo(t *testing.T) *gitDemo {
 	d.write(gitDemoRoadmap, docDemoRoadmapOld)
 	d.write(gitDemoOld, docDemoDraft)
 	d.write(docDemoKinds, docDemoKindsOld)
-	d.write(docDemoTasks, docDemoTasksOld)
+	tasks := docDemoTables(t, d.root)
 	d.write("assets/首页截图.png", string(docDemoPicture(t, false)))
 	d.write(gitDemoPicture, string(docDemoPicture(t, false)))
 	d.commit("准备十月的文档", "", "林夏", time.Date(2026, 10, 14, 15, 0, 0, 0, time.Local))
@@ -226,7 +246,7 @@ func newDocDemo(t *testing.T) *gitDemo {
 	d.write(gitDemoCheck, docDemoCheck)
 	d.must(os.Remove(filepath.Join(d.root, gitDemoOld)))
 	d.write(docDemoKinds, docDemoKindsNew)
-	d.write(docDemoTasks, docDemoTasksNew)
+	d.write(docDemoTasks, tasks)
 	d.write("assets/首页截图-新.png", string(docDemoPicture(t, true)))
 	d.write(gitDemoPicture, string(docDemoPicture(t, true)))
 	d.show()

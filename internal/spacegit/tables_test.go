@@ -1,0 +1,159 @@
+package spacegit
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Ciao1019/ArcMD/internal/database"
+)
+
+const taskFile = "Tasks.db.md"
+
+// taskPair is a space on two computers with a database of three records.
+func taskPair(t *testing.T) (a, b string) {
+	t.Helper()
+	a, b = remotePair(t)
+	store := database.NewStore(a, taskFile, database.NewDefault("Tasks", database.SourceConfig{Type: database.SourceFolder}))
+	for _, title := range []string{"One", "Two", "Three"} {
+		_, err := store.CreateRecord(title, map[string]database.Value{"prop_status": database.TextValue("Todo")}, "")
+		must(t, err)
+	}
+	text, err := store.EncodeMarkdown(time.Now())
+	must(t, err)
+	commitFile(t, a, taskFile, text, "Add tasks")
+	push(t, a)
+	pull(t, b)
+	return a, b
+}
+
+// editTasks changes the database as ArcMD does, with its table, and commits.
+func editTasks(t *testing.T, root string, edit func(*database.Store) error) {
+	t.Helper()
+	store, err := database.Open(root, taskFile, nil)
+	must(t, err)
+	must(t, edit(store))
+	text, err := store.EncodeMarkdown(time.Now())
+	must(t, err)
+	commitFile(t, root, taskFile, text, "Change the tasks")
+}
+
+func setStatus(t *testing.T, root, title, status string) {
+	t.Helper()
+	editTasks(t, root, func(store *database.Store) error {
+		if _, err := store.SetCell("Tasks/"+title+".md", "prop_status", database.TextValue(status)); err != nil {
+			return err
+		}
+		return store.FlushRecord("Tasks/" + title + ".md")
+	})
+}
+
+func addTask(t *testing.T, root, title string) {
+	t.Helper()
+	editTasks(t, root, func(store *database.Store) error {
+		_, err := store.CreateRecord(title, map[string]database.Value{"prop_status": database.TextValue("Todo")}, "")
+		return err
+	})
+}
+
+// rows are the lines of the database's table, without the links.
+func rows(t *testing.T, root string) string {
+	t.Helper()
+	_, table, _ := strings.Cut(database.SnapshotMarkdown(readTestFile(t, root, taskFile)), "| --- |\n")
+	var out []string
+	for _, line := range strings.Split(table, "\n") {
+		cells := strings.Split(line, "|")
+		name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimSpace(cells[1]), "["), "]")
+		out = append(out, name+" "+strings.TrimSpace(cells[2]))
+	}
+	return strings.Join(out, ", ")
+}
+
+// Two people who change records next to each other change lines next to each
+// other in the database's table. That is nothing to ask about.
+func TestPullOfADatabaseAsksOnlyAboutRecords(t *testing.T) {
+	a, b := taskPair(t)
+	setStatus(t, b, "Two", "Done")
+	push(t, b)
+	setStatus(t, a, "Three", "Doing")
+	if got := pull(t, a); !got.AutoMerged || len(got.Conflicts) != 0 {
+		t.Fatalf("expected no question, got %+v", got)
+	}
+	if got, want := rows(t, a), "One Todo, Two Done, Three Doing"; got != want {
+		t.Fatalf("the table has %q, want %q", got, want)
+	}
+	push(t, a)
+	pull(t, b)
+
+	// The same record: the one question is about its file, and the table has
+	// what was decided there.
+	setStatus(t, b, "One", "Done")
+	push(t, b)
+	setStatus(t, a, "One", "Doing")
+	got := pull(t, a)
+	if len(got.Conflicts) != 1 || got.Conflicts[0].Path != "Tasks/One.md" {
+		t.Fatalf("expected one question about the record, got %+v", got.Conflicts)
+	}
+	writeTestFile(t, a, "Tasks/One.md", got.Conflicts[0].RemoteText)
+	_, err := MarkConflictResolved(a, "Tasks/One.md")
+	must(t, err)
+	_, err = CommitAll(a, "Merge", "", "Alice", "a@e.com")
+	must(t, err)
+	if got, want := rows(t, a), "One Done, Two Done, Three Doing"; got != want {
+		t.Fatalf("the table has %q, want %q", got, want)
+	}
+	if snap, err := Status(a); err != nil || len(snap.Changes) != 0 {
+		t.Fatalf("something is left to commit: %+v, %v", snap.Changes, err)
+	}
+}
+
+// A record each has its place in the order of the rows, and nobody is asked
+// where that is.
+func TestPullOfADatabaseWithARecordFromEach(t *testing.T) {
+	a, b := taskPair(t)
+	addTask(t, b, "Theirs")
+	push(t, b)
+	addTask(t, a, "Mine")
+	if got := pull(t, a); !got.AutoMerged || len(got.Conflicts) != 0 {
+		t.Fatalf("expected no question, got %+v", got)
+	}
+	if got, want := rows(t, a), "One Todo, Two Todo, Three Todo, Mine Todo, Theirs Todo"; got != want {
+		t.Fatalf("the table has %q, want %q", got, want)
+	}
+	db, err := database.DecodeDatabaseMarkdown(readTestFile(t, a, taskFile))
+	must(t, err)
+	if got, want := strings.Join(db.Views[0].ManualOrder, " "), "Tasks/One.md Tasks/Two.md Tasks/Three.md Tasks/Mine.md Tasks/Theirs.md"; got != want {
+		t.Fatalf("the order is %q, want %q", got, want)
+	}
+}
+
+// What both changed about the database itself is still asked. It is taken
+// whole where the changes of both, put together, would be no database.
+func TestPullOfADatabaseAsksAboutItsSchema(t *testing.T) {
+	for name, c := range map[string]struct {
+		local, remote [2]string
+		whole         bool
+	}{
+		"the same":     {local: [2]string{`"title": "Tasks"`, `"title": "To do"`}, remote: [2]string{`"title": "Tasks"`, `"title": "Work"`}},
+		"one key each": {local: [2]string{`"key": "date"`, `"key": "kind"`}, remote: [2]string{`"key": "tags"`, `"key": "kind"`}, whole: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, b := taskPair(t)
+			was := readTestFile(t, a, taskFile)
+			change := func(root string, to [2]string) {
+				t.Helper()
+				if strings.Count(was, to[0]) != 1 {
+					t.Fatalf("expected %q once in %q", to[0], was)
+				}
+				commitFile(t, root, taskFile, strings.Replace(was, to[0], to[1], 1), "Change the schema")
+			}
+			change(b, c.remote)
+			push(t, b)
+			change(a, c.local)
+			got := pull(t, a)
+			if len(got.Conflicts) != 1 || got.Conflicts[0].Path != taskFile || got.Conflicts[0].Binary != c.whole {
+				t.Fatalf("expected a question about the database, got %+v", got)
+			}
+		})
+	}
+}

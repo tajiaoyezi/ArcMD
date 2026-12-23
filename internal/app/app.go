@@ -243,6 +243,8 @@ type App struct {
 	// place of its panel right of the document or below it (sidedock.go).
 	gitPanel gitPanelState
 
+	merges      []*docMerge // what two sides changed and the user settles (docmerge.go)
+	mergeNote   *mergeNote
 	homeReview  *docReview // shows in the place of the space's home
 	reviewAsked int        // the last review asked for
 	side        sideDock
@@ -378,7 +380,6 @@ type App struct {
 	// deleted recently, which the library lists (trash.go).
 	versions     versionsState
 	gitChanges   gitChangesState
-	mergeUI      threeWayMergeState
 	cleanupModal attachmentCleanupModal
 	bin          trashbin.Bin
 	// printFile, when set, takes the PDF to print in place of the system's
@@ -1237,9 +1238,6 @@ func (a *App) retireClosedDocuments(candidates ...*document) {
 	if a.versions.open && a.versions.for_ != nil {
 		resident[a.versions.for_] = true
 	}
-	if a.mergeUI.open && a.mergeUI.diskConflictDoc != nil {
-		resident[a.mergeUI.diskConflictDoc] = true
-	}
 	for _, d := range candidates {
 		if d != nil && !resident[d] {
 			a.destroyHTMLWebViewsForDoc(d)
@@ -1468,6 +1466,7 @@ func (a *App) showIn(sp *space.Space, rel string, shown ...func(*document)) bool
 	}
 	then := func(d *document) {
 		d.review, a.homeReview = nil, nil // opened again, it is there to be written
+		a.closeVisitors(d)
 		if len(shown) > 0 {
 			shown[0](d)
 		}
@@ -1789,7 +1788,7 @@ func (a *App) toggleSource() {
 	if a.doc == nil {
 		return
 	}
-	a.leaveReview(a.doc)
+	a.leaveCover(a.doc)
 	a.doc.toggleMode()
 	a.modelChanged()
 }

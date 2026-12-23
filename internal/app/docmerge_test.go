@@ -1,0 +1,1200 @@
+package app
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+	"unicode"
+
+	"github.com/Ciao1019/ArcMD/internal/database"
+	"github.com/Ciao1019/ArcMD/internal/i18n"
+	"github.com/Ciao1019/ArcMD/internal/whiteboard"
+	"github.com/egoist/mygo/ui"
+)
+
+// noMerge fails while a conflict is being settled on the current page.
+func (d *gitDemo) noMerge() {
+	d.t.Helper()
+	if d.a.openMerge(d.a.doc) != nil {
+		d.t.Fatalf("a merge is still open: %q", d.tt.Texts())
+	}
+}
+
+// merged is a document of the design with what was decided about it.
+func mergedMinutes(decision, todo string) string {
+	return strings.NewReplacer("十月第三周开始灰度，先覆盖 10% 的用户。", decision, "整理灰度名单，周三前发出", todo).Replace(
+		strings.Replace(mergeDemoMinutes[0], "两轮回归测试，剩下 12 个问题", "四轮回归测试，剩下 5 个问题，都不影响上线", 1))
+}
+
+const (
+	mergeDecisionMine   = "十月第三周开始灰度，先覆盖 5% 的用户，每两天翻一倍，出现严重问题就停下来，先修好再继续。"
+	mergeDecisionTheirs = "十月第四周开始灰度，先覆盖 10% 的用户，只开放给报名的内测用户，提前一天在群里说明怎么回退。"
+	mergeTodoMine       = "整理灰度名单，周二前发出"
+	mergeTodoTheirs     = "整理灰度名单，周三前发给周远"
+)
+
+func TestMergeOfAPullFromStartToEnd(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes)
+	d.has("这篇文档在本机和远端都改过")
+	d.lacks("改动之前", "完成合并")
+	doc := d.a.doc
+	d.tap("解决冲突")
+	m := d.merge()
+	if len(m.places) != 2 || !m.own() || m.source != mergeGit {
+		t.Fatalf("expected two places on the document's own page, got %d", len(m.places))
+	}
+	d.has("还有 2 处需要你决定", "改动之前", "本机", "林夏 · 今天 14:25", "远端", "周远 · 今天 13:47", "两段都保留", "自己改")
+	if doc.text() != mergeDemoMinutes[1] || doc.hasUnsavedChanges() || !m.ed.ReadOnly {
+		t.Fatal("the document stays as it is until the merge is saved")
+	}
+	if b, ok := d.tt.AccessNamed("完成合并"); !ok || !b.Disabled {
+		t.Fatal("expected the merge to wait for every decision")
+	}
+
+	d.tap("采用远端")
+	d.has("还有 1 处需要你决定", "已采用远端的写法", "重新选择")
+	d.tap("采用本机")
+	d.has("2 处都决定好了", "已采用本机的写法")
+	d.lacks("改动之前", "全部采用", "自己改")
+	if got := d.read(gitDemoMinutes); got != mergeDemoMinutes[1] {
+		t.Fatalf("nothing may be written yet, got %q", got)
+	}
+
+	d.tap("完成合并")
+	settleGit(d.tt)
+	d.noMerge()
+	want := mergedMinutes(mergeDecisionTheirs, mergeTodoMine)
+	if got := d.read(gitDemoMinutes); got != want {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+	if d.a.doc.text() != want || d.a.doc.hasUnsavedChanges() {
+		t.Fatalf("the document shows %q", d.a.doc.text())
+	}
+	d.has("合并完成，已经自动提交")
+	d.lacks("需要你决定", "都决定好了", "解决冲突")
+	if head := d.a.gitPanel.timeline.Nodes[len(d.a.gitPanel.timeline.Nodes)-1]; !head.IsMerge || len(d.a.merges) != 0 {
+		t.Fatalf("expected the merge committed, got %+v", head)
+	}
+}
+
+// Each part of the page tells what was decided, and takes it back.
+func TestMergeChoices(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes)
+	d.tap("解决冲突")
+	m := d.merge()
+	p := m.places[0]
+	for _, c := range []struct {
+		press  string
+		choice mergeChoice
+		says   string
+		row    string
+		text   string
+	}{
+		{"采用本机", chooseLocal, "已采用本机的写法", "采用本机", "- " + mergeDecisionMine},
+		{"采用远端", chooseRemote, "已采用远端的写法", "采用远端", "- " + mergeDecisionTheirs},
+		{"两段都保留", chooseBoth, "两段都保留了", "两段都保留", "- " + mergeDecisionMine + "\n- " + mergeDecisionTheirs},
+	} {
+		d.tap(c.press)
+		if p.choice != c.choice {
+			t.Fatalf("%s: choice is %d", c.press, p.choice)
+		}
+		d.has(c.says, c.row, "还有 1 处需要你决定")
+		if text := m.text(); !strings.Contains(text, "## 决定\n\n"+c.text+"\n\n## 待办") {
+			t.Fatalf("%s: %q", c.press, text)
+		}
+		d.tap("重新选择")
+		if p.choice != chooseNone {
+			t.Fatalf("%s: the decision stays", c.press)
+		}
+		d.has("还有 2 处需要你决定")
+		d.lacks(c.says)
+	}
+}
+
+func TestMergeOwnText(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes)
+	d.tap("解决冲突")
+	m := d.merge()
+	d.tap("自己改")
+	d.has("用这段", "返回选择")
+	const own = "十月第三周开始灰度，先给报名的内测用户。"
+	d.tt.Type(own)
+	// Going back keeps what was written.
+	d.tap("返回选择")
+	d.lacks("用这段")
+	d.tap("自己改")
+	d.tap("用这段")
+	d.has("用了自己写的这一段", "自己写的", "还有 1 处需要你决定")
+	d.tap("采用远端")
+	d.tap("完成合并")
+	settleGit(d.tt)
+	if got, want := d.read(gitDemoMinutes), mergedMinutes(own, mergeTodoTheirs); got != want {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+	if len(d.a.merges) != 0 || m.open {
+		t.Fatal("the merge is over")
+	}
+}
+
+// The user can write several blocks, and Escape leads from there to both
+// sides and only then back to the document.
+func TestMergeOwnTextTakesBlocks(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes)
+	d.tap("解决冲突")
+	m := d.merge()
+	d.tap("自己改")
+	d.tt.Type("第一条")
+	d.tt.Key(0, ui.KeyEnter)
+	d.tt.Type("第二条")
+	d.tt.Key(0, ui.KeyEscape)
+	settleMerge(d.tt)
+	if !m.open || m.writing != nil {
+		t.Fatalf("Escape leads to both sides: open=%v writing=%v", m.open, m.writing != nil)
+	}
+	d.tap("自己改")
+	d.tap("用这段")
+	if text := m.text(); !strings.Contains(text, "## 决定\n\n- 第一条\n- 第二条\n\n## 待办") {
+		t.Fatalf("got %q", text)
+	}
+	d.tt.Key(0, ui.KeyEscape)
+	settleMerge(d.tt)
+	d.noMerge()
+	d.has("解决冲突")
+}
+
+// A change that was taken without asking can be taken back, and again.
+func TestMergeTakesBackWhatItTook(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes)
+	d.tap("解决冲突")
+	m := d.merge()
+	icon, ok := d.tt.AccessNamed("来自本机，已自动合并")
+	if !ok {
+		t.Fatalf("no icon beside the paragraph: %q", d.tt.Texts())
+	}
+	para, ok := d.tt.Find("文档")
+	if !ok || icon.Bounds.X < para.X {
+		t.Fatalf("the icon stands outside of the page: %+v in %+v", icon.Bounds, para)
+	}
+	d.tt.ClickAt(icon.Bounds.Center())
+	settleMerge(d.tt)
+	d.has("本机今天 14:25 的改动，已自动合并")
+	d.tap("撤销这处")
+	d.has("已撤销本机的改动", "恢复")
+	if text := m.text(); !strings.Contains(text, "桌面端完成了两轮回归测试") || m.taken() != [2]int{} {
+		t.Fatalf("got %q", text)
+	}
+	d.lacks("已自动合并 1 处")
+	d.tap("恢复")
+	if text := m.text(); !strings.Contains(text, "桌面端完成了四轮回归测试") || m.taken() != [2]int{1, 0} {
+		t.Fatalf("got %q", text)
+	}
+	d.tt.ClickAt(icon.Bounds.Center())
+	settleMerge(d.tt)
+	d.tap("撤销这处")
+	m.chooseRest(0)
+	settleMerge(d.tt)
+	d.tap("完成合并")
+	settleGit(d.tt)
+	want := strings.NewReplacer("十月第三周开始灰度，先覆盖 10% 的用户。", mergeDecisionMine, "整理灰度名单，周三前发出", mergeTodoMine).Replace(mergeDemoMinutes[0])
+	if got := d.read(gitDemoMinutes); got != want {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+}
+
+func TestMergeTakesTheRestOfASide(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes)
+	d.tap("解决冲突")
+	m := d.merge()
+	m.choose(m.places[1], chooseLocal)
+	settleMerge(d.tt)
+	d.tap("全部采用")
+	d.has("剩下的都采用本机的写法")
+	d.tap("剩下的都采用远端的写法")
+	if m.places[0].choice != chooseRemote || m.places[1].choice != chooseLocal {
+		t.Fatalf("what was decided stays: %d %d", m.places[0].choice, m.places[1].choice)
+	}
+	d.has("2 处都决定好了")
+}
+
+// The strip counts the places when the last of them is decided, and not one
+// after another.
+func TestMergeCountsTheRestAtOnce(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes)
+	d.tap("解决冲突")
+	m := d.merge()
+	m.chooseRest(1)
+	d.tt.Advance(100 * time.Millisecond)
+	if m.places[0].choice != chooseRemote || m.places[1].choice != chooseNone {
+		t.Fatal("expected one place after another")
+	}
+	d.has("还有 2 处需要你决定")
+	settleMerge(d.tt)
+	d.has("2 处都决定好了")
+}
+
+func TestMergeGoesThroughWhatIsLeft(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes)
+	d.tap("解决冲突")
+	m := d.merge()
+	at := func(want int) {
+		t.Helper()
+		settleMerge(d.tt)
+		if m.at != m.places[want] {
+			t.Fatalf("expected place %d", want)
+		}
+		if y, h, view, ok := m.ed.PlaceView(m.placeOf(m.at)); !ok || y < 0 || y+min(h, 100) > view {
+			t.Fatalf("place %d does not show: %v %v of %v", want, y, h, view)
+		}
+	}
+	d.tap("下一处")
+	at(0)
+	d.tap("下一处")
+	at(1)
+	d.tap("下一处")
+	at(0)
+	d.tap("上一处")
+	at(1)
+	d.tt.Key(0, ui.KeyF7)
+	at(0)
+	d.tt.Key(ui.Shift, ui.KeyF7)
+	at(1)
+	// A row of the panel leads there too.
+	d.tap("决定")
+	at(0)
+	m.choose(m.places[0], chooseLocal)
+	d.tap("下一处")
+	at(1)
+	d.tap("下一处")
+	at(1)
+}
+
+// After a decision the page goes on to the next place when that is out of
+// sight.
+func TestMergeGoesOnToTheNextPlace(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes)
+	d.tt.Resize(1280, 560)
+	d.tap("解决冲突")
+	m := d.merge()
+	m.ed.SetScrollYImmediate(0)
+	d.tt.Frame()
+	if y, _, view, _ := m.ed.PlaceView(m.placeOf(m.places[1])); y < view {
+		t.Fatalf("setup: the second place shows at %v of %v", y, view)
+	}
+	m.choose(m.places[0], chooseRemote)
+	settleMerge(d.tt)
+	if y, h, view, ok := m.ed.PlaceView(m.placeOf(m.places[1])); !ok || !placeSeen(y, h, view) {
+		t.Fatalf("the next place does not show: %v %v of %v", y, h, view)
+	}
+}
+
+// What was decided stays while the document shows again, is closed, and while
+// another space shows. Texts that changed since ask again.
+func TestMergeKeepsWhatWasDecided(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes)
+	sp := d.a.state.ActiveSpace()
+	d.tap("解决冲突")
+	d.tap("采用远端")
+	decided := func(why string, want ...mergeChoice) {
+		t.Helper()
+		m := d.merge()
+		for i, p := range m.places {
+			if p.choice != want[i] {
+				t.Fatalf("%s: place %d is %d, want %d", why, i, p.choice, want[i])
+			}
+		}
+	}
+	d.tap("以后再说")
+	d.noMerge()
+	d.has("这篇文档在本机和远端都改过", "两边都改过 · 还剩 1 处")
+	if d.a.doc.text() != mergeDemoMinutes[1] {
+		t.Fatalf("the document changed: %q", d.a.doc.text())
+	}
+	d.tap("解决冲突")
+	decided("later", chooseRemote, chooseNone)
+
+	d.a.open("Welcome.md")
+	settleMerge(d.tt)
+	d.a.open(gitDemoMinutes)
+	settleMerge(d.tt)
+	decided("another document", chooseRemote, chooseNone)
+
+	other := d.a.state.Add("Work", t.TempDir())
+	d.a.switchSpace(other.ID)
+	settleGit(d.tt)
+	d.a.switchSpace(sp.ID)
+	settleGit(d.tt)
+	d.a.open(gitDemoMinutes)
+	settleMerge(d.tt)
+	if d.a.openMerge(d.a.doc) == nil {
+		d.a.settleOn(d.a.doc)
+		settleMerge(d.tt)
+	}
+	decided("another space", chooseRemote, chooseNone)
+
+	// The user goes on writing in the document in between.
+	d.tap("以后再说")
+	edited := strings.Replace(mergeDemoMinutes[1], mergeTodoMine, "整理灰度名单，周一前发出", 1)
+	d.write(gitDemoMinutes, edited)
+	d.a.checkDisk()
+	settleGit(d.tt)
+	d.tap("解决冲突")
+	decided("text changed", chooseRemote, chooseNone)
+	if m := d.merge(); m.places[1].sides[0].lines[0] != "- [ ] 整理灰度名单，周一前发出" {
+		t.Fatalf("expected the new text, got %q", m.places[1].sides[0].lines)
+	}
+	m := d.merge()
+	m.choose(m.places[1], chooseLocal)
+	settleMerge(d.tt)
+	d.tap("以后再说")
+	d.write(gitDemoMinutes, strings.Replace(edited, "周一前", "今天", 1))
+	d.a.checkDisk()
+	settleGit(d.tt)
+	d.tap("解决冲突")
+	decided("text of a decision changed", chooseRemote, chooseNone)
+}
+
+// Leaving the merge shows the document at the same passage.
+func TestMergeLeavesTheDocumentWhereItIs(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes)
+	d.tt.Resize(1280, 460)
+	settleMerge(d.tt)
+	d.tap("解决冲突")
+	m := d.merge()
+	m.goTo(m.places[1])
+	settleMerge(d.tt)
+	if m.ed.Scroll.Y() < 100 {
+		t.Fatalf("setup: at %v", m.ed.Scroll.Y())
+	}
+	d.tap("以后再说")
+	if y := d.a.doc.ed.Scroll.Y(); y == 0 {
+		t.Fatal("the document jumped to its start")
+	}
+}
+
+func TestMergeOfADeletedPassage(t *testing.T) {
+	for _, c := range []struct{ press, says, row, text string }{
+		{"删掉这段", "已按远端删掉这段", "删掉这段", mergeDemoRoadmap[2]},
+		{"采用本机", "已采用本机的写法", "采用本机", mergeDemoRoadmap[1]},
+	} {
+		d := newMergeDemo(t, gitDemoRoadmap)
+		d.tap("解决冲突")
+		d.has("远端已经没有这一段", "自己改")
+		d.lacks("两段都保留")
+		d.tap(c.press)
+		d.has(c.says, c.row)
+		d.tap("完成合并")
+		settleGit(d.tt)
+		if got := d.read(gitDemoRoadmap); got != c.text {
+			t.Fatalf("%s: got %q\nwant %q", c.press, got, c.text)
+		}
+	}
+}
+
+// ---- files of which one side is taken
+
+func TestMergeOfAPicture(t *testing.T) {
+	for side, press := range []string{"采用本机", "采用远端"} {
+		d := newMergeDemo(t, gitDemoPicture, gitDemoMinutes)
+		sides := mergeDemoText(t, gitDemoPicture)
+		d.a.gitResolve(gitDemoPicture)
+		settleMerge(d.tt)
+		d.has("两边都换过「首页截图.png」", "以后再说", "1000 × 600")
+		d.tap("以后再说")
+		d.has("这篇文档在本机和远端都改过")
+		d.a.gitResolve(gitDemoPicture)
+		settleMerge(d.tt)
+		d.must(d.tt.Click(press))
+		d.tt.Advance(300 * time.Millisecond)
+		d.has("已采用", "两边都换过「首页截图.png」")
+		if got := d.read(gitDemoPicture); got != sides[1] {
+			t.Fatal("it is written a moment after the choice shows")
+		}
+		settleGit(d.tt)
+		if got := d.read(gitDemoPicture); got != sides[1+side] {
+			t.Fatalf("%s: the file has %d bytes", press, len(got))
+		}
+		// It stays while others wait, and the strip leads on.
+		d.has("「首页截图.png」已合并，还有 1 个文件需要你决定", "已采用")
+		d.tap("下一个")
+		if m := d.merge(); m.rel != gitDemoMinutes || !m.own() {
+			t.Fatalf("expected the minutes next, got %q", m.rel)
+		}
+	}
+}
+
+// The last file leaves the page to the document.
+func TestMergeOfTheLastPicture(t *testing.T) {
+	d := newMergeDemo(t, gitDemoPicture)
+	d.a.gitResolve(gitDemoPicture)
+	settleMerge(d.tt)
+	d.tap("采用远端")
+	settleGit(d.tt)
+	d.noMerge()
+	d.has("合并完成，已经自动提交")
+	d.lacks("已采用", "两边都换过")
+}
+
+// A drawing is taken whole: lines of both files make no drawing.
+func TestMergeOfAWhiteboard(t *testing.T) {
+	d := newGitDemo(t)
+	const rel = "草图.excalidraw.svg"
+	board := func(x float32) string {
+		scene := whiteboard.NewScene()
+		scene.Elements = append(scene.Elements, &whiteboard.Element{ID: "a", Kind: "rectangle", X: x, Y: 10, W: 80, H: 40})
+		text, err := encodeWhiteboardFile(rel, scene)
+		d.must(err)
+		return text
+	}
+	d.write(rel, board(10))
+	d.commit("画一张草图", "", "林夏", d.now)
+	d.push()
+	other := t.TempDir()
+	d.must(cloneInto(d.bare, other))
+	theirs := board(300)
+	writeGitTestDoc(t, other, rel, theirs)
+	gitCommitAt(t, other, "移到右边", "", "周远", d.now)
+	d.must(pushFrom(other))
+	mine := board(150)
+	d.write(rel, mine)
+	d.commit("移到中间", "", "林夏", d.now)
+	d.show()
+	d.a.gitPull()
+	settleGit(d.tt)
+	d.has("两边都换过这张图")
+	d.a.gitResolve(rel)
+	settleMerge(d.tt)
+	if m := d.merge(); m.whole == nil || m.mergeText != nil {
+		t.Fatal("a drawing is not merged as text")
+	}
+	if got := d.read(rel); got != mine {
+		t.Fatal("the file changed already")
+	}
+	d.tap("采用远端")
+	settleGit(d.tt)
+	got := d.read(rel)
+	if got != theirs {
+		t.Fatalf("expected their drawing, got %d bytes of %d", len(got), len(theirs))
+	}
+	if _, err := whiteboard.Decode(got); err != nil {
+		t.Fatal(err)
+	}
+	if d.a.doc.rel == rel && d.a.doc.board == nil {
+		t.Fatal("the drawing does not show")
+	}
+}
+
+const taskRecord = "任务/灰度名单.md"
+
+// writeTasks makes a database with three records in the space at root.
+func writeTasks(t *testing.T, root string) {
+	t.Helper()
+	store := database.NewStore(root, docDemoTasks, database.NewDefault("任务", database.SourceConfig{Type: database.SourceFolder}))
+	for _, name := range []string{"回归测试", "灰度名单", "官网文案"} {
+		if _, err := store.CreateRecord(name, map[string]database.Value{"prop_status": database.TextValue("未开始")}, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	text, err := store.EncodeMarkdown(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeGitTestDoc(t, root, docDemoTasks, text)
+}
+
+// editTasks changes the database in the space at root as another ArcMD does,
+// which writes its table with it.
+func editTasks(t *testing.T, root string, edit func(*database.Store) error) {
+	t.Helper()
+	store, err := database.Open(root, docDemoTasks, nil)
+	if err == nil {
+		err = edit(store)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := store.EncodeMarkdown(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeGitTestDoc(t, root, docDemoTasks, text)
+}
+
+// setTask changes the status of a record.
+func setTask(t *testing.T, root, name, status string) {
+	t.Helper()
+	editTasks(t, root, func(store *database.Store) error {
+		if _, err := store.SetCell("任务/"+name+".md", "prop_status", database.TextValue(status)); err != nil {
+			return err
+		}
+		return store.FlushRecord("任务/" + name + ".md")
+	})
+}
+
+func addTask(t *testing.T, root, name string) {
+	t.Helper()
+	editTasks(t, root, func(store *database.Store) error {
+		_, err := store.CreateRecord(name, map[string]database.Value{"prop_status": database.TextValue("未开始")}, "")
+		return err
+	})
+}
+
+func renameTasks(t *testing.T, title string) func(root string) {
+	return func(root string) {
+		t.Helper()
+		editTasks(t, root, func(store *database.Store) error { return store.SetTitle(title) })
+	}
+}
+
+// taskRows are the records in the table of a database file, with their status.
+func taskRows(text string) string {
+	_, table, _ := strings.Cut(database.SnapshotMarkdown(text), "| --- |\n")
+	var rows []string
+	for _, line := range strings.Split(table, "\n") {
+		if cells := strings.Split(line, "|"); len(cells) > 2 {
+			name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimSpace(cells[1]), "["), "]")
+			rows = append(rows, name+" "+strings.TrimSpace(cells[2]))
+		}
+	}
+	return strings.Join(rows, "，")
+}
+
+// newDatabaseDemo has a database open that was changed here and on another
+// device, and pulls.
+func newDatabaseDemo(t *testing.T, mine, theirs func(root string)) *gitDemo {
+	t.Helper()
+	d := newGitDemo(t)
+	writeTasks(t, d.root)
+	d.commit("建一张任务表", "", "林夏", d.now)
+	d.push()
+	other := t.TempDir()
+	d.must(cloneInto(d.bare, other))
+	theirs(other)
+	gitCommitAt(t, other, "改任务表", "", "周远", d.now)
+	d.must(pushFrom(other))
+	mine(d.root)
+	d.commit("改任务表", "", "林夏", d.now)
+	d.show()
+	d.a.open(docDemoTasks)
+	d.a.togglePin(d.a.doc.space, docDemoTasks)
+	settleMerge(d.tt)
+	d.a.gitPull()
+	settleGit(d.tt)
+	return d
+}
+
+// settledTasks fails unless everything is committed, and the open database and
+// the table in its file have rows.
+func (d *gitDemo) settledTasks(rows string) {
+	d.t.Helper()
+	if d.a.gitPanelConflictCount() > 0 || len(d.a.merges) > 0 {
+		d.t.Fatalf("a question is left: %q", d.tt.Texts())
+	}
+	text := d.read(docDemoTasks)
+	if got := taskRows(text); got != rows {
+		d.t.Fatalf("the table has %q, want %q", got, rows)
+	}
+	if n := len(d.a.gitPanel.snap.Changes); n > 0 {
+		d.t.Fatalf("%d files are left to commit", n)
+	}
+	doc := d.a.residentDocument(d.a.doc.space.ID, docDemoTasks)
+	if doc == nil || doc.conflict || doc.diskText != text {
+		d.t.Fatalf("the open database does not know its file: %+v", doc)
+	}
+	shown, err := doc.dbView.Store.EncodeMarkdown(time.Now())
+	d.must(err)
+	if got := taskRows(shown); got != rows {
+		d.t.Fatalf("the open database has %q, want %q", got, rows)
+	}
+}
+
+// Whoever changes a record changes a line of the database's table with it. The
+// table is written from the records, so only those can be asked about.
+func TestPullAsksNothingAboutTheTableOfADatabase(t *testing.T) {
+	d := newDatabaseDemo(t, func(root string) { setTask(t, root, "官网文案", "进行中") }, func(root string) { setTask(t, root, "灰度名单", "已完成") })
+	d.settledTasks("回归测试 未开始，灰度名单 已完成，官网文案 进行中")
+
+	d = newDatabaseDemo(t, func(root string) { addTask(t, root, "发布说明") }, func(root string) { addTask(t, root, "定价说明") })
+	d.settledTasks("回归测试 未开始，灰度名单 未开始，官网文案 未开始，发布说明 未开始，定价说明 未开始")
+
+	d = newDatabaseDemo(t, func(root string) { setTask(t, root, "灰度名单", "进行中") }, func(root string) { setTask(t, root, "灰度名单", "已完成") })
+	if pm := d.a.gitPanel.snap.PendingMerge; pm == nil || len(pm.Conflicts) != 1 || pm.Conflicts[0].Path != taskRecord {
+		t.Fatalf("expected a question about the record alone, got %+v", pm)
+	}
+	d.a.gitResolve(taskRecord)
+	settleMerge(d.tt)
+	d.tap("采用远端")
+	d.tap("完成合并")
+	settleGit(d.tt)
+	d.settledTasks("回归测试 未开始，灰度名单 已完成，官网文案 未开始")
+}
+
+// The lines of a file that is no document show as code. What is written
+// instead of them goes into the file as it is, and not as a block of code.
+func TestMergeOfADatabaseWithOwnText(t *testing.T) {
+	d := newDatabaseDemo(t, renameTasks(t, "本周任务"), renameTasks(t, "任务清单"))
+	d.a.gitResolve(docDemoTasks)
+	settleMerge(d.tt)
+	m := d.merge()
+	if len(m.places) != 2 {
+		t.Fatalf("expected the heading and the name in the schema, got %d places", len(m.places))
+	}
+	d.has("第 1 行", "第 7 行")
+	m.choose(m.places[0], chooseLocal)
+	settleMerge(d.tt)
+	d.tap("自己改")
+	ed := m.drafts[m.places[1]]
+	before, _, ok := strings.Cut(ed.Text(), "本周任务")
+	if !ok {
+		t.Fatalf("the text to change is %q", ed.Text())
+	}
+	from := ui.UTF16Len(before)
+	ed.SetSelection(from, from+ui.UTF16Len("本周任务"))
+	d.tt.Type("灰度任务")
+	d.tap("用这段")
+	if got, want := m.text(), strings.Replace(d.read(docDemoTasks), `"title": "本周任务"`, `"title": "灰度任务"`, 1); got != want {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+	d.tap("完成合并")
+	settleGit(d.tt)
+	d.settledTasks("回归测试 未开始，灰度名单 未开始，官网文案 未开始")
+	if db, err := database.DecodeDatabaseMarkdown(d.read(docDemoTasks)); err != nil || db.Title != "灰度任务" {
+		t.Fatalf("got %+v, %v", db, err)
+	}
+
+	// A database that is not open is written as carefully as one that is.
+	d.a.open(gitDemoMinutes)
+	d.a.togglePin(d.a.doc.space, docDemoTasks)
+	settleMerge(d.tt)
+	if d.a.residentDocument(d.a.doc.space.ID, docDemoTasks) != nil {
+		t.Fatal("setup: the database is still open")
+	}
+	closed := &docMerge{a: d.a, source: mergeCloud, space: d.a.doc.space, rel: docDemoTasks}
+	was := d.read(docDemoTasks)
+	if err := closed.save("# 任务\n"); err == nil || d.read(docDemoTasks) != was {
+		t.Fatalf("a text that is no database was saved: %v", err)
+	}
+	d.must(closed.save(strings.Replace(was, "| 未开始 |", "| 进行中 |", 1)))
+	if got := d.read(docDemoTasks); got != was {
+		t.Fatalf("expected the table of the records, got %q", got)
+	}
+}
+
+// Where two versions of a database differ in nothing but its table there is
+// nothing to look at either.
+func TestCloudConflictAboutTheTableOfADatabase(t *testing.T) {
+	root := t.TempDir()
+	writeTasks(t, root)
+	read := func() string {
+		b, err := os.ReadFile(filepath.Join(root, docDemoTasks))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	sides := [3]string{read()}
+	setTask(t, root, "灰度名单", "进行中")
+	addTask(t, root, "发布说明")
+	sides[1] = read()
+	writeGitTestDoc(t, root, docDemoTasks, sides[0])
+	if err := os.Remove(filepath.Join(root, "任务", "发布说明.md")); err != nil {
+		t.Fatal(err)
+	}
+	setTask(t, root, "灰度名单", "已完成")
+	addTask(t, root, "定价说明")
+	sides[2] = read()
+	d := newSyncDemo(t, docDemoTasks, sides, persistedConflict{})
+	d.tap("解决冲突")
+	settleMerge(d.tt)
+	d.noMerge()
+	if left := d.a.loadPersistedConflicts(); len(left) > 0 {
+		t.Fatalf("the conflict is still there: %+v", left)
+	}
+	db, err := database.DecodeDatabaseMarkdown(d.read(docDemoTasks))
+	d.must(err)
+	if got, want := strings.Join(db.Views[0].ManualOrder, " "), "任务/回归测试.md 任务/灰度名单.md 任务/官网文案.md 任务/发布说明.md 任务/定价说明.md"; got != want {
+		t.Fatalf("the order is %q, want %q", got, want)
+	}
+}
+
+// A file that one side deleted is taken or deleted whole.
+func TestMergeOfADeletedFile(t *testing.T) {
+	for _, keep := range []bool{true, false} {
+		d := newGitDemo(t)
+		d.push()
+		other := t.TempDir()
+		d.must(cloneInto(d.bare, other))
+		d.must(os.Remove(filepath.Join(other, gitDemoRoadmap)))
+		gitCommitAt(t, other, "删掉路线图", "", "周远", d.now)
+		d.must(pushFrom(other))
+		d.add(gitDemoRoadmap, "再加一条。\n")
+		mine := d.read(gitDemoRoadmap)
+		d.commit("补充路线图", "", "林夏", d.now)
+		d.show()
+		d.a.gitPull()
+		settleGit(d.tt)
+		d.a.gitResolve(gitDemoRoadmap)
+		settleMerge(d.tt)
+		d.has("「Q4 产品路线图」在远端已经删除，在本机改过", "删掉这个文件")
+		if keep {
+			d.tap("采用本机")
+		} else {
+			d.tap("删掉这个文件")
+		}
+		settleGit(d.tt)
+		if d.exists(gitDemoRoadmap) != keep {
+			t.Fatalf("keep=%v exists=%v", keep, d.exists(gitDemoRoadmap))
+		}
+		if keep && d.read(gitDemoRoadmap) != mine {
+			t.Fatal("the text changed")
+		}
+		if d.a.gitPanel.snap.PendingMerge != nil {
+			t.Fatal("expected the merge committed")
+		}
+	}
+}
+
+// ---- a file that another program changed
+
+func TestMergeOfADiskConflict(t *testing.T) {
+	d := newDiskDemo(t)
+	d.has("文件在别处改过，这里还有没保存的修改", "用磁盘上的版本", "保留我的修改")
+	doc := d.a.doc
+	d.tap("逐处选择")
+	d.has("上次保存时", "这里的修改", "还没保存", "磁盘上的文件", "今天 14:26")
+	d.tap("采用这里的修改")
+	d.has("1 处都决定好了", "已采用这里的修改")
+	d.tap("重新选择")
+	d.tap("以后再说")
+	d.has("解决冲突")
+	d.lacks("用磁盘上的版本", "逐处选择")
+	if d.read(gitDemoMinutes) != mergeDemoDisk[2] || !doc.conflict {
+		t.Fatal("nothing may be written yet")
+	}
+	d.tap("解决冲突")
+	d.tap("采用磁盘上的文件")
+	d.tap("完成合并")
+	d.noMerge()
+	if got := d.read(gitDemoMinutes); got != mergeDemoDisk[2] || doc.text() != got || doc.conflict || doc.hasUnsavedChanges() {
+		t.Fatalf("got %q, conflict=%v", got, doc.conflict)
+	}
+	d.lacks("解决冲突", "需要你决定")
+}
+
+func TestDiskConflictStrip(t *testing.T) {
+	for _, press := range []string{"用磁盘上的版本", "保留我的修改"} {
+		d := newDiskDemo(t)
+		want := mergeDemoDisk[2]
+		if press == "保留我的修改" {
+			want = d.a.doc.text()
+		}
+		d.tap(press)
+		if got := d.read(gitDemoMinutes); got != want || d.a.doc.text() != want || d.a.doc.conflict {
+			t.Fatalf("%s: got %q and %q\nwant %q, conflict=%v", press, got, d.a.doc.text(), want, d.a.doc.conflict)
+		}
+		d.lacks("文件在别处改过")
+	}
+}
+
+func TestMissingFileStrip(t *testing.T) {
+	d := newDiskDemo(t)
+	d.tap("保留我的修改")
+	d.a.doc.ed.SetSelection(0, 0)
+	d.a.doc.ed.ReplaceText(nil, "新的")
+	d.must(os.Remove(filepath.Join(d.root, filepath.FromSlash(gitDemoMinutes))))
+	d.a.checkDisk()
+	settleMerge(d.tt)
+	d.has("文件已被移动或删除，这里还有没保存的修改", "放弃修改并关闭")
+	d.tap("重新保存到原位置")
+	if got := d.read(gitDemoMinutes); !strings.Contains(got, "新的周会纪要") {
+		t.Fatalf("got %q", got)
+	}
+	d.lacks("文件已被移动或删除")
+}
+
+// ---- the cloud
+
+func TestMergeOfAConflictCopy(t *testing.T) {
+	d := newCopyDemo(t)
+	copyRel := d.a.doc.rel
+	trashed := ""
+	d.a.trashFile = func(p string) error { trashed = p; return os.Remove(p) }
+	d.has("这是「周会纪要」的冲突副本，内容来自云端")
+	d.tap("合并到原文档")
+	if d.a.doc.rel != gitDemoMinutes {
+		t.Fatalf("expected the original, got %q", d.a.doc.rel)
+	}
+	d.has("上次同步时", "云端", "今天 13:47")
+	d.tap("采用云端")
+	d.tap("完成合并")
+	if got := d.read(gitDemoMinutes); !strings.Contains(got, "十月第四周开始灰度") {
+		t.Fatalf("got %q", got)
+	}
+	if d.exists(copyRel) || filepath.Base(trashed) != filepath.Base(copyRel) || len(d.a.loadPersistedConflicts()) != 0 {
+		t.Fatalf("expected the copy in the trash, got %q", trashed)
+	}
+	if items := d.deleted(); len(items) != 1 || items[0].Path != copyRel {
+		t.Fatalf("expected the copy kept, got %+v", items)
+	}
+}
+
+func TestMergeOfAFirstSync(t *testing.T) {
+	d := newFirstSyncDemo(t)
+	d.tap("解决冲突")
+	d.has("两边第一次同步，没有上次的版本可以对照，只标出不一样的字。", "还有 1 处需要你决定")
+	d.tap("采用云端")
+	d.tap("完成合并")
+	if got := d.read("Journal/例会安排.md"); got != "# 例会安排\n\n每周一上午九点半开例会，会前把进度写进周报。\n\n每次不超过半小时，决定写进当周的「周会纪要」。\n" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestMergeWithoutOverlap(t *testing.T) {
+	d := newNoOverlapDemo(t)
+	d.tap("解决冲突")
+	m := d.merge()
+	d.has("两边改的地方不重叠，已经合到一起", "以后再说")
+	if m.taken() != [2]int{1, 2} {
+		t.Fatalf("took %v", m.taken())
+	}
+	d.tap("完成合并")
+	got := d.read(gitDemoMinutes)
+	for _, want := range []string{"完成了四轮回归测试", "每天下午五点在群里同步一次数据。", "周三前发给周远"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected %q in %q", want, got)
+		}
+	}
+	d.has("「周会纪要」已合并并保存")
+}
+
+// ---- where a document shows
+
+func TestMergeInSplitPanes(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes, gitDemoRoadmap)
+	d.a.toggleGitPanel()
+	sp := d.a.state.ActiveSpace()
+	d.a.openSplit(sp, gitDemoRoadmap, false, false)
+	settleMerge(d.tt)
+	minutes, roadmap := d.a.residentDocument(sp.ID, gitDemoMinutes), d.a.residentDocument(sp.ID, gitDemoRoadmap)
+	if minutes == nil || roadmap == nil || !d.a.activateDocument(minutes) {
+		t.Fatal("setup: no two panes")
+	}
+	settleMerge(d.tt)
+	d.a.settleOn(minutes)
+	settleMerge(d.tt)
+	first := d.a.openMerge(minutes)
+	if first == nil || d.a.openMerge(roadmap) != nil {
+		t.Fatal("expected only the first pane to change")
+	}
+	d.has("还有 2 处需要你决定", "这篇文档在本机和远端都改过")
+	d.tap("采用远端")
+	d.a.activateDocument(roadmap)
+	d.a.settleOn(roadmap)
+	settleMerge(d.tt)
+	second := d.a.openMerge(roadmap)
+	if second == nil || d.a.openMerge(minutes) != first || first.places[0].choice != chooseRemote {
+		t.Fatal("expected both panes to merge on their own")
+	}
+	d.has("还有 1 处需要你决定", "远端已经没有这一段")
+	d.tap("删掉这段")
+	if len(first.left()) != 1 || len(second.left()) != 0 {
+		t.Fatal("a decision in one pane is none in the other")
+	}
+	second.finish()
+	settleGit(d.tt)
+	if d.a.openMerge(roadmap) != nil || d.a.openMerge(minutes) != first || d.read(gitDemoRoadmap) != mergeDemoRoadmap[2] {
+		t.Fatal("expected one of them merged")
+	}
+	first.chooseRest(1)
+	settleMerge(d.tt)
+	first.finish()
+	settleGit(d.tt)
+	if got, want := d.read(gitDemoMinutes), mergedMinutes(mergeDecisionTheirs, mergeTodoTheirs); got != want || d.a.gitPanel.snap.PendingMerge != nil {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestMergeInItsOwnWindow(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes, gitDemoRoadmap)
+	var win *fakeWindow
+	d.a.newWindow = func(title string, view func(), close func() bool) windowHandle {
+		win = &fakeWindow{title: title, view: view, close: close}
+		return win
+	}
+	d.a.openInWindow(d.a.state.ActiveSpace(), gitDemoMinutes)
+	settleMerge(d.tt)
+	wt := ui.NewTester(win.view, 900, 700)
+	own := *d
+	own.tt = wt
+	// Both windows have one clock.
+	tap := func(label string) {
+		t.Helper()
+		own.tap(label)
+		settleMerge(d.tt)
+		settleMerge(wt)
+	}
+	settleMerge(wt)
+	own.has("这篇文档在本机和远端都改过")
+	tap("解决冲突")
+	own.has("还有 2 处需要你决定", "改动之前")
+	doc := d.a.windows[0].doc
+	m := d.a.openMerge(doc)
+	if m == nil || d.a.openMerge(d.a.doc) != nil {
+		t.Fatal("expected the merge in the window alone")
+	}
+	tap("采用远端")
+	tap("下一处")
+	tap("采用本机")
+	tap("完成合并")
+	settleGit(d.tt)
+	settleMerge(wt)
+	want := mergedMinutes(mergeDecisionTheirs, mergeTodoMine)
+	if got := d.read(gitDemoMinutes); got != want || doc.text() != want || d.a.openMerge(doc) != nil {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+	own.has("「周会纪要」已合并，还有 1 个文件需要你决定")
+	tap("下一个")
+	if m := d.a.openMerge(d.a.doc); m == nil || m.rel != gitDemoRoadmap {
+		t.Fatal("expected the next file in the main window")
+	}
+}
+
+func TestMergeInFocusMode(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes)
+	d.a.toggleFocus()
+	settleMerge(d.tt)
+	d.tap("解决冲突")
+	d.has("还有 2 处需要你决定", "改动之前")
+	d.tap("采用本机")
+	d.has("还有 1 处需要你决定")
+	d.tt.Key(0, ui.KeyEscape)
+	settleMerge(d.tt)
+	d.noMerge()
+	if !d.a.focus {
+		t.Fatal("Escape ends the merge first")
+	}
+}
+
+func TestMergeInSourceMode(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes)
+	d.a.toggleSource()
+	settleMerge(d.tt)
+	d.has("这篇文档在本机和远端都改过")
+	d.tap("解决冲突")
+	if d.a.doc.source || d.a.openMerge(d.a.doc) == nil {
+		t.Fatal("expected the page out of source mode")
+	}
+	d.has("还有 2 处需要你决定")
+}
+
+// The wheel over a text inside of a card scrolls the page.
+func TestMergeScrollsOverTheCards(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes)
+	d.tt.Resize(1280, 460)
+	d.tap("解决冲突")
+	m := d.merge()
+	m.ed.SetScrollYImmediate(0)
+	settleMerge(d.tt)
+	m.goTo(m.places[0])
+	settleMerge(d.tt)
+	at, ok := d.tt.AccessNamed("采用本机")
+	if !ok || at.Bounds.Y > 380 {
+		t.Fatalf("no card at %+v", at.Bounds)
+	}
+	from := m.ed.Scroll.Y()
+	d.tt.Scroll(ui.Point{X: at.Bounds.X - 200, Y: at.Bounds.Y + at.Bounds.H + 14}, 0, 60)
+	settleMerge(d.tt)
+	if y := m.ed.Scroll.Y(); y < from+40 {
+		t.Fatalf("the page stays at %v, it was at %v", y, from)
+	}
+}
+
+func TestMergeCommands(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes)
+	titles := func() string {
+		var all []string
+		for _, act := range d.a.actions() {
+			all = append(all, act.title)
+		}
+		return "\n" + strings.Join(all, "\n") + "\n"
+	}
+	run := func(title string) {
+		t.Helper()
+		for _, act := range d.a.actions() {
+			if act.title == title {
+				act.run()
+				settleMerge(d.tt)
+				return
+			}
+		}
+		t.Fatalf("no command %q in %s", title, titles())
+	}
+	run("解决冲突")
+	m := d.merge()
+	if all := titles(); strings.Contains(all, "\n完成合并\n") || !strings.Contains(all, "\n下一处冲突\n") {
+		t.Fatalf("got %s", all)
+	}
+	run("剩下的都采用远端的写法")
+	if len(m.left()) != 0 {
+		t.Fatal("nothing decided")
+	}
+	run("以后再说")
+	d.noMerge()
+	run("解决冲突")
+	run("完成合并")
+	settleGit(d.tt)
+	if d.read(gitDemoMinutes) != mergedMinutes(mergeDecisionTheirs, mergeTodoTheirs) {
+		t.Fatalf("got %q", d.read(gitDemoMinutes))
+	}
+	if all := titles(); strings.Contains(all, "冲突\n") {
+		t.Fatalf("still offers to settle something: %s", all)
+	}
+}
+
+// Giving the pull up takes the page away with it.
+func TestMergeGivenUp(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes)
+	d.tap("解决冲突")
+	d.tap("采用远端")
+	d.press("放弃合并")
+	d.noMerge()
+	if len(d.a.merges) != 0 || d.read(gitDemoMinutes) != mergeDemoMinutes[1] {
+		t.Fatalf("got %q", d.read(gitDemoMinutes))
+	}
+	d.lacks("需要你决定", "解决冲突")
+}
+
+// With less motion everything is there at once.
+func TestMergeWithoutMotion(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes)
+	d.tt.SetReduceMotion(true)
+	d.tt.Frame()
+	d.must(d.tt.Click("解决冲突"))
+	d.tt.Frame()
+	d.tt.Frame()
+	m := d.merge()
+	d.has("还有 2 处需要你决定", "改动之前")
+	m.chooseRest(1)
+	d.tt.Frame()
+	d.tt.Frame()
+	d.has("2 处都决定好了")
+	m.finish()
+	settleGit(d.tt)
+	if d.read(gitDemoMinutes) != mergedMinutes(mergeDecisionTheirs, mergeTodoTheirs) {
+		t.Fatalf("got %q", d.read(gitDemoMinutes))
+	}
+}
+
+func TestMergeInEnglish(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes, gitDemoPicture)
+	t.Cleanup(func() { i18n.SetLanguage("zh-Hans") })
+	d.a.prefs.Language = "en"
+	d.a.applyLanguage()
+	settleGit(d.tt)
+	d.has("This document changed on this computer and on the remote")
+	d.tap("Resolve Conflict")
+	d.has("2 passages left for you to decide", "Before the changes", "This computer", "Remote")
+	d.tap("Keep Both")
+	d.has("1 passage left for you to decide", "Both are kept")
+	// The Chinese that is left was written by the people of the demo.
+	written := strings.Join(mergeDemoMinutes[:], "")
+	names := []string{"周会纪要", "", "首页截图", "", "待办 · ", "", "阅读笔记", "", "Q4 产品路线图", "", "旧版路线图草稿", "", "合并远端的 1 个提交", "", "决定 · ", "", "Before the changes", ""}
+	for _, c := range d.a.gitPanel.timeline.Nodes {
+		names = append(names, c.Title, "", c.Author, "")
+	}
+	for _, text := range d.tt.Texts() {
+		if left := strings.NewReplacer(names...).Replace(text); strings.ContainsFunc(left, func(r rune) bool { return unicode.Is(unicode.Han, r) }) && !strings.Contains(written, strings.TrimSpace(left)) {
+			t.Errorf("not translated: %q", text)
+		}
+	}
+}
+
+func TestSaveProblem(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{&fs.PathError{Op: "write", Path: "x.md", Err: syscall.ENOSPC}, "磁盘空间不足"},
+		{&fs.PathError{Op: "open", Path: "x.md", Err: fs.ErrPermission}, "没有权限写入这个文件"},
+		{&fs.PathError{Op: "open", Path: "x.md", Err: errors.New("busy")}, "busy"},
+		{&os.LinkError{Op: "rename", Old: "a", New: "b", Err: errors.New("busy.")}, "busy"},
+		{errors.New("这不是数据库。"), "这不是数据库"},
+	} {
+		if got := saveProblem(c.err); got != c.want {
+			t.Errorf("%v: got %q, want %q", c.err, got, c.want)
+		}
+	}
+}
+
+// Putting the versions of a long document together must not hold the window
+// up for long.
+func TestMergeOfALongDocument(t *testing.T) {
+	var old, mine, theirs strings.Builder
+	for i := range 4000 {
+		line := fmt.Sprintf("第 %d 段。", i) + strings.Repeat("一段很长的文字，", 12) + "\n\n"
+		old.WriteString(line)
+		switch {
+		case i%400 == 7:
+			mine.WriteString("本机" + line)
+			theirs.WriteString("远端" + line)
+		case i%400 == 90:
+			mine.WriteString("本机" + line)
+			theirs.WriteString(line)
+		default:
+			mine.WriteString(line)
+			theirs.WriteString(line)
+		}
+	}
+	from := time.Now()
+	m := newMergeText(old.String(), mine.String(), theirs.String(), "")
+	m.page()
+	took := time.Since(from)
+	if len(m.places) != 10 || len(m.autos) != 10 {
+		t.Fatalf("got %d places and %d changes", len(m.places), len(m.autos))
+	}
+	t.Logf("%d KB in %v", old.Len()/1024, took)
+}
+
+// A card is as high as its text needs at the width of the page, also while
+// the user writes in it.
+func TestMergeFollowsTheWidth(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes)
+	d.tt.Resize(1500, 800)
+	settleMerge(d.tt)
+	d.tap("解决冲突")
+	m := d.merge()
+	key := m.placeOf(m.places[0]).Slots[0]
+	resize := func(width float32) float32 {
+		t.Helper()
+		d.tt.Resize(width, 800)
+		settleMerge(d.tt)
+		at, ok := m.ed.SlotRect(key)
+		if !ok || d.merge() != m {
+			t.Fatalf("the page was built anew at %v", width)
+		}
+		return at.H
+	}
+	wide := resize(1500)
+	if narrow := resize(460); narrow < wide+26 {
+		t.Fatalf("a card of %v is %v high on a narrow page", wide, narrow)
+	}
+	if again := resize(1500); abs32(again-wide) > 1 {
+		t.Fatalf("a card of %v is %v high afterwards", wide, again)
+	}
+	d.tap("自己改")
+	const first = "先在自己的设备上试一周，每天看一遍崩溃报告，没有新问题再往下走，"
+	d.tt.Type(first)
+	wide = resize(1500)
+	if narrow := resize(460); narrow < wide+26 {
+		t.Fatalf("a text of %v is %v high on a narrow page", wide, narrow)
+	}
+	d.tt.Type("再给大家用。")
+	if got := m.drafts[m.places[0]].Text(); !strings.Contains(got, first+"再给大家用。") {
+		t.Fatalf("the text is now %q", got)
+	}
+}

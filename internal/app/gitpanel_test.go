@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Ciao1019/ArcMD/internal/merge"
 	"github.com/Ciao1019/ArcMD/internal/spacegit"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/egoist/mygo/ui"
@@ -272,21 +271,24 @@ func TestGitPanelRemoteConflictAndThreeWayMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !a.mergeUI.open || !a.mergeUI.gitMerge || a.mergeUI.session == nil {
-		t.Fatalf("expected git 3-way merge modal open")
+	settleGit(tt)
+	m := a.openMerge(a.doc)
+	if m == nil || m.source != mergeGit || len(m.places) != 1 {
+		t.Fatalf("expected the merge on the page with one place to decide")
 	}
-	if !strings.Contains(a.mergeUI.session.DraftText()+strings.Join(a.mergeUI.session.RightLines, "\n"), "REMOTE-CHANGE") {
+	if !strings.Contains(strings.Join(m.places[0].sides[1].lines, "\n"), "REMOTE-CHANGE") {
 		t.Fatal("expected the remote's text to choose from")
 	}
-	for i := range a.mergeUI.session.Chunks {
-		if a.mergeUI.session.Chunks[i].Kind == merge.ChunkConflict {
-			a.mergeUI.session.AcceptLeft(i)
-		}
+	if err := tt.Click("采用本机"); err != nil {
+		t.Fatal(err)
 	}
-	a.commitThreeWayMerge()
-	tt.Frame()
-	if a.mergeUI.open {
-		t.Fatal("expected merge modal closed after resolving last conflict")
+	settleGit(tt)
+	if err := tt.Click("完成合并"); err != nil {
+		t.Fatal(err)
+	}
+	settleGit(tt)
+	if a.openMerge(a.doc) != nil {
+		t.Fatal("expected the document back after resolving the last conflict")
 	}
 	if a.gitPanelConflictCount() != 0 {
 		t.Fatalf("expected 0 remaining conflicts, got %d", a.gitPanelConflictCount())
@@ -458,27 +460,24 @@ func TestGitPanelMultiConflictSequenceAbortAndBinary(t *testing.T) {
 	// Pull again and resolve all 3 conflicts cleanly without race re-opening first.md.
 	a.gitPull()
 	settleGit(tt)
-	a.gitOpenNextConflict()
-	tt.Frame()
-	if !a.mergeUI.open || a.mergeUI.rel != "first.md" {
-		t.Fatalf("expected first.md opened first, got open=%v rel=%q", a.mergeUI.open, a.mergeUI.rel)
+	merge := waitingMerge{a: a, tt: tt}
+	a.settleNext(mergeGit)
+	settleMerge(tt)
+	if m := merge.open(); m == nil || m.rel != "first.md" {
+		t.Fatalf("expected first.md opened first, got %+v", m)
 	}
-	a.mergeUI.session.AcceptAllLeft()
-	a.commitThreeWayMerge()
-	tt.Frame()
+	merge.click(t, "采用本机")
+	merge.click(t, "完成合并")
 
-	// Next conflict in alphabetical order is img.png (binary), so modal closes and focuses panel; resolve binary to remote.
-	if a.mergeUI.open {
-		t.Fatalf("expected binary conflict not to open text merge modal, got rel=%q", a.mergeUI.rel)
+	// Next conflict in alphabetical order is img.png (binary): it is offered and not opened, and one side is taken whole.
+	if merge.open() != nil || !tt.HasText("「first」已合并，还有 2 个文件需要你决定") {
+		t.Fatalf("expected the next file offered, got %q", tt.Texts())
 	}
-	settleGit(tt)
-	if err := tt.Click("解决「img.png」的冲突"); err != nil {
-		t.Fatal(err)
+	merge.click(t, "下一个")
+	if m := merge.open(); m == nil || m.rel != "img.png" || m.whole == nil {
+		t.Fatalf("expected both sides of img.png, got %+v", m)
 	}
-	settleGit(tt)
-	if err := tt.Click("采用远端的版本"); err != nil {
-		t.Fatal(err)
-	}
+	merge.click(t, "采用远端")
 	settleGit(tt)
 	if got, _ := os.ReadFile(filepath.Join(dir, "img.png")); string(got) != binRem {
 		t.Fatalf("expected binary img.png resolved to remote bytes, got %q", string(got))
@@ -488,16 +487,15 @@ func TestGitPanelMultiConflictSequenceAbortAndBinary(t *testing.T) {
 	}
 
 	// Now resolve the final text conflict (second.md) -> auto-creates 2-parent merge commit.
-	a.gitOpenNextConflict()
-	tt.Frame()
-	if !a.mergeUI.open || a.mergeUI.rel != "second.md" {
-		t.Fatalf("expected second.md opened next (never re-opening first.md), got open=%v rel=%q", a.mergeUI.open, a.mergeUI.rel)
+	merge.click(t, "下一个")
+	if m := merge.open(); m == nil || m.rel != "second.md" {
+		t.Fatalf("expected second.md opened next (never re-opening first.md), got %+v", m)
 	}
-	a.mergeUI.session.AcceptAllRight()
-	a.commitThreeWayMerge()
+	merge.click(t, "采用远端")
+	merge.click(t, "完成合并")
 	settleGit(tt)
-	if a.mergeUI.open || a.gitPanelConflictCount() != 0 || a.gitPanel.snap.PendingMerge != nil {
-		t.Fatalf("expected all conflicts resolved and merge committed, open=%v conflicts=%d", a.mergeUI.open, a.gitPanelConflictCount())
+	if merge.open() != nil || a.gitPanelConflictCount() != 0 || a.gitPanel.snap.PendingMerge != nil {
+		t.Fatalf("expected all conflicts resolved and merge committed, open=%v conflicts=%d", merge.open() != nil, a.gitPanelConflictCount())
 	}
 	for rel, want := range map[string]string{"first.md": "LOCAL-1\n", "second.md": "REMOTE-2\n", "img.png": binRem, "extra.md": "remote extra\n"} {
 		if got, _ := os.ReadFile(filepath.Join(dir, rel)); string(got) != want {

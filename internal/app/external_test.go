@@ -736,7 +736,7 @@ func TestExternalCleanMissingMarksDirtyDocAndSkipsInFlightSave(t *testing.T) {
 	}
 	tt.Frame()
 	if !tt.HasText("重新保存到原位置") {
-		t.Fatalf("expected conflictBar recovery action after skipped clean: %v", tt.Texts())
+		t.Fatalf("expected the strip's recovery action after skipped clean: %v", tt.Texts())
 	}
 
 	// Restoring the missing external doc via keepMine should also refresh an open Library card.
@@ -1172,11 +1172,16 @@ func TestClearAndHideExternalClearsFixedIDState(t *testing.T) {
 	}
 	sp := a.state.Get(space.ExternalID)
 	a.versions = versionsState{open: true, for_: a.doc}
-	a.mergeUI = threeWayMergeState{open: true, spaceID: sp.ID, diskConflictDoc: a.doc}
+	a.doc.conflict, a.doc.diskNow = true, "# Other\n"
+	a.settleOn(a.doc)
+	if len(a.merges) != 1 {
+		t.Fatal("setup: no merge")
+	}
+	a.doc.conflict, a.doc.diskNow = false, "" // a file in conflict would ask first
 	a.qa.sessions = map[string]*qaSession{sp.ID: {}}
 	a.qa.spaces = map[string]*spacefs.FS{sp.ID: nil}
 	a.clearAndHideExternal()
-	if a.versions.open || a.mergeUI.open {
+	if a.versions.open || len(a.merges) != 0 {
 		t.Fatal("document panels survived the hidden space")
 	}
 	if _, ok := a.qa.sessions[sp.ID]; ok {

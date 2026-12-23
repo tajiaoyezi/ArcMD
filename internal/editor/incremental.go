@@ -215,7 +215,7 @@ func (e *Editor) shiftFollowing(after int, bottom, dy float32, decStart, decEnd 
 				e.foldYOff.addRange(ends.foldEnd, dy)
 				e.resizerYOff.addRange(ends.resEnd, dy)
 				e.outlineYOff.addRange(ends.outEnd, dy)
-				e.slotYOff.addRange(ends.slotEnd, dy)
+				e.slotYOff.addRange(sort.Search(len(e.laidSlots), func(k int) bool { return e.laidSlots[k].beforeHandle > hi }), dy)
 				e.height += dy
 				e.contentEnd += dy
 			}

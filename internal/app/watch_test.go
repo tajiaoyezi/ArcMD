@@ -57,8 +57,8 @@ func writeElsewhere(t *testing.T, a *App, rel, markdown string) {
 
 func written(rel string) mygo.FileEvent { return mygo.FileEvent{Op: mygo.FileWrite, Path: rel} }
 
-// conflictText is the bar's, not the toast's, which HasText would match too.
-const conflictText = "这里还有未保存的修改"
+// conflictText is the strip's, not the toast's, which HasText would match too.
+const conflictText = "这里还有没保存的修改"
 
 func TestReloadPreservesReadingLock(t *testing.T) {
 	a, tt, w := watchApp(t)
@@ -113,7 +113,7 @@ func TestWatchGuardsUnsavedEdits(t *testing.T) {
 		theirs, _ := vault.Read(root(a), "Welcome.md")
 		w.fire(t, a, tt, written("Welcome.md"))
 		if !a.doc.conflict || !tt.HasText(conflictText) {
-			t.Fatalf("no conflict bar: %q", tt.Texts())
+			t.Fatalf("no conflict strip: %q", tt.Texts())
 		}
 		tt.Advance(3 * autosaveDelay)
 		tt.Frame()
@@ -133,7 +133,7 @@ func TestWatchGuardsUnsavedEdits(t *testing.T) {
 				t.Errorf("mine not kept: dirty %v", a.doc.dirty())
 			}
 		} else {
-			if err := tt.Click("使用磁盘上的版本"); err != nil {
+			if err := tt.Click("用磁盘上的版本"); err != nil {
 				t.Fatal(err)
 			}
 			if text := a.doc.text(); !strings.Contains(text, "Theirs") || strings.Contains(text, "Mine") || a.doc.dirty() {
@@ -142,7 +142,7 @@ func TestWatchGuardsUnsavedEdits(t *testing.T) {
 		}
 		tt.Frame()
 		if a.doc.conflict || tt.HasText(conflictText) {
-			t.Error("bar left after choosing")
+			t.Error("strip left after choosing")
 		}
 	}
 }
@@ -161,7 +161,7 @@ func TestSaveNoticesChangeWithoutWatch(t *testing.T) {
 		t.Fatal("save overwrote the change elsewhere")
 	}
 	if !a.doc.conflict || !tt.HasText(conflictText) {
-		t.Errorf("no conflict bar: %q", tt.Texts())
+		t.Errorf("no conflict strip: %q", tt.Texts())
 	}
 	tt.Key(ui.Cmd, ui.KeyR) // reloading takes the file
 	if a.doc.conflict || !strings.Contains(a.doc.text(), "Theirs") {
@@ -189,6 +189,7 @@ func TestWatchFollowsFiles(t *testing.T) {
 	if a.doc == nil || !a.doc.missing || !tt.HasText("已被移动或删除") {
 		t.Fatalf("edits of a removed file not kept: %q", tt.Texts())
 	}
+	tt.Advance(300 * time.Millisecond) // the strip slides in
 	if err := tt.Click("重新保存到原位置"); err != nil {
 		t.Fatal(err)
 	}

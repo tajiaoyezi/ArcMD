@@ -195,7 +195,7 @@ func fadesEdge(list ui.Element, angle float32, more func() bool) {
 var gitGrowEase = ui.CubicBezier(.2, .7, .3, 1)
 
 // opens is how far something the user opened and closed is open.
-func (v *gitView) opens(open func() bool, in, out float32) *ui.Animated {
+func opens(open func() bool, in, out float32) *ui.Animated {
 	at := ui.NewAnimated(b2f(ui.Untrack(open)), ui.Animation{Duration: millis(in), Ease: gitGrowEase})
 	ui.Watch(open, func(on, _ bool) {
 		if on {
@@ -459,7 +459,7 @@ func (v *gitView) count(dim s.Color) {
 func (v *gitView) branchCard() {
 	a, p := v.a, v.p
 	open := func() bool { v.a.watchModel(); return p.branchOpen && p.snap.IsRepo }
-	shown := v.opens(open, 150, 140)
+	shown := opens(open, 150, 140)
 	box := ui.Themed(func() *ui.Theme { a.watchModel(); return a.sideTheme() }).Key("side-branch").
 		Style(s.Direction(s.Vertical), s.Background(s.Transparent), s.Radius(12))
 	v.l.parts[sideBranch] = box
@@ -822,7 +822,7 @@ func (v *gitView) commitRow(list *gitList, key string, r func() *gitRow, indent 
 			})
 		})
 	})
-	shown := v.opens(open, 150, 140)
+	shown := opens(open, 150, 140)
 	ui.Show(func() bool { return open() || shown.Get() > 0 }, func() {
 		box := ui.Column().Key("details")
 		box.Children(func() {
@@ -1396,7 +1396,7 @@ func (v *gitView) fileRow(rel string, merged, later bool) {
 			}
 			if merged {
 				a.watchModel()
-				return gitFolder(rel, a.gitBroughtBy(rel))
+				return gitFolder(rel, a.gitChangedBy(rel, true).String(a.gitNow()))
 			}
 			change()
 			return gitFolder(rel, gitEdited(edited, a.gitNow()))
@@ -1479,7 +1479,7 @@ func (v *gitView) message(line, tall func() bool) {
 			}))
 		p.message = in.Element
 		noted := func() bool { a.watchModel(); return p.noteOpen }
-		shown := v.opens(noted, 140, 130)
+		shown := opens(noted, 140, 130)
 		ui.Show(func() bool { return noted() || shown.Get() > 0 }, func() {
 			wrap := ui.Column().Style(s.Order(func() int { return int(b2f(line())) * 2 }), s.Basis(func() s.Length {
 				if line() {
@@ -1595,18 +1595,35 @@ func (v *gitView) commitButton() {
 type gitConflict struct {
 	path   string
 	done   bool
-	binary bool
+	whole  bool // one of its sides is taken whole
+	says   string
 	places int
 }
 
 func (a *App) gitConflicts() []gitConflict {
-	pm := a.gitPanel.snap.PendingMerge
+	p := &a.gitPanel
+	pm := p.snap.PendingMerge
 	if pm == nil {
 		return nil
 	}
 	var all []gitConflict
 	for _, cf := range pm.Conflicts {
-		all = append(all, gitConflict{cf.Path, false, cf.Binary, max(1, len(cf.Snippets))})
+		c := gitConflict{path: cf.Path, whole: takenWhole(cf), places: max(1, len(cf.Snippets))}
+		if p.pending != nil && p.pending.Places[cf.Path] > 0 {
+			c.places = p.pending.Places[cf.Path]
+		}
+		switch {
+		case !c.whole:
+		case !cf.LocalExists:
+			c.says = "本机已经删除，远端改过"
+		case !cf.RemoteExists:
+			c.says = "远端已经删除，本机改过"
+		case isDisplayImageExt(cf.Path):
+			c.says = "两边都换过这张图"
+		default:
+			c.says = "两边都换过这个文件"
+		}
+		all = append(all, c)
 	}
 	for _, rel := range pm.Resolved {
 		if !slices.ContainsFunc(all, func(c gitConflict) bool { return c.path == rel }) {
@@ -1661,76 +1678,177 @@ func (v *gitView) conflicts(comes func(int) s.Attr) {
 	})
 }
 
-// gitBroughtBy tells who changed a file at the remote last, and when.
-func (a *App) gitBroughtBy(rel string) string {
+// gitChangedBy tells who changed a file of the merge last, and when: here, or
+// at the remote.
+func (a *App) gitChangedBy(rel string, remote bool) mergeBy {
 	p := &a.gitPanel
 	pm := p.snap.PendingMerge
 	if pm == nil {
-		return ""
+		return mergeBy{}
 	}
 	for _, n := range slices.Backward(p.timeline.Nodes) {
-		if n.Incoming && slices.ContainsFunc(n.Files, func(ch spacegit.FileChange) bool { return ch.Path == rel }) {
-			return n.Author + " · " + gitWhen(n.When, a.gitNow())
+		if n.Incoming == remote && (remote || n.Reachable) && slices.ContainsFunc(n.Files, func(ch spacegit.FileChange) bool { return ch.Path == rel }) {
+			return mergeBy{who: n.Author, when: n.When}
 		}
 	}
-	return pm.RemoteAuthor
+	if remote {
+		return mergeBy{who: pm.RemoteAuthor}
+	}
+	return mergeBy{}
 }
 
 func (v *gitView) conflictCard(rel string) {
 	a, pal := v.a, v.pal
-	state := func() gitConflict {
+	type state struct {
+		gitConflict
+		merge *docMerge // while its places show on a page
+		reads int
+		begun bool // the user decided some
+		left  int
+	}
+	get := func() state {
 		a.watchModel()
+		st := state{gitConflict: gitConflict{path: rel, done: true}}
 		for _, c := range a.gitConflicts() {
 			if c.path == rel {
-				return c
+				st.gitConflict = c
 			}
 		}
-		return gitConflict{path: rel, done: true}
+		if m := a.mergeAt(mergeGit, a.gitSpace(), rel); m != nil && m.mergeText != nil && !st.done {
+			st.places, st.left, st.reads = len(m.places), len(m.left()), m.reads
+			st.begun = st.left < st.places
+			if m.open && !m.ended {
+				st.merge = m
+			}
+		}
+		return st
 	}
-	done := func() bool { return state().done }
-	card := ui.Row().Key("git-conflict-"+rel).Style(
-		s.Radius(10), s.BorderWidth(1), s.BorderColor(pal.warnLine), s.When(done, s.BorderColor(pal.okLine)), s.Gap(9), s.Align(s.Center),
-		s.Padding(8, 10, 8, 11), s.MinWidth(0), ui.Animate(&ui.Transition{Colors: true, Animation: ui.Animation{Duration: 200 * time.Millisecond}}),
+	settled := func() bool { st := get(); return st.done || st.merge != nil && st.left == 0 }
+	open := func() bool { return get().merge != nil }
+	card := ui.Column().Key("git-conflict-"+rel).Style(
+		s.Radius(10), s.BorderWidth(1), s.BorderColor(pal.warnLine), s.When(settled, s.BorderColor(pal.okLine)), s.MinWidth(0),
+		ui.Animate(&ui.Transition{Colors: true, Animation: ui.Animation{Duration: 200 * time.Millisecond}}),
 	)
 	card.Children(func() {
-		v.fileIcon(rel, 15)
-		ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-			ui.Text(gitFileName(rel)).Style(s.FontWeight(600), s.FixedLineHeight(18), s.SingleLine(true))
-			v.swaps(func() string {
-				switch c := state(); {
-				case c.done:
-					return i18n.T("已合并")
-				case c.binary && isDisplayImageExt(rel):
-					return i18n.T("两边都换过这张图")
-				case c.binary:
-					return i18n.T("两边都换过这个文件")
-				default:
-					return gitPlural("两边都改过 · %d 处冲突", c.places)
+		ui.Row().Style(s.Gap(9), s.Align(s.Center), s.Padding(8, 10, 8, 11), s.MinWidth(0)).Children(func() {
+			v.fileIcon(rel, 15)
+			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+				ui.Text(gitFileName(rel)).Style(s.FontWeight(600), s.FixedLineHeight(18), s.SingleLine(true))
+				v.swaps(func() string {
+					switch st := get(); {
+					case st.done:
+						return i18n.T("已合并")
+					case st.whole:
+						return i18n.T(st.says)
+					case st.merge == nil && !st.begun:
+						return gitPlural("两边都改过 · %d 处冲突", st.places)
+					case st.left == 0:
+						return i18n.T("两边都改过 · 都决定好了")
+					default:
+						return fmt.Sprintf(i18n.T("两边都改过 · 还剩 %d 处"), st.left)
+					}
+				}, 0, 130, 4, s.FontSize(12), s.FixedLineHeight(17), s.SingleLine(true), s.TextColor(func() s.Color {
+					if settled() {
+						return pal.ok
+					}
+					return pal.warn
+				}))
+			})
+			ui.DynamicOn(func() [2]bool { st := get(); return [2]bool{st.done, st.merge != nil} }, func(st [2]bool) {
+				switch {
+				case st[0]:
+					gitCheck(16, pal.ok)
+				case !st[1]:
+					a.inSpaceColor(func() {
+						a.button("git-resolve-"+rel, i18n.T("解决"), sbtnPrimary, false).Label(fmt.Sprintf(i18n.T("解决「%s」的冲突"), gitFileName(rel))).OnClick(func() { a.gitResolve(rel) })
+					})
 				}
-			}, 0, 130, 4, s.FontSize(12), s.FixedLineHeight(17), s.SingleLine(true), s.TextColor(func() s.Color {
-				if done() {
-					return pal.ok
-				}
-				return pal.warn
-			}))
+			})
 		})
-		ui.DynamicOn(func() gitConflict { c := state(); c.places = 0; return c }, func(c gitConflict) {
-			label := fmt.Sprintf(i18n.T("解决「%s」的冲突"), gitFileName(rel))
-			switch {
-			case c.done:
-				gitCheck(16, pal.ok)
-			case c.binary:
-				a.inSpaceColor(func() {
-					b := a.menuButton(func(m *editor.PopupMenu) {
-						menuItem(m, iconMonitor, i18n.T("保留本机的版本")).OnClick(func() { a.gitResolveBinaryConflict(rel, false) })
-						menuItem(m, iconCloud, i18n.T("采用远端的版本")).OnClick(func() { a.gitResolveBinaryConflict(rel, true) })
-					}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.End, Offset: 6}})
-					v.primary(b, i18n.T("解决")).Key("git-resolve-" + rel).Label(label)
+		at := opens(open, 170, 170)
+		var last state // the rows stay while they fold away
+		ui.Show(func() bool { return open() || at.Get() > 0 }, func() {
+			box := ui.Column()
+			box.Children(func() {
+				inside := ui.Column()
+				inside.Children(func() {
+					type of struct {
+						merge *docMerge
+						reads int
+					}
+					ui.DynamicOn(func() of {
+						if st := get(); st.merge != nil {
+							last = st
+						}
+						return of{last.merge, last.reads}
+					}, func(of of) {
+						for i, p := range of.merge.places {
+							v.placeRow(of.merge, p).Style(v.fx.comes(22*float32(i+1), 130, 5, 4))
+						}
+						v.autoCount(of.merge)
+					})
 				})
-			default:
-				a.inSpaceColor(func() {
-					a.button("git-resolve-"+rel, i18n.T("解决"), sbtnPrimary, false).Label(label).OnClick(func() { a.gitResolve(rel) })
-				})
+				unfolds(box, inside, at.Get)
+			})
+		})
+	})
+}
+
+// placeRow says what was decided in a place, and goes there.
+func (v *gitView) placeRow(m *docMerge, p *mergePlace) ui.Element {
+	a, pal := v.a, v.pal
+	done := func() bool { a.watchModel(); return p.choice != chooseNone }
+	name := func() string {
+		a.watchModel()
+		switch {
+		case m.name != "":
+			return fmt.Sprintf(i18n.T("第 %d 行"), p.sides[0].first)
+		case p.name == "":
+			return gitFileName(m.rel)
+		}
+		return p.name
+	}
+	row := ui.ButtonBase().Style(s.Height(30), s.Margin(0, 5), s.Padding(0, 9, 0, 10), s.Gap(9), s.Align(s.Center), s.Radius(7), s.Cursor(s.CursorPointer),
+		s.MinWidth(0), s.Hover(s.Background(pal.hover)), fades(100))
+	row.Label(func() string { return name() + " · " + m.choiceName(p) })
+	v.fx.sweeps(row, func() time.Time { a.watchModel(); return m.took[p] }, 0, true)
+	row.Children(func() {
+		ui.DynamicOn(done, func(on bool) {
+			if on {
+				gitCheck(14, pal.ok)
+				return
+			}
+			ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Margin(0, 3), s.NoShrink(true), s.Shadow(s.BoxShadow{Spread: 2, Color: pal.warnDot}))
+		})
+		ui.Text(name).Style(s.SingleLine(true), s.Shrink(1), s.MinWidth(0), s.MarginRight(s.AutoMargin))
+		ui.Text(func() string { a.watchModel(); return m.choiceName(p) }).Style(s.FontSize(12), s.NoWrap(true), s.NoShrink(true), s.TextColor(func() s.Color {
+			if done() {
+				return pal.dim
+			}
+			return pal.warn
+		}))
+	})
+	row.OnClick(func() { m.visit(p) })
+	return row
+}
+
+// autoCount says how much of the file was merged without asking.
+func (v *gitView) autoCount(m *docMerge) {
+	a, pal := v.a, v.pal
+	ui.DynamicOn(func() [2]int { a.watchModel(); return m.taken() }, func(n [2]int) {
+		if n == [2]int{} {
+			ui.Box().Style(s.Height(6))
+			return
+		}
+		ui.Row().Style(s.Margin(5, 13, 0), s.Padding(7, 0, 9), s.Gap(5), s.Align(s.Center), s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.line),
+			s.FontSize(12), s.FixedLineHeight(18), s.TextColor(pal.dim)).Children(func() {
+			ui.Text(gitPlural("已自动合并 %d 处", n[0]+n[1])).Style(s.NoWrap(true), s.MarginRight(s.AutoMargin))
+			words := m.words()
+			for _, k := range [2]int{1, 0} {
+				if n[k] > 0 {
+					ui.Icon(words[k].icon).Style(s.FontSize(14), s.NoShrink(true))
+					ui.Text(fmt.Sprint(n[k]))
+				}
 			}
 		})
 	})

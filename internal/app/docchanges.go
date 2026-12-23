@@ -3,11 +3,14 @@ package app
 import (
 	"bytes"
 	"fmt"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	model "github.com/Ciao1019/ArcMD/internal/document"
@@ -133,11 +136,32 @@ func readVersion(rel string, data []byte, exists bool) *model.Document {
 // they stood for.
 func (v *fileVersions) compare(rel string, open map[string]bool) {
 	o := editor.CompareOptions{Open: open}
-	if v.old == nil && v.new == nil {
-		v.cmp = editor.CompareLines(string(v.before), string(v.after), path.Base(rel), o)
-	} else {
+	if v.old != nil || v.new != nil {
 		v.cmp = editor.Compare(v.old, v.new, o)
+		return
 	}
+	before, after := string(v.before), string(v.after)
+	if vault.IsDatabase(rel) {
+		from, to := readableLinks(before), readableLinks(after)
+		if d := merge.UnifiedDiff(from, to, 0); d.Added == v.added && d.Removed == v.removed {
+			before, after = from, to
+		}
+	}
+	v.cmp = editor.CompareLines(before, after, path.Base(rel), o)
+}
+
+var escapedText = regexp.MustCompile(`(?:%[89A-Fa-f][0-9A-Fa-f])+`)
+
+// readableLinks shows the links of text as their files are named. The table of
+// a database has every character outside ASCII escaped in them.
+func readableLinks(text string) string {
+	return escapedText.ReplaceAllStringFunc(text, func(escaped string) string {
+		name, err := url.PathUnescape(escaped)
+		if err != nil || !utf8.ValidString(name) || strings.ContainsFunc(name, func(r rune) bool { return !unicode.IsPrint(r) }) {
+			return escaped
+		}
+		return name
+	})
 }
 
 // readPictures finds the pictures only the old version shows, and reads those
@@ -349,8 +373,8 @@ func (a *App) pageShows(space, rel string) bool {
 	if d == nil || a.updates.whatsNewOpen || d.space.ID != space || d.rel != rel {
 		return false
 	}
-	r := d.shownReview()
-	return r == nil || r.own()
+	c := a.coverFor(d)
+	return c == nil || c.own()
 }
 
 // reviewing reports whether the page shows what changed about the file rel:
@@ -468,22 +492,30 @@ func (r *docReview) moved() bool {
 	return y != 0
 }
 
-// leaveReview has the page of d show the document again.
-func (a *App) leaveReview(d *document) {
-	if r := a.reviewFor(d); r != nil {
-		r.leave()
+// leaveCover has the page of d show the document again.
+func (a *App) leaveCover(d *document) {
+	if c := a.coverFor(d); c != nil {
+		c.leave()
 	}
 }
 
-// stepChange goes to the next place that changed on the page of d.
-func (a *App) stepChange(d *document, by int) {
-	if r := a.reviewFor(d); r != nil {
-		r.step(by)
+// stepPlace goes to the next place that changed on the page of d, or that the
+// user has to decide about.
+func (a *App) stepPlace(d *document, by int) {
+	if c := a.coverFor(d); c != nil {
+		c.step(by)
 	}
 }
 
-// reviewCommands lists in the command bar what a page of changes can do.
-func (a *App) reviewCommands(r *docReview, cmd func(title, hint string, run func())) {
+func (r *docReview) menu(string, *editor.PopupMenu) {}
+
+func (r *docReview) file() (*space.Space, string) { return r.space, r.rel }
+
+func (r *docReview) pageEditor() *editor.Editor { return r.ed }
+
+// commands lists in the command bar what a page of changes can do.
+func (r *docReview) commands(cmd func(title, hint string, run func())) {
+	a := r.a
 	if r.cmp != nil && len(r.cmp.Places) > 0 {
 		cmd(i18n.T("上一处改动"), a.keyLabel("change-prev"), func() { r.step(-1) })
 		cmd(i18n.T("下一处改动"), a.keyLabel("change-next"), func() { r.step(1) })

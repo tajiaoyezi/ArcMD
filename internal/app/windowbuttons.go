@@ -88,7 +88,7 @@ func (a *App) captionBlocked() bool {
 		a.replace.open || a.tagRename.open || a.versions.open || a.cleanupModal.open ||
 		a.updates.window || a.updates.communityOpen || a.updates.sponsorOpen ||
 		a.pdfExport != nil || a.imgExport != nil || a.docxExport != nil ||
-		a.pluginModalOpen() || a.gitChanges.open || a.gitPanel.remote.open || (a.mergeUI.open && a.mergeUI.session != nil) ||
+		a.pluginModalOpen() || a.gitChanges.open || a.gitPanel.remote.open ||
 		a.unsaved.open || a.tour.open ||
 		(a.dbPeek.open && a.dbPeek.mode == dbview.OpenCenterPeek) ||
 		a.mainDocHasFullscreenModal() ||

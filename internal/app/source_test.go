@@ -264,7 +264,7 @@ func TestSourceModeUnsavedPromptAndDiskConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.checkDisk()
-	tt.Frame()
+	settleMerge(tt)
 	if !a.doc.conflict || !tt.HasText("保留我的修改") {
 		t.Fatalf("conflict bar not shown in source mode: conflict=%v texts=%q", a.doc.conflict, tt.Texts())
 	}

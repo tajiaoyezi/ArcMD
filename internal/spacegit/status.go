@@ -83,6 +83,9 @@ type PendingMerge struct {
 	Conflicts []MergeConflict   `json:"conflicts"`
 	// Resolved are the files that were among Conflicts.
 	Resolved []string `json:"resolved,omitempty"`
+	// Tables are the databases both sides changed. Their tables are written
+	// anew from the records when the merge is committed.
+	Tables []string `json:"tables,omitempty"`
 }
 
 // BranchInfo describes a local branch.

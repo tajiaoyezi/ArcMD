@@ -32,6 +32,10 @@ func BuildMarkdownSourceMap(md string) *MarkdownSourceMap {
 	}
 }
 
+// Document is the document md was parsed into to build the map. Changing its
+// blocks spoils the map.
+func (m *MarkdownSourceMap) Document() *document.Document { return m.doc }
+
 // MarkdownSourceOffset returns the rune offset in md matching anchor in doc.
 func MarkdownSourceOffset(doc *document.Document, md string, anchor SourceAnchor) int {
 	if doc == nil || md == "" || anchor.BlockID == "" {

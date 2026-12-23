@@ -465,20 +465,20 @@ func TestMDZInPlaceEditExternalConflictAndMissing(t *testing.T) {
 		}
 		a.modelChanged()
 		settle(tt)
-		if !a.doc.conflict || !tt.HasText("使用磁盘上的版本") || !tt.HasText("保留我的修改") {
+		if !a.doc.conflict || !tt.HasText("用磁盘上的版本") || !tt.HasText("保留我的修改") {
 			t.Fatalf("expected conflict bar for externally modified .mdz")
 		}
-		if tt.HasText("三栏合并…") {
+		if tt.HasText("逐处选择") {
 			t.Fatalf("conflict bar must not expose text three-way merge for binary .mdz archives")
 		}
 		for _, act := range a.actions() {
-			if strings.Contains(act.title, "三栏合并") {
+			if strings.Contains(act.title, "逐处选择") {
 				t.Fatalf("command palette must not expose three-way merge for .mdz conflict, got %q", act.title)
 			}
 		}
-		a.openMergeForDiskConflict(a.doc)
-		if a.mergeUI.open {
-			t.Fatalf("openMergeForDiskConflict must ignore .mdz archives")
+		a.settleOn(a.doc)
+		if len(a.merges) != 0 {
+			t.Fatalf("a .mdz archive must not be merged as text")
 		}
 		a.refreshGitChanges()
 		for _, item := range a.gitChanges.items {

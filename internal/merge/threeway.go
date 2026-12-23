@@ -3,8 +3,6 @@ package merge
 import (
 	"slices"
 	"strings"
-
-	"github.com/Ciao1019/ArcMD/internal/history"
 )
 
 // ChunkKind classifies a 3-way merge region across Left (Yours), Base, and Right (Theirs).
@@ -18,116 +16,28 @@ const (
 	ChunkConflict            // Both Left and Right changed Base in different ways
 )
 
-// ChangeTag refines how a side changed relative to the Center result for IDEA color coding.
-type ChangeTag uint8
-
-const (
-	TagNone ChangeTag = iota
-	TagInsert
-	TagDelete
-	TagModify
-	TagConflict
-)
-
-// Chunk is one aligned region across Left (Yours), Center (Result), and Right (Theirs).
+// Chunk is one aligned region across Base, Left (Yours), and Right (Theirs).
 type Chunk struct {
-	Index int
-	Kind  ChunkKind
+	Kind ChunkKind
 
 	BaseLines   []string
 	LeftLines   []string
 	RightLines  []string
 	ResultLines []string
 
-	// Resolution flags for interactive IDEA gutter actions.
-	LeftAccepted  bool
-	LeftIgnored   bool
-	RightAccepted bool
-	RightIgnored  bool
-
-	// Computed 0-based line ranges in each of the 3 panes (updated on rebuild).
-	LeftStart, LeftEnd     int
-	CenterStart, CenterEnd int
-	RightStart, RightEnd   int
-
-	// Intra-line grapheme spans comparing Left vs Center and Right vs Center.
-	LeftSpans  [][]history.Span
-	RightSpans [][]history.Span
+	LeftStart int // 0-based line of the Left text the region starts at
 }
 
-// Resolved reports whether this chunk requires no further user conflict resolution.
-func (ch *Chunk) Resolved() bool {
-	if ch.Kind == ChunkUnchanged {
-		return true
-	}
-	if ch.Kind != ChunkConflict {
-		return (ch.LeftAccepted || ch.LeftIgnored || ch.Kind == ChunkRightOnly) &&
-			(ch.RightAccepted || ch.RightIgnored || ch.Kind == ChunkLeftOnly)
-	}
-	// A conflict is resolved once the user explicitly accepts at least one side
-	// or dismisses both sides.
-	return ch.LeftAccepted || ch.RightAccepted || (ch.LeftIgnored && ch.RightIgnored)
-}
-
-// LeftActionable reports whether the Left gutter should show » / × buttons.
-func (ch *Chunk) LeftActionable() bool {
-	switch ch.Kind {
-	case ChunkLeftOnly, ChunkBothSame:
-		return !ch.LeftAccepted && !ch.LeftIgnored
-	case ChunkConflict:
-		return !ch.LeftAccepted && !ch.LeftIgnored
-	default:
-		return false
-	}
-}
-
-// RightActionable reports whether the Right gutter should show « / × buttons.
-func (ch *Chunk) RightActionable() bool {
-	switch ch.Kind {
-	case ChunkRightOnly:
-		return !ch.RightAccepted && !ch.RightIgnored
-	case ChunkBothSame:
-		return !ch.LeftAccepted && !ch.RightAccepted && !ch.RightIgnored
-	case ChunkConflict:
-		return !ch.RightAccepted && !ch.RightIgnored
-	default:
-		return false
-	}
-}
-
-// VisualTag returns IDEA's semantic color category for this chunk.
-func (ch *Chunk) VisualTag() ChangeTag {
-	if ch.Kind == ChunkUnchanged {
-		return TagNone
-	}
-	if ch.Kind == ChunkConflict && !ch.Resolved() {
-		return TagConflict
-	}
-	switch {
-	case len(ch.BaseLines) == 0 && len(ch.ResultLines) > 0:
-		return TagInsert
-	case len(ch.BaseLines) > 0 && len(ch.ResultLines) == 0:
-		return TagDelete
-	default:
-		return TagModify
-	}
-}
-
-// Session holds the live state of a 3-way merge between Left (Yours), Base, and Right (Theirs).
+// Session is a 3-way merge between Left (Yours), Base, and Right (Theirs).
 type Session struct {
-	BaseLines   []string
-	LeftLines   []string
-	RightLines  []string
-	ResultLines []string
-
+	BaseLines       []string
 	Chunks          []Chunk
 	TrailingNewline bool
 }
 
 // NewSession constructs a 3-way merge session from base, local (Left/Yours),
-// and remote (Right/Theirs). Non-conflicting changes start unapplied until
-// ApplyNonConflicting is called, or callers can invoke ApplyNonConflicting()
-// immediately for IDEA's one-step conflict focus.
+// and remote (Right/Theirs). Every region says what base says until
+// ApplyNonConflicting takes the changes of a single side.
 func NewSession(baseText, localText, remoteText string) *Session {
 	trailingNL := strings.HasSuffix(localText, "\n") || strings.HasSuffix(remoteText, "\n") || strings.HasSuffix(baseText, "\n")
 	base := SplitLines(baseText)
@@ -186,7 +96,6 @@ func NewSession(baseText, localText, remoteText string) *Session {
 
 		initRes := slices.Clone(bSlice)
 		chunks = append(chunks, Chunk{
-			Index:       len(chunks),
 			Kind:        kind,
 			BaseLines:   bSlice,
 			LeftLines:   lSlice,
@@ -212,7 +121,6 @@ func NewSession(baseText, localText, remoteText string) *Session {
 		runLen := j - i
 		sameSlice := slices.Clone(base[a.b : a.b+runLen])
 		chunks = append(chunks, Chunk{
-			Index:       len(chunks),
 			Kind:        ChunkUnchanged,
 			BaseLines:   sameSlice,
 			LeftLines:   slices.Clone(sameSlice),
@@ -228,296 +136,52 @@ func NewSession(baseText, localText, remoteText string) *Session {
 		emitChange(len(base), len(local), len(remote))
 	}
 
-	s := &Session{
-		BaseLines:       base,
-		LeftLines:       local,
-		RightLines:      remote,
-		Chunks:          chunks,
-		TrailingNewline: trailingNL,
+	left := 0
+	for i := range chunks {
+		chunks[i].LeftStart = left
+		left += len(chunks[i].LeftLines)
 	}
-	s.rebuildGeometry()
-	return s
+	return &Session{BaseLines: base, Chunks: chunks, TrailingNewline: trailingNL}
 }
 
-// ApplyNonConflicting applies all unhandled LeftOnly, RightOnly, and BothSame
-// chunks into ResultLines, leaving true Conflicts for user choice. Returns the
-// number of chunks applied.
+// ApplyNonConflicting takes what only one side changed, and what both changed
+// alike, and leaves true conflicts to the user. It returns how many regions
+// that were.
 func (s *Session) ApplyNonConflicting() int {
 	applied := 0
 	for i := range s.Chunks {
 		ch := &s.Chunks[i]
 		switch ch.Kind {
-		case ChunkLeftOnly:
-			if !ch.LeftAccepted && !ch.LeftIgnored {
-				ch.ResultLines = slices.Clone(ch.LeftLines)
-				ch.LeftAccepted = true
-				applied++
-			}
+		case ChunkLeftOnly, ChunkBothSame:
+			ch.ResultLines = slices.Clone(ch.LeftLines)
 		case ChunkRightOnly:
-			if !ch.RightAccepted && !ch.RightIgnored {
-				ch.ResultLines = slices.Clone(ch.RightLines)
-				ch.RightAccepted = true
-				applied++
-			}
-		case ChunkBothSame:
-			if !ch.LeftAccepted && !ch.RightAccepted && !ch.LeftIgnored && !ch.RightIgnored {
-				ch.ResultLines = slices.Clone(ch.LeftLines)
-				ch.LeftAccepted = true
-				ch.RightAccepted = true
-				applied++
-			}
+			ch.ResultLines = slices.Clone(ch.RightLines)
+		default:
+			continue
 		}
-	}
-	if applied > 0 {
-		s.rebuildGeometry()
+		applied++
 	}
 	return applied
 }
 
-// AcceptLeft applies LeftLines to chunk idx. On a Conflict chunk where Right
-// was already accepted, LeftLines are prepended before RightLines so accepting
-// both sides preserves both edits.
-func (s *Session) AcceptLeft(idx int) {
-	if idx < 0 || idx >= len(s.Chunks) {
-		return
-	}
-	ch := &s.Chunks[idx]
-	if ch.Kind == ChunkUnchanged || ch.LeftAccepted {
-		return
-	}
-	if ch.Kind == ChunkConflict && ch.RightAccepted {
-		combined := make([]string, 0, len(ch.LeftLines)+len(ch.RightLines))
-		combined = append(combined, ch.LeftLines...)
-		combined = append(combined, ch.RightLines...)
-		ch.ResultLines = combined
-	} else {
-		ch.ResultLines = slices.Clone(ch.LeftLines)
-	}
-	ch.LeftAccepted = true
-	ch.LeftIgnored = false
-	if ch.Kind == ChunkBothSame {
-		ch.RightAccepted = true
-	}
-	s.rebuildGeometry()
-}
-
-// AcceptRight applies RightLines to chunk idx. On a Conflict chunk where Left
-// was already accepted, RightLines are appended after LeftLines so accepting
-// both sides keeps both contributions.
-func (s *Session) AcceptRight(idx int) {
-	if idx < 0 || idx >= len(s.Chunks) {
-		return
-	}
-	ch := &s.Chunks[idx]
-	if ch.Kind == ChunkUnchanged || ch.RightAccepted {
-		return
-	}
-	if ch.Kind == ChunkConflict && ch.LeftAccepted {
-		combined := make([]string, 0, len(ch.ResultLines)+len(ch.RightLines))
-		combined = append(combined, ch.ResultLines...)
-		combined = append(combined, ch.RightLines...)
-		ch.ResultLines = combined
-	} else {
-		ch.ResultLines = slices.Clone(ch.RightLines)
-	}
-	ch.RightAccepted = true
-	ch.RightIgnored = false
-	if ch.Kind == ChunkBothSame {
-		ch.LeftAccepted = true
-	}
-	s.rebuildGeometry()
-}
-
-// IgnoreLeft dismisses Left's change on chunk idx without modifying ResultLines.
-func (s *Session) IgnoreLeft(idx int) {
-	if idx < 0 || idx >= len(s.Chunks) {
-		return
-	}
-	ch := &s.Chunks[idx]
-	if ch.Kind == ChunkUnchanged {
-		return
-	}
-	ch.LeftIgnored = true
-	s.rebuildGeometry()
-}
-
-// IgnoreRight dismisses Right's change on chunk idx without modifying ResultLines.
-func (s *Session) IgnoreRight(idx int) {
-	if idx < 0 || idx >= len(s.Chunks) {
-		return
-	}
-	ch := &s.Chunks[idx]
-	if ch.Kind == ChunkUnchanged {
-		return
-	}
-	ch.RightIgnored = true
-	s.rebuildGeometry()
-}
-
-// ResetChunk restores chunk idx back to its initial unresolved Base state.
-func (s *Session) ResetChunk(idx int) {
-	if idx < 0 || idx >= len(s.Chunks) {
-		return
-	}
-	ch := &s.Chunks[idx]
-	if ch.Kind == ChunkUnchanged {
-		return
-	}
-	ch.ResultLines = slices.Clone(ch.BaseLines)
-	ch.LeftAccepted, ch.LeftIgnored = false, false
-	ch.RightAccepted, ch.RightIgnored = false, false
-	s.rebuildGeometry()
-}
-
-// AcceptAllLeft resolves every unresolved chunk using Left (Yours).
-func (s *Session) AcceptAllLeft() {
-	for i := range s.Chunks {
-		ch := &s.Chunks[i]
-		if ch.Kind == ChunkUnchanged {
-			continue
-		}
-		switch ch.Kind {
-		case ChunkLeftOnly, ChunkBothSame, ChunkConflict:
-			if !ch.Resolved() {
-				ch.ResultLines = slices.Clone(ch.LeftLines)
-				ch.LeftAccepted = true
-				ch.RightIgnored = true
-			}
-		case ChunkRightOnly:
-			if !ch.RightAccepted && !ch.RightIgnored {
-				ch.ResultLines = slices.Clone(ch.RightLines)
-				ch.RightAccepted = true
-			}
-		}
-	}
-	s.rebuildGeometry()
-}
-
-// AcceptAllRight resolves every unresolved chunk using Right (Theirs).
-func (s *Session) AcceptAllRight() {
-	for i := range s.Chunks {
-		ch := &s.Chunks[i]
-		if ch.Kind == ChunkUnchanged {
-			continue
-		}
-		switch ch.Kind {
-		case ChunkRightOnly, ChunkBothSame, ChunkConflict:
-			if !ch.Resolved() {
-				ch.ResultLines = slices.Clone(ch.RightLines)
-				ch.RightAccepted = true
-				ch.LeftIgnored = true
-			}
-		case ChunkLeftOnly:
-			if !ch.LeftAccepted && !ch.LeftIgnored {
-				ch.ResultLines = slices.Clone(ch.LeftLines)
-				ch.LeftAccepted = true
-			}
-		}
-	}
-	s.rebuildGeometry()
-}
-
-// UnresolvedConflicts returns the number of ChunkConflict regions not yet resolved.
+// UnresolvedConflicts returns the number of conflicts.
 func (s *Session) UnresolvedConflicts() int {
 	n := 0
 	for i := range s.Chunks {
-		if s.Chunks[i].Kind == ChunkConflict && !s.Chunks[i].Resolved() {
+		if s.Chunks[i].Kind == ChunkConflict {
 			n++
 		}
 	}
 	return n
 }
 
-// PendingChanges returns the number of non-conflicting change chunks not yet handled.
-func (s *Session) PendingChanges() int {
-	n := 0
-	for i := range s.Chunks {
-		ch := &s.Chunks[i]
-		if ch.Kind != ChunkUnchanged && ch.Kind != ChunkConflict && !ch.Resolved() {
-			n++
-		}
-	}
-	return n
-}
-
-// ResultText returns the full merged document text.
+// ResultText returns the merged text, where conflicts say what base says.
 func (s *Session) ResultText() string {
-	return JoinLines(s.ResultLines, s.TrailingNewline)
-}
-
-// DraftText returns the text to start merging by hand from: ResultText with
-// both versions of each unresolved conflict, Left's first, except a side
-// already dismissed.
-func (s *Session) DraftText() string {
 	var lines []string
 	for i := range s.Chunks {
-		ch := &s.Chunks[i]
-		if ch.Kind != ChunkConflict || ch.Resolved() {
-			lines = append(lines, ch.ResultLines...)
-			continue
-		}
-		if !ch.LeftIgnored {
-			lines = append(lines, ch.LeftLines...)
-		}
-		if !ch.RightIgnored {
-			lines = append(lines, ch.RightLines...)
-		}
+		lines = append(lines, s.Chunks[i].ResultLines...)
 	}
 	return JoinLines(lines, s.TrailingNewline)
-}
-
-func (s *Session) rebuildGeometry() {
-	lPos, cPos, rPos := 0, 0, 0
-	var res []string
-	for i := range s.Chunks {
-		ch := &s.Chunks[i]
-		ch.LeftStart = lPos
-		lPos += len(ch.LeftLines)
-		ch.LeftEnd = lPos
-
-		ch.CenterStart = cPos
-		cPos += len(ch.ResultLines)
-		ch.CenterEnd = cPos
-		res = append(res, ch.ResultLines...)
-
-		ch.RightStart = rPos
-		rPos += len(ch.RightLines)
-		ch.RightEnd = rPos
-
-		if ch.Kind != ChunkUnchanged {
-			ch.LeftSpans = sideSpans(ch.ResultLines, ch.LeftLines)
-			ch.RightSpans = sideSpans(ch.ResultLines, ch.RightLines)
-		} else {
-			ch.LeftSpans = nil
-			ch.RightSpans = nil
-		}
-	}
-	s.ResultLines = res
-}
-
-func sideSpans(center, side []string) [][]history.Span {
-	if len(side) == 0 {
-		return nil
-	}
-	out := make([][]history.Span, len(side))
-	if len(center) == 0 {
-		return out
-	}
-	diff := history.Diff(center, side)
-	addIdx := 0
-	for _, dl := range diff {
-		if dl.Op == history.Added {
-			if addIdx < len(out) {
-				out[addIdx] = dl.Spans
-				addIdx++
-			}
-		} else if dl.Op == history.Same {
-			if addIdx < len(out) {
-				addIdx++
-			}
-		}
-	}
-	return out
 }
 
 // matchAnchors returns a mapping from each index in a to its matched LCS index
@@ -544,7 +208,28 @@ func matchAnchors(a, b []string) []int {
 
 	ma := a[head : len(a)-tail]
 	mb := b[head : len(b)-tail]
-	if len(ma) == 0 || len(mb) == 0 || len(ma)*len(mb) > 4_000_000 {
+	if len(ma) == 0 || len(mb) == 0 {
+		return m
+	}
+	if len(ma)*len(mb) > 4_000_000 {
+		// Too long to compare every line with every other one. The lines that
+		// both have once split them into parts that are short enough.
+		pairs := uniqueAnchors(ma, mb)
+		if len(pairs) == 0 {
+			return m
+		}
+		i, j := 0, 0
+		for _, p := range append(pairs, [2]int{len(ma), len(mb)}) {
+			for k, l := range matchAnchors(ma[i:p[0]], mb[j:p[1]]) {
+				if l >= 0 {
+					m[head+i+k] = head + j + l
+				}
+			}
+			if p[0] < len(ma) {
+				m[head+p[0]] = head + p[1]
+			}
+			i, j = p[0]+1, p[1]+1
+		}
 		return m
 	}
 
@@ -575,6 +260,54 @@ func matchAnchors(a, b []string) []int {
 		}
 	}
 	return m
+}
+
+// uniqueAnchors pairs the lines that stand once in a and once in b, as many of
+// them as keep their order.
+func uniqueAnchors(a, b []string) [][2]int {
+	type line struct{ inA, inB, at int }
+	lines := make(map[string]*line, len(b))
+	for j, text := range b {
+		if l := lines[text]; l != nil {
+			l.inB++
+		} else {
+			lines[text] = &line{inB: 1, at: j}
+		}
+	}
+	for _, text := range a {
+		if l := lines[text]; l != nil {
+			l.inA++
+		}
+	}
+	// ends[n] is the pair that ends the best run of n+1 pairs so far, and
+	// before[p] the pair that comes before p in its run.
+	var pairs [][2]int
+	var ends, before []int
+	for i, text := range a {
+		l := lines[text]
+		if l == nil || l.inA != 1 || l.inB != 1 {
+			continue
+		}
+		n, _ := slices.BinarySearchFunc(ends, l.at, func(end, at int) int { return pairs[end][1] - at })
+		prev := -1
+		if n > 0 {
+			prev = ends[n-1]
+		}
+		if n == len(ends) {
+			ends = append(ends, len(pairs))
+		} else {
+			ends[n] = len(pairs)
+		}
+		pairs, before = append(pairs, [2]int{i, l.at}), append(before, prev)
+	}
+	if len(ends) == 0 {
+		return nil
+	}
+	run := make([][2]int, len(ends))
+	for n, p := len(ends)-1, ends[len(ends)-1]; p >= 0; n, p = n-1, before[p] {
+		run[n] = pairs[p]
+	}
+	return run
 }
 
 func lcsLines(a, b []string) []string {

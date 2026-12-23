@@ -355,7 +355,7 @@ func (a *App) pluginConfig(p *plugin.Installed) map[string]any {
 }
 
 func (a *App) pluginModalOpen() bool {
-	return a.pluginsUI.install.open || a.pluginsUI.settings.open || a.pluginsUI.sheet.open || a.gitChanges.open || a.mergeUI.open
+	return a.pluginsUI.install.open || a.pluginsUI.settings.open || a.pluginsUI.sheet.open || a.gitChanges.open
 }
 
 func pluginIconSVG(name string) *ui.SVG {
@@ -2047,7 +2047,7 @@ func (a *App) editorPluginMenuItems(hasSelection bool, run func(func())) []edito
 						run(func() {
 							// An open menu may outlive the selection or plugin version.
 							current := a.enabledPluginVersion(p.Manifest)
-							if current == nil || !pluginRichDoc(a.doc) || a.doc.ed.Composing() ||
+							if current == nil || !a.pluginRichDoc(a.doc) || a.doc.ed.Composing() ||
 								(needsSelection && a.doc.ed.Anchor == a.doc.ed.Caret) {
 								return
 							}
@@ -2328,6 +2328,7 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 		touched := spaceSvc.Touched()
 		if len(touched) > 0 || p.Manifest.ID == cloudSyncPluginID {
 			a.invalidateConflictsCache()
+			a.refreshMerges()
 		}
 		if len(touched) > 0 {
 			touchedSpaces := map[string]bool{}
@@ -2351,10 +2352,11 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 			a.refreshGitChanges()
 		}
 		if cmdID == "sync-now" && !quiet {
-			if conflicts := a.loadPersistedConflicts(); len(conflicts) > 0 && !a.mergeUI.open {
-				a.pluginsUI.settings.open = false
-				a.gitChanges.open = false
-				a.openMergeForConflict(conflicts[0])
+			if n := a.conflictsLeft(mergeCloud); n > 0 {
+				a.gitToast(gitPlural("%d 篇文档在本机和云端都改过", n), i18n.T("决定以后会自动上传"), i18n.T("解决"), func() {
+					a.pluginsUI.settings.open, a.gitChanges.open = false, false
+					a.settleNext(mergeCloud)
+				})
 			}
 		}
 
@@ -2385,8 +2387,8 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 	}()
 }
 
-func pluginRichDoc(d *document) bool {
-	return d != nil && d.shownReview() == nil && d.loadErr == nil && !d.source &&
+func (a *App) pluginRichDoc(d *document) bool {
+	return d != nil && a.coverFor(d) == nil && d.loadErr == nil && !d.source &&
 		!d.isWhiteboard() && !d.isDatabase() && !d.isPDF() && !d.isBook() && !d.isMDZ() &&
 		d.ed != nil
 }
@@ -2403,7 +2405,7 @@ type pluginEditTarget struct {
 
 func (a *App) capturePluginEditTarget() pluginEditTarget {
 	d := a.doc
-	if !pluginRichDoc(d) || d.ed.Composing() {
+	if !a.pluginRichDoc(d) || d.ed.Composing() {
 		return pluginEditTarget{}
 	}
 	t := pluginEditTarget{doc: d, model: d.ed.Doc, revision: d.ed.Revision()}
@@ -2449,7 +2451,7 @@ func (a *App) applyPluginEdits(origin pluginEditTarget, edits []plugin.Edit) str
 	if !origin.active(a) {
 		return "文档已切换，未应用插件修改。"
 	}
-	if !pluginRichDoc(target) {
+	if !a.pluginRichDoc(target) {
 		return "当前视图不支持应用插件修改。"
 	}
 	if target.ed.ReadOnly {

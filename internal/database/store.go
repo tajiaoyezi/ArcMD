@@ -1252,6 +1252,24 @@ func (s *Store) EncodeMarkdown(now time.Time) (string, error) {
 	return EncodeDatabaseMarkdownRelative(dbDir, db, snap)
 }
 
+// RefreshSnapshot returns text, the database file dbRel, with its table
+// written anew from the records in the space.
+func RefreshSnapshot(spaceRoot, dbRel, text string, now time.Time) (string, error) {
+	db, err := DecodeDatabaseMarkdown(text)
+	if err != nil {
+		return "", err
+	}
+	store := NewStore(spaceRoot, dbRel, db)
+	if _, err := store.Refresh(nil); err != nil {
+		return "", err
+	}
+	fresh, err := store.EncodeMarkdown(now)
+	if err != nil {
+		return "", err
+	}
+	return withSnapshotOf(text, fresh), nil
+}
+
 // --- Schema & View Mutations ---
 
 // AddProperty appends prop to the schema and adds it to all views.

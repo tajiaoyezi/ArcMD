@@ -188,7 +188,7 @@ type document struct {
 	modeAt                     time.Time
 	// conflict is set when the file changed elsewhere while the document
 	// has unsaved edits, diskNow holding what the file says; missing when
-	// the file went. Saving waits for the user either way (conflictBar).
+	// the file went. Saving waits for the user either way (offerStrip).
 	conflict bool
 	diskNow  string
 	missing  bool
@@ -433,8 +433,8 @@ func (a *App) handleEditorAskAssistant(action, selection string) {
 	}
 }
 
-func (d *document) toolbarRichEditor() *editor.Editor {
-	if d == nil || d.shownReview() != nil {
+func (a *App) toolbarRichEditor(d *document) *editor.Editor {
+	if d == nil || a.coverFor(d) != nil {
 		return nil
 	}
 	if !d.source {

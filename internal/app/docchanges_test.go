@@ -434,7 +434,7 @@ func TestReviewOfOtherKinds(t *testing.T) {
 			continue
 		}
 		ed := d.review().ed
-		ed.SmoothScrollToSlot(slot.Key)
+		ed.GlideToPlace(editor.Place{Slots: []string{slot.Key}})
 		d.settle()
 		y := ed.Scroll.Y()
 		in, _ := ed.SlotRect(slot.Key)
@@ -449,9 +449,11 @@ func TestReviewOfOtherKinds(t *testing.T) {
 
 	d.a.gitReview(docDemoTasks, "")
 	d.settle()
-	d.has("和上次提交相比 +2 −1", "第 1 处，共 1 处", "返回编辑")
-	if page := d.page(); !strings.Contains(page, "| 灰度名单 | 林夏 | 未开始 |") || !strings.Contains(page, "| 灰度名单 | 林夏 | 进行中 |") {
-		t.Fatalf("expected both lines of the table's file, got %q", page)
+	d.has("和上次提交相比 +4 −2", "第 1 处，共 2 处", "返回编辑") // its row in the order, and in the table
+	for _, status := range []string{"未开始", "进行中"} {
+		if line := "| [灰度名单](任务/灰度名单.md) | 林夏 | " + status + " |"; !strings.Contains(d.page(), line) {
+			t.Fatalf("expected %q in %q", line, d.page())
+		}
 	}
 
 	// Of a picture both show, and the file is not one that can be written.
@@ -547,4 +549,23 @@ func TestReviewInEnglish(t *testing.T) {
 	d.a.gitReview(docDemoKinds, "")
 	d.settle()
 	d.has("Page icon", "Cover", "Word Goal")
+}
+
+func TestReadableLinks(t *testing.T) {
+	for text, want := range map[string]string{
+		"[灰度](%E4%BB%BB%E5%8A%A1/%E7%81%B0%E5%BA%A6%20a.md)": "[灰度](任务/灰度%20a.md)",
+		"100%, %E4%BB, %e4%bb%bb":                            "100%, %E4%BB, 任",
+		"%C2%A0%E2%80%AE":                                    "%C2%A0%E2%80%AE", // nothing one could see
+	} {
+		if got := readableLinks(text); got != want {
+			t.Errorf("readableLinks(%q) = %q, want %q", text, got, want)
+		}
+	}
+
+	// A change that is only one of the escapes shows them.
+	v := fileVersions{before: []byte("[a](任.md)\n"), after: []byte("[a](%E4%BB%BB.md)\n"), added: 1, removed: 1}
+	v.compare(docDemoTasks, nil)
+	if page := blockTexts(v.cmp.Doc.Blocks); !strings.Contains(page, "(任.md)") || !strings.Contains(page, "%E4%BB%BB") {
+		t.Fatalf("the page is %q", page)
+	}
 }

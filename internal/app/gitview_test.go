@@ -930,8 +930,10 @@ func TestGitAbandonedMergeKeepsDecisions(t *testing.T) {
 		}
 		d.a.gitResolve(gitDemoMinutes)
 		d.tt.Frame()
-		d.a.mergeUI.session.AcceptAllRight()
-		d.a.commitThreeWayMerge()
+		m := d.a.openMerge(d.a.doc)
+		m.chooseRest(1)
+		settleMerge(d.tt)
+		m.finish()
 		d.settle()
 		if !strings.Contains(d.read(gitDemoMinutes), "只开放给报名的内测用户") || d.a.gitPanelConflictCount() != 1 {
 			t.Fatal("expected one file decided")

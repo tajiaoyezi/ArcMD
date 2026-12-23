@@ -1752,63 +1752,6 @@ func gitDiffColors(t *ui.Theme, l spaceLook) gitDiffLook {
 	}
 }
 
-// mergeLook holds the color tokens for the IntelliJ IDEA-style 3-way merge view,
-// layered translucently over the active Space's theme.
-type mergeLook struct {
-	paneBg, centerBg, headerBg, gutterBg, border style.Color
-	lineNum, text, muted                         style.Color
-
-	conflictRow, conflictWord, conflictRibbon, conflictStroke, conflictInk style.Color
-	modRow, modWord, modRibbon, modStroke                                  style.Color
-	insRow, insWord, insRibbon, insStroke, insInk                          style.Color
-	delRow, delRibbon, delStroke                                           style.Color
-	actionBg, actionHover, actionInk                                       style.Color
-}
-
-func ideaMergeColors(t *ui.Theme, l spaceLook) mergeLook {
-	face := l.opaqueTop()
-	red := style.Hex("#EF4444")
-	blue := style.Hex("#3B82F6")
-	green := style.Hex("#22C55E")
-	slate := style.Hex("#64748B")
-
-	return mergeLook{
-		paneBg:   pick(t, face.Mix(white, 0.62).Alpha(0.46), white.Alpha(0.035)),
-		centerBg: pick(t, face.Mix(white, 0.80).Alpha(0.64), white.Alpha(0.075)),
-		headerBg: pick(t, face.Mix(white, 0.34).Alpha(0.55), white.Alpha(0.06)),
-		gutterBg: pick(t, face.Mix(black, 0.04).Alpha(0.34), black.Alpha(0.20)),
-		border:   pick(t, l.text.Alpha(0.12), white.Alpha(0.12)),
-		lineNum:  t.Text.Alpha(0.42),
-		text:     t.Text,
-		muted:    t.TextMuted,
-
-		conflictRow:    pick(t, red.Alpha(0.14), red.Alpha(0.22)),
-		conflictWord:   pick(t, red.Alpha(0.28), red.Alpha(0.38)),
-		conflictRibbon: pick(t, red.Alpha(0.24), red.Alpha(0.30)),
-		conflictStroke: pick(t, red.Alpha(0.66), style.Hex("#F87171").Alpha(0.72)),
-		conflictInk:    pick(t, style.Hex("#DC2626"), style.Hex("#FCA5A5")),
-
-		modRow:    pick(t, blue.Alpha(0.13), blue.Alpha(0.20)),
-		modWord:   pick(t, blue.Alpha(0.26), blue.Alpha(0.36)),
-		modRibbon: pick(t, blue.Alpha(0.20), blue.Alpha(0.26)),
-		modStroke: pick(t, blue.Alpha(0.56), style.Hex("#60A5FA").Alpha(0.64)),
-
-		insRow:    pick(t, green.Alpha(0.13), green.Alpha(0.19)),
-		insWord:   pick(t, green.Alpha(0.26), green.Alpha(0.35)),
-		insRibbon: pick(t, green.Alpha(0.21), green.Alpha(0.26)),
-		insStroke: pick(t, green.Alpha(0.58), style.Hex("#4ADE80").Alpha(0.64)),
-		insInk:    pick(t, style.Hex("#15803D"), style.Hex("#4ADE80")),
-
-		delRow:    pick(t, slate.Alpha(0.13), slate.Alpha(0.22)),
-		delRibbon: pick(t, slate.Alpha(0.19), slate.Alpha(0.26)),
-		delStroke: pick(t, slate.Alpha(0.48), slate.Alpha(0.56)),
-
-		actionBg:    pick(t, white.Alpha(0.72), white.Alpha(0.14)),
-		actionHover: pick(t, white.Alpha(0.92), white.Alpha(0.24)),
-		actionInk:   t.Text,
-	}
-}
-
 // moreMenuLook holds the color tokens for the top-right "More" quick-control
 // popover (quick view tiles, inline page width & zoom controls, and compact
 // document actions). Its surface, rows and highlight are those of every glass

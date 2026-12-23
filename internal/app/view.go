@@ -298,7 +298,6 @@ func (a *App) windowContents(c *ui.Context, lookRev *ui.Signal[uint64]) {
 	a.pluginDialogs()
 	a.modalView(func() bool { return a.gitChanges.open }, a.gitChangesView)
 	a.modalView(func() bool { return a.gitPanel.remote.open }, a.gitRemoteModalView)
-	a.modalView(func() bool { return a.mergeUI.open }, a.mergeView)
 	a.modalView(func() bool { return a.unsaved.open }, a.unsavedPromptView)
 	a.modalView(func() bool { return a.qa.historyDeleteID != "" }, a.qaHistoryDeleteModal)
 	a.modalView(func() bool { return a.dbPeek.open && a.dbPeek.mode == dbview.OpenCenterPeek }, a.databasePeekModal)
@@ -517,11 +516,11 @@ func (a *App) shortcuts() {
 			} else if len(a.picks) > 0 {
 				a.clearPicks("")
 			} else {
-				a.leaveReview(a.doc)
+				a.leaveCover(a.doc)
 			}
 		})
-		a.commandShortcut("change-prev", func() { a.stepChange(a.doc, -1) })
-		a.commandShortcut("change-next", func() { a.stepChange(a.doc, 1) })
+		a.commandShortcut("change-prev", func() { a.stepPlace(a.doc, -1) })
+		a.commandShortcut("change-next", func() { a.stepPlace(a.doc, 1) })
 		a.commandShortcut("palette", func() { a.openPalette() })
 		// Library allows switching workspace modes, while a dialog over it
 		// must keep its keyboard focus and pending edits.
@@ -901,7 +900,7 @@ type documentPresentation struct {
 	draftRoot                            string
 	draftCardOpen                        bool
 	doc                                  *document
-	review                               *docReview
+	cover                                pageCover
 	space                                *space.Space
 	key                                  string
 	mapView                              *editor.MindMap
@@ -919,7 +918,7 @@ func (a *App) pagePresentation(d *document) documentPresentation {
 		m.draftRoot = a.spaceForm.root
 		m.draftCardOpen = a.spaceForm.cardOpen
 	}
-	m.review = a.reviewFor(d)
+	m.cover = a.coverFor(d)
 	if d != nil {
 		m.key = d.viewKey()
 		if d.mdz != nil {
@@ -964,8 +963,8 @@ func (a *App) documentContent(d *document, cardWidth float32) {
 		a.whatsNewDocumentView(cardWidth)
 		return
 	}
-	if r := a.reviewFor(d); r != nil {
-		a.reviewPage(r, cardWidth)
+	if cover := a.coverFor(d); cover != nil {
+		cover.view(cardWidth)
 		return
 	}
 	if d == nil {
@@ -1033,7 +1032,6 @@ func (a *App) documentContent(d *document, cardWidth float32) {
 		})
 	}
 	page.Children(func() {
-		a.documentConflictBars(d)
 		if d.isWhiteboard() {
 			editor.BoardView(d.board, a.boardOptionsFor(d)).Key(d.viewKey())
 		} else if d.isPDF() {
@@ -1192,8 +1190,8 @@ func (a *App) address(reserveDrag bool) {
 			ui.Text("v"+ver+" "+i18n.T("更新日志")+".md").Style(style.FontWeight(500), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 			return
 		}
-		if r := a.reviewFor(a.doc); r != nil && !r.own() {
-			a.addressOf(r.space, r.rel)
+		if c := a.coverFor(a.doc); c != nil && !c.own() {
+			a.addressOf(c.file())
 			return
 		}
 		if a.doc == nil {

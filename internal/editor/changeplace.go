@@ -97,10 +97,10 @@ type rowNote struct {
 
 // layoutChangeNote places note after r's last line, or on a line of its own
 // when it does not fit, and returns the height that adds.
-func (e *Editor) layoutChangeNote(r *row, note string, width float32) float32 {
+func (e *Editor) layoutChangeNote(r row, note string, width float32) float32 {
 	z := e.zoomFactor()
-	r.note = &rowNote{layout: e.cachedTextLayout(note, textlayout.Font{Family: "system-ui", Size: 11.5 * z})}
-	w, _ := r.note.layout.Size()
+	n := rowNote{layout: e.cachedTextLayout(note, textlayout.Font{Family: "system-ui", Size: 11.5 * z})}
+	w, _ := n.layout.Size()
 	w += 14 * z
 	h := 20 * z
 	var last ui.Rect
@@ -111,17 +111,24 @@ func (e *Editor) layoutChangeNote(r *row, note string, width float32) float32 {
 	if last.W > 0 {
 		x += last.W + 12*z
 	}
+	more := float32(0)
 	if x+w <= width {
-		r.note.rect = ui.Rect{X: x, Y: last.Y + (last.H-h)/2, W: w, H: h}
-		return 0
+		n.rect = ui.Rect{X: x, Y: last.Y + (last.H-h)/2, W: w, H: h}
+	} else {
+		_, textH := r.layout.Size()
+		n.rect = ui.Rect{Y: textH + 4*z, W: w, H: h}
+		more = 4*z + h
 	}
-	_, textH := r.layout.Size()
-	r.note.rect = ui.Rect{Y: textH + 4*z, W: w, H: h}
-	return 4*z + h
+	if e.rowNotes == nil {
+		e.rowNotes = map[string]rowNote{}
+	}
+	e.rowNotes[r.leaf.Block.ID] = n
+	return more
 }
 
 func (e *Editor) paintChangeNote(p *ui.Painter, bounds ui.Rect, r row, dx, dy float32, t *ui.Theme, progress float32) {
-	if r.note == nil {
+	note, ok := e.rowNotes[r.leaf.Block.ID]
+	if !ok {
 		return
 	}
 	progress = e.markProgress(r.leaf.Owner, progress)
@@ -130,12 +137,12 @@ func (e *Editor) paintChangeNote(p *ui.Painter, bounds ui.Rect, r row, dx, dy fl
 	}
 	z := e.zoomFactor()
 	accent := e.changeAccentColor(t)
-	box := r.note.rect
+	box := note.rect
 	box.X += bounds.X + r.x + dx
 	box.Y += bounds.Y + r.y + dy
 	p.Fill(box, scaleColorAlpha(accent, .11*progress), 6*z)
-	_, h := r.note.layout.Size()
-	r.note.layout.Draw(p, box.X+7*z, box.Y+(box.H-h)/2, scaleColorAlpha(accent, progress))
+	_, h := note.layout.Size()
+	note.layout.Draw(p, box.X+7*z, box.Y+(box.H-h)/2, scaleColorAlpha(accent, progress))
 }
 
 // blockBand is where the content of a top-level block starts and ends,
@@ -148,8 +155,8 @@ func (e *Editor) blockBand(id string) (top, bottom float32, ok bool) {
 	if i, found := e.rowIDs[id]; found {
 		r := *e.indexedRow(i)
 		band := e.changeBlockVisualRect(r)
-		if r.note != nil {
-			band.H = max(band.H, r.y+r.note.rect.Y+r.note.rect.H-band.Y)
+		if note, ok := e.rowNotes[id]; ok {
+			band.H = max(band.H, r.y+note.rect.Y+note.rect.H-band.Y)
 		}
 		return band.Y, band.Y + band.H, true
 	}
@@ -239,12 +246,24 @@ func (e *Editor) PlaceScroll(p Place) (float32, bool) {
 	return min(max(0, y0-above), e.outlineState.scrollMax), true
 }
 
-// GlideToPlace scrolls smoothly until p shows.
+// GlideToPlace scrolls smoothly until p shows, and unfolds what hides it.
 func (e *Editor) GlideToPlace(p Place) {
 	if p.empty() {
 		return
 	}
-	e.pendingScroll = pendingTargetScroll{place: p}
+	ids := slices.Clone(p.Blocks)
+	for _, sl := range e.slots {
+		if slices.Contains(p.Slots, sl.Key) {
+			ids = append(ids, sl.Before)
+		}
+	}
+	for _, id := range ids {
+		if id != "" && e.Engine.Reveal(id) {
+			e.unfoldPending, e.ready = true, false
+			e.sync()
+		}
+	}
+	e.pendingScroll = p
 	e.invalidate()
 }
 
