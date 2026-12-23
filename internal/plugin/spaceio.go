@@ -369,6 +369,7 @@ func (f *FolderSpaces) WriteFile(spaceID, rel string, data []byte, expectedSHA25
 	if err != nil {
 		return SpaceFileMeta{}, &SpaceError{Code: CodeInvalidArgument, Err: err}
 	}
+	defer fsutil.Exclusive()()
 	if info, err := os.Lstat(full); err == nil {
 		if info.Mode()&fs.ModeSymlink != 0 || !info.Mode().IsRegular() {
 			return SpaceFileMeta{}, &SpaceError{Code: CodeInvalidArgument, Err: fmt.Errorf("path %q is not a regular file", rel)}
