@@ -194,6 +194,68 @@ func TestMergeTextTakesBackWhatItTook(t *testing.T) {
 	}
 }
 
+// samePage fails when the page of a merge shows something else than its text
+// says once it is read again.
+func samePage(t *testing.T, m *mergeText) {
+	t.Helper()
+	page := m.page()
+	at := map[string][]*model.Block{}
+	for _, sl := range page.slots {
+		if sl.place != nil {
+			at[sl.before] = append(at[sl.before], m.chosen(sl.place)...)
+		}
+	}
+	var shown []*model.Block
+	for _, b := range page.doc.Blocks {
+		shown = append(append(shown, at[b.ID]...), b)
+	}
+	shown = filledBlocks(append(shown, at[""]...))
+	if saved := filledBlocks(editor.ImportMarkdown(m.text()).Blocks); !alikeBlocks(shown, saved) {
+		t.Fatalf("the page shows\n%s\nand the text says\n%s\n%s", blockTexts(shown), blockTexts(saved), m.text())
+	}
+}
+
+// What stands around other blocks is one change with its beginning and its
+// end, and half of it never stays.
+func TestMergeTextTakesBackBothEnds(t *testing.T) {
+	const plain = "# 说明\n\n安装\n\n先装好依赖。\n\n- 买菜\n\n结尾。\n"
+	toggle := strings.Replace(plain, "安装\n\n先装好依赖。", "<details open>\n<summary>安装</summary>\n\n先装好依赖。\n\n</details>", 1)
+	colored := strings.Replace(plain, "- 买菜", "<div style=\"background-color:#FFF67A\" data-bg=\"yellow\">\n\n- 买菜\n\n</div>", 1)
+	for _, c := range []struct{ name, base, remote string }{
+		{"put into a toggle", plain, toggle},
+		{"taken out of a toggle", toggle, plain},
+		{"a background given", plain, colored},
+		{"a background taken away", colored, plain},
+	} {
+		local := strings.Replace(c.base, "结尾。", "结尾，本机改过。", 1)
+		m := newMergeText(c.base, local, c.remote, "")
+		if len(m.places) != 0 || len(m.autos) != 2 {
+			t.Fatalf("%s: %d places and %d changes, want none and 2", c.name, len(m.places), len(m.autos))
+		}
+		if got, want := m.text(), strings.Replace(c.remote, "结尾。", "结尾，本机改过。", 1); got != want {
+			t.Fatalf("%s: merged %q, want %q", c.name, got, want)
+		}
+		samePage(t, m)
+		m.autos[0].undone = true
+		if got := m.text(); got != local {
+			t.Fatalf("%s, taken back: %q, want %q", c.name, got, local)
+		}
+		samePage(t, m)
+	}
+}
+
+// A blank line is told of when it makes other blocks, and only then.
+func TestMergeTextBlankLines(t *testing.T) {
+	const base = "甲。\n\n乙。\n\n丙。\n"
+	local := strings.Replace(base, "丙。", "丙，改过。", 1)
+	m := newMergeText(base, local, "甲。\n乙。\n\n丙。\n", "")
+	wantMergePage(t, m, "(remote)", "甲。\n乙。", "(local)", "丙，改过。")
+	m.autos[0].undone = true
+	wantMergePage(t, m, "甲。", "(remote undone)", "乙。", "(local)", "丙，改过。")
+	m = newMergeText("- 甲\n- 乙\n\n丙。\n", "- 甲\n- 乙\n\n丙，改过。\n", "- 甲\n\n- 乙\n\n丙。\n", "")
+	wantMergePage(t, m, "甲", "乙", "(local)", "丙，改过。")
+}
+
 func TestMergeTextMarksOnlyWhatWasAdded(t *testing.T) {
 	m := newMergeText(mergeMinutesBase, mergeMinutesLocal, mergeMinutesRemote, "")
 	text := func(blocks []*model.Block, marks editor.Changes) (out []string) {
@@ -409,13 +471,13 @@ func TestMergeTextProperties(t *testing.T) {
 func TestMergeTextOwnWordsStandApart(t *testing.T) {
 	base := "第一段。\n\n第二段。\n\n第三段。\n"
 	m := newMergeText(base, strings.Replace(base, "第二段", "第二段（本机）", 1), strings.Replace(base, "第二段", "第二段（远端）", 1), "")
-	m.write(m.places[0], "自己写的。\n\n- 还有一项")
+	m.write(m.places[0], editor.ImportMarkdown("自己写的。\n\n- 还有一项"))
 	if got, want := m.text(), "第一段。\n\n自己写的。\n\n- 还有一项\n\n第三段。\n"; got != want {
 		t.Fatalf("merged %q, want %q", got, want)
 	}
 	// One side deleted the paragraph with the blank line around it.
 	m = newMergeText(base, strings.Replace(base, "第二段", "第二段（本机）", 1), "第一段。\n\n第三段。\n", "")
-	m.write(m.places[0], "自己写的。")
+	m.write(m.places[0], editor.ImportMarkdown("自己写的。"))
 	doc := editor.ImportMarkdown(m.text())
 	if got := blockTexts(doc.Blocks); got != "第一段。 ¶ 自己写的。 ¶ 第三段。" {
 		t.Fatalf("the written text ran into its neighbours: %q in %q", got, m.text())
@@ -425,6 +487,92 @@ func TestMergeTextOwnWordsStandApart(t *testing.T) {
 	m.places[0].choice = chooseBoth
 	if got := blockTexts(editor.ImportMarkdown(m.text()).Blocks); got != "甲，本机。 ¶ 甲，远端。" {
 		t.Fatalf("both texts: %q", got)
+	}
+}
+
+// Both texts one after the other are read as they stand on the page.
+func TestMergeTextKeepsBoth(t *testing.T) {
+	for _, c := range []struct{ name, base, local, remote, want string }{
+		{"a step below a paragraph",
+			"1. 打开终端\n", "1. 打开终端\n\n装好后重启。\n", "1. 打开终端\n2. 输入命令\n",
+			"1. 打开终端\n\n装好后重启。\n\n2. 输入命令\n"},
+		{"items stay below their own",
+			"- 甲\n  - 乙\n\n说明。\n", "- 甲\n\n说明。\n", "- 甲\n  - 乙\n",
+			"- 甲\n  - 乙\n\n说明。\n"},
+		{"one blank line between them",
+			"甲。\n\n乙。\n\n丙。\n\n丁。\n", "丙。\n\n甲。\n\n丁。\n", "甲。\n\n乙。\n\n丁。\n",
+			"丙。\n\n甲。\n\n乙。\n\n丁。\n"},
+		{"two titles of a toggle",
+			"<details>\n<summary>安装</summary>\n\n先装依赖。\n\n</details>\n\n结尾。\n",
+			"<details>\n<summary>安装步骤</summary>\n\n先装依赖。\n\n</details>\n\n结尾。\n",
+			"<details>\n<summary>怎样安装</summary>\n\n先装依赖。\n\n</details>\n\n结尾。\n",
+			"<details>\n<summary>安装步骤</summary>\n\n先装依赖。\n\n</details>\n\n<details>\n<summary>怎样安装</summary>\n\n先装依赖。\n\n</details>\n\n结尾。\n"},
+	} {
+		m := newMergeText(c.base, c.local, c.remote, "")
+		if len(m.places) != 1 {
+			t.Fatalf("%s: %d places", c.name, len(m.places))
+		}
+		m.places[0].choice = chooseBoth
+		if got := m.text(); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+		samePage(t, m)
+	}
+}
+
+// Own words stand as deep in a list as what they replace, however far its
+// lines are indented, and leave what is around them where it is.
+func TestMergeTextOwnWordsInAList(t *testing.T) {
+	for _, base := range []string{
+		"- 甲\n  - 乙\n  - 丙\n- 丁\n",
+		"- 甲\n    - 乙\n    - 丙\n- 丁\n",
+		"- 甲\n\t- 乙\n\t- 丙\n- 丁\n",
+		"1. 甲\n   1. 乙\n   2. 丙\n2. 丁\n",
+		"- [ ] 甲\n  - [ ] 乙\n    - [ ] 丙\n- [ ] 丁\n",
+		"- 甲\n  - 子\n    - 乙\n    - 丙\n- 丁\n",
+	} {
+		m := newMergeText(base, strings.Replace(base, "乙", "乙，本机", 1), strings.Replace(base, "乙", "乙，远端", 1), "")
+		if len(m.places) != 1 || len(m.places[0].sides[0].blocks) != 1 {
+			t.Fatalf("%q: places %+v", base, m.places)
+		}
+		own := model.New()
+		own.Blocks = []*model.Block{m.places[0].sides[0].blocks[0].Clone()}
+		own.Blocks[0].Runs = []model.Run{{Text: "自己写的"}}
+		m.write(m.places[0], own)
+		if got, want := m.text(), strings.Replace(base, "乙", "自己写的", 1); got != want {
+			t.Errorf("merged %q, want %q", got, want)
+		}
+		samePage(t, m)
+	}
+}
+
+// Where a link leads does not show on a page. The lines themselves stand in
+// for it, so that there is something to choose from.
+func TestMergeTextLinesThatDoNotShow(t *testing.T) {
+	const base = "# 链接\n\n见 [官网]。\n\n[官网]: https://a.example/old\n\n结尾。\n"
+	mine, theirs := strings.Replace(base, "old", "mine", 1), strings.Replace(base, "old", "theirs", 1)
+	m := newMergeText(base, mine, theirs, "")
+	if len(m.places) != 1 {
+		t.Fatalf("%d places", len(m.places))
+	}
+	p := m.places[0]
+	for k, want := range []string{"[官网]: https://a.example/mine", "[官网]: https://a.example/theirs"} {
+		if got := p.sides[k].blocks; len(got) != 1 || got[0].Kind != "code" || got[0].Text() != want {
+			t.Fatalf("side %d shows %q, want %q", k, blockTexts(got), want)
+		}
+	}
+	if p.name != "链接" {
+		t.Errorf("it is below %q", p.name)
+	}
+	p.choice = chooseRemote
+	if got := m.text(); got != theirs {
+		t.Fatalf("merged %q, want %q", got, theirs)
+	}
+	own := model.New()
+	own.Blocks = []*model.Block{model.NewBlock("code", "[官网]: https://a.example/own")}
+	m.write(p, own)
+	if got, want := m.text(), strings.Replace(base, "old", "own", 1); got != want {
+		t.Fatalf("with own words %q, want %q", got, want)
 	}
 }
 
@@ -500,7 +648,7 @@ func TestMergeTextKnowsWhatWasThereBefore(t *testing.T) {
 func TestMergeTextCarriesDecisionsOver(t *testing.T) {
 	m := newMergeText(mergeMinutesBase, mergeMinutesLocal, mergeMinutesRemote, "")
 	m.places[0].choice = chooseRemote
-	m.write(m.places[1], "- [ ] 自己写的")
+	m.write(m.places[1], editor.ImportMarkdown("- [ ] 自己写的"))
 	m.autos[0].undone = true
 	again := newMergeText(mergeMinutesBase, strings.Replace(mergeMinutesLocal, "周二前", "周一前", 1), mergeMinutesRemote, "")
 	again.carry(m)
@@ -511,6 +659,35 @@ func TestMergeTextCarriesDecisionsOver(t *testing.T) {
 	same.carry(m)
 	if same.text() != m.text() {
 		t.Fatalf("the same texts read again:\n%s\nwant:\n%s", same.text(), m.text())
+	}
+}
+
+// Places that say the same are told apart by their number. Once there are more
+// or fewer of them nobody knows which is which, so they are asked about again.
+func TestMergeTextCarriesNothingToAnotherPlace(t *testing.T) {
+	const base = "# 早\n\n吃药。\n\n# 中\n\n吃药。\n\n# 晚\n\n吃药。\n"
+	mine, theirs := strings.ReplaceAll(base, "吃药。", "吃药，本机。"), strings.ReplaceAll(base, "吃药。", "吃药，远端。")
+	m := newMergeText(base, mine, theirs, "")
+	if len(m.places) != 3 {
+		t.Fatalf("%d places, want 3", len(m.places))
+	}
+	m.places[1].choice = chooseRemote
+	choices := func(m *mergeText) (out []mergeChoice) {
+		for _, p := range m.places {
+			out = append(out, p.choice)
+		}
+		return out
+	}
+	again := newMergeText(base, mine, theirs, "")
+	again.carry(m)
+	if got := choices(again); !slices.Equal(got, []mergeChoice{chooseNone, chooseRemote, chooseNone}) {
+		t.Fatalf("the same texts read again have %v", got)
+	}
+	// The first of them was changed back here.
+	again = newMergeText(base, strings.Replace(mine, "吃药，本机。", "吃药。", 1), theirs, "")
+	again.carry(m)
+	if got := choices(again); !slices.Equal(got, []mergeChoice{chooseNone, chooseNone}) {
+		t.Fatalf("with one place less they have %v", got)
 	}
 }
 

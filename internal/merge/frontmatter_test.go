@@ -57,7 +57,8 @@ func TestThreeWayProperties(t *testing.T) {
 		{"lists stay whole", "tags:\n- a\nb: 1", "tags:\n- a\n- c\nb: 1", "tags:\n- d\n- a\nb: 1", "tags:\n- a\nb: 1", "tags:\n- a\n- c | tags:\n- d\n- a"},
 		{"another order", "a: 1\nb: 1", "b: 1\na: 1", "a: 2\nb: 1", "", "---\nb: 1\na: 1\n--- | ---\na: 2\nb: 1\n---"},
 		{"another order here only", "a: 1\nb: 1", "b: 1\na: 1", "a: 1\nb: 1", "b: 1\na: 1", ""},
-		{"none before", "", "a: 1", "a: 2", "", "---\na: 1\n--- | ---\na: 2\n---"},
+		{"none before", "", "a: 1", "b: 2", "a: 1\nb: 2", ""},
+		{"none before and the same one", "", "a: 1\nb: 1", "a: 2", "b: 1", "a: 1 | a: 2"},
 		{"none any more", "a: 1", "", "a: 2", "", " | ---\na: 2\n---"},
 		{"a name twice", "a: 1\na: 2", "a: 1\na: 3", "a: 1\na: 2", "a: 1\na: 3", ""},
 	} {
@@ -82,9 +83,15 @@ func TestThreeWayProperties(t *testing.T) {
 	if got := s.ResultText(); s.UnresolvedConflicts() != 1 || got != "---\na: 1\n---\n\n# Mine\n\ntheirs\n" {
 		t.Fatalf("%d conflicts in %q", s.UnresolvedConflicts(), got)
 	}
-	// Without an older version only what differs is asked about.
+	// Without an older version only what differs is asked about, and a value
+	// that both have under other names is no reason to leave it out.
 	s = NewSession("", doc("owner: a\nstatus: 1"), doc("owner: a\nstatus: 2"))
 	if got := s.UnresolvedConflicts(); got != 1 {
+		t.Fatalf("%d conflicts: %+v", got, s.Chunks)
+	}
+	s = NewSession("", doc("tags:\n- a"), doc("tags:\n- b\ntopics:\n- a"))
+	s.ApplyNonConflicting()
+	if got := s.UnresolvedConflicts(); got != 1 || !slices.Equal(s.Chunks[1].LeftLines, []string{"tags:", "- a"}) || !slices.Equal(s.Chunks[1].RightLines, []string{"tags:", "- b"}) {
 		t.Fatalf("%d conflicts: %+v", got, s.Chunks)
 	}
 }

@@ -91,6 +91,8 @@ var mergeShots = []mergeShot{
 	{"each", newDiskDemo, func(d *gitDemo) { d.tap("逐处选择") }},
 	{"first", newFirstSyncDemo, func(d *gitDemo) { d.tap("解决冲突") }},
 	{"nooverlap", newNoOverlapDemo, func(d *gitDemo) { d.tap("解决冲突") }},
+	{"toggle", newToggleDemo, func(d *gitDemo) { d.tap("解决冲突") }},
+	{"links", newLinksDemo, func(d *gitDemo) { d.tap("解决冲突") }},
 	{"copy", newCopyDemo, nil},
 	{"copy2", newCopyDemo, func(d *gitDemo) { d.tap("合并到原文档") }},
 	{"locked", func(t *testing.T) *gitDemo {
@@ -191,6 +193,20 @@ func newNoOverlapDemo(t *testing.T) *gitDemo {
 	const head, old, now = "# 周会纪要\n\n## 本周进展\n\n", "桌面端完成了两轮回归测试，剩下 12 个问题。\n", "桌面端完成了四轮回归测试，剩下 5 个问题，都不影响上线。\n"
 	const decided, todo, sent = "\n## 决定\n\n- 十月第三周开始灰度，先覆盖 10% 的用户。\n", "\n## 待办\n\n- [ ] 补充升级失败时的回退步骤\n- [ ] 整理灰度名单，周三前发", "- 每天下午五点在群里同步一次数据。\n"
 	return newSyncDemo(t, gitDemoMinutes, [3]string{head + old + decided + todo + "出\n", head + now + decided + todo + "出\n", head + old + decided + sent + todo + "给周远\n"}, persistedConflict{})
+}
+
+// newToggleDemo is a document with a toggle to which both sides gave another
+// title.
+func newToggleDemo(t *testing.T) *gitDemo {
+	const text = "# 安装说明\n\n<details open>\n<summary>安装</summary>\n\n先装好依赖，再打开终端。\n\n</details>\n\n装好以后重启一次。\n"
+	return newSyncDemo(t, "Journal/安装说明.md", [3]string{text, strings.Replace(text, "安装</", "安装步骤</", 1), strings.Replace(text, "安装</", "怎样安装</", 1)}, persistedConflict{})
+}
+
+// newLinksDemo is a document of which only lines changed that no page shows:
+// where its links lead.
+func newLinksDemo(t *testing.T) *gitDemo {
+	const text = "# 常用链接\n\n下载和说明都在 [官网][site]。\n\n[site]: https://example.com/old\n\n有问题先看说明。\n"
+	return newSyncDemo(t, "Journal/常用链接.md", [3]string{text, strings.Replace(text, "old", "download", 1), strings.Replace(text, "old", "start", 1)}, persistedConflict{})
 }
 
 // newCopyDemo is a document with the copy an older version of the sync made of

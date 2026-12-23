@@ -3,6 +3,7 @@ package merge
 import (
 	"cmp"
 	"slices"
+	"sort"
 )
 
 // LineRange is a half-open range of 0-based line indices, [From, To).
@@ -28,6 +29,10 @@ type MergedChange struct {
 	From, To int // range in Part.Lines; From == To for a deletion
 	Origin   Origin
 	Base     []string // the lines it replaced; empty for an insertion
+
+	// Tie is the same, unless 0, for changes of any Parts that can only be undone
+	// together: they are the beginning and the end of what holds the lines between.
+	Tie int
 }
 
 // Part is a stretch of the merged document: lines both sides agree on, or a
@@ -48,16 +53,19 @@ type Part struct {
 // blocks returns the line ranges of every top-level block of text, in order
 // and without overlaps. Block boundaries are determined solely from L* and R*
 // (never expanded for B*). When blocks is nil or returns no ranges, Places
-// falls back to the line-level conflict boundaries from Session.
+// falls back to the line-level conflict boundaries from Session. With blocks, a
+// conflict also has both the line an HTML element begins at and the one it ends
+// at, or neither of them.
 //
 // For each non-conflict Part, Merged records every auto-merged chunk that lies
 // wholly inside that Part, in order and without overlaps. Auto-merged chunks
 // that fall wholly or partially into a conflict are omitted because they cannot
 // be undone independently. A pure deletion sitting on the boundary between a
-// non-conflict Part and a conflict attaches to that adjacent non-conflict Part;
-// a pure deletion with no adjacent non-conflict Part (for example, between two
-// adjacent conflicts, or at the start or end of the document next to a
-// conflict) is omitted because there is no non-conflict Part to attach it to.
+// non-conflict Part and a conflict attaches to that adjacent non-conflict Part,
+// unless it took its lines out of the block in conflict; a pure deletion with no
+// adjacent non-conflict Part (for example, between two adjacent conflicts, or at
+// the start or end of the document next to a conflict) is omitted because there
+// is no non-conflict Part to attach it to.
 // When all content is automatically deleted without conflicts, Places still
 // returns a single non-conflict Part with empty Lines and non-empty Merged so
 // the deletion can be undone.
@@ -75,6 +83,7 @@ type autoChunk struct {
 	atomTo   int
 	origin   Origin
 	base     []string
+	tie      int
 }
 
 func chunkOrigin(kind ChunkKind) (Origin, bool) {
@@ -140,6 +149,7 @@ func placesFromSession(s *Session, blocks func(text string) []LineRange) []Part 
 					To:     to,
 					Origin: origin,
 					Base:   cloneLines(ch.BaseLines),
+					Tie:    ch.tie,
 				})
 			}
 		}
@@ -204,6 +214,7 @@ func placesFromSession(s *Session, blocks func(text string) []LineRange) []Part 
 				atomTo:   ai,
 				origin:   origin,
 				base:     ch.BaseLines,
+				tie:      ch.tie,
 			})
 		}
 	}
@@ -222,6 +233,14 @@ func placesFromSession(s *Session, blocks func(text string) []LineRange) []Part 
 			rBlocks := normalizeBlocks(blocks(JoinLines(rLines, s.TrailingNewline)), len(rLines))
 			markForbiddenCuts(forbidden, atomR, rBlocks)
 		}
+		joinElements(forbidden, isConflict, append(atomSpans(elements(lLines), atomL), atomSpans(elements(rLines), atomR)...))
+	}
+	inConflict := conflictAtoms(forbidden, isConflict)
+	taken := map[int]int{} // the deletions, by their cut, of the conflict before (-1) or after it (1)
+	if blocks != nil {
+		taken = tornOff(autoChunks, forbidden, inConflict, bLines, atomB, func(lines []string) []LineRange {
+			return normalizeBlocks(blocks(JoinLines(lines, s.TrailingNewline)), len(lines))
+		})
 	}
 
 	var parts []Part
@@ -250,13 +269,17 @@ func placesFromSession(s *Session, blocks func(text string) []LineRange) []Part 
 		var merged []MergedChange
 		for autoIdx < len(autoChunks) && autoChunks[autoIdx].atomTo <= agreedEnd {
 			ac := autoChunks[autoIdx]
+			autoIdx++
+			if ac.atomFrom == ac.atomTo && taken[ac.atomFrom] != 0 {
+				continue
+			}
 			merged = append(merged, MergedChange{
 				From:   atomL[ac.atomFrom] - baseL,
 				To:     atomL[ac.atomTo] - baseL,
 				Origin: ac.origin,
 				Base:   cloneLines(ac.base),
+				Tie:    ac.tie,
 			})
-			autoIdx++
 		}
 
 		parts = append(parts, Part{
@@ -288,12 +311,12 @@ func placesFromSession(s *Session, blocks func(text string) []LineRange) []Part 
 			before := []string{}
 			for x := start; x < end; x++ {
 				// A deletion on the boundary is of the non-conflict Part there.
-				if x > start || len(parts) == 0 || parts[len(parts)-1].Conflict {
+				if x > start || taken[x] > 0 || taken[x] == 0 && (len(parts) == 0 || parts[len(parts)-1].Conflict) {
 					before = append(before, deleted[x]...)
 				}
 				before = append(before, was[x]...)
 			}
-			if end == atomCount {
+			if taken[end] < 0 || end == atomCount {
 				before = append(before, deleted[end]...)
 			}
 			if !slices.Equal(before, part.Base) {
@@ -309,6 +332,115 @@ func placesFromSession(s *Session, blocks func(text string) []LineRange) []Part 
 		start = end
 	}
 	flushAgreed()
+	return dropHalves(parts, autoChunks)
+}
+
+// atomSpans are the first and the last atom of what stands in lines.
+func atomSpans(lines [][2]int, atomAt []int) [][2]int {
+	atom := func(line int) int {
+		return sort.Search(len(atomAt), func(x int) bool { return atomAt[x] > line }) - 1
+	}
+	out := make([][2]int, len(lines))
+	for i, l := range lines {
+		out[i] = [2]int{atom(l[0]), atom(l[1])}
+	}
+	return out
+}
+
+// conflictAtoms tells which atoms belong to a conflict once it is expanded.
+func conflictAtoms(forbidden, isConflict []bool) []bool {
+	out := make([]bool, len(isConflict))
+	for start := 0; start < len(out); {
+		end := start + 1
+		for end < len(out) && forbidden[end] {
+			end++
+		}
+		if slices.Contains(isConflict[start:end], true) {
+			for x := start; x < end; x++ {
+				out[x] = true
+			}
+		}
+		start = end
+	}
+	return out
+}
+
+// joinElements forbids to cut an element of which a conflict has one end. That
+// may put more ends into the conflict.
+func joinElements(forbidden, isConflict []bool, spans [][2]int) {
+	for again := len(spans) > 0; again; {
+		again = false
+		in := conflictAtoms(forbidden, isConflict)
+		for _, at := range spans {
+			if !in[at[0]] && !in[at[1]] {
+				continue
+			}
+			for x := at[0] + 1; x <= at[1]; x++ {
+				again = again || !forbidden[x]
+				forbidden[x] = true
+			}
+		}
+	}
+}
+
+// tornOff finds the deletions beside a conflict that took lines out of the
+// block there, by reading what both sides had with these lines in it.
+func tornOff(autos []autoChunk, forbidden, inConflict []bool, bLines []string, atomB []int, blocks func([]string) []LineRange) map[int]int {
+	var lines []string
+	at := map[int][2]int{} // the lines of the deletions, by their cut
+	from := 0
+	for _, ac := range autos {
+		x := ac.atomFrom
+		if x < ac.atomTo || ac.tie != 0 || forbidden[x] || (x == 0 || !inConflict[x-1]) && (x == len(inConflict) || !inConflict[x]) {
+			continue
+		}
+		lines = append(lines, bLines[from:atomB[x]]...)
+		from = atomB[x]
+		first := len(lines)
+		if d, ok := at[x]; ok {
+			first = d[0]
+		}
+		lines = append(lines, ac.base...)
+		at[x] = [2]int{first, len(lines)}
+	}
+	out := map[int]int{}
+	if len(at) == 0 {
+		return out
+	}
+	all := blocks(append(lines, bLines[from:]...))
+	cuts := func(line int) bool {
+		return slices.ContainsFunc(all, func(b LineRange) bool { return b.From < line && line < b.To })
+	}
+	for x, d := range at {
+		switch {
+		case x > 0 && inConflict[x-1] && cuts(d[0]):
+			out[x] = -1
+		case x < len(inConflict) && inConflict[x] && cuts(d[1]):
+			out[x] = 1
+		}
+	}
+	return out
+}
+
+// dropHalves takes out the changes of a tie that is not in parts as a whole.
+func dropHalves(parts []Part, autos []autoChunk) []Part {
+	missing := map[int]int{}
+	for _, ac := range autos {
+		if ac.tie != 0 {
+			missing[ac.tie]++
+		}
+	}
+	if len(missing) == 0 {
+		return parts
+	}
+	for _, p := range parts {
+		for _, c := range p.Merged {
+			missing[c.Tie]--
+		}
+	}
+	for i := range parts {
+		parts[i].Merged = slices.DeleteFunc(parts[i].Merged, func(c MergedChange) bool { return c.Tie != 0 && missing[c.Tie] > 0 })
+	}
 	return parts
 }
 

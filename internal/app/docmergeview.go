@@ -169,7 +169,7 @@ func (m *docMerge) placeView(p *mergePlace) {
 	box.Children(func() {
 		folds(func() bool { return state.Get().asks }, func() { m.oldText(p) })
 		folds(func() bool { return state.Get().writes }, func() { m.sideLines(p) })
-		for k := range p.sides {
+		for _, k := range p.order() {
 			m.sideCard(p, k, state.Get, width)
 		}
 		folds(func() bool { return state.Get().own }, func() {
@@ -600,29 +600,26 @@ func (m *docMerge) writeOwn(p *mergePlace) {
 }
 
 // draft is what the user begins with: an empty block like those both sides
-// have. A table or code is changed, and not written anew.
+// have. What holds more, as a table, code or a toggle with its content, is
+// changed and not written anew.
 func (m *docMerge) draft(p *mergePlace) *editor.Editor {
-	like := slices.Concat(p.sides[0].blocks, p.sides[1].blocks, p.old.blocks)
+	like := p.shown()
 	doc := model.New()
 	doc.Blocks = nil
-	if len(like) == 0 {
+	if like == nil {
 		doc.Blocks = append(doc.Blocks, model.NewBlock("paragraph", ""))
 		return editor.FromOwnedDocument(doc)
 	}
-	switch b := like[0]; b.Kind {
+	switch b := like.blocks[0]; b.Kind {
 	case "paragraph", "heading", "bullet", "numbered", "task", "quote", "callout", "toggle":
-		if len(b.Children) == 0 {
+		if len(b.Children) == 0 && (b.Kind != "toggle" || len(like.blocks) == 1) {
 			empty := model.NewBlock(b.Kind, "")
 			empty.Level, empty.Indent, empty.Start, empty.Color, empty.Emoji = b.Level, b.Indent, b.Start, b.Color, b.Emoji
 			doc.Blocks = append(doc.Blocks, empty)
 			return editor.FromOwnedDocument(doc)
 		}
 	}
-	from := p.sides[0].blocks
-	if len(from) == 0 {
-		from = p.sides[1].blocks
-	}
-	for _, b := range from {
+	for _, b := range like.blocks {
 		b = b.Clone()
 		renewIDs(b)
 		doc.Blocks = append(doc.Blocks, b)
@@ -643,16 +640,7 @@ func (m *docMerge) takeOwn(p *mergePlace) {
 	if ed == nil || !slices.ContainsFunc(plainLines(ed.Committed().Blocks), func(l string) bool { return strings.TrimSpace(l) != "" }) {
 		return
 	}
-	text := editor.ExportMarkdown(ed.Committed())
-	if m.name != "" {
-		// The lines of a file that is no document only show as code.
-		var lines []string
-		for _, b := range ed.Committed().Blocks {
-			lines = append(lines, b.Text())
-		}
-		text = strings.Join(lines, "\n")
-	}
-	m.mergeText.write(p, text)
+	m.mergeText.write(p, ed.Committed())
 	m.wrote[p]++
 	m.choose(p, chooseOwn)
 }

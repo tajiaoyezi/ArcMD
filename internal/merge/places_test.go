@@ -400,9 +400,26 @@ func checkPlacesInvariants(t *testing.T, base, local, remote string, blocks func
 
 // checkBefore checks that the conflicts, as they were, and all other parts with
 // everything undone are the base. When a change is only partly in a conflict,
-// the rest of what it replaced is missing.
+// the rest of what it replaced is missing, and when one change of a tie is in a
+// conflict, the others cannot be undone.
 func checkBefore(t *testing.T, s *Session, parts []Part) {
 	t.Helper()
+	tied := 0
+	for _, ch := range s.Chunks {
+		if ch.tie != 0 {
+			tied++
+		}
+	}
+	for _, p := range parts {
+		for _, c := range p.Merged {
+			if c.Tie != 0 {
+				tied--
+			}
+		}
+	}
+	if tied > 0 {
+		return
+	}
 	var was []string
 	cuts := map[int]bool{}
 	at := 0
@@ -456,9 +473,11 @@ func referencePlaces(base, local, remote string, blocks func(string) []LineRange
 	}
 	type refAuto struct {
 		chunkIdx   int
+		bFrom      int
 		lFrom, lTo int
 		origin     Origin
 		base       []string
+		tie        int
 	}
 
 	var bLines, lLines, rLines []string
@@ -494,7 +513,7 @@ func referencePlaces(base, local, remote string, blocks func(string) []LineRange
 			})
 			continue
 		}
-		l0 := len(lLines)
+		b0, l0 := len(bLines), len(lLines)
 		for _, line := range ch.ResultLines {
 			bi, li, ri := len(bLines), len(lLines), len(rLines)
 			bLines = append(bLines, line)
@@ -510,10 +529,12 @@ func referencePlaces(base, local, remote string, blocks func(string) []LineRange
 		if origin, ok := chunkOrigin(ch.Kind); ok {
 			autos = append(autos, refAuto{
 				chunkIdx: i,
+				bFrom:    b0,
 				lFrom:    l0,
 				lTo:      len(lLines),
 				origin:   origin,
 				base:     cloneLines(ch.BaseLines),
+				tie:      ch.tie,
 			})
 		}
 	}
@@ -526,6 +547,7 @@ func referencePlaces(base, local, remote string, blocks func(string) []LineRange
 				To:     ac.lTo,
 				Origin: ac.origin,
 				Base:   cloneLines(ac.base),
+				Tie:    ac.tie,
 			})
 		}
 		if len(lLines) == 0 && len(merged) == 0 {
@@ -535,7 +557,9 @@ func referencePlaces(base, local, remote string, blocks func(string) []LineRange
 	}
 
 	var lBlocks, rBlocks []LineRange
+	var lPairs, rPairs [][2]int
 	if blocks != nil {
+		lPairs, rPairs = elements(lLines), elements(rLines)
 		if len(lLines) > 0 {
 			lBlocks = normalizeBlocks(blocks(JoinLines(lLines, s.TrailingNewline)), len(lLines))
 		}
@@ -560,7 +584,12 @@ func referencePlaces(base, local, remote string, blocks func(string) []LineRange
 		}
 	}
 
-	expandSpan := func(from, to int, blks []LineRange) (int, int) {
+	expandSpan := func(from, to int, blks []LineRange, pairs [][2]int) (int, int) {
+		for _, p := range pairs {
+			if from <= p[0] && p[0] < to || from <= p[1] && p[1] < to {
+				from, to = min(from, p[0]), max(to, p[1]+1)
+			}
+		}
 		for _, b := range blks {
 			if from < to {
 				if from < b.To && b.From < to {
@@ -626,7 +655,7 @@ func referencePlaces(base, local, remote string, blocks func(string) []LineRange
 			for {
 				stepChanged := false
 
-				nlFrom, nlTo := expandSpan(reg.lFrom, reg.lTo, lBlocks)
+				nlFrom, nlTo := expandSpan(reg.lFrom, reg.lTo, lBlocks, lPairs)
 				if nlFrom < reg.lFrom || nlTo > reg.lTo {
 					oldFrom, oldTo := reg.lFrom, reg.lTo
 					reg.lFrom, reg.lTo = nlFrom, nlTo
@@ -650,7 +679,7 @@ func referencePlaces(base, local, remote string, blocks func(string) []LineRange
 					}
 				}
 
-				nrFrom, nrTo := expandSpan(reg.rFrom, reg.rTo, rBlocks)
+				nrFrom, nrTo := expandSpan(reg.rFrom, reg.rTo, rBlocks, rPairs)
 				if nrFrom < reg.rFrom || nrTo > reg.rTo {
 					oldFrom, oldTo := reg.rFrom, reg.rTo
 					reg.rFrom, reg.rTo = nrFrom, nrTo
@@ -722,20 +751,62 @@ func referencePlaces(base, local, remote string, blocks func(string) []LineRange
 		}
 		return last
 	}
+	// What was only deleted out of the block of a conflict belongs to it. The
+	// text with all such lines back in it tells.
+	torn := map[int]bool{}
+	if blocks != nil {
+		type back struct{ chunk, from, to, region int }
+		var lines []string
+		var backs []back
+		at := 0
+		for _, ac := range autos {
+			if ac.lFrom < ac.lTo || ac.tie != 0 {
+				continue
+			}
+			for i, reg := range regions {
+				if ac.bFrom == reg.bFrom && ac.chunkIdx < regionFirstChunk(reg) || ac.bFrom == reg.bTo && ac.chunkIdx > regionLastChunk(reg) {
+					lines = append(lines, bLines[at:ac.bFrom]...)
+					at = ac.bFrom
+					backs = append(backs, back{ac.chunkIdx, len(lines), len(lines) + len(ac.base), i})
+					lines = append(lines, ac.base...)
+					break
+				}
+			}
+		}
+		if lines = append(lines, bLines[at:]...); len(backs) > 0 {
+			for _, b := range normalizeBlocks(blocks(JoinLines(lines, s.TrailingNewline)), len(lines)) {
+				for _, d := range backs {
+					before := b.From < d.from && d.from < b.To && regionLastChunk(regions[d.region]) < d.chunk
+					after := b.From < d.to && d.to < b.To && (regionFirstChunk(regions[d.region]) > d.chunk || d.region+1 < len(regions) && regions[d.region+1].bFrom == regions[d.region].bTo)
+					torn[d.chunk] = torn[d.chunk] || before || after
+				}
+			}
+		}
+	}
+
+	left := map[int]int{} // how many of each tie are in no part
+	for _, ac := range autos {
+		left[ac.tie]++
+	}
 	agreedMerged := func(lLo, lHi, minChunk, maxChunk int) []MergedChange {
 		var out []MergedChange
 		for _, ac := range autos {
+			if torn[ac.chunkIdx] {
+				continue
+			}
 			if ac.chunkIdx <= minChunk || ac.chunkIdx >= maxChunk {
 				continue
 			}
 			if ac.lFrom < lLo || ac.lTo > lHi {
 				continue
 			}
+			left[ac.tie]--
 			out = append(out, MergedChange{
 				From:   ac.lFrom - lLo,
 				To:     ac.lTo - lLo,
 				Origin: ac.origin,
 				Base:   cloneLines(ac.base),
+				Tie:    ac.tie,
 			})
 		}
 		return out
@@ -766,6 +837,9 @@ func referencePlaces(base, local, remote string, blocks func(string) []LineRange
 			Lines:  slices.Clone(lLines[lCur:]),
 			Merged: agreedMerged(lCur, len(lLines), prevLastChunk, len(s.Chunks)),
 		})
+	}
+	for i := range parts {
+		parts[i].Merged = slices.DeleteFunc(parts[i].Merged, func(c MergedChange) bool { return c.Tie != 0 && left[c.Tie] > 0 })
 	}
 	return parts, s.TrailingNewline
 }
@@ -1461,10 +1535,10 @@ func TestPlacesCascadeExpansionAcrossSides(t *testing.T) {
 		}
 	})
 
-	t.Run("fenced code block triggers L* to R* to L* cascade", func(t *testing.T) {
-		// Local opens a fence at line 2 and closes it at line 5 (LeftOnly);
-		// Remote edits line 2 to plain text, so on R* the auto-merged closing
-		// fence at line 5 opens an unclosed fence covering lines 5..7.
+	t.Run("the end of a fenced code block goes with its beginning", func(t *testing.T) {
+		// Local opens a fence at line 2 and closes it at line 5; Remote edits
+		// line 2 to plain text. Without the fence that opens the block, the one
+		// that closes it would open another.
 		base := strings.Join([]string{
 			"before",
 			"",
@@ -1505,11 +1579,11 @@ func TestPlacesCascadeExpansionAcrossSides(t *testing.T) {
 			{Lines: []string{"before", ""}},
 			{
 				Conflict: true,
-				Base:     []string{"x", "y", "", "```", "", "after"},
-				Local:    []string{"```go", "y", "", "```", "", "after"},
-				Remote:   []string{"xR", "y", "", "```", "", "after"},
-				Before:   []string{"x", "y", "", "z", "", "after"},
+				Base:     []string{"x", "y", "", "z"},
+				Local:    []string{"```go", "y", "", "```"},
+				Remote:   []string{"xR", "y", "", "z"},
 			},
+			{Lines: []string{"", "after"}},
 		}
 		if !reflect.DeepEqual(parts, want) {
 			t.Fatalf("got:\n%#v\nwant:\n%#v", parts, want)
@@ -1941,10 +2015,10 @@ func TestPlacesMergedPartiallyInConflict(t *testing.T) {
 }
 
 func TestPlacesMergedDeletionAtConflictBoundary(t *testing.T) {
-	t.Run("deletion between agreed part on left and conflict on right", func(t *testing.T) {
-		base := "# Keep\n\ndeleted_line\npara 1\npara 2\n"
+	t.Run("deletion of another block between agreed part on left and conflict on right", func(t *testing.T) {
+		base := "# Keep\n\ndeleted_line\n\npara 1\npara 2\n"
 		local := "# Keep\n\npara 1\npara 2 L\n"
-		remote := "# Keep\n\ndeleted_line\npara 1\npara 2 R\n"
+		remote := "# Keep\n\ndeleted_line\n\npara 1\npara 2 R\n"
 
 		parts, nl := Places(base, local, remote, testMarkdownBlocks)
 		checkPlacesInvariants(t, base, local, remote, testMarkdownBlocks, parts, nl)
@@ -1953,7 +2027,7 @@ func TestPlacesMergedDeletionAtConflictBoundary(t *testing.T) {
 			{
 				Lines: []string{"# Keep", ""},
 				Merged: []MergedChange{
-					{From: 2, To: 2, Origin: OriginLocal, Base: []string{"deleted_line"}},
+					{From: 2, To: 2, Origin: OriginLocal, Base: []string{"deleted_line", ""}},
 				},
 			},
 			{
@@ -1968,7 +2042,30 @@ func TestPlacesMergedDeletionAtConflictBoundary(t *testing.T) {
 		}
 	})
 
-	t.Run("deletion between conflict on left and agreed part on right", func(t *testing.T) {
+	t.Run("deletion out of the block of the conflict on right", func(t *testing.T) {
+		base := "# Keep\n\ndeleted_line\npara 1\npara 2\n"
+		local := "# Keep\n\npara 1\npara 2 L\n"
+		remote := "# Keep\n\ndeleted_line\npara 1\npara 2 R\n"
+
+		parts, nl := Places(base, local, remote, testMarkdownBlocks)
+		checkPlacesInvariants(t, base, local, remote, testMarkdownBlocks, parts, nl)
+
+		want := []Part{
+			{Lines: []string{"# Keep", ""}},
+			{
+				Conflict: true,
+				Base:     []string{"para 1", "para 2"},
+				Local:    []string{"para 1", "para 2 L"},
+				Remote:   []string{"para 1", "para 2 R"},
+				Before:   []string{"deleted_line", "para 1", "para 2"},
+			},
+		}
+		if !reflect.DeepEqual(parts, want) {
+			t.Fatalf("got:\n%#v\nwant:\n%#v", parts, want)
+		}
+	})
+
+	t.Run("deletion out of the block of the conflict on left", func(t *testing.T) {
 		base := "para 1\npara 2\ndeleted_line\n\n# Keep\n"
 		local := "para 1 L\npara 2\n\n# Keep\n"
 		remote := "para 1 R\npara 2\ndeleted_line\n\n# Keep\n"
@@ -1982,13 +2079,9 @@ func TestPlacesMergedDeletionAtConflictBoundary(t *testing.T) {
 				Base:     []string{"para 1", "para 2"},
 				Local:    []string{"para 1 L", "para 2"},
 				Remote:   []string{"para 1 R", "para 2"},
+				Before:   []string{"para 1", "para 2", "deleted_line"},
 			},
-			{
-				Lines: []string{"", "# Keep"},
-				Merged: []MergedChange{
-					{From: 0, To: 0, Origin: OriginLocal, Base: []string{"deleted_line"}},
-				},
-			},
+			{Lines: []string{"", "# Keep"}},
 		}
 		if !reflect.DeepEqual(parts, want) {
 			t.Fatalf("got:\n%#v\nwant:\n%#v", parts, want)

@@ -169,6 +169,38 @@ func TestMergeOwnTextTakesBlocks(t *testing.T) {
 	d.has("解决冲突")
 }
 
+// The title of a toggle is changed together with what the toggle holds.
+func TestMergeOwnTitleOfAToggle(t *testing.T) {
+	d := newToggleDemo(t)
+	d.tap("解决冲突")
+	d.tap("自己改")
+	d.tt.Type("快速")
+	d.tap("用这段")
+	d.tap("完成合并")
+	d.noMerge()
+	want := "# 安装说明\n\n<details open>\n<summary>快速安装步骤</summary>\n\n先装好依赖，再打开终端。\n\n</details>\n\n装好以后重启一次。\n"
+	if got := d.read("Journal/安装说明.md"); got != want {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+}
+
+// Lines that show nowhere on the page can be chosen all the same.
+func TestMergeOfLinesThatDoNotShow(t *testing.T) {
+	d := newLinksDemo(t)
+	d.tap("解决冲突")
+	d.has("还有 1 处需要你决定", "上次同步时", "采用云端")
+	for k, want := range []string{"[site]: https://example.com/download", "[site]: https://example.com/start"} {
+		if got := d.merge().places[0].sides[k].blocks[0].Text(); got != want {
+			t.Fatalf("side %d shows %q, want %q", k, got, want)
+		}
+	}
+	d.tap("采用云端")
+	d.tap("完成合并")
+	if got := d.read("Journal/常用链接.md"); !strings.Contains(got, "example.com/start") {
+		t.Fatalf("got %q", got)
+	}
+}
+
 // A change that was taken without asking can be taken back, and again.
 func TestMergeTakesBackWhatItTook(t *testing.T) {
 	d := newMergeDemo(t, gitDemoMinutes)
