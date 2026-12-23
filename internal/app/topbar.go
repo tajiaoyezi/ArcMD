@@ -202,7 +202,9 @@ func (a *App) topTabStrip(caption float32, cardWidth func() float32, bar ui.Titl
 		a.navIconButton("topbar-search", iconSearch, i18n.T("命令栏"), a.withKey(i18n.T("命令栏"), "palette"), false).OnClick(func() {
 			a.openPalette()
 		})
-		a.topGitToolbarButton()
+		if a.gitPanel.snap.IsRepo || a.gitPanel.open {
+			a.topGitToolbarButton()
+		}
 		ask := a.navIconButton("ask", iconAsk, i18n.T("问答"), a.withKey(i18n.T("向当前空间提问"), "ask"), sp == nil)
 		if a.qa.open {
 			ask.Style(s.Background(a.navColor(glass)))

@@ -229,7 +229,7 @@ func readGit(root string, limit int) gitData {
 	return d
 }
 
-// ensureGit makes what the panel keeps while the app runs.
+// ensure makes what the panel keeps while the app runs.
 func (p *gitPanelState) ensure() {
 	if p.commits == nil {
 		p.commits, p.events = newGitList(false), newGitList(true)
