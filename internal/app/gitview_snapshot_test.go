@@ -99,6 +99,41 @@ var gitShots = []gitShot{
 		d.a.gitPush()
 		d.settle()
 	}},
+	{"narrow", newGitDemo, func(d *gitDemo) { d.changes(3); d.named(); d.tt.Resize(960, 720); d.show() }},
+	{"narrowmany", newGitDemo, func(d *gitDemo) {
+		d.many()
+		d.named()
+		d.tt.Resize(960, 720)
+		d.show()
+		d.click("添加备注")
+	}},
+	{"narrowconf", newGitDemo, func(d *gitDemo) { d.tt.Resize(960, 720); d.conflict() }},
+	{"tight", newGitDemo, func(d *gitDemo) { d.changes(3); d.named(); d.tight(); d.click("更新灰度范围") }},
+	{"tightact", newGitDemo, func(d *gitDemo) { d.a.gitPanel.activity = true; d.conflict(); d.tight() }},
+	{"assistant", newGitDemo, func(d *gitDemo) { d.changes(3); d.named(); d.show(); d.a.toggleQA(); d.settle() }},
+	{"badge", newGitDemo, func(d *gitDemo) { d.changes(3); d.show(); d.a.closeGitPanel(); d.settle() }},
+	{"badgeconf", newGitDemo, func(d *gitDemo) { d.conflict(); d.a.closeGitPanel(); d.settle() }},
+	{"badgebusy", newGitDemo, func(d *gitDemo) { d.show(); d.stuck(); d.a.gitPush(); d.a.closeGitPanel(); d.settle() }},
+	{"badgefailed", newGitDemo, func(d *gitDemo) {
+		d.must(spacegit.SetRemote(d.root, "origin", filepath.Join(d.bare, "gone")))
+		d.show()
+		d.a.gitPush()
+		d.tt.Advance(time.Second)
+		d.settle()
+		d.a.closeGitPanel()
+		d.settle()
+	}},
+}
+
+// tight has the panel right of a document that has no room for it there.
+func (d *gitDemo) tight() {
+	d.t.Helper()
+	d.tt.Resize(960, 820)
+	d.show()
+	if d.a.sideBelow() {
+		d.a.switchSidePlace()
+	}
+	d.settle()
 }
 
 func eachGitShot(fn func(name string, bottom, dark bool, shot gitShot)) {

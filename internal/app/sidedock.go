@@ -369,13 +369,25 @@ func (f *sideFrame) titleBelow() bool {
 	return below
 }
 
-// titleShown is the opacity of the title row on its way.
-func (f *sideFrame) titleShown() float32 {
-	ms := f.clock.Get() * float32(sideClockTime/time.Millisecond)
-	if ms < 90 {
-		return 1 - ms/90
+// titleMoves fades the title row out where it was and in where it goes.
+func (f *sideFrame) titleMoves() s.Attr {
+	at := func() (shown, y, blur float32) {
+		ms := f.clock.Get() * float32(sideClockTime/time.Millisecond)
+		if ms < 90 {
+			q := sideCurve(ms, 0, 90)
+			return 1 - q, 0, 3 * q
+		}
+		q := sideCurve(ms, 160, 330)
+		if f.titleBelow() {
+			y = 6
+		}
+		return q, y * (1 - q), 4 * (1 - q)
 	}
-	return sideCurve(ms, 160, 330)
+	return s.Of(
+		ui.LiveOpacity(func() float32 { shown, _, _ := at(); return shown }),
+		ui.LivePose(func() s.Transform { _, y, _ := at(); return s.Transform{Y: y} }),
+		s.Blur(func() float32 { _, _, blur := at(); return blur }),
+	)
 }
 
 // sideGeometry is what a sideLayout places its parts by.
@@ -474,10 +486,11 @@ func (l *sideLayout) ease(part int, d time.Duration) {
 
 func (l *sideLayout) ContentSize() (w, h float32) { return 0, 0 }
 
-// need is the height a part's content takes at this width, on its way there
-// from what it took before when ease said so.
-func (l *sideLayout) need(part int, w float32) float32 {
+// need is the height a part's content takes at this width, up to most, on its
+// way there from what it took before when ease said so.
+func (l *sideLayout) need(part int, w, most float32) float32 {
 	_, h := l.parts[part].MeasureWithin(w, 1e6)
+	h = min(h, most)
 	sl := &l.slots[part]
 	now := l.f.c.Now()
 	if h != sl.to {
@@ -518,15 +531,14 @@ func (l *sideLayout) beside(w, h float32) (at [sideParts]ui.Rect) {
 		at[sideBlank] = ui.Rect{X: x, Y: y, W: l.g.w, H: end - y}
 		return at
 	}
-	foot := l.need(sideFoot, l.g.w)
+	foot := l.need(sideFoot, l.g.w, h)
 	at[sideFoot] = ui.Rect{X: x, Y: end - foot, W: l.g.w, H: foot}
-	if branch := l.need(sideBranch, l.g.w); branch > 0 {
-		at[sideBranch] = ui.Rect{X: x, Y: y, W: l.g.w, H: branch}
-		y += branch + sideMargin
-	}
+	branch := l.need(sideBranch, l.g.w, h)
+	at[sideBranch] = ui.Rect{X: x, Y: y, W: l.g.w, H: branch}
+	y += branch + min(sideMargin, branch)
 	room := end - foot - 2*sideMargin - y
-	changes := min(l.need(sideChanges, l.g.w), max(46, room-120))
-	timeline := max(0, min(l.need(sideTimeline, l.g.w), room-changes))
+	changes := l.need(sideChanges, l.g.w, max(46, room-120))
+	timeline := l.need(sideTimeline, l.g.w, max(0, room-changes))
 	at[sideTimeline] = ui.Rect{X: x, Y: y, W: l.g.w, H: timeline}
 	at[sideChanges] = ui.Rect{X: x, Y: y + timeline + sideMargin, W: l.g.w, H: changes}
 	return at
@@ -548,11 +560,10 @@ func (l *sideLayout) under(w, h float32) (at [sideParts]ui.Rect) {
 	first := max(0, width-second-sideMargin)
 	at[sideTimeline] = ui.Rect{X: x, Y: y, W: first, H: end - y}
 	x += first + sideMargin
-	if branch := l.need(sideBranch, second); branch > 0 {
-		at[sideBranch] = ui.Rect{X: x, Y: y, W: second, H: branch}
-		y += branch + sideMargin
-	}
-	foot := l.need(sideFoot, second)
+	branch := l.need(sideBranch, second, h)
+	at[sideBranch] = ui.Rect{X: x, Y: y, W: second, H: branch}
+	y += branch + min(sideMargin, branch)
+	foot := l.need(sideFoot, second, h)
 	at[sideFoot] = ui.Rect{X: x, Y: end - foot, W: second, H: foot}
 	at[sideChanges] = ui.Rect{X: x, Y: y, W: second, H: max(0, end-foot-sideMargin-y)}
 	return at

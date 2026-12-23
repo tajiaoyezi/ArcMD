@@ -3136,6 +3136,7 @@ type gitPalette struct {
 	failedBg, failedInk  style.Color
 	button, buttonLine   style.Color
 	field, fieldLine     style.Color
+	track, thumb         style.Color // of a segmented control
 	rail, current, left  style.Color
 	tint                 style.Color
 	people               [6]style.Color
@@ -3157,6 +3158,7 @@ func gitColors(dark bool) gitPalette {
 			failed: style.Hex("#FF6259"), failedBg: style.Hex("#42272A"), failedInk: style.Hex("#FF8B84"),
 			button: style.Hex("#33343A"), buttonLine: white.Alpha(0.13),
 			field: black.Alpha(0.22), fieldLine: white.Alpha(0.13),
+			track: white.Alpha(0.065), thumb: white.Alpha(0.17),
 			rail: style.Hex("#2F7FE3"), current: style.Hex("#6DB0FF"), left: style.Hex("#43454B"),
 			tint: style.Hex("#336DF4"),
 			people: [6]style.Color{
@@ -3179,6 +3181,7 @@ func gitColors(dark bool) gitPalette {
 		failed: style.Hex("#E5484D"), failedBg: style.Hex("#FDEBEB"), failedInk: style.Hex("#C62A2F"),
 		button: white, buttonLine: style.RGBA(28, 25, 23, 0.14),
 		field: white.Alpha(0.75), fieldLine: black.Alpha(0.10),
+		track: black.Alpha(0.05), thumb: white,
 		rail: style.Hex("#78B7FF"), current: style.Hex("#0A58DA"), left: style.Hex("#DBDCDF"),
 		tint: style.Hex("#336DF4"),
 		people: [6]style.Color{

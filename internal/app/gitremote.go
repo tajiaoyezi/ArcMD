@@ -240,7 +240,8 @@ func (a *App) gitRemoteModalView() {
 	const width = 412 - 2*20
 	a.spaceModalWithDismiss("git-remote-modal", &rm.open, a.closeGitRemoteModal, func(t *ui.Theme) {
 		pal, look := gitColors(t.Dark), settingsColors(t, a.look)
-		look.segTrackBg, look.segTrackRim = pal.line, pal.line // the dialog has the color of the space
+		// The dialog has the color of the space, not that of the settings.
+		look.segTrackBg, look.segTrackRim, look.segThumbBg, look.muted = pal.track, pal.line, pal.thumb, pal.dim
 		fx := newGitFX(a, func(time.Time) {})
 		edited := func() {
 			// What the last test told is about another remote now.
@@ -261,7 +262,7 @@ func (a *App) gitRemoteModalView() {
 					}
 				})
 				in.Key(key).Label(label).Style(
-					s.Height(32), s.Padding(0, 11), s.Radius(8), s.FontSize(12.5), s.TextColor(pal.ink), s.Background(pal.field),
+					s.Height(32), s.Padding(0, 11), s.Radius(8), s.FontSize(12.5), s.TextColor(pal.ink), s.PlaceholderColor(pal.dim.Alpha(.85)), s.Background(pal.field),
 					s.BorderWidth(1), s.BorderColor(pal.fieldLine), s.Shadow(s.BoxShadow{}),
 					s.FocusVisible(s.BorderColor(pal.current), s.Shadow(s.BoxShadow{Spread: .5, Color: pal.current})),
 				).FocusRing(false)

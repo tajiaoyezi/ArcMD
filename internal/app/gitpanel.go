@@ -1479,13 +1479,11 @@ func (a *App) gitCreateBranch() {
 
 func (a *App) openBranchCard() {
 	a.gitPanel.branchOpen, a.gitPanel.branchName = true, ""
-	a.side.layout.ease(sideBranch, 150*time.Millisecond)
 	a.modelChanged()
 }
 
 func (a *App) closeBranchCard() {
 	a.gitPanel.branchOpen, a.gitPanel.branchName = false, ""
-	a.side.layout.ease(sideBranch, 140*time.Millisecond)
 	a.modelChanged()
 }
 

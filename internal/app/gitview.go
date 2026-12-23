@@ -33,6 +33,7 @@ type gitView struct {
 	minute   *ui.Signal[int]  // brings the times up to date
 	sweep    *ui.Signal[time.Time]
 	boxes    map[string]ui.Element // the rows with what they show below them
+	fileMove *ui.Transition        // how the row of one file comes and leaves
 }
 
 // gitView makes the parts of the panel.
@@ -51,6 +52,7 @@ func (a *App) gitView(l *sideLayout, pal gitPalette) {
 	v.expanded = ui.NewMemo(func() string { a.watchModel(); return p.expanded })
 	v.minute = ui.NewSignal(0)
 	v.sweep = ui.NewSignal(time.Time{})
+	v.fileMove = &ui.Transition{Opacity: true, Pose: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: sideEase}, ExitDuration: 170 * time.Millisecond}
 	var stop func()
 	var tick func()
 	tick = func() {
@@ -164,8 +166,29 @@ func unfolds(box, inside ui.Element, part func() float32) {
 		if q >= 1 {
 			return s.Auto
 		}
-		return s.Length(inside.LayoutBounds().H * q)
+		return s.Px(inside.LayoutBounds().H * q)
 	}))
+}
+
+// fadesEdge fades the edge of a list where more of it follows: its top when
+// the gradient goes down, at 180, and its bottom when it goes up, at 0.
+func fadesEdge(list ui.Element, angle float32, more func() bool) {
+	faded := false
+	ui.Effect(func() {
+		h := list.LayoutBounds().H
+		if !more() || h < 40 {
+			if faded {
+				faded = false
+				list.Mask()
+			}
+			return
+		}
+		faded = true
+		black := s.RGB(0, 0, 0)
+		list.Mask(ui.Mask{Image: ui.LinearGradient{Angle: angle, Stops: []ui.GradientStop{
+			{Color: black.Alpha(0)}, {Color: black, At: 20 / h}, {Color: black, At: 1},
+		}}})
+	})
 }
 
 // gitGrowEase is how a new row takes its room.
@@ -192,7 +215,7 @@ func fades(ms float32) s.Attr {
 
 func (v *gitView) title() {
 	a := v.a
-	box := ui.Row().Key("side-title").Style(s.Align(s.Stretch), ui.LiveOpacity(v.f.titleShown)).PassThrough(true)
+	box := ui.Row().Key("side-title").Style(s.Align(s.Stretch), v.f.titleMoves()).PassThrough(true)
 	v.l.parts[sideTitle] = box
 	// caption is the room of the window's own buttons, right of the panel.
 	caption := func() float32 {
@@ -432,7 +455,7 @@ func (v *gitView) branchCard() {
 	box.Children(func() {
 		ui.Show(func() bool { return open() || shown.Get() > 0 }, func() {
 			card := ui.Column().Key("git-new-branch").Style(
-				s.Grow(1), s.MinHeight(0), s.Radius(12), s.Overflow(s.Clip), s.Background(v.pal.card), s.TextColor(v.pal.ink), s.FontSize(13),
+				s.Radius(12), s.Background(v.pal.card), s.TextColor(v.pal.ink), s.FontSize(13),
 				s.Shadow(s.BoxShadow{Spread: 1, Color: v.pal.rim}, s.BoxShadow{Y: 1, Blur: 3, Color: v.pal.shadow}),
 				ui.LiveOpacity(func() float32 {
 					if open() {
@@ -442,17 +465,21 @@ func (v *gitView) branchCard() {
 				}),
 			)
 			card.Children(func() {
-				inner := ui.Column().Style(s.NoShrink(true), s.Margin(10), s.Radius(10), s.BorderWidth(1), s.BorderColor(v.pal.current),
-					s.Shadow(s.BoxShadow{Spread: .5, Color: v.pal.current}), v.fx.comes(30, 160, 6, 4))
-				inner.Children(func() {
-					ui.Text(i18n.T("从当前版本新开一个分支")).Style(s.FontSize(12.5), s.FixedLineHeight(18), s.TextColor(v.pal.dim), s.Padding(9, 12, 0, 12))
-					in := a.textInput(&p.branchName).Placeholder(i18n.T("分支名")).OnSubmit(a.gitCreateBranch)
-					v.bare(in.Element).Key("git-branch-name").Label(i18n.T("分支名")).Style(s.Padding(11, 12, 8, 12))
-					in.OnShortcut(0, ui.KeyEscape, a.closeBranchCard)
-					in.Focus(ui.FocusOptions{PreventScroll: true})
-					ui.Row().Style(s.Justify(s.End), s.Gap(6), s.Padding(0, 7, 7, 7)).Children(func() {
-						a.button("git-branch-cancel", i18n.T("取消"), sbtnGhost, false).OnClick(a.closeBranchCard)
-						a.button("git-branch-ok", i18n.T("创建并切换"), sbtnPrimary, false).OnClick(a.gitCreateBranch)
+				inside := ui.Column().Style(s.Padding(10))
+				unfolds(card, inside, shown.Get)
+				inside.Children(func() {
+					inner := ui.Column().Style(s.Radius(10), s.BorderWidth(1), s.BorderColor(v.pal.current),
+						s.Shadow(s.BoxShadow{Spread: .5, Color: v.pal.current}), v.fx.comes(30, 160, 6, 4))
+					inner.Children(func() {
+						ui.Text(i18n.T("从当前版本新开一个分支")).Style(s.FontSize(12.5), s.FixedLineHeight(18), s.TextColor(v.pal.dim), s.Padding(9, 12, 0, 12))
+						in := a.textInput(&p.branchName).Placeholder(i18n.T("分支名")).OnSubmit(a.gitCreateBranch)
+						v.bare(in.Element).Key("git-branch-name").Label(i18n.T("分支名")).Style(s.Padding(11, 12, 8, 12))
+						in.OnShortcut(0, ui.KeyEscape, a.closeBranchCard)
+						in.Focus(ui.FocusOptions{PreventScroll: true})
+						ui.Row().Style(s.Justify(s.End), s.Gap(6), s.Padding(0, 7, 7, 7)).Children(func() {
+							a.button("git-branch-cancel", i18n.T("取消"), sbtnGhost, false).OnClick(a.closeBranchCard)
+							a.button("git-branch-ok", i18n.T("创建并切换"), sbtnPrimary, false).OnClick(a.gitCreateBranch)
+						})
 					})
 				})
 			})
@@ -495,24 +522,7 @@ func (v *gitView) list(list *gitList) {
 	list.scroll.ScrollTo(0, math.MaxFloat32)
 	scroll := ui.ScrollView().Key("git-list").Style(s.MinHeight(0), s.Shrink(1)).TrackScroll(list.scroll).FollowEnd()
 	list.view = scroll
-	fade := false
-	ui.Effect(func() {
-		away := list.scroll.Y() > 3
-		list.scroll.MaxY()
-		h := scroll.LayoutBounds().H
-		if !away || h < 40 {
-			if fade {
-				fade = false
-				scroll.Mask()
-			}
-			return
-		}
-		fade = true
-		black := s.RGB(0, 0, 0)
-		scroll.Mask(ui.Mask{Image: ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
-			{Color: black.Alpha(0)}, {Color: black, At: 20 / h}, {Color: black, At: 1},
-		}}})
-	})
+	fadesEdge(scroll, 180, func() bool { list.scroll.MaxY(); return list.scroll.Y() > 3 })
 	scroll.Children(func() {
 		column := ui.Column().Key("git-rows").Role(ui.RoleList).Label(label).Style(
 			s.PaddingTop(func() float32 {
@@ -1213,6 +1223,7 @@ func (v *gitView) subhead(text string, count func() string, right func(), attrs 
 
 func (v *gitView) files(comes func(int) s.Attr) {
 	a, p := v.a, v.p
+	made := false
 	ui.Column().Key("git-files-card").Style(
 		s.Grow(1), s.MinHeight(0), v.f.settles(),
 		s.Direction(func() s.Axis {
@@ -1224,22 +1235,26 @@ func (v *gitView) files(comes func(int) s.Attr) {
 	).Children(func() {
 		ui.Column().Style(s.MinHeight(0), s.MinWidth(0), s.Shrink(1), s.Grow(func() float32 { return b2f(v.below()) }), s.Basis(func() s.Length {
 			if v.below() && !v.slim() {
-				return 0
+				return s.Px(0)
 			}
 			return s.Auto
 		})).Children(func() {
 			v.subhead(i18n.T("改动"), func() string { a.watchModel(); return fmt.Sprint(len(p.snap.Changes)) }, func() {
 				ui.DynamicOn(func() [2]int { a.watchModel(); return [2]int{p.snap.TotalAdded, p.snap.TotalRemoved} }, func(n [2]int) { v.numbers(n[0], n[1]) })
 			}, comes(0))
-			ui.ScrollView().Key("git-files").Label(i18n.T("改动")).Style(s.MinHeight(0), s.Shrink(1), s.MaxHeight(func() s.Length {
+			at := ui.NewScrollState()
+			list := ui.ScrollView().Key("git-files").Label(i18n.T("改动")).TrackScroll(at).Style(s.MinHeight(0), s.Shrink(1), s.MaxHeight(func() s.Length {
 				if v.below() {
 					return s.Auto
 				}
 				return 204
-			}), comes(1)).Children(func() {
+			}), comes(1))
+			// Beside the document it is six whole rows high at most.
+			fadesEdge(list, 0, func() bool { return v.below() && at.Y() < at.MaxY()-3 })
+			list.Children(func() {
 				ui.Column().Children(func() {
 					ui.For(func() []string { a.watchModel(); return a.gitFewChanges() }, func(rel string) string { return rel }, func(rel string) {
-						v.fileRow(rel, false)
+						v.fileRow(rel, false, made)
 					})
 					ui.Show(func() bool { a.watchModel(); return len(p.snap.Changes) > gitFewFiles }, v.moreFiles)
 				})
@@ -1247,6 +1262,7 @@ func (v *gitView) files(comes func(int) s.Attr) {
 		})
 		v.composer(comes)
 	})
+	made = true
 }
 
 // gitFewChanges are the changed files that show.
@@ -1270,7 +1286,11 @@ func (v *gitView) moreFiles() {
 	row.Style(s.Height(34), s.Padding(0, 17, 0, 16), s.Gap(8), s.Align(s.Center), s.Justify(s.Start), s.TextColor(pal.dim), s.Cursor(s.CursorPointer), s.NoShrink(true))
 	row.OnClick(func() {
 		p.allFiles = !p.allFiles
+		// The card opens and closes over the others: they take and leave
+		// their room at once.
 		v.l.ease(sideChanges, 170*time.Millisecond)
+		v.fileMove.ExitDuration = -1
+		v.c.After(0, func() { v.fileMove.ExitDuration = 170 * time.Millisecond })
 		a.modelChanged()
 	})
 	row.Children(func() {
@@ -1287,13 +1307,18 @@ func (v *gitView) moreFiles() {
 }
 
 // fileRow is a changed file. One that a merge brought in tells who changed it
-// and has no menu.
-func (v *gitView) fileRow(rel string, merged bool) {
+// and has no menu. later says the list was there before the row.
+func (v *gitView) fileRow(rel string, merged, later bool) {
 	a, p, pal := v.a, v.p, v.pal
+	// A file that changed back shows as it was while its row leaves.
+	var last spacegit.FileChange
+	var edited time.Time
 	change := func() spacegit.FileChange {
 		a.watchModel()
-		ch, _ := a.gitChange(rel)
-		return ch
+		if ch, ok := a.gitChange(rel); ok {
+			last, edited = ch, p.edited[rel]
+		}
+		return last
 	}
 	gone := func() bool { return change().Status == spacegit.StatusDeleted }
 	born := ui.Untrack(func() int { return slices.Index(a.gitFewChanges(), rel) })
@@ -1305,13 +1330,19 @@ func (v *gitView) fileRow(rel string, merged bool) {
 			}
 			return 34
 		}), s.Padding(0, 17, 0, 16), s.Gap(8), s.Align(s.Center), s.Justify(s.Start), s.NoShrink(true), s.Cursor(s.CursorPointer),
-		ui.Animate(&ui.Transition{Opacity: true, Pose: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: sideEase, Delay: millis(28 * float32(min(max(born-gitFewFiles, 0), 6)))},
-			ExitDuration: 170 * time.Millisecond}),
-		s.Enter(s.Opacity(0), s.Y(6), s.Collapse(true)), s.Exit(s.Opacity(0), s.Collapse(true)),
+		ui.Animate(v.fileMove), s.Exit(s.Opacity(0), s.Collapse(true)),
 	)
+	if more := born - gitFewFiles; later && more >= 0 {
+		row.Style(v.fx.comes(28*float32(min(more, 6)), 130, 6, 4))
+	} else {
+		row.Style(s.Enter(s.Opacity(0), s.Y(6), s.Collapse(true)))
+	}
 	row.OnClick(func() { a.gitOpenWorkingDiff(rel) })
+	menu := ui.NewSignal(false).OwnedWrite() // its menu is open
 	if !merged {
 		a.contextMenu(row, func(m *editor.PopupMenu) {
+			menu.Set(true)
+			ui.OnCleanup(func() { menu.Set(false) })
 			menuItem(m, iconFile, i18n.T("打开")).Disabled(ui.Untrack(gone)).OnClick(func() { a.open(rel) })
 			menuItem(m, iconCopy, i18n.T("复制路径")).OnClick(func() {
 				v.c.WriteClipboard(rel)
@@ -1322,7 +1353,7 @@ func (v *gitView) fileRow(rel string, merged bool) {
 		})
 	}
 	row.Children(func() {
-		v.marked(row, 1, func() bool { return false })
+		v.marked(row, 1, menu.Get)
 		v.fileIcon(rel, 15)
 		ui.Text(gitFileName(rel)).Style(s.SingleLine(true), s.Shrink(1), s.MinWidth(0), s.When(gone, s.TextColor(pal.dim), s.Strikethrough(true)))
 		ui.Text(func() string {
@@ -1335,7 +1366,7 @@ func (v *gitView) fileRow(rel string, merged bool) {
 				return gitFolder(rel, a.gitBroughtBy(rel))
 			}
 			change()
-			return gitFolder(rel, gitEdited(p.edited[rel], a.gitNow()))
+			return gitFolder(rel, gitEdited(edited, a.gitNow()))
 		}).Style(s.SingleLine(true), s.Shrink(100), s.MinWidth(0), s.FontSize(12), s.TextColor(pal.dim))
 		ui.Box().Style(s.Grow(1))
 		ui.DynamicOn(change, func(ch spacegit.FileChange) {
@@ -1364,7 +1395,7 @@ func (v *gitView) composer(comes func(int) s.Attr) {
 	half := ui.Column().Style(
 		s.NoShrink(func() bool { return !tall() }), s.Grow(func() float32 { return b2f(tall()) }), s.MinWidth(0), s.Basis(func() s.Length {
 			if tall() {
-				return 0
+				return s.Px(0)
 			}
 			return s.Auto
 		}), comes(2),
@@ -1409,7 +1440,7 @@ func (v *gitView) message(line, tall func() bool) {
 			s.PaddingTop(pick(10, 10, 8)), s.PaddingRight(pick(12, 12, 6)), s.PaddingBottom(pick(8, 8, 8)), s.PaddingLeft(pick(12, 12, 11)),
 			s.Grow(func() float32 { return b2f(line()) }), s.MinWidth(0), s.Basis(func() s.Length {
 				if line() {
-					return 0
+					return s.Px(0)
 				}
 				return s.Auto
 			}))
@@ -1540,7 +1571,10 @@ func (a *App) gitConflicts() []gitConflict {
 
 func (v *gitView) conflicts(comes func(int) s.Attr) {
 	a, p := v.a, v.p
-	ui.ScrollView().Key("git-conflicts").Label(i18n.T("需要你决定")).Style(s.MinHeight(0), s.Grow(1), v.f.settles()).Children(func() {
+	at := ui.NewScrollState()
+	list := ui.ScrollView().Key("git-conflicts").Label(i18n.T("需要你决定")).TrackScroll(at).Style(s.MinHeight(0), s.Grow(1), v.f.settles())
+	fadesEdge(list, 0, func() bool { return at.Y() < at.MaxY()-3 })
+	list.Children(func() {
 		ui.Column().Children(func() {
 			ui.Show(func() bool { a.watchModel(); return len(a.gitConflicts()) > 0 }, func() {
 				v.subhead(i18n.T("需要你决定"), func() string { a.watchModel(); return fmt.Sprint(a.gitPanelConflictCount()) }, nil, comes(0))
@@ -1572,7 +1606,7 @@ func (v *gitView) conflicts(comes func(int) s.Attr) {
 			}
 			ui.Show(func() bool { return len(merged()) > 0 }, func() {
 				v.subhead(i18n.T("已自动合并"), func() string { return fmt.Sprint(len(merged())) }, nil, comes(2))
-				ui.For(merged, func(rel string) string { return rel }, func(rel string) { v.fileRow(rel, true) })
+				ui.For(merged, func(rel string) string { return rel }, func(rel string) { v.fileRow(rel, true, false) })
 				ui.Box().Style(s.Height(7))
 			})
 		})
