@@ -1137,7 +1137,7 @@ func (v *gitView) note(text string) ui.Element {
 		for _, w := range gitMentions(text, v.p.timeline.Nodes) {
 			el := ui.Text(w.text)
 			if w.kind == gitWordPerson {
-				el.Style(s.TextColor(v.pal.tint))
+				el.Style(s.TextColor(v.pal.link))
 			}
 		}
 	}).Selectable().Style(s.Radius(8), s.Background(v.pal.note), s.Padding(8, 11), s.FontSize(12.5), s.FixedLineHeight(19), s.TextColor(v.pal.ink), s.Pretty(true))
@@ -1976,7 +1976,7 @@ func (v *gitView) foot() {
 					ui.Text(k[0])
 					if k[1] != "" {
 						ui.Text(" ")
-						ui.Link(k[1], "").Key("git-foot-remote").Style(s.TextColor(pal.current)).OnClick(a.openGitRemoteModal)
+						ui.Link(k[1], "").Key("git-foot-remote").Style(s.TextColor(pal.link)).OnClick(a.openGitRemoteModal)
 					}
 				}).Style(s.FontSize(12), s.FixedLineHeight(19), s.TextColor(pal.dim), s.PaddingLeft(15), s.PaddingRight(15), s.PaddingBottom(v.either(11, 9)),
 					s.MarginTop(v.either(0, -4)), s.Pretty(true), fx.comes(60, 160, 6, 4))

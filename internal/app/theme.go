@@ -3138,7 +3138,7 @@ type gitPalette struct {
 	field, fieldLine     style.Color
 	track, thumb         style.Color // of a segmented control
 	rail, current, left  style.Color
-	tint                 style.Color
+	tint, link           style.Color
 	people               [6]style.Color
 	shadow, flyingShadow style.Color
 }
@@ -3160,7 +3160,7 @@ func gitColors(dark bool) gitPalette {
 			field: black.Alpha(0.22), fieldLine: white.Alpha(0.13),
 			track: white.Alpha(0.065), thumb: white.Alpha(0.17),
 			rail: style.Hex("#2F7FE3"), current: style.Hex("#6DB0FF"), left: style.Hex("#43454B"),
-			tint: style.Hex("#336DF4"),
+			tint: style.Hex("#336DF4"), link: style.Hex("#4C88FF"),
 			people: [6]style.Color{
 				style.Hex("#336DF4"), style.Hex("#8A5CF5"), style.Hex("#E0487A"),
 				style.Hex("#0EA5A0"), style.Hex("#E07A1F"), style.Hex("#3FA34D"),
@@ -3183,7 +3183,7 @@ func gitColors(dark bool) gitPalette {
 		field: white.Alpha(0.75), fieldLine: black.Alpha(0.10),
 		track: black.Alpha(0.05), thumb: white,
 		rail: style.Hex("#78B7FF"), current: style.Hex("#0A58DA"), left: style.Hex("#DBDCDF"),
-		tint: style.Hex("#336DF4"),
+		tint: style.Hex("#336DF4"), link: style.Hex("#336DF4"),
 		people: [6]style.Color{
 			style.Hex("#336DF4"), style.Hex("#8A5CF5"), style.Hex("#E0487A"),
 			style.Hex("#0D9488"), style.Hex("#D9730D"), style.Hex("#2F9E44"),
