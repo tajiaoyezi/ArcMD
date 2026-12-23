@@ -311,67 +311,102 @@ func (m *MindMap) siblingNodeID(nodeID string, dir int) string {
 	return ""
 }
 
-func (m *MindMap) moveBranch(e *Editor, nodeID string, dir int) bool {
-	if e == nil || e.ReadOnly {
-		return false
+// movedBranchOrder returns the block order after swapping nodeID's branch
+// with its previous (dir < 0) or next (dir > 0) sibling, or nil when there is
+// no such sibling or the swap would change the level of any node. Siblings in
+// the map need not be siblings in the document: an intro paragraph and the
+// "## A" after it are both children of "# Root", but moved below A's body the
+// paragraph would become A's child.
+func (m *MindMap) movedBranchOrder(e *Editor, nodeID string, dir int) []*document.Block {
+	if e == nil || e.Doc == nil {
+		return nil
 	}
 	sibID := m.siblingNodeID(nodeID, dir)
 	if sibID == "" {
-		return false
+		return nil
 	}
 	a0, a1, okA := m.branchSpan(e, nodeID)
 	b0, b1, okB := m.branchSpan(e, sibID)
 	if !okA || !okB {
-		return false
+		return nil
 	}
 	if dir < 0 {
-		// Swap [b0, b1) before [a0, a1) -> [a0, a1) then [b0, b1).
-		if b1 > a0 {
-			return false
-		}
-		e.Engine.Edit(func() {
-			blocks := e.Doc.Blocks
-			before := append([]*document.Block(nil), blocks[:b0]...)
-			sib := append([]*document.Block(nil), blocks[b0:b1]...)
-			mid := append([]*document.Block(nil), blocks[b1:a0]...)
-			cur := append([]*document.Block(nil), blocks[a0:a1]...)
-			after := append([]*document.Block(nil), blocks[a1:]...)
-			next := make([]*document.Block, 0, len(blocks))
-			next = append(next, before...)
-			next = append(next, cur...)
-			next = append(next, mid...)
-			next = append(next, sib...)
-			next = append(next, after...)
-			e.Doc.Blocks = next
-			e.Engine.FocusBlock(nodeID)
-		})
-	} else {
-		// Swap [a0, a1) before [b0, b1) -> [b0, b1) then [a0, a1).
-		if a1 > b0 {
-			return false
-		}
-		e.Engine.Edit(func() {
-			blocks := e.Doc.Blocks
-			before := append([]*document.Block(nil), blocks[:a0]...)
-			cur := append([]*document.Block(nil), blocks[a0:a1]...)
-			mid := append([]*document.Block(nil), blocks[a1:b0]...)
-			sib := append([]*document.Block(nil), blocks[b0:b1]...)
-			after := append([]*document.Block(nil), blocks[b1:]...)
-			next := make([]*document.Block, 0, len(blocks))
-			next = append(next, before...)
-			next = append(next, sib...)
-			next = append(next, mid...)
-			next = append(next, cur...)
-			next = append(next, after...)
-			e.Doc.Blocks = next
-			e.Engine.FocusBlock(nodeID)
-		})
+		a0, a1, b0, b1 = b0, b1, a0, a1
 	}
+	// [a0, a1) comes first, then whatever lies between, then [b0, b1).
+	if a1 > b0 {
+		return nil
+	}
+	blocks := e.Doc.Blocks
+	next := make([]*document.Block, 0, len(blocks))
+	next = append(next, blocks[:a0]...)
+	next = append(next, blocks[b0:b1]...)
+	next = append(next, blocks[a1:b0]...)
+	next = append(next, blocks[a0:a1]...)
+	next = append(next, blocks[b1:]...)
+	start := 0
+	if e.Doc.HasPageTitle() {
+		start = 1
+	}
+	depths := make(map[string]int, len(blocks))
+	walkMapBlocks(blocks, start, m.headingsOnly, m.importHints, m.newNode, func(b *document.Block, depth, _ int, shown bool) {
+		if shown {
+			depths[b.ID] = depth
+		}
+	})
+	same := true
+	walkMapBlocks(next, start, m.headingsOnly, m.importHints, m.newNode, func(b *document.Block, depth, _ int, shown bool) {
+		if was, ok := depths[b.ID]; shown != ok || (ok && was != depth) {
+			same = false
+		}
+	})
+	if !same {
+		return nil
+	}
+	return next
+}
+
+func (m *MindMap) canMoveBranch(e *Editor, nodeID string, dir int) bool {
+	return m.movedBranchOrder(e, nodeID, dir) != nil
+}
+
+func (m *MindMap) moveBranch(e *Editor, nodeID string, dir int) bool {
+	if e == nil || e.ReadOnly {
+		return false
+	}
+	next := m.movedBranchOrder(e, nodeID, dir)
+	if next == nil {
+		return false
+	}
+	e.Engine.Edit(func() {
+		e.Doc.Blocks = next
+		e.Engine.FocusBlock(nodeID)
+	})
 	e.sync()
 	m.selected = nodeID
 	m.locatePending = true
 	return true
 }
+
+// mapMaxIndent is the deepest Block.Indent Document.Validate accepts.
+const mapMaxIndent = 12
+
+// canAddChild reports whether nodeID's block can own other blocks. A quote,
+// code block, table or picture cannot, so a "child" added to one would land
+// beside it.
+func (m *MindMap) canAddChild(e *Editor, nodeID string) bool {
+	if e == nil || e.ReadOnly {
+		return false
+	}
+	if nodeID == "__map_root__" {
+		return true
+	}
+	b := e.blockByID(nodeID)
+	return b != nil && (b.Kind == "heading" || b.Kind == "paragraph" || ownsIndented(b.Kind))
+}
+
+// ownsIndented reports whether a block of kind owns the deeper blocks after it.
+func ownsIndented(kind string) bool { return isList(kind) || kind == "toggle" }
 
 func (m *MindMap) addChildNode(e *Editor, nodeID, mode string) bool {
 	if e == nil || e.ReadOnly {
@@ -382,21 +417,36 @@ func (m *MindMap) addChildNode(e *Editor, nodeID, mode string) bool {
 		return false
 	}
 	var newBlk *document.Block
+	promoteParagraph := false
 	if nodeID == "__map_root__" {
 		if mode == "todo" {
-			newBlk = &document.Block{ID: document.NewID(), Kind: "todo", Runs: []document.Run{{Text: ""}}}
+			newBlk = &document.Block{ID: document.NewID(), Kind: "task", Runs: []document.Run{{Text: ""}}}
 		} else {
 			newBlk = &document.Block{ID: document.NewID(), Kind: "heading", Level: 2, Runs: []document.Run{{Text: ""}}}
 		}
 	} else {
 		parent := e.Doc.Blocks[start]
+		if !m.canAddChild(e, nodeID) {
+			m.notify(i18n.T("此类内容块不能包含子节点，可按 Enter 添加同级节点"))
+			return false
+		}
+		// A child of a list item, toggle or paragraph sits one indent deeper, and
+		// Document.Validate refuses to save past mapMaxIndent. Clamping would
+		// quietly add a sibling instead, so refuse and say why.
+		if (ownsIndented(parent.Kind) || parent.Kind == "paragraph") && parent.Indent >= mapMaxIndent {
+			m.notify(i18n.T("已达到最大缩进层级，无法添加子节点"))
+			return false
+		}
 		switch {
 		case mode == "todo":
 			indent := 0
-			if isList(parent.Kind) {
+			if ownsIndented(parent.Kind) {
+				indent = parent.Indent + 1
+			} else if parent.Kind == "paragraph" {
+				promoteParagraph = true
 				indent = parent.Indent + 1
 			}
-			newBlk = &document.Block{ID: document.NewID(), Kind: "todo", Indent: indent, Runs: []document.Run{{Text: ""}}}
+			newBlk = &document.Block{ID: document.NewID(), Kind: "task", Indent: indent, Runs: []document.Run{{Text: ""}}}
 		case parent.Kind == "heading":
 			if parent.Level < 6 {
 				newBlk = &document.Block{ID: document.NewID(), Kind: "heading", Level: parent.Level + 1, Runs: []document.Run{{Text: ""}}}
@@ -405,8 +455,9 @@ func (m *MindMap) addChildNode(e *Editor, nodeID, mode string) bool {
 			}
 		case isList(parent.Kind):
 			newBlk = &document.Block{ID: document.NewID(), Kind: parent.Kind, Indent: parent.Indent + 1, Runs: []document.Run{{Text: ""}}}
-		default:
-			newBlk = &document.Block{ID: document.NewID(), Kind: "bullet", Indent: parent.Indent, Runs: []document.Run{{Text: ""}}}
+		default: // a paragraph or toggle, see canAddChild
+			promoteParagraph = parent.Kind == "paragraph"
+			newBlk = &document.Block{ID: document.NewID(), Kind: "bullet", Indent: parent.Indent + 1, Runs: []document.Run{{Text: ""}}}
 		}
 	}
 	if m.headingsOnly && newBlk.Kind != "heading" {
@@ -415,6 +466,9 @@ func (m *MindMap) addChildNode(e *Editor, nodeID, mode string) bool {
 	m.tree.SetFolded(nodeID, false)
 	e.Engine.Edit(func() {
 		blocks := e.Doc.Blocks
+		if promoteParagraph && start < len(blocks) && blocks[start].Kind == "paragraph" {
+			blocks[start].Kind = "bullet"
+		}
 		next := make([]*document.Block, 0, len(blocks)+1)
 		next = append(next, blocks[:end]...)
 		next = append(next, newBlk)
@@ -424,6 +478,7 @@ func (m *MindMap) addChildNode(e *Editor, nodeID, mode string) bool {
 	})
 	e.sync()
 	m.selected = newBlk.ID
+	m.newNode = newBlk.ID
 	m.locatePending = true
 	e.RevealBlock(newBlk.ID)
 	return true
@@ -458,6 +513,7 @@ func (m *MindMap) addSiblingNode(e *Editor, nodeID string) bool {
 	})
 	e.sync()
 	m.selected = newBlk.ID
+	m.newNode = newBlk.ID
 	m.locatePending = true
 	e.RevealBlock(newBlk.ID)
 	return true
@@ -507,7 +563,7 @@ func (m *MindMap) deleteOnlyNode(e *Editor, nodeID string) bool {
 			switch {
 			case removed.Kind == "heading" && b.Kind == "heading" && b.Level > 1:
 				b.Level--
-			case isList(removed.Kind) && b.Indent > 0:
+			case ownsIndented(removed.Kind) && b.Indent > 0:
 				b.Indent--
 			}
 		}
@@ -639,8 +695,9 @@ func (m *MindMap) buildNodeMenu(menu *PopupMenu, e *Editor, nodeID string, viewI
 
 	if canEdit {
 		menu.Separator()
+		canChild := m.canAddChild(e, nodeID)
 		GlassSubmenuItem(menu, iconPlus, i18n.T("添加"), func(sub *PopupMenu) {
-			GlassMenuItem(sub, iconPlus, i18n.T("添加子节点")).OnClick(func() {
+			GlassMenuItem(sub, iconPlus, i18n.T("添加子节点")).Disabled(!canChild).OnClick(func() {
 				m.addChildNode(e, nodeID, "auto")
 				m.refresh()
 			})
@@ -650,14 +707,14 @@ func (m *MindMap) buildNodeMenu(menu *PopupMenu, e *Editor, nodeID string, viewI
 					m.refresh()
 				})
 			}
-			GlassMenuItem(sub, iconTodo, i18n.T("添加子任务")).OnClick(func() {
+			GlassMenuItem(sub, iconTodo, i18n.T("添加子任务")).Disabled(!canChild).OnClick(func() {
 				m.addChildNode(e, nodeID, "todo")
 				m.refresh()
 			})
 		})
 		if !isRoot {
-			canUp := m.siblingNodeID(nodeID, -1) != ""
-			canDown := m.siblingNodeID(nodeID, 1) != ""
+			canUp := m.canMoveBranch(e, nodeID, -1)
+			canDown := m.canMoveBranch(e, nodeID, 1)
 			GlassMenuItem(menu, iconArrowUp, i18n.T("上移分支")).Disabled(!canUp).OnClick(func() {
 				m.moveBranch(e, nodeID, -1)
 				m.refresh()

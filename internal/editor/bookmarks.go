@@ -295,6 +295,10 @@ func (e *Editor) CaretBlock() int {
 // RevealBlock puts the caret at the start of the block, unfolds
 // what hides it, scrolls to it and lights it up for a moment.
 func (e *Editor) RevealBlock(id string) {
+	e.revealBlock(id, true)
+}
+
+func (e *Editor) revealBlock(id string, focus bool) {
 	defer e.invalidate()
 	block := e.blockByID(id)
 	if block == nil {
@@ -310,7 +314,9 @@ func (e *Editor) RevealBlock(id string) {
 	e.bookmarks.locateAnchor = SourceAnchor{}
 	e.bookmarks.locateTargetY = -1
 	e.bookmarks.locateFlash = false
-	e.Focus()
+	if focus {
+		e.Focus()
+	}
 }
 
 // ScrollToBlock places the top-level block near the top of the viewport once

@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -74,7 +75,13 @@ $$
 
 	a.exportPDF()
 	finishTestPDF(t, a, tt)
-	doc, err := pdfdoc.Open(filepath.Join(root(a), "Array.pdf"))
+	// The system's PDF reader orders the text of formulas differently from one
+	// macOS version to the next, so the text is read without it.
+	data, err := os.ReadFile(filepath.Join(root(a), "Array.pdf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := pdfdoc.OpenBytesPureGo(data)
 	if err != nil {
 		t.Fatal(err)
 	}
