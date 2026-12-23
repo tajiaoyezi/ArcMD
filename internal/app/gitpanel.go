@@ -1549,6 +1549,7 @@ func (a *App) gitTab(activity bool) {
 		l = p.events
 	}
 	l.settle()
+	l.rev.Set(l.rev.Peek() + 1)
 	a.side.layout.ease(sideTimeline, 170*time.Millisecond)
 	l.arrive(p.fx)
 	a.modelChanged()

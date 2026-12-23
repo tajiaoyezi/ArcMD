@@ -153,21 +153,16 @@ func (fx *gitFX) sweeps(el ui.Element, start func() time.Time, delay float32, ro
 	})
 }
 
-// shimmers has bands cross el one after another while busy.
-func (fx *gitFX) shimmers(el ui.Element, busy func() bool) {
-	loop := ui.OnFrame(func(f ui.Frame) bool {
-		if !ui.Untrack(busy) || fx.still() {
+// shimmers has bands cross el one after another for as long as it is there.
+func (fx *gitFX) shimmers(el ui.Element) {
+	ui.OnFrame(func(f ui.Frame) bool {
+		if fx.still() {
 			el.Mask()
 			return false
 		}
 		q := float32(f.Now.UnixMilli()%950) / 950
 		el.Mask(gitBand(lerp(-.18, 1.18, q), .18, .42))
 		return true
-	})
-	ui.Watch(busy, func(on, _ bool) {
-		if on {
-			loop.Start()
-		}
 	})
 }
 

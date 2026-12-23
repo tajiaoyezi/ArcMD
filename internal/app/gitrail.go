@@ -472,7 +472,8 @@ func (l *gitList) step(now time.Time) {
 	}
 }
 
-// settle ends every motion, for a list that shows anew.
+// settle ends every motion, for a list that is made anew. One that shows
+// already takes it over as rev changes.
 func (l *gitList) settle() {
 	for k, r := range l.rows {
 		if !r.m.gone.IsZero() {
@@ -488,7 +489,6 @@ func (l *gitList) settle() {
 	}
 	l.at = map[string]ui.Element{}
 	l.show(time.Time{})
-	l.rev.Set(l.rev.Peek() + 1)
 }
 
 // greet has light pass over the row of key, where something new begins.

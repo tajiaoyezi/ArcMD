@@ -446,7 +446,7 @@ func (v *gitView) count(dim s.Color) {
 	ui.DynamicOn(func() gitCountText { v.a.watchModel(); return v.a.gitCountText(short()) }, func(t gitCountText) {
 		el := ui.Text(t.text).Key("git-count").Style(s.SingleLine(true), s.Shrink(1), s.MinWidth(0), s.TextColor(dim), s.FontFeatures("tnum")).IgnoreInput(true)
 		if t.busy {
-			v.fx.shimmers(el, func() bool { return true })
+			v.fx.shimmers(el)
 		} else if !first {
 			el.Style(v.fx.comes(0, 100, 0, 4))
 		}
@@ -2041,7 +2041,7 @@ func (v *gitView) blankCard() {
 					a.inSpaceColor(func() {
 						b := a.button("git-init", label, sbtnPrimary, starting).OnClick(a.gitInitRepo).Style(s.MarginTop(10))
 						if starting {
-							v.fx.shimmers(b, func() bool { return true })
+							v.fx.shimmers(b)
 						}
 					})
 				})
