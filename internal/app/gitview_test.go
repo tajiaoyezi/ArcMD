@@ -538,6 +538,27 @@ func TestGitGoBackAndForth(t *testing.T) {
 	}
 }
 
+// The keyboard goes back to a version as the pointer does, also after a click
+// in the list.
+func TestGitGoBackByKeyboard(t *testing.T) {
+	d := newGitDemo(t)
+	d.show()
+	d.click("补充风险和签名进度")
+	d.click("补充风险和签名进度")
+	d.tt.MoveTo(d.paper().Center())
+	d.settle()
+	d.lacks("回到这个版本")
+	d.tt.Key(0, ui.KeyUp)
+	d.settle()
+	d.has("回到这个版本")
+	d.tt.Key(0, ui.KeyTab)
+	d.tt.Key(0, ui.KeyEnter)
+	settleGit(d.tt)
+	if p := &d.a.gitPanel; p.snap.Branch != "checkpoint-3" || p.snap.HeadHash != d.at("更新灰度范围") {
+		t.Fatalf("expected a branch at the old version, got %+v", p.snap)
+	}
+}
+
 func TestGitGoBackKeepsABranchWithCommits(t *testing.T) {
 	d := newGitDemo(t)
 	d.show()

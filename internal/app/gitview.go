@@ -355,8 +355,8 @@ func (v *gitView) heading(inTitle bool) {
 		ui.Row().Role(ui.RoleTabList).Label(i18n.T("版本控制")).Style(s.NoShrink(true)).Children(func() {
 			first := v.tab(false, inTitle, i18n.T("检查点"), ink, dim)
 			second := v.tab(true, inTitle, i18n.T("动态"), ink, dim)
-			first.OnShortcut(0, ui.KeyRight, func() { v.a.gitTab(true); second.Focus() })
-			second.OnShortcut(0, ui.KeyLeft, func() { v.a.gitTab(false); first.Focus() })
+			first.OnShortcut(0, ui.KeyRight, func() { v.a.gitTab(true); second.Focus(gitByKey) })
+			second.OnShortcut(0, ui.KeyLeft, func() { v.a.gitTab(false); first.Focus(gitByKey) })
 		})
 		ui.Box().Style(s.Grow(1)).IgnoreInput(true)
 		v.count(dim)
@@ -623,13 +623,16 @@ func (v *gitView) marked(row ui.Element, y float32, on func() bool) {
 	).IgnoreInput(true)
 }
 
+// gitByKey shows the focus an arrow key moved, also after a click.
+var gitByKey = ui.FocusOptions{FocusVisible: true}
+
 // steps has the arrow keys go through the rows.
 func (v *gitView) steps(list *gitList, row ui.Element, key string) {
 	step := func(by int) func() {
 		return func() {
 			for i := slices.Index(list.shown, key) + by; i >= 0 && i < len(list.shown); i += by {
 				if el, ok := list.at[list.shown[i]]; ok {
-					el.Focus()
+					el.Focus(gitByKey)
 					return
 				}
 			}
