@@ -98,9 +98,9 @@ func (a *App) pruneDeadWatches() {
 	}
 }
 
-// syncWatches keeps a watch on the active space's folder and on the folder
-// of the open document, a favorite of another space perhaps, and stops the
-// others.
+// syncWatches keeps a watch on the active space's folder and on the folders
+// of the documents that show, a favorite of another space perhaps or one in a
+// window of its own, and stops the others.
 func (a *App) syncWatches() {
 	if a.watchFiles == nil {
 		return
@@ -119,6 +119,11 @@ func (a *App) syncWatches() {
 					want[p.doc.space.ID] = p.doc.space
 				}
 			}
+		}
+	}
+	for _, w := range a.windows {
+		if w.doc != nil {
+			want[w.doc.space.ID] = w.doc.space
 		}
 	}
 	type target struct {

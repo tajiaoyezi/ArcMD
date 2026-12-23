@@ -1020,11 +1020,17 @@ func (m *docMerge) finish() {
 	if m.mergeText == nil || m.ended || !m.waits() || a.conflictLocked(m.conflict()) || len(m.left()) > 0 || m.source == mergeGit && a.gitReady() == nil {
 		return
 	}
-	if m.read() && (!m.open || len(m.left()) > 0) {
-		m.show() // a side changed since, and what is new shows before it is saved
-		return
-	}
-	if err := m.save(m.text()); err != nil {
+	for tries := 0; ; tries++ {
+		if m.outdated() {
+			return
+		}
+		err := m.save(m.text())
+		if err == nil {
+			break
+		}
+		if errors.Is(err, errConflict) && tries < 3 {
+			continue // it changed just now
+		}
 		m.failed = saveProblem(err)
 		if !m.open {
 			m.show()
@@ -1059,6 +1065,25 @@ func (m *docMerge) finish() {
 	a.modelChanged()
 }
 
+// outdated takes in what was written to the file since, which its watch may not
+// have told yet, and reports whether the user has to look before the merge is
+// saved.
+func (m *docMerge) outdated() bool {
+	a, reads := m.a, m.reads
+	if d := a.residentDocument(m.space.ID, m.rel); d != nil {
+		a.withDocument(d, a.checkDisk)
+	}
+	if d := a.residentDocument(m.space.ID, m.rel); !m.waits() || d != nil && d.conflict && m.source != mergeDisk {
+		a.modelChanged()
+		return true // the strip of the document tells what happened
+	}
+	if m.read(); m.reads == reads || m.open && len(m.left()) == 0 {
+		return false
+	}
+	m.show()
+	return true
+}
+
 // save writes text to the file, by way of its document where that is open.
 func (m *docMerge) save(text string) error {
 	a := m.a
@@ -1080,6 +1105,10 @@ func (m *docMerge) save(text string) error {
 	} else {
 		was, _ := vault.Read(m.space.Root, m.rel)
 		text = editor.NormalizeLineEndings(text, editor.ResolveLineEnding(a.lineEndingPref(), was))
+	}
+	defer fsutil.Exclusive()()
+	if m.texts() != m.from {
+		return errConflict
 	}
 	return vault.Write(m.space.Root, m.rel, text)
 }

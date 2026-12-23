@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/md5"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/spacegit"
 	"github.com/Ciao1019/ArcMD/internal/vault"
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -484,6 +486,145 @@ func TestMergeSaveFailureKeepsSourceEdits(t *testing.T) {
 	if m.open() != nil || a.doc.conflict || a.doc.text() != theirs {
 		t.Fatalf("open=%v conflict=%v editor=%q", m.open() != nil, a.doc.conflict, a.doc.text())
 	}
+}
+
+// What another program writes while the merge is on the page is in none of its
+// texts, whether ArcMD was told of it or not. Elsewhere in the document it goes
+// into the merged text, and in the place itself the user decides again.
+func TestMergeKeepsNewerFile(t *testing.T) {
+	for name, told := range map[string]bool{"unnoticed": false, "told": true} {
+		t.Run(name, func(t *testing.T) {
+			eachMerge(t, func(t *testing.T, m waitingMerge) {
+				write := func(text string) {
+					writeGitTestDoc(t, root(m.a), "Welcome.md", text)
+					if told {
+						m.a.checkDisk()
+					}
+				}
+				shared := m.shared()
+				m.click(t, m.theirs)
+				newer := strings.Replace(mergeLocal, "LOCAL", "LOCAL, newer", 1)
+				write(newer)
+				if at := m.open(); told {
+					settleMerge(m.tt)
+				} else if m.click(t, "完成合并"); m.open() != at {
+					t.Fatal("the merge is over")
+				}
+				left := m.open().left()
+				if m.pending() != 1 || m.file(t) != newer || m.shared() != shared || len(left) != 1 || !strings.Contains(strings.Join(left[0].sides[0].lines, ""), "LOCAL, newer") {
+					t.Fatalf("pending=%d file=%q left=%d", m.pending(), m.file(t), len(left))
+				}
+				m.click(t, m.theirs)
+				write(newer + "\nWritten since\n")
+				m.click(t, "完成合并")
+				m.wantMerged(t, mergeRemote+"\nWritten since\n")
+			})
+		})
+	}
+}
+
+// A window of its own may show a document of a space the main window has left.
+func TestMergeKeepsNewerFileInAWindow(t *testing.T) {
+	m := cloudMerge(t, "Welcome.md")
+	a, w := m.a, &fakeWatches{changed: map[string]func([]mygo.FileEvent){}}
+	a.watchFiles = func(root string, changed func([]mygo.FileEvent)) func() {
+		w.changed[root] = changed
+		return func() { delete(w.changed, root) }
+	}
+	var win *fakeWindow
+	a.newWindow = func(title string, view func(), close func() bool) windowHandle {
+		win = &fakeWindow{title: title, view: view, close: close}
+		return win
+	}
+	sp := a.state.ActiveSpace()
+	a.openInWindow(sp, "Welcome.md")
+	settleMerge(m.tt)
+	own := waitingMerge{a: a, tt: ui.NewTester(win.view, 900, 700)}
+	tap := func(label string) {
+		t.Helper()
+		own.click(t, label)
+		settleMerge(m.tt) // the clock both windows have
+		settleMerge(own.tt)
+	}
+	a.switchSpaceOnly(a.state.Add("Elsewhere", t.TempDir()).ID)
+	settleMerge(m.tt)
+	if w.changed[sp.Root] == nil {
+		t.Error("nothing watches the document in the window")
+	}
+	tap("解决冲突")
+	tap(m.theirs)
+	writeGitTestDoc(t, sp.Root, "Welcome.md", mergeLocal+"\nWritten since\n")
+	tap("完成合并")
+	if got, err := vault.Read(sp.Root, "Welcome.md"); err != nil || got != mergeRemote+"\nWritten since\n" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
+// A file that is not open is read again as well, last of all right before it
+// is written.
+func TestMergeKeepsNewerFileOfClosedDocument(t *testing.T) {
+	m := cloudMerge(t, "Welcome.md")
+	sp := m.a.state.ActiveSpace()
+	m.a.openIn(sp, "Journal/Ideas.md")
+	at := &docMerge{a: m.a, source: mergeCloud, space: sp, rel: "Welcome.md", cloud: m.a.loadPersistedConflicts()[0]}
+	at.read()
+	at.choose(at.places[0], chooseRemote)
+	const newer = "# Written since\n"
+	writeGitTestDoc(t, sp.Root, "Welcome.md", newer)
+	if err := at.save(at.text()); !errors.Is(err, errConflict) || m.file(t) != newer {
+		t.Fatalf("got %v, the file is %q", err, m.file(t))
+	}
+	at.finish()
+	if m.pending() != 1 || m.file(t) != newer || !at.open {
+		t.Fatalf("pending=%d file=%q open=%v", m.pending(), m.file(t), at.open)
+	}
+}
+
+// Of two changes by another program the second one counts, and an edit that
+// is not saved keeps the document in conflict with it.
+func TestDiskMergeKeepsNewerFile(t *testing.T) {
+	a, tt := diskMerge(t, "# Theirs\n")
+	m := waitingMerge{a: a, tt: tt}
+	mine := a.doc.text()
+	m.click(t, "逐处选择")
+	theirs := func() {
+		m.open().chooseRest(1)
+		settleMerge(tt)
+	}
+	theirs()
+	const newer = "# Theirs, newer\n"
+	writeElsewhere(t, a, "Welcome.md", newer)
+	m.click(t, "完成合并")
+	if m.open() == nil || !a.doc.conflict || a.doc.diskNow != newer || m.file(t) != newer || a.doc.text() != mine {
+		t.Fatalf("open=%v conflict=%v file=%q editor=%q", m.open() != nil, a.doc.conflict, m.file(t), a.doc.text())
+	}
+	theirs()
+	m.click(t, "完成合并")
+	if m.open() != nil || a.doc.conflict || a.doc.text() != newer || m.file(t) != newer {
+		t.Fatalf("open=%v conflict=%v file=%q editor=%q", m.open() != nil, a.doc.conflict, m.file(t), a.doc.text())
+	}
+}
+
+// With edits that are not saved the document is in conflict with the file
+// first, and the merge of the sync waits.
+func TestMergeWaitsForDiskConflict(t *testing.T) {
+	eachMerge(t, func(t *testing.T, m waitingMerge) {
+		m.click(t, m.theirs)
+		at, shared := m.open(), m.shared()
+		m.a.doc.ed.SetSelection(0, 0)
+		m.a.doc.ed.ReplaceText(nil, "Mine ")
+		const newer = "# Written since\n"
+		writeGitTestDoc(t, root(m.a), "Welcome.md", newer)
+		at.finish()
+		settleMerge(m.tt)
+		if !m.a.doc.conflict || m.file(t) != newer || m.pending() != 1 || m.shared() != shared {
+			t.Fatalf("conflict=%v file=%q pending=%d", m.a.doc.conflict, m.file(t), m.pending())
+		}
+		m.click(t, "用磁盘上的版本")
+		if m.open() != at || m.a.doc.text() != newer {
+			t.Fatalf("open=%v editor=%q", m.open() == at, m.a.doc.text())
+		}
+	})
 }
 
 // cloudConflict has the sync leave a conflict about rel, whose text now is what
