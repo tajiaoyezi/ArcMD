@@ -1131,10 +1131,18 @@ func sanitizeSlotHeight(h float32) float32 {
 func (e *Editor) setSlots(slots []Slot) {
 	if len(slots) == 0 {
 		e.slots = nil
+		if e.slotBuilds != nil {
+			clear(e.slotBuilds)
+		}
 		return
 	}
 	seen := make(map[string]bool, len(slots))
 	clean := make([]Slot, 0, len(slots))
+	if e.slotBuilds == nil {
+		e.slotBuilds = make(map[string]func(), len(slots))
+	} else {
+		clear(e.slotBuilds)
+	}
 	for _, sl := range slots {
 		if sl.Key == "" || seen[sl.Key] {
 			continue
@@ -1142,6 +1150,9 @@ func (e *Editor) setSlots(slots []Slot) {
 		seen[sl.Key] = true
 		sl.Height = sanitizeSlotHeight(sl.Height)
 		clean = append(clean, sl)
+		if sl.Build != nil {
+			e.slotBuilds[sl.Key] = sl.Build
+		}
 	}
 	e.slots = clean
 }
@@ -1521,4 +1532,110 @@ func (e *Editor) runPendingScroll() {
 	if rc, ok := e.SlotRect(p.slotKey); ok {
 		e.jumpToSlot(p.slotKey, rc.Y)
 	}
+}
+
+// mountSlotControls mounts host-provided native controls inside visible body
+// slots (plus any offscreen slot that currently holds keyboard focus). Passing
+// only stable slot keys to ui.For ensures height, position, zoom, and sibling
+// changes update wrapper geometry reactively without rebuilding child controls.
+func (e *Editor) mountSlotControls(layoutUpdate *ui.Signal[uint64]) {
+	focusedKey := ui.NewSignal("")
+	scrollBucket := ui.NewMemo(func() int {
+		vp := e.viewport
+		if vp <= 0 {
+			vp = 900
+		}
+		step := max(float32(200), vp*0.25)
+		return int(e.Scroll.Y() / step)
+	})
+	mountedKeys := ui.NewMemoFunc(func() []string {
+		layoutUpdate.Get()
+		focusKey := focusedKey.Get()
+		if e.printing || e.staticPreview || len(e.laidSlots) == 0 || len(e.slotBuilds) == 0 {
+			return nil
+		}
+		_ = scrollBucket.Get()
+		return ui.Untrack(func() []string {
+			vp := e.viewport
+			if vp <= 0 {
+				vp = 900
+			}
+			overscan := max(float32(300), vp*0.6)
+			winTop := e.Scroll.Y() - overscan
+			winBot := e.Scroll.Y() + vp + overscan
+
+			// Slots are non-overlapping in ascending Y order, so y+h is
+			// monotonic and binary search finds the first potentially visible slot.
+			start := sort.Search(len(e.laidSlots), func(i int) bool {
+				sl := e.indexedSlot(i)
+				return sl.y+sl.h >= winTop
+			})
+			end := start
+			for end < len(e.laidSlots) {
+				sl := e.indexedSlot(end)
+				if sl.y > winBot {
+					break
+				}
+				end++
+			}
+
+			focusIdx := -1
+			if focusKey != "" {
+				if si, ok := e.slotIDs[focusKey]; ok && si >= 0 && si < len(e.laidSlots) && e.slotBuilds[focusKey] != nil {
+					focusIdx = si
+				}
+			}
+
+			keys := make([]string, 0, max(0, end-start)+1)
+			if focusIdx >= 0 && focusIdx < start {
+				keys = append(keys, e.laidSlots[focusIdx].key)
+			}
+			for i := start; i < end; i++ {
+				k := e.laidSlots[i].key
+				if e.slotBuilds[k] != nil {
+					keys = append(keys, k)
+				}
+			}
+			if focusIdx >= end {
+				keys = append(keys, e.laidSlots[focusIdx].key)
+			}
+			return keys
+		})
+	}, slices.Equal)
+
+	ui.For(mountedKeys, func(key string) string { return key }, func(key string) {
+		build := e.slotBuilds[key]
+		if build == nil {
+			return
+		}
+		geom := func() ui.Rect {
+			layoutUpdate.Get()
+			if rc, ok := e.SlotRect(key); ok {
+				return rc
+			}
+			return ui.Rect{}
+		}
+		box := ui.Column().Key("slot:"+key).Style(
+			mygostyle.Position(mygostyle.Absolute),
+			mygostyle.Left(func() float32 { return geom().X }),
+			mygostyle.Top(func() float32 { return geom().Y }),
+			mygostyle.Width(func() float32 { return geom().W }),
+			mygostyle.Height(func() float32 { return geom().H }),
+		)
+		ui.Effect(func() {
+			if box.FocusWithin() {
+				if focusedKey.Peek() != key {
+					focusedKey.Set(key)
+				}
+			} else if focusedKey.Peek() == key {
+				focusedKey.Set("")
+			}
+		})
+		ui.OnCleanup(func() {
+			if focusedKey.Peek() == key {
+				focusedKey.Set("")
+			}
+		})
+		box.Children(build)
+	})
 }

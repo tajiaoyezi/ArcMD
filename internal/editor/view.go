@@ -423,6 +423,7 @@ type Editor struct {
 	hasChanges                  bool
 	changeIdx                   changeIndex
 	slots                       []Slot
+	slotBuilds                  map[string]func()
 	laidSlots                   []laidSlot
 	slotIDs                     map[string]int
 	laidSlotSpec                []slotSpec
@@ -2024,6 +2025,7 @@ func View(e *Editor, o Options) ui.Element {
 					return metadataState{h.fmRect, h.fmBarH, e.zoomFactor(), h.fmEditing, h.fmCollapsed, e.ReadOnly, e.hideFrontmatter, e.Doc.Frontmatter, !h.fmCopiedAt.IsZero() && c.Now().Sub(h.fmCopiedAt) < 1500*time.Millisecond}
 				}, func(metadataState) { e.frontmatterControls() })
 				e.imageControls(surface, &o)
+				e.mountSlotControls(layoutUpdate)
 				e.mountEmbeddedControls(o, mount)
 				e.mountEmbedGrips(gripItems)
 			})

@@ -992,6 +992,64 @@ func TestChangesVisualSnapshots(t *testing.T) {
 			}
 		})
 		savePNG("changes-deldoc-"+suffix, tt4.Image())
+
+		// 4. Native slot card between changed paragraphs (inspired by shared-06 / shared-07).
+		sh1 := document.NewBlock("heading", "周会纪要")
+		sh1.Level = 1
+		sp1 := document.NewBlock("paragraph", "十月第三周开始灰度，先覆盖 10% 的用户。")
+		sp2 := document.NewBlock("paragraph", "桌面端完成了两轮回归测试，剩下 5 个问题。")
+		sp3 := document.NewBlock("paragraph", "桌面端完成了四轮回归测试，剩下 5 个问题，都不影响上线。")
+		sp4 := document.NewBlock("paragraph", "周四前把安装包发给内测用户。")
+		docSlot := &document.Document{Blocks: []*document.Block{sh1, sp1, sp2, sp3, sp4}}
+		noteVal := ui.NewSignal("合并后：四轮回归测试已完成，周四发给内测用户。")
+		pgSnap, thSnap := changesTestPageAndTheme(dark)
+		cardBg := s.Hex("#FFFFFF")
+		cardBorder := s.Hex("#E4E4E7")
+		btnBg := s.Hex("#F4F4F5")
+		if dark {
+			cardBg = s.Hex("#26272B")
+			cardBorder = s.Hex("#393B40")
+			btnBg = s.Hex("#32343A")
+		}
+		_, tt5, _, _ := newChangesTester(docSlot, dark, 760, 440, func(o *Options) {
+			o.Changes = Changes{
+				Blocks: []ChangeBlock{
+					{BlockID: sp2.ID, Kind: ChangeRemoved, LeftBar: ChangeBarRemoved},
+					{BlockID: sp3.ID, Kind: ChangeAdded, LeftBar: ChangeBarAdded},
+				},
+			}
+			o.Slots = []Slot{
+				{
+					Key:    "conflict-controls",
+					Before: sp4.ID,
+					Height: 92,
+					Build: func() {
+						ui.Column().Style(
+							s.Grow(1),
+							s.Padding(10, 12, 10, 12),
+							s.Gap(8),
+							s.Radius(10),
+							s.Background(cardBg),
+							s.BorderWidth(1),
+							s.BorderColor(cardBorder),
+						).Children(func() {
+							ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+								ui.Text("版本冲突").Style(s.FontSize(12), s.FontWeight(600), s.TextColor(thSnap.Accent))
+								ui.Box().Style(s.Grow(1))
+								ui.ButtonBase().Style(s.Height(26), s.Padding(0, 10, 0, 10), s.Radius(6), s.Background(btnBg), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+									ui.Text("保留旧版").Style(s.FontSize(12), s.TextColor(thSnap.Text))
+								})
+								ui.ButtonBase().Style(s.Height(26), s.Padding(0, 10, 0, 10), s.Radius(6), s.Background(thSnap.Accent), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+									ui.Text("采用新版").Style(s.FontSize(12), s.FontWeight(600), s.TextColor(s.Hex("#FFFFFF")))
+								})
+							})
+							ui.TextInput(noteVal).Style(s.Height(30), s.FontSize(13), s.TextColor(thSnap.Text), s.Background(pgSnap.CodeFill), s.BorderColor(cardBorder))
+						})
+					},
+				},
+			}
+		})
+		savePNG("changes-slot-"+suffix, tt5.Image())
 	}
 }
 
@@ -1656,5 +1714,426 @@ func TestSlotsExcludedFromPrintThumbnailAndDocument(t *testing.T) {
 	assertNear32(t, "empty height", eEmpty.height, ePlain.height, 0.001)
 	if !bytes.Equal(ttPlain.Image().Pix, ttEmpty.Image().Pix) {
 		t.Fatal("empty Changes and empty Slots altered rendered pixels")
+	}
+}
+
+func TestSlotControlsClickTabTypeIMEAndReadOnly(t *testing.T) {
+	for _, readOnly := range []bool{false, true} {
+		name := "editable"
+		if readOnly {
+			name = "readonly"
+		}
+		t.Run(name, func(t *testing.T) {
+			p0 := document.NewBlock("paragraph", "Top paragraph text.")
+			p1 := document.NewBlock("paragraph", "Bottom paragraph text.")
+			doc := &document.Document{Blocks: []*document.Block{p0, p1}}
+			initialMD := ExportMarkdown(doc)
+
+			clicks := 0
+			inputVal := ui.NewSignal("")
+
+			e, tt, _, _ := newChangesTester(doc, false, 820, 420, func(o *Options) {
+				o.Slots = []Slot{
+					{
+						Key:    "action-slot",
+						Before: p1.ID,
+						Height: 72,
+						Build: func() {
+							ui.Row().Style(s.Grow(1), s.Gap(8), s.Align(s.Center)).Children(func() {
+								ui.Button("Accept Slot").Key("slot-btn").OnClick(func() {
+									clicks++
+								})
+								ui.TextInput(inputVal).Key("slot-input").Label("Slot Note").Style(s.Width(260), s.Height(32))
+							})
+						},
+					},
+				}
+			})
+			e.ReadOnly = readOnly
+			tt.Frame()
+
+			// 1. Clicking a button inside the slot invokes its handler without mutating the doc.
+			if err := tt.Click("Accept Slot"); err != nil {
+				t.Fatalf("click slot button: %v", err)
+			}
+			tt.Frame()
+			if clicks != 1 {
+				t.Fatalf("slot button clicks = %d, want 1", clicks)
+			}
+
+			// 2. Tab navigation reaches slot controls (from surface in read-only mode,
+			// and across controls inside the slot in both modes).
+			if readOnly {
+				e.Focus()
+				tt.Frame()
+				e.refused = false
+				tt.Key(0, ui.KeyTab)
+				tt.Frame()
+				if e.refused {
+					t.Fatal("Tab in read-only editor with slots triggered read-only refusal instead of moving focus")
+				}
+				if !tt.Focused("Accept Slot") {
+					t.Fatal("Tab from read-only surface did not focus first slot button")
+				}
+			} else {
+				if err := tt.Focus("Accept Slot"); err != nil {
+					t.Fatalf("focus slot button: %v", err)
+				}
+				tt.Frame()
+			}
+
+			// Tab from button to TextInput inside the slot.
+			tt.Key(0, ui.KeyTab)
+			tt.Frame()
+			if !tt.Focused("Slot Note") {
+				t.Fatal("Tab from slot button did not focus Slot Note input")
+			}
+
+			// 3. Typing, editing keys (Space/Backspace/Arrows), and Chinese IME composition
+			// go straight to the slot input and are never stolen by the editor.
+			e.refused = false
+			tt.Type("hi ")
+			tt.Compose("zhong", 5)
+			tt.Frame()
+			st := tt.TextInputState()
+			if !st.Active || st.Client == nil {
+				t.Fatalf("expected active text input client inside slot, got %+v", st)
+			}
+			if mr, ok := st.Client.MarkedRange(); !ok || mr.End <= mr.Start {
+				t.Fatalf("expected active IME marked range inside slot input, got ok=%v range=%+v", ok, mr)
+			}
+			if strings.Contains(inputVal.Peek(), "zhong") {
+				t.Fatalf("IME preedit committed prematurely into signal: %q", inputVal.Peek())
+			}
+			if e.Composing() {
+				t.Fatal("editor surface unexpectedly received IME composition meant for slot input")
+			}
+			tt.Type("中文X")
+			tt.Key(0, ui.KeyBackspace)
+			tt.Key(0, ui.KeyLeft)
+			tt.Type("!")
+			tt.Key(0, ui.KeyEnter)
+			tt.Frame()
+
+			if got := inputVal.Peek(); got != "hi 中!文" {
+				t.Fatalf("slot input text = %q, want %q", got, "hi 中!文")
+			}
+			if e.refused {
+				t.Fatal("typing inside slot input set editor read-only refusal")
+			}
+			if gotMD := ExportMarkdown(e.Doc); gotMD != initialMD {
+				t.Fatalf("editor document mutated by slot input:\ngot:  %q\nwant: %q", gotMD, initialMD)
+			}
+		})
+	}
+}
+
+func TestSlotControlsStableKeyPreservesFocusTextAndCaret(t *testing.T) {
+	p0 := document.NewBlock("paragraph", "Paragraph zero before slot.")
+	p1 := document.NewBlock("paragraph", "Paragraph one after slot.")
+	p2 := document.NewBlock("paragraph", "Paragraph two at end.")
+	doc := &document.Document{Blocks: []*document.Block{p0, p1, p2}}
+
+	buildCount := 0
+	var localVal *ui.Signal[string]
+	makeStableBuild := func() func() {
+		return func() {
+			buildCount++
+			// Signal lives inside Build so any accidental rebuild wipes typed text.
+			localVal = ui.NewSignal("")
+			ui.Column().Style(s.Grow(1)).Children(func() {
+				ui.TextInput(localVal).Key("keep-input").Label("Keep Input").Style(s.Width(280), s.Height(32))
+			})
+		}
+	}
+
+	e, tt, _, _ := newChangesTester(doc, false, 840, 500, func(o *Options) {
+		o.Slots = []Slot{
+			{Key: "stable-slot", Before: p1.ID, Height: 56, Build: makeStableBuild()},
+		}
+	})
+	if buildCount != 1 {
+		t.Fatalf("initial buildCount = %d, want 1", buildCount)
+	}
+
+	if err := tt.Click("Keep Input"); err != nil {
+		t.Fatalf("click Keep Input: %v", err)
+	}
+	tt.Type("KeepMe")
+	tt.Key(0, ui.KeyLeft)
+	tt.Key(0, ui.KeyLeft) // Caret now sits between "Keep" and "Me".
+	tt.Frame()
+
+	// 1. Relayout by editing the paragraph before the slot.
+	l0, _ := e.Engine.LeafByID(p0.ID)
+	e.SetSelection(l0.End, l0.End)
+	e.ReplaceText(nil, " Extra words forcing wrap "+strings.Repeat("word ", 20))
+	tt.Frame()
+
+	// 2. Change height with a fresh Build closure under the same Key.
+	changeOptions(e, func(o *Options) {
+		o.Slots = []Slot{
+			{Key: "stable-slot", Before: p1.ID, Height: 112, Build: makeStableBuild()},
+		}
+	})
+	tt.Frame()
+
+	// 3. Insert sibling slots before and after the stable slot.
+	changeOptions(e, func(o *Options) {
+		o.Slots = []Slot{
+			{Key: "sib-before", Before: p0.ID, Height: 40, Build: func() { ui.Text("Before Sibling") }},
+			{Key: "stable-slot", Before: p1.ID, Height: 112, Build: makeStableBuild()},
+			{Key: "sib-after", Before: "", Height: 40, Build: func() { ui.Text("After Sibling") }},
+		}
+	})
+	tt.Frame()
+
+	// 4. Remove the sibling slot before the stable slot and resize / zoom.
+	changeOptions(e, func(o *Options) {
+		o.Zoom = 1.5
+		o.Slots = []Slot{
+			{Key: "stable-slot", Before: p1.ID, Height: 84, Build: makeStableBuild()},
+			{Key: "sib-after", Before: "", Height: 40, Build: func() { ui.Text("After Sibling") }},
+		}
+	})
+	tt.Resize(980, 500)
+	tt.Frame()
+
+	if buildCount != 1 {
+		t.Fatalf("stable slot rebuilt across layout/height/sibling/resize/zoom changes: buildCount=%d", buildCount)
+	}
+	if !tt.Focused("Keep Input") {
+		t.Fatal("stable slot input lost focus after layout/height/sibling changes")
+	}
+
+	// Typing now must insert at the preserved mid-string caret position.
+	tt.Type("X")
+	tt.Frame()
+	if got := localVal.Peek(); got != "KeepXMe" {
+		t.Fatalf("preserved input text = %q, want %q (caret or text was lost)", got, "KeepXMe")
+	}
+}
+
+func TestSlotControlsLongDocLazyMountAndFocusedOffscreen(t *testing.T) {
+	const numBlocks = 5000
+	const numSlots = 100
+	blocks := make([]*document.Block, numBlocks)
+	for i := range blocks {
+		blocks[i] = document.NewBlock("paragraph", fmt.Sprintf("Long doc paragraph %d.", i))
+	}
+
+	buildCounts := make([]int, numSlots)
+	var draftVal *ui.Signal[string]
+	slots := make([]Slot, 0, numSlots)
+	for i := range numSlots {
+		idx := i
+		before := blocks[idx*(numBlocks/numSlots)].ID
+		if idx == numSlots-1 {
+			before = ""
+		}
+		slots = append(slots, Slot{
+			Key:    fmt.Sprintf("lazy-%03d", idx),
+			Before: before,
+			Height: 52,
+			Build: func() {
+				buildCounts[idx]++
+				if idx == 1 {
+					draftVal = ui.NewSignal("")
+					ui.Column().Style(s.Grow(1)).Children(func() {
+						ui.TextInput(draftVal).Key("draft-input").Label("Draft Input").Style(s.Width(260), s.Height(32))
+					})
+					return
+				}
+				ui.Text(fmt.Sprintf("Lazy Slot %03d", idx))
+			},
+		})
+	}
+
+	doc := &document.Document{Blocks: blocks}
+	e, tt, _, _ := newChangesTester(doc, false, 860, 460, func(o *Options) {
+		o.Slots = slots
+	})
+
+	countBuilt := func() int {
+		n := 0
+		for _, c := range buildCounts {
+			if c > 0 {
+				n++
+			}
+		}
+		return n
+	}
+	initialBuilt := countBuilt()
+	if initialBuilt == 0 || initialBuilt >= 15 {
+		t.Fatalf("expected only near-viewport slots to build initially, got %d of %d", initialBuilt, numSlots)
+	}
+	if buildCounts[50] != 0 || buildCounts[99] != 0 {
+		t.Fatalf("distant offscreen slots built eagerly: slot50=%d slot99=%d", buildCounts[50], buildCounts[99])
+	}
+
+	// Scroll briefly to slot 1 so it mounts, focus its TextInput, and type.
+	s1Rc, ok := e.SlotRect("lazy-001")
+	if !ok {
+		t.Fatal("missing lazy-001")
+	}
+	e.Scroll.SetY(max(0, s1Rc.Y-60))
+	tt.Frame()
+	tt.Frame()
+	if buildCounts[1] != 1 {
+		t.Fatalf("lazy-001 buildCount = %d, want 1", buildCounts[1])
+	}
+	// Re-scroll to materialized slot Y if height hints refined during scroll.
+	s1Rc, _ = e.SlotRect("lazy-001")
+	e.Scroll.SetY(max(0, s1Rc.Y-60))
+	tt.Frame()
+	if err := tt.Click("Draft Input"); err != nil {
+		t.Fatalf("click Draft Input (slotRc=%+v scrollY=%.1f): %v", s1Rc, e.Scroll.Y(), err)
+	}
+	tt.Type("OffscreenDraft")
+	tt.Frame()
+
+	// Scroll to the middle and then the very bottom (>100,000px away from slot 1).
+	midRc, _ := e.SlotRect("lazy-050")
+	e.Scroll.SetY(max(0, midRc.Y-80))
+	tt.Frame()
+	tt.Frame()
+	if buildCounts[50] != 1 {
+		t.Fatalf("expected lazy-050 to build when scrolled into view, got %d", buildCounts[50])
+	}
+
+	e.Scroll.SetY(e.outlineState.scrollMax)
+	tt.Frame()
+	tt.Frame()
+	if buildCounts[99] != 1 {
+		t.Fatalf("expected lazy-099 to build at bottom, got %d", buildCounts[99])
+	}
+	if totalBuilt := countBuilt(); totalBuilt >= 30 {
+		t.Fatalf("too many slots built across jumps: %d of %d", totalBuilt, numSlots)
+	}
+
+	// Focused slot 1 must remain mounted, focused, and accept typing while far offscreen.
+	if buildCounts[1] != 1 {
+		t.Fatalf("focused slot lazy-001 rebuilt while offscreen: count=%d", buildCounts[1])
+	}
+	if !tt.Focused("Draft Input") {
+		t.Fatal("focused slot lost focus when scrolled offscreen")
+	}
+	tt.Type("!")
+	tt.Frame()
+	if got := draftVal.Peek(); got != "OffscreenDraft!" {
+		t.Fatalf("focused offscreen slot text = %q, want %q", got, "OffscreenDraft!")
+	}
+
+	// Blurring slot 1 while still at the bottom lets it unmount cleanly.
+	e.Focus()
+	tt.Frame()
+	tt.Frame()
+	if _, found := tt.Find("Draft Input"); found {
+		t.Fatal("blurred offscreen slot should unmount once unfocused")
+	}
+}
+
+func TestSlotControlsTrackScrollZoomWidthFullWidthAndThumbnail(t *testing.T) {
+	p0 := document.NewBlock("paragraph", "Heading paragraph above tracked slot.")
+	blocks := []*document.Block{p0}
+	for i := range 20 {
+		blocks = append(blocks, document.NewBlock("paragraph", fmt.Sprintf("Body paragraph %d.", i)))
+	}
+	doc := &document.Document{Blocks: blocks}
+
+	e, tt, _, _ := newChangesTester(doc, false, 960, 420, func(o *Options) {
+		o.Slots = []Slot{
+			{
+				Key:    "geom-slot",
+				Before: blocks[2].ID,
+				Height: 64,
+				Build: func() {
+					ui.Box().Key("geom-inner").Label("Tracked Slot Box").Style(s.Grow(1))
+				},
+			},
+		}
+	})
+
+	checkBounds := func(label string) ui.Rect {
+		t.Helper()
+		surfBounds, ok := tt.Find("文档")
+		if !ok {
+			t.Fatalf("%s: missing writing surface", label)
+		}
+		boxBounds, ok := tt.Find("Tracked Slot Box")
+		if !ok {
+			t.Fatalf("%s: missing Tracked Slot Box", label)
+		}
+		slotRc, ok := e.SlotRect("geom-slot")
+		if !ok {
+			t.Fatalf("%s: missing SlotRect", label)
+		}
+		assertNear32(t, label+" X", boxBounds.X, surfBounds.X+slotRc.X, 1.0)
+		assertNear32(t, label+" Y", boxBounds.Y, surfBounds.Y+slotRc.Y, 1.0)
+		assertNear32(t, label+" W", boxBounds.W, slotRc.W, 1.0)
+		assertNear32(t, label+" H", boxBounds.H, slotRc.H, 1.0)
+		return boxBounds
+	}
+
+	checkBounds("initial 100%")
+
+	// Scroll down: box moves upward on screen by the scroll amount.
+	b0 := checkBounds("before scroll")
+	e.Scroll.SetY(80)
+	tt.Frame()
+	bScrolled := checkBounds("after scroll 80")
+	assertNear32(t, "scrolled Y delta", b0.Y-bScrolled.Y, 80, 1.0)
+	e.Scroll.SetY(0)
+	tt.Frame()
+
+	// Zoom 50%, 100%, 200%.
+	for _, z := range []float32{0.5, 1.0, 2.0} {
+		changeOptions(e, func(o *Options) {
+			o.Zoom = z
+			o.FullWidth = false
+		})
+		tt.Frame()
+		b := checkBounds(fmt.Sprintf("zoom %.1f", z))
+		assertNear32(t, fmt.Sprintf("zoom %.1f height", z), b.H, 64*z, 1.0)
+	}
+
+	// Window resize & FullWidth mode.
+	changeOptions(e, func(o *Options) {
+		o.Zoom = 1.0
+		o.FullWidth = false
+	})
+	tt.Resize(1320, 420)
+	tt.Frame()
+	bNorm := checkBounds("wide normal")
+
+	changeOptions(e, func(o *Options) { o.FullWidth = true })
+	tt.Frame()
+	bFull := checkBounds("wide full-width")
+	if bFull.W <= bNorm.W+100 {
+		t.Fatalf("mounted slot box did not expand in FullWidth: normal=%.1f full=%.1f", bNorm.W, bFull.W)
+	}
+
+	tt.Resize(640, 420)
+	tt.Frame()
+	bNarrow := checkBounds("narrow full-width")
+	if bNarrow.W >= bFull.W-100 {
+		t.Fatalf("mounted slot box did not shrink on narrow resize: full=%.1f narrow=%.1f", bFull.W, bNarrow.W)
+	}
+
+	// Static thumbnail mode must never call Build.
+	thumbBuilt := 0
+	_, _, _, _ = newChangesTester(doc.Clone(), false, 720, 320, func(o *Options) {
+		o.StaticPreviewHeight = 320
+		o.Slots = []Slot{
+			{
+				Key:    "thumb-slot",
+				Before: blocks[1].ID,
+				Height: 80,
+				Build:  func() { thumbBuilt++ },
+			},
+		}
+	})
+	if thumbBuilt != 0 {
+		t.Fatalf("thumbnail mode built slot control %d times, want 0", thumbBuilt)
 	}
 }

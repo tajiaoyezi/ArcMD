@@ -960,6 +960,9 @@ handleTableCellPassedThrough:
 		e.reveal, e.vertical = true, false
 		return true
 	case ui.KeyTab:
+		if e.ReadOnly && len(e.laidSlots) > 0 && mods&^ui.Shift == 0 {
+			return false
+		}
 		if !shift && mods == 0 && e.Anchor == e.Caret && !e.ReadOnly {
 			if e.exitInlineMath() || e.exitFilledInline() || e.tabOutPair() || e.exitDisplayMath() || e.tabFromMermaidPreview() {
 				e.vertical = false
