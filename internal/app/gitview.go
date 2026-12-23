@@ -1521,7 +1521,7 @@ func (v *gitView) message(line, tall func() bool) {
 					a.modelChanged()
 				})
 			})
-			v.commitButton()
+			a.inSpaceColor(v.commitButton)
 		})
 	})
 }
@@ -1533,6 +1533,12 @@ func gitCommitWord() string {
 		return "Commit"
 	}
 	return i18n.T("提交")
+}
+
+// inSpaceColor makes what has the color of the space, and makes it anew as
+// that changes: on the way to another space, or while the theme is edited.
+func (a *App) inSpaceColor(build func()) {
+	ui.DynamicOn(func() s.Color { a.watchModel(); return accentFill(a.look) }, func(s.Color) { build() })
 }
 
 // commitButton commits, and its arrow chooses whether that also pushes.
@@ -1709,13 +1715,17 @@ func (v *gitView) conflictCard(rel string) {
 			case c.done:
 				gitCheck(16, pal.ok)
 			case c.binary:
-				b := a.menuButton(func(m *editor.PopupMenu) {
-					menuItem(m, iconMonitor, i18n.T("保留本机的版本")).OnClick(func() { a.gitResolveBinaryConflict(rel, false) })
-					menuItem(m, iconCloud, i18n.T("采用远端的版本")).OnClick(func() { a.gitResolveBinaryConflict(rel, true) })
-				}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.End, Offset: 6}})
-				v.primary(b, i18n.T("解决")).Key("git-resolve-" + rel).Label(label)
+				a.inSpaceColor(func() {
+					b := a.menuButton(func(m *editor.PopupMenu) {
+						menuItem(m, iconMonitor, i18n.T("保留本机的版本")).OnClick(func() { a.gitResolveBinaryConflict(rel, false) })
+						menuItem(m, iconCloud, i18n.T("采用远端的版本")).OnClick(func() { a.gitResolveBinaryConflict(rel, true) })
+					}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.End, Offset: 6}})
+					v.primary(b, i18n.T("解决")).Key("git-resolve-" + rel).Label(label)
+				})
 			default:
-				a.button("git-resolve-"+rel, i18n.T("解决"), sbtnPrimary, false).Label(label).OnClick(func() { a.gitResolve(rel) })
+				a.inSpaceColor(func() {
+					a.button("git-resolve-"+rel, i18n.T("解决"), sbtnPrimary, false).Label(label).OnClick(func() { a.gitResolve(rel) })
+				})
 			}
 		})
 	})
@@ -2025,10 +2035,12 @@ func (v *gitView) blankCard() {
 					if starting {
 						label = i18n.T("正在开启…")
 					}
-					b := a.button("git-init", label, sbtnPrimary, starting).OnClick(a.gitInitRepo).Style(s.MarginTop(10))
-					if starting {
-						v.fx.shimmers(b, func() bool { return true })
-					}
+					a.inSpaceColor(func() {
+						b := a.button("git-init", label, sbtnPrimary, starting).OnClick(a.gitInitRepo).Style(s.MarginTop(10))
+						if starting {
+							v.fx.shimmers(b, func() bool { return true })
+						}
+					})
 				})
 				a.button("git-init-remote", i18n.T("先设置远端…"), sbtnGhost, false).OnClick(a.openGitRemoteModal)
 				ui.Text(i18n.T(".arcmd 和系统临时文件会自动忽略")).Style(s.FontSize(12), s.MarginTop(v.either(34, 10)), s.TextAlign(s.Center))
@@ -2198,12 +2210,14 @@ func (a *App) paintGitToolbarBadge(dark bool) {
 		case gitBadgeFailed:
 			dot(pal.failed)
 		case gitBadgeChanges, gitBadgeConflicts:
-			bg, ink := accentFill(a.look), white
+			ink := white
+			bg := func() s.Color { a.watchModel(); return accentFill(a.look) }
 			if b.kind == gitBadgeConflicts {
-				bg = pal.warn
+				warn := pal.warn
 				if dark {
-					bg, ink = pal.warnDot, s.Hex("#1B1406")
+					warn, ink = pal.warnDot, s.Hex("#1B1406")
 				}
+				bg = func() s.Color { return warn }
 			}
 			label := fmt.Sprint(b.count)
 			if b.count > 99 {

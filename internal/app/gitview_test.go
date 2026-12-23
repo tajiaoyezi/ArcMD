@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"image/color"
 	"math"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/prefs"
+	"github.com/Ciao1019/ArcMD/internal/space"
 	"github.com/Ciao1019/ArcMD/internal/spacegit"
 	"github.com/Ciao1019/ArcMD/internal/trashbin"
 	"github.com/egoist/mygo/ui"
@@ -977,6 +979,43 @@ func TestGitMoreMenuAndCommands(t *testing.T) {
 	settleGit(d.tt)
 	if all := names(); !slices.Contains(all, "Git：在这个空间开启 Git") || slices.Contains(all, "Git：推送") {
 		t.Fatalf("expected the command to enable Git, got %v", all)
+	}
+}
+
+// What has the color of the space follows it to another one.
+func TestGitPanelTakesTheColorOfTheSpace(t *testing.T) {
+	d := newGitDemo(t)
+	d.changes(1)
+	work := d.a.state.ActiveSpace()
+	books := d.a.state.Add("读书笔记", t.TempDir())
+	theme := space.NewTheme(0)
+	theme.Colors = []string{"#E0A86B"}
+	books.SetTheme(theme)
+	d.show()
+	shade := func(button string) color.RGBA {
+		t.Helper()
+		n, ok := d.tt.AccessNamed(button)
+		if !ok {
+			t.Fatalf("no button %q", button)
+		}
+		return d.tt.Image().RGBAAt(int(n.Bounds.X+5), int(n.Bounds.Y+n.Bounds.H/2))
+	}
+	var last color.RGBA
+	for _, to := range []struct {
+		sp     *space.Space
+		button string
+	}{{books, "开启 Git"}, {work, "提交"}} {
+		d.a.switchSpace(to.sp.ID)
+		d.settle()
+		came := shade(to.button)
+		d.a.closeGitPanel()
+		d.settle()
+		d.a.openGitPanel()
+		d.settle()
+		if opened := shade(to.button); came != opened || came == last {
+			t.Errorf("%s: %q is %v, but %v once the panel opens there; it was %v in the other space", to.sp.Name, to.button, came, opened, last)
+		}
+		last = came
 	}
 }
 
