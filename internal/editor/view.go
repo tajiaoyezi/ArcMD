@@ -418,6 +418,9 @@ type Editor struct {
 	onCommentClick              func(string, ui.Rect)
 	onCommentBlockClick         func(string, ui.Rect)
 	onCommentHover              func(string)
+	changes                     Changes
+	hasChanges                  bool
+	changeIdx                   changeIndex
 	codeMaxHeight               float32
 	imageMaxHeight              float32
 	codeExpanded                map[string]bool
@@ -1105,6 +1108,8 @@ type Options struct {
 	OnCommentClick      func(threadID string, anchor ui.Rect)
 	OnCommentBlockClick func(blockID string, anchor ui.Rect)
 	OnCommentHover      func(threadID string)
+	// Changes highlights added, removed, and format-only diffs on the page.
+	Changes Changes
 }
 
 func New(markdown string) *Editor { return FromOwnedDocument(ImportMarkdown(markdown)) }
@@ -1404,6 +1409,7 @@ func View(e *Editor, o Options) ui.Element {
 		e.onCommentClick = o.OnCommentClick
 		e.onCommentBlockClick = o.OnCommentBlockClick
 		e.onCommentHover = o.OnCommentHover
+		e.setChanges(o.Changes)
 
 		if cb := o.SetOutline; cb != nil {
 			o.SetOutline = func(open bool) { mount.options.Outline = open; cb(open) }
@@ -3508,6 +3514,8 @@ func (e *Editor) paint(p *ui.Painter, bounds ui.Rect, t *ui.Theme, caret bool) {
 					// The source well is a background, below the selection and TeX.
 					e.paintMath(p, bounds, r, t)
 				}
+				changeProgress := e.changes.revealProgress()
+				e.paintRowChangeSpansBackground(p, bounds, r, dx, dy, scrollX, scrollY, changeProgress)
 				previewSelected := e.sourcePreview.selected && r.leaf.Block.ID == e.sourcePreview.id && (r.mathHidden && r.math != nil || r.mermaidHidden && r.mermaid != nil) && (e.focused || e.ctxMenuOpen) && !e.ReadOnly && !e.printing
 				textSelected := !hasCellSel && (e.focused || e.ctxMenuOpen || e.selMenuOpen()) && selection.End > r.leaf.Start && selection.Start < r.leaf.End && e.inlineMath.blockID != r.leaf.Block.ID
 				if len(e.blocks.ids) == 0 && (previewSelected || textSelected) {
@@ -3566,9 +3574,10 @@ func (e *Editor) paint(p *ui.Painter, bounds ui.Rect, t *ui.Theme, caret bool) {
 						textColor = textColor.Alpha(float32(textColor.A) / 255 * op)
 					}
 				}
-				r.layout.TextLayout.DrawForeground(p, bounds.X+r.x+dx-scrollX, bounds.Y+r.y+dy-scrollY, textColor)
+				e.drawRowForeground(p, r, bounds.X+r.x+dx-scrollX, bounds.Y+r.y+dy-scrollY, textColor, changeProgress)
 				e.paintInline(p, bounds, r, t)
 				e.paintAnnotations(p, shiftedBounds, r, false)
+				e.paintRowChangeSpansForeground(p, bounds, r, dx, dy, scrollX, scrollY, t, changeProgress)
 				if !e.printing {
 					e.paintEscapeHint(p, r, bounds.X+r.x+dx-scrollX, bounds.Y+r.y+dy-scrollY)
 					e.paintFoldedHeadingEllipsis(p, bounds, r, dx-scrollX, dy-scrollY, t)
