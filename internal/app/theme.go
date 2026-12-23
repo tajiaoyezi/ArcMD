@@ -1712,46 +1712,6 @@ func paintSpaceModal(p *ui.Painter, r ui.Rect, radius float32, t *ui.Theme, l sp
 	paintGrain(p, r, radius, max(l.Noise, 0.18), l.darkness)
 }
 
-// gitDiffLook holds the color tokens for the Git-style collapsible diff cards
-// (modeled after fredrikalindh/ui's DiffViewer & CollapsibleCard, tinted to the Space theme).
-type gitDiffLook struct {
-	cardBg, cardBorder, headerHover style.Color
-	skipBg, skipHover, skipText     style.Color
-	lineNum, codeText               style.Color
-	addBar, addRow, addWord, addInk style.Color
-	delBar, delRow, delWord, delInk style.Color
-	modBadgeBg, modBadgeInk         style.Color
-	conflictBadgeBg, conflictInk    style.Color
-}
-
-func gitDiffColors(t *ui.Theme, l spaceLook) gitDiffLook {
-	face := l.opaqueTop()
-	added := style.Hex("#22C55E")
-	removed := style.Hex("#EA580C")
-	return gitDiffLook{
-		cardBg:          pick(t, face.Mix(white, 0.72).Alpha(0.68), face.Over(style.Hex("#26222E")).Mix(white, 0.04).Alpha(0.66)),
-		cardBorder:      pick(t, l.text.Alpha(0.11), white.Alpha(0.12)),
-		headerHover:     pick(t, white.Alpha(0.32), white.Alpha(0.06)),
-		skipBg:          pick(t, face.Mix(black, 0.03).Alpha(0.32), black.Alpha(0.22)),
-		skipHover:       pick(t, face.Mix(black, 0.07).Alpha(0.44), white.Alpha(0.08)),
-		skipText:        t.TextMuted,
-		lineNum:         t.Text.Alpha(0.45),
-		codeText:        t.Text,
-		addBar:          added.Alpha(0.75),
-		addRow:          pick(t, added.Alpha(0.12), added.Alpha(0.16)),
-		addWord:         pick(t, added.Alpha(0.26), added.Alpha(0.34)),
-		addInk:          pick(t, style.Hex("#15803D"), style.Hex("#4ADE80")),
-		delBar:          removed.Alpha(0.84),
-		delRow:          pick(t, removed.Alpha(0.11), removed.Alpha(0.17)),
-		delWord:         pick(t, removed.Alpha(0.25), removed.Alpha(0.34)),
-		delInk:          pick(t, style.Hex("#C2410C"), style.Hex("#FB923C")),
-		modBadgeBg:      pick(t, t.Accent.Alpha(0.14), t.Accent.Alpha(0.22)),
-		modBadgeInk:     t.Accent,
-		conflictBadgeBg: pick(t, style.Hex("#EF4444").Alpha(0.15), style.Hex("#F87171").Alpha(0.22)),
-		conflictInk:     pick(t, style.Hex("#DC2626"), style.Hex("#FCA5A5")),
-	}
-}
-
 // moreMenuLook holds the color tokens for the top-right "More" quick-control
 // popover (quick view tiles, inline page width & zoom controls, and compact
 // document actions). Its surface, rows and highlight are those of every glass

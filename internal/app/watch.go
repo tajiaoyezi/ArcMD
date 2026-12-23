@@ -187,6 +187,7 @@ func (a *App) externalChanged(sp *space.Space, rel, full string, events []mygo.F
 		}
 	}
 	a.refreshExternalTree(sp)
+	a.onCloudFilesChanged(sp.ID)
 }
 
 // filesChanged follows changes to the folder of the space with the ID:
@@ -377,6 +378,7 @@ func (a *App) filesChanged(id string, events []mygo.FileEvent) {
 		a.invalidatePageDBCache(id)
 		a.refreshOpenDatabases(id)
 		a.onGitSpaceChanged(id)
+		a.onCloudFilesChanged(id)
 	}
 	if len(touchedCommentSidecars) > 0 {
 		for _, d := range docs {
@@ -429,11 +431,14 @@ func within(rel, p string) bool {
 // edits, it waits for the user (offerStrip). A file gone closes a
 // document without edits, and keeps one with edits open, unsaved.
 func (a *App) checkDisk() {
+	d := a.doc
 	defer func() {
 		a.refreshMerges()
+		if d != nil {
+			a.onCloudFilesChanged(d.space.ID)
+		}
 		a.modelChanged()
 	}()
-	d := a.doc
 	if d == nil {
 		return
 	}

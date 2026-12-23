@@ -85,7 +85,7 @@ func (a *App) observeModel(el ui.Element) {
 
 func (a *App) hasActiveOverlay() bool {
 	return a.modalOrOverlayBlocksEsc() || a.qa.open || a.dbPeek.open || a.cleanupModal.open ||
-		a.assetsNameModal.open || a.gitChanges.open || a.gitPanel.remote.open ||
+		a.assetsNameModal.open || a.gitPanel.remote.open ||
 		a.dragGrab.active || a.dragSettle.active || a.moreMenuOpen || a.recording != ""
 }
 

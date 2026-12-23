@@ -327,7 +327,7 @@ func (a *App) settleOn(d *document) {
 // openConflict opens the file of c and has the user settle it.
 func (a *App) openConflict(c conflict) {
 	if vault.IsDocument(c.rel) {
-		if full, err := vault.Resolve(c.space.Root, c.rel); err == nil {
+		if full, err := resolveFile(c.space, c.rel); err == nil {
 			if _, err := os.Stat(full); err == nil {
 				was := a.doc
 				a.openAnywhere(c.space.ID, c.rel, func(d *document) { a.settle(c, d, d != was) })
@@ -427,13 +427,18 @@ func (m *docMerge) texts() [3]string {
 			out[0], out[2] = d.diskText, d.diskNow
 		}
 	}
-	for i, text := range out {
-		out[i] = mergeSourceText(m.rel, text)
+	return mergedTexts(m.rel, out)
+}
+
+// mergedTexts are three versions of the file rel as they are merged.
+func mergedTexts(rel string, texts [3]string) [3]string {
+	for i, text := range texts {
+		texts[i] = mergeSourceText(rel, text)
 	}
-	if vault.IsDatabase(m.rel) {
-		out[0], out[1], out[2] = database.MergeTexts(out[0], out[1], out[2])
+	if vault.IsDatabase(rel) {
+		texts[0], texts[1], texts[2] = database.MergeTexts(texts[0], texts[1], texts[2])
 	}
-	return out
+	return texts
 }
 
 // mergeSourceText is the text of the file rel as it is merged: Markdown for a
@@ -454,29 +459,34 @@ var placeCounts sync.Map
 func countPlaces(conflicts []spacegit.MergeConflict) map[string]int {
 	counts := map[string]int{}
 	for _, cf := range conflicts {
-		if takenWhole(cf) {
-			continue
+		if !takenWhole(cf) {
+			counts[cf.Path] = placesIn(cf.Path, [3]string{cf.BaseText, cf.LocalText, cf.RemoteText})
 		}
-		key := sha256.Sum256([]byte(cf.Path + "\x00" + cf.BaseText + "\x00" + cf.LocalText + "\x00" + cf.RemoteText))
-		if n, ok := placeCounts.Load(key); ok {
-			counts[cf.Path] = n.(int)
-			continue
-		}
-		blocks := blockLines
-		if !mergesText(cf.Path) {
-			blocks = nil
-		}
-		parts, _ := merge.Places(mergeSourceText(cf.Path, cf.BaseText), mergeSourceText(cf.Path, cf.LocalText), mergeSourceText(cf.Path, cf.RemoteText), blocks)
-		n := 0
-		for _, part := range parts {
-			if part.Conflict {
-				n++
-			}
-		}
-		placeCounts.Store(key, n)
-		counts[cf.Path] = n
 	}
 	return counts
+}
+
+// placesIn counts where the user has to decide in the file rel, by the version
+// both sides started from, this device's and the other one's.
+func placesIn(rel string, texts [3]string) int {
+	key := sha256.Sum256([]byte(rel + "\x00" + strings.Join(texts[:], "\x00")))
+	if n, ok := placeCounts.Load(key); ok {
+		return n.(int)
+	}
+	blocks := blockLines
+	if !mergesText(rel) {
+		blocks = nil
+	}
+	texts = mergedTexts(rel, texts)
+	parts, _ := merge.Places(texts[0], texts[1], texts[2], blocks)
+	n := 0
+	for _, part := range parts {
+		if part.Conflict {
+			n++
+		}
+	}
+	placeCounts.Store(key, n)
+	return n
 }
 
 // read puts the versions together, unless they are as they were. What the user
@@ -967,7 +977,7 @@ func (a *App) conflictsLeft(source mergeSource) int {
 	if source == mergeGit {
 		return a.gitPanelConflictCount()
 	}
-	return len(a.loadPersistedConflicts())
+	return len(a.syncedConflicts())
 }
 
 // nextStrip says over the page that showed the last merge what waits next.
@@ -1005,9 +1015,9 @@ func (a *App) settleNext(source mergeSource) {
 		}
 		return
 	}
-	for _, cf := range a.loadPersistedConflicts() {
-		if sp := a.state.Get(cf.SpaceID); sp != nil {
-			a.openConflict(conflict{source: mergeCloud, space: sp, rel: cf.Path, cloud: cf})
+	for _, c := range a.cloudConflicts() {
+		if c.source == source {
+			a.openConflict(c)
 			return
 		}
 	}
@@ -1040,21 +1050,21 @@ func (m *docMerge) finish() {
 		m.tellCloud()
 		left := a.conflictsLeft(mergeCloud)
 		m.settled(left)
-		if left == 0 {
+		if p := a.cloudPlugin(); left == 0 && m.cloud.remoteKnown() && p != nil {
+			// The other devices get the merged text at once.
+			a.runPluginCommand(p, "sync-now", map[string]any{"trigger": "post-merge"}, true)
+		} else if left == 0 {
 			a.gitToast(fmt.Sprintf(i18n.T("「%s」已合并并保存"), vault.Title(m.rel)), "", "", nil)
-			if p := a.findInstalledPlugin(cloudSyncPluginID); m.remoteKnown() && p != nil && p.Enabled {
-				// The other devices get the merged text at once.
-				a.runPluginCommand(p, "sync-now", map[string]any{"trigger": "post-merge"}, true)
-			}
 		}
 	default:
 		m.ended = true
 		a.refreshTree()
 		m.settled(0)
 	}
-	if a.gitChanges.open {
-		a.refreshGitChanges()
+	if m.source != mergeGit {
+		a.cloudMerged(m.conflict().id())
 	}
+	a.onCloudFilesChanged(m.space.ID)
 	a.modelChanged()
 }
 
@@ -1170,8 +1180,8 @@ func (m *docMerge) tellGit(resolve func(root string) ([]spacegit.MergeConflict, 
 }
 
 // remoteKnown reports whether the sync told which version the cloud has.
-func (m *docMerge) remoteKnown() bool {
-	return m.cloud.RemoteETag != "" || m.cloud.RemoteSize > 0 || m.cloud.RemoteModUnix > 0
+func (cf persistedConflict) remoteKnown() bool {
+	return cf.RemoteETag != "" || cf.RemoteSize > 0 || cf.RemoteModUnix > 0
 }
 
 // tellCloud has the next sync take the merged text for the newer one, and
@@ -1200,7 +1210,7 @@ func (m *docMerge) tellCloud() {
 	}
 	a.removePersistedConflict(sp.ID, m.rel)
 	dir := a.cloudSyncStateDir()
-	if m.remoteKnown() {
+	if m.cloud.remoteKnown() {
 		markBaselineResolvedAgainstRemote(dir, sp.ID, m.rel, m.cloud.RemoteSize, m.cloud.RemoteETag, m.cloud.RemoteModUnix)
 	} else {
 		text, _ := a.currentDocumentText(sp, m.rel)

@@ -10,20 +10,22 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// The side panel, version control, sits right of the document or below it and
-// keeps a size for each place. One layer over the document's area holds its
+// The side panel, version control or what waits for the next sync, sits right
+// of the document or below it and keeps a size for each place. One layer over the document's area holds its
 // title row and its cards and places them itself (sideLayout). Going to the
 // other place therefore carries every card there instead of making it again:
 // the text being typed, the caret, the scroll positions and a push on its way
 // stay as they are.
 
 // The parts a sideLayout places. sideBlank takes the room of all cards while
-// the space has no repository.
+// there is nothing to show in them.
 const (
 	sideTitle = iota
 	sideBranch
 	sideTimeline
+	sideConflicts
 	sideChanges
+	sideSpaces
 	sideFoot
 	sideBlank
 	sideParts
@@ -83,10 +85,56 @@ func (a *App) sideBelow() bool {
 	return a.side.tight || a.prefs != nil && a.prefs.PanelPlace == prefs.PanelBottom
 }
 
+// sideKind is what the side panel shows.
+type sideKind uint8
+
+const (
+	sideNone sideKind = iota
+	sideGit
+	sideCloud
+)
+
+// sideAsked is the panel the user opened.
+func (a *App) sideAsked() sideKind {
+	switch {
+	case a.gitPanel.open:
+		return sideGit
+	case a.cloud.open:
+		return sideCloud
+	}
+	return sideNone
+}
+
+// sideShows is the panel that shows.
+func (a *App) sideShows() sideKind {
+	if a.state.ActiveSpace() == nil || a.focus || a.library.open || a.spaceForm.open && a.spaceForm.id == "" {
+		return sideNone
+	}
+	return a.sideAsked()
+}
+
 // sideOpen reports whether the side panel shows.
-func (a *App) sideOpen() bool {
-	return a.gitPanel.open && a.state.ActiveSpace() != nil && !a.focus && !a.library.open &&
-		!(a.spaceForm.open && a.spaceForm.id == "")
+func (a *App) sideOpen() bool { return a.sideShows() != sideNone }
+
+func (a *App) closeSidePanel() {
+	if a.gitPanel.open {
+		a.closeGitPanel()
+	}
+	if a.cloud.open {
+		a.closeCloudPanel()
+	}
+}
+
+// leaveToSidePanel leaves what hides the side panel.
+func (a *App) leaveToSidePanel() {
+	if !a.focus && !a.library.open {
+		return
+	}
+	a.focus = false
+	a.clearLibraryState()
+	a.moreMenuOpen = false
+	a.peek = false
+	a.peekLeave = time.Time{}
 }
 
 // sideBesideDoc reports whether the side panel takes the room right of the
@@ -190,7 +238,11 @@ func (a *App) switchSidePlace() {
 			a.savePrefs()
 		}
 	}
-	if !a.sideOpen() {
+	switch {
+	case a.sideOpen():
+	case a.cloud.open || !a.gitPanel.open && a.gitSpace() == nil:
+		a.openCloudPanel()
+	default:
 		a.openGitPanel()
 	}
 	a.makeRoomBeside()
@@ -240,7 +292,8 @@ type sideFrame struct {
 
 	open, fade  *ui.Animated
 	clock, rise *ui.Animated
-	was         bool // it was below before it moved
+	was         bool                 // it was below before it moved
+	kind        *ui.Signal[sideKind] // the panel that shows, or did last
 
 	// grow is how far the panel is from old, the width and the height it
 	// had, to the ones a key or a double click gave it.
@@ -276,8 +329,10 @@ func (a *App) newSideFrame(base, left, area func() float32) *sideFrame {
 		f.clock.Set(1)
 		a.makeRoomBeside()
 	})
-	ui.Watch(func() bool { a.watchModel(); return a.sideOpen() }, func(open, _ bool) {
-		if open {
+	f.kind = ui.NewSignal(ui.Untrack(a.sideShows))
+	ui.Watch(func() sideKind { a.watchModel(); return a.sideShows() }, func(kind, _ sideKind) {
+		if kind != sideNone {
+			f.kind.Set(kind)
 			f.rise.Jump(0)
 			f.rise.Set(1)
 		}
@@ -293,7 +348,7 @@ func (a *App) newSideFrame(base, left, area func() float32) *sideFrame {
 		return asked{a.qa.open, a.doc != nil && a.doc.commentsOpen, a.doc}
 	}, func(now, was asked) {
 		if a.sideBesideDoc() && (now.qa && !was.qa || now.comments && !was.comments && now.doc == was.doc) {
-			a.closeGitPanel()
+			a.closeSidePanel()
 		}
 	})
 	ui.Watch(func() bool {
@@ -462,7 +517,10 @@ type sideLayout struct {
 	f     *sideFrame
 	layer ui.Element
 	parts [sideParts]ui.Element
+	lay   func(w, h float32) [sideParts]ui.Rect // where the cards go
 	grip  ui.Element
+	// footBtn is the button of the last line.
+	footBtn ui.Element
 	// ask is where a question about a button of the panel points to.
 	ask   ui.Element
 	askAt ui.Rect
@@ -521,16 +579,32 @@ func (l *sideLayout) moving() bool {
 	return false
 }
 
-func (l *sideLayout) blank() bool { return !l.f.a.gitPanel.snap.IsRepo }
-
-// beside lays the cards out in a column right of the document: the last line
-// stays at the bottom, and the timeline takes what the others leave.
-func (l *sideLayout) beside(w, h float32) (at [sideParts]ui.Rect) {
-	x, y, end := w-sideMargin-l.g.w, l.g.bar, h-sideMargin
-	if l.blank() {
-		at[sideBlank] = ui.Rect{X: x, Y: y, W: l.g.w, H: end - y}
-		return at
+// room is where the cards go: beside the document, or below it.
+func (l *sideLayout) room(w, h float32) ui.Rect {
+	if l.g.below {
+		y := h - l.g.h + sideMargin + sideTitleLow
+		return ui.Rect{X: l.g.left, Y: y, W: w - l.g.right - l.g.left, H: h - sideMargin - y}
 	}
+	return ui.Rect{X: w - sideMargin - l.g.w, Y: l.g.bar, W: l.g.w, H: h - sideMargin - l.g.bar}
+}
+
+// gitCards places the cards of version control.
+func (l *sideLayout) gitCards(w, h float32) (at [sideParts]ui.Rect) {
+	switch r := l.room(w, h); {
+	case !l.f.a.gitPanel.snap.IsRepo:
+		at[sideBlank] = r
+		return at
+	case l.g.below:
+		return l.gitUnder(r)
+	default:
+		return l.gitBeside(r)
+	}
+}
+
+// gitBeside lays the cards out in a column: the last line stays at the
+// bottom, and the timeline takes what the others leave.
+func (l *sideLayout) gitBeside(r ui.Rect) (at [sideParts]ui.Rect) {
+	x, y, end, h := r.X, r.Y, r.Y+r.H, r.H
 	foot := l.need(sideFoot, l.g.w, h)
 	at[sideFoot] = ui.Rect{X: x, Y: end - foot, W: l.g.w, H: foot}
 	branch := l.need(sideBranch, l.g.w, h)
@@ -544,15 +618,10 @@ func (l *sideLayout) beside(w, h float32) (at [sideParts]ui.Rect) {
 	return at
 }
 
-// under lays the cards out below the document: the timeline at the left, the
+// gitUnder lays the cards out side by side: the timeline at the left, the
 // files, the message and the last line at the right.
-func (l *sideLayout) under(w, h float32) (at [sideParts]ui.Rect) {
-	x, y, end := l.g.left, h-l.g.h+sideMargin+sideTitleLow, h-sideMargin
-	width := w - l.g.right - x
-	if l.blank() {
-		at[sideBlank] = ui.Rect{X: x, Y: y, W: width, H: end - y}
-		return at
-	}
+func (l *sideLayout) gitUnder(r ui.Rect) (at [sideParts]ui.Rect) {
+	x, y, end, width, h := r.X, r.Y, r.Y+r.H, r.W, r.H
 	second := min(600, max(360, width*.52))
 	if width <= sideWide {
 		second = min(600, max(330, width*.48))
@@ -571,12 +640,7 @@ func (l *sideLayout) under(w, h float32) (at [sideParts]ui.Rect) {
 
 // Place puts every part where it belongs, or on its way there.
 func (l *sideLayout) Place(w, h float32) {
-	var at [sideParts]ui.Rect
-	if l.g.below {
-		at = l.under(w, h)
-	} else {
-		at = l.beside(w, h)
-	}
+	at := l.lay(w, h)
 	for i := range at {
 		if from := l.from[i]; l.g.travel < 1 && from.W > 0 && at[i].W > 0 {
 			at[i] = lerpRect(from, at[i], l.g.travel)
@@ -588,7 +652,9 @@ func (l *sideLayout) Place(w, h float32) {
 	}
 	l.at = at
 	for i, r := range at {
-		l.parts[i].Place(r.X, r.Y, r.W, r.H)
+		if l.parts[i].Valid() {
+			l.parts[i].Place(r.X, r.Y, r.W, r.H)
+		}
 	}
 	switch {
 	case !l.g.grip:
@@ -612,6 +678,7 @@ func (l *sideLayout) pointAt(r ui.Rect) {
 // space and lightness and stays while it moves or changes.
 func (a *App) sidePanel(f *sideFrame) {
 	type mounted struct {
+		kind  sideKind
 		space string
 		dark  bool
 	}
@@ -621,7 +688,7 @@ func (a *App) sidePanel(f *sideFrame) {
 		if sp == nil || f.open.Get() == 0 {
 			return mounted{}
 		}
-		return mounted{sp.ID, a.paperDark}
+		return mounted{f.kind.Get(), sp.ID, a.paperDark}
 	}, func(k mounted) {
 		if k.space == "" {
 			return
@@ -643,7 +710,11 @@ func (a *App) sidePanel(f *sideFrame) {
 			return l.moving()
 		})
 		layer.Children(func() {
-			a.gitView(l, gitColors(k.dark))
+			if k.kind == sideCloud {
+				a.cloudView(l, gitColors(k.dark))
+			} else {
+				a.gitView(l, gitColors(k.dark))
+			}
 			l.grip = a.sideGrip(f)
 			l.ask = ui.Box().Key("side-ask").PassThrough(true)
 			a.gitQuestionPopup(l)

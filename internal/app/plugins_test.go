@@ -431,6 +431,12 @@ func (m *mockCloudSyncInstance) syncNow(ctx context.Context) (*plugin.Response, 
 					delete(baseline.Files, rel)
 				}
 
+			case !hasLocal && hasRemote && hasBase && rMeta.ETag == bRow.RemoteETag:
+				if code, _, _, err := m.davReq(http.MethodDelete, fileURL, user, pass, "", nil); err != nil || code >= 400 {
+					return nil, fmt.Errorf("DELETE %s failed: %d %v", rel, code, err)
+				}
+				delete(baseline.Files, rel)
+
 			case hasLocal && hasRemote:
 				data, meta, err := spaceSvc.ReadFile(sp.ID, rel)
 				if err != nil {
@@ -498,6 +504,9 @@ func (m *mockCloudSyncInstance) syncNow(ctx context.Context) (*plugin.Response, 
 		bJSON, _ := json.Marshal(baseline)
 		_ = os.MkdirAll(filepath.Dir(basePath), 0o755)
 		_ = os.WriteFile(basePath, bJSON, 0o600)
+		if clock := m.app.gitPanel.clock; clock != nil {
+			_ = os.Chtimes(basePath, clock(), clock())
+		}
 	}
 
 	cfPath, err := m.app.pluginsUI.cfg.StatePath(m.p.Manifest.ID, "conflicts.json")
@@ -1877,23 +1886,19 @@ func TestCloudSyncUXImprovements(t *testing.T) {
 		t.Fatalf("expected RemoteDoc.md synced after Confirm, err=%v data=%q", err, got)
 	}
 
-	// 10. gitChangesView renders busy indicator & error state for cloud sync.
+	// 10. The changes panel shows that a sync is under way, and why it failed.
 	a.pluginsUI.settings.open = false
-	a.openGitChanges()
-	st.busy = true
-	st.busyLabel = "正在同步云端空间…"
-	a.modelChanged()
-	tt.Frame()
-	if !tt.HasText("同步中…") || !tt.HasText("正在同步云端空间…") {
-		t.Fatalf("expected syncing state inside gitChangesView, got %q", tt.Texts())
+	a.openCloudPanel()
+	st.busy, st.busyCmd = true, "sync-now"
+	settleGit(tt)
+	if !tt.HasText("正在同步…") {
+		t.Fatalf("expected syncing state inside the changes panel, got %q", tt.Texts())
 	}
-	st.busy = false
-	st.busyLabel = ""
-	st.err = "上次同步出错"
-	a.modelChanged()
-	tt.Frame()
-	if !tt.HasText("上次同步出错") {
-		t.Fatalf("expected sync error inside gitChangesView, got %q", tt.Texts())
+	st.busy, st.busyCmd = false, ""
+	a.cloudSyncEnds("上次同步出错", "", true)
+	settleGit(tt)
+	if !tt.HasText("同步失败") || !tt.HasText("上次同步出错") || tt.HasText("正在同步…") {
+		t.Fatalf("expected sync error inside the changes panel, got %q", tt.Texts())
 	}
 }
 

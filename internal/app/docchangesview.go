@@ -352,7 +352,7 @@ const pairGap = float32(14)
 
 // sideBySide has the old one at the left, named, and the new one at the right.
 func (r *docReview) sideBySide(before, after func()) {
-	was, now := i18n.T("上次提交时"), i18n.T("现在")
+	was, now := i18n.T([...]string{sinceCommit: "上次提交时", sinceSync: "上次同步时", sinceVersion: "旧版本"}[r.base]), i18n.T("现在")
 	if r.hash != "" {
 		was, now = i18n.T("提交之前"), i18n.T("提交之后")
 	}
@@ -484,10 +484,10 @@ func (a *App) reviewFiles(r *docReview) {
 					half := (float32(w) - pairGap) / 2
 					var before, after func()
 					if r.existed {
-						before = func() { r.fileCell(r.before, true, half) }
+						before = func() { r.fileCell(r.size, true, half) }
 					}
 					if r.exists {
-						after = func() { r.fileCell(r.after, false, half) }
+						after = func() { r.fileCell(int64(len(r.after)), false, half) }
 					}
 					r.sideBySide(before, after)
 				})
@@ -496,9 +496,9 @@ func (a *App) reviewFiles(r *docReview) {
 	})
 }
 
-func (r *docReview) fileCell(data []byte, old bool, room float32) {
+func (r *docReview) fileCell(size int64, old bool, room float32) {
 	res := r.pictures[versionPicture{old: old}]
-	note := byteSize(int64(len(data)))
+	note := byteSize(size)
 	if res.HasVisual() {
 		if w, h := res.IntrinsicSize(); w > 0 {
 			note = fmt.Sprintf("%.0f × %.0f · %s", w, h, note)

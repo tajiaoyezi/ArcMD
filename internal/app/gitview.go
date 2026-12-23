@@ -3,275 +3,85 @@ package app
 import (
 	"fmt"
 	"math"
-	"path"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
+	"github.com/Ciao1019/ArcMD/internal/merge"
 	"github.com/Ciao1019/ArcMD/internal/spacegit"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-// gitView is the version control panel while it shows: its title row and the
-// cards that a sideLayout places. Boxes stay for as long as the panel does;
-// what is in them follows the state.
+// gitView is the version control panel while it shows.
 type gitView struct {
-	a    *App
-	p    *gitPanelState
-	l    *sideLayout
-	f    *sideFrame
-	c    *ui.Context
-	fx   *gitFX
-	pal  gitPalette
-	dark bool
+	*sideView
+	p *gitPanelState
 
-	free     *ui.Memo[bool]   // an operation can begin
-	expanded *ui.Memo[string] // the version that shows its files
-	minute   *ui.Signal[int]  // brings the times up to date
-	sweep    *ui.Signal[time.Time]
+	free     *ui.Memo[bool]        // an operation can begin
+	expanded *ui.Memo[string]      // the version that shows its files
 	boxes    map[string]ui.Element // the rows with what they show below them
-	fileMove *ui.Transition        // how the row of one file comes and leaves
 }
 
 // gitView makes the parts of the panel.
 func (a *App) gitView(l *sideLayout, pal gitPalette) {
 	p := &a.gitPanel
 	p.ensure()
-	v := &gitView{a: a, p: p, l: l, f: l.f, c: ui.Current(), pal: pal, dark: a.paperDark, boxes: map[string]ui.Element{}}
-	v.fx = newGitFX(a, func(now time.Time) {
+	v := &gitView{p: p, boxes: map[string]ui.Element{}}
+	v.sideView = a.newSideView(l, pal, func(now time.Time) {
 		p.commits.step(now)
 		p.events.step(now)
+	}, func() {
+		if p.commits.filled {
+			a.gitRows(gitCue{})
+		}
 	})
 	p.fx = v.fx
 	p.commits.settle()
 	p.events.settle()
 	v.free = ui.NewMemo(func() bool { a.watchModel(); return p.busy == gitIdle && p.pending == nil })
 	v.expanded = ui.NewMemo(func() string { a.watchModel(); return p.expanded })
-	v.minute = ui.NewSignal(0)
-	v.sweep = ui.NewSignal(time.Time{})
-	v.fileMove = &ui.Transition{Opacity: true, Pose: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: sideEase}, ExitDuration: 170 * time.Millisecond}
-	var stop func()
-	var tick func()
-	tick = func() {
-		stop = v.c.After(time.Minute, func() {
-			v.minute.Set(v.minute.Peek() + 1)
-			if p.commits.filled {
-				a.gitRows(gitCue{})
-			}
-			tick()
-		})
-	}
-	tick()
 	ui.OnCleanup(func() {
-		stop()
 		if p.fx == v.fx {
 			p.fx = nil
 		}
 	})
-	ui.Watch(func() bool { a.watchModel(); return p.busy == gitReading }, func(on, _ bool) {
-		if on && !v.fx.still() {
-			v.sweep.Set(v.fx.now())
-			v.fx.until(v.fx.now(), 660)
+	ui.Watch(func() bool { a.watchModel(); return p.busy == gitReading }, func(reading, _ bool) {
+		if reading {
+			v.readsAgain()
 		}
 	})
-	v.title()
+	l.lay = l.gitCards
+	v.titleRow()
 	v.branchCard()
 	v.timeline()
 	v.changeCard()
-	v.foot()
+	v.foot("git-foot", 3, v.repo, a.gitFoot, v.footDo)
 	v.blankCard()
 }
 
 // repo reports whether the space has a repository.
 func (v *gitView) repo() bool { v.a.watchModel(); return v.p.snap.IsRepo }
 
-// below reports whether the panel is below the document.
-func (v *gitView) below() bool { v.a.watchModel(); return v.a.sideBelow() }
-
-// slim reports whether the panel below the document is too narrow for the
-// files and the message side by side.
-func (v *gitView) slim() bool {
-	return v.f.area()-v.f.left()-v.f.base() <= sideWide
-}
-
-// card makes a part of the panel: a box that stays, for the layout to place,
-// and in it a card that comes in as the order-th when the panel opens.
-func (v *gitView) card(part, order int, key string, content func()) {
-	a, pal := v.a, v.pal
-	box := ui.Themed(func() *ui.Theme { a.watchModel(); return a.sideTheme() }).Key("side-" + key)
-	box.Style(s.Direction(s.Vertical), s.Background(s.Transparent), s.Radius(12), s.Shadow(func() s.BoxShadow {
-		if q := v.f.travel(); q < 1 {
-			return s.BoxShadow{Y: 12, Blur: 30, Spread: -10, Color: pal.flyingShadow.Alpha(1 - seg(q, .8, 1))}
-		}
-		return s.BoxShadow{}
-	}))
-	// What does not show takes no keys either.
-	box.Hidden(func() bool { a.watchModel(); return a.gitPanel.snap.IsRepo == (part == sideBlank) })
-	v.l.parts[part] = box
-	box.Children(func() {
-		card := ui.Column().Key(key).Style(
-			s.Grow(1), s.MinHeight(0), s.Radius(12), s.Overflow(s.Clip), s.Background(pal.card), s.TextColor(pal.ink), s.FontSize(13),
-			s.Shadow(s.BoxShadow{Spread: 1, Color: pal.rim}, s.BoxShadow{Y: 1, Blur: 3, Color: pal.shadow}),
-			v.f.rises(order),
-		)
-		v.sweeps(card)
-		card.Children(content)
-	})
-}
-
-// sweeps has a band cross a card when the user asked to read again.
-func (v *gitView) sweeps(card ui.Element) {
-	on := false
-	ui.Effect(func() {
-		q := v.fx.part(v.sweep.Get(), 0, 650)
-		if q >= 1 || v.fx.still() {
-			if on {
-				on = false
-				card.Mask()
-			}
-			return
-		}
-		on = true
-		card.Mask(gitBand(lerp(-.2, 1.2, q), .2, .3))
-	})
-}
-
-// sideTheme is the theme of the panel's cards: the paper's, in the font of
-// the interface.
-func (a *App) sideTheme() *ui.Theme {
-	t := documentTheme(a.paperDark)
-	return a.withUIFont(t, t.Font)
-}
-
-// swaps shows a text that comes in anew whenever it changes.
-func (v *gitView) swaps(text func() string, delay, ms, y float32, attrs ...s.Attr) {
-	first := true
-	ui.DynamicOn(text, func(t string) {
-		el := ui.Text(t).Style(attrs...)
-		if !first {
-			el.Style(v.fx.comes(delay, ms, y, 4))
-		}
-		first = false
-	})
-}
-
-// unfolds has box show as much of inside, its only child, as part says.
-func unfolds(box, inside ui.Element, part func() float32) {
-	inside.Style(s.NoShrink(true))
-	box.Style(s.Overflow(s.Clip), s.Height(func() s.Length {
-		q := part()
-		if q >= 1 {
-			return s.Auto
-		}
-		return s.Px(inside.LayoutBounds().H * q)
-	}))
-}
-
-// fadesEdge fades the edge of a list where more of it follows, over no more
-// than what is hidden there: its top when the gradient goes down, at 180, and
-// its bottom when it goes up, at 0.
-func fadesEdge(list ui.Element, angle float32, hidden func() float32) {
-	size, set := list.Size(), [2]float32{}
-	ui.Effect(func() {
-		h, over := size.Get().Height, min(20, hidden())
-		if h < 40 || over < 1 {
-			h, over = 0, 0
-		}
-		if set == [2]float32{h, over} {
-			return
-		}
-		set = [2]float32{h, over}
-		if over == 0 {
-			list.Mask()
-			return
-		}
-		black := s.RGB(0, 0, 0)
-		list.Mask(ui.Mask{Image: ui.LinearGradient{Angle: angle, Stops: []ui.GradientStop{
-			{Color: black.Alpha(0)}, {Color: black, At: over / h}, {Color: black, At: 1},
-		}}})
-	})
-}
-
-// gitGrowEase is how a new row takes its room.
-var gitGrowEase = ui.CubicBezier(.2, .7, .3, 1)
-
-// opens is how far something the user opened and closed is open.
-func opens(open func() bool, in, out float32) *ui.Animated {
-	at := ui.NewAnimated(b2f(ui.Untrack(open)), ui.Animation{Duration: millis(in), Ease: gitGrowEase})
-	ui.Watch(open, func(on, _ bool) {
-		if on {
-			at.Animate(1, ui.Animation{Duration: millis(in), Ease: gitGrowEase})
-		} else {
-			at.Animate(0, ui.Animation{Duration: millis(out), Ease: sideEase})
-		}
-	})
-	return at
-}
-
-func fades(ms float32) s.Attr {
-	return ui.Animate(&ui.Transition{Opacity: true, Animation: ui.Animation{Duration: millis(ms)}})
-}
-
 // ---- the title row
 
-func (v *gitView) title() {
+func (v *gitView) titleRow() {
 	a := v.a
-	box := ui.Row().Key("side-title").Style(s.Align(s.Stretch), v.f.titleMoves()).PassThrough(true)
-	v.l.parts[sideTitle] = box
-	// caption is the room of the window's own buttons, right of the panel.
-	caption := func() float32 {
-		if v.f.titleBelow() {
-			return 0
+	v.title("git-title", iconGitBranch, a.withKey(i18n.T("收起面板"), "git"), a.closeGitPanel, func(room func() float32) {
+		named := float32(270) // the branch needs the room more than the title does
+		if i18n.Language() == "en" {
+			named = 320
 		}
-		a.watchModel()
-		return v.c.TitleBar().Get().Right + a.captionWidth()
-	}
-	room := func() float32 {
-		a.watchModel()
-		if v.f.titleBelow() {
-			return 1000
-		}
-		return a.sideWidth(v.c.Size().Get()) - caption()
-	}
-	box.Children(func() {
-		row := ui.Row().Key("git-title").Style(
-			s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.PaddingStart(6), s.PaddingEnd(func() float32 { return max(1, caption()) }),
-			s.Gap(func() float32 {
-				if room() < 240 {
-					return 3
-				}
-				return 7
-			}), s.FontSize(14), v.f.rises(0),
-		)
-		row.Children(func() {
-			// Beside the document the row is level with the toolbar and
-			// drags the window as it does.
-			ui.Box().Style(s.Position(s.Absolute), s.Insets(0)).Hidden(v.f.titleBelow).DragWindow()
-			ui.Icon(iconGitBranch).Style(s.FontSize(15), s.TextColor(s.Palette.Text.Alpha(.8)), s.NoShrink(true)).IgnoreInput(true)
-			named := float32(270) // the branch needs the room more than the title does
-			if i18n.Language() == "en" {
-				named = 320
-			}
-			ui.Show(func() bool { return room() >= named }, func() {
-				ui.Text(i18n.T("版本控制")).Style(s.FontWeight(600), s.NoWrap(true), s.NoShrink(true)).IgnoreInput(true)
-			})
-			ui.Show(v.repo, v.branchButton)
-			ui.Show(func() bool { return v.f.titleBelow() && v.repo() }, func() { v.heading(true) }, func() { ui.Spacer() })
-			ui.Show(v.repo, func() {
-				a.iconMenuButton("git-more", iconEllipsis, i18n.T("版本控制的更多操作"), i18n.T("更多"), false, v.moreMenu,
-					ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.End, Offset: 6}}).Style(s.NoShrink(true), s.Margin(0, 1))
-			})
-			ui.DynamicOn(v.below, func(below bool) {
-				icon, label := iconPanelBottom, i18n.T("移到下边")
-				if below {
-					icon, label = iconPanelRight, i18n.T("移到右边")
-				}
-				iconButton("git-place", icon, label, a.withKey(label, "panel-place"), false).Style(s.NoShrink(true), s.Margin(0, 1)).OnClick(a.switchSidePlace)
-			})
-			iconButton("git-close", iconX, i18n.T("收起面板"), a.withKey(i18n.T("收起面板"), "git"), false).Style(s.NoShrink(true), s.Margin(0, 1)).OnClick(a.closeGitPanel)
+		ui.Show(func() bool { return room() >= named }, func() {
+			ui.Text(i18n.T("版本控制")).Style(s.FontWeight(600), s.NoWrap(true), s.NoShrink(true)).IgnoreInput(true)
+		})
+		ui.Show(v.repo, v.branchButton)
+		ui.Show(func() bool { return v.f.titleBelow() && v.repo() }, func() { v.heading(true) }, func() { ui.Spacer() })
+		ui.Show(v.repo, func() {
+			a.iconMenuButton("git-more", iconEllipsis, i18n.T("版本控制的更多操作"), i18n.T("更多"), false, v.moreMenu,
+				ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.End, Offset: 6}}).Style(s.NoShrink(true), s.Margin(0, 1))
 		})
 	})
 }
@@ -510,7 +320,7 @@ func (v *gitView) bare(in ui.Element) ui.Element {
 // ---- the two timelines
 
 func (v *gitView) timeline() {
-	v.card(sideTimeline, 1, "git-timeline", func() {
+	v.card(sideTimeline, 1, "git-timeline", v.repo, func() {
 		ui.Show(func() bool { return !v.f.titleBelow() }, func() { v.heading(false) })
 		ui.DynamicOn(func() bool { v.a.watchModel(); return v.p.activity }, func(activity bool) {
 			if activity {
@@ -616,15 +426,6 @@ func (v *gitView) row(list *gitList, key string, indent func() float32) {
 			}
 		})
 	})
-}
-
-// marked draws the fill of a row under the pointer or with the focus.
-func (v *gitView) marked(row ui.Element, y float32, on func() bool) {
-	ui.Box().Style(
-		s.Position(s.Absolute), s.Left(7), s.Right(7), s.Top(y), s.Bottom(y), s.Radius(8), s.Background(v.pal.hover),
-		s.Opacity(0), s.GroupHover(s.Opacity(1)), s.When(on, s.Opacity(1)), fades(100),
-		s.When(row.FocusVisible, s.Opacity(1), s.BorderWidth(1.5), s.BorderColor(v.pal.current)),
-	).IgnoreInput(true)
 }
 
 // gitByKey shows the focus an arrow key moved, also after a click.
@@ -763,7 +564,7 @@ func (v *gitView) commitRow(list *gitList, key string, r func() *gitRow, indent 
 					name.Style(fx.comes(0, 120, 6, 4))
 				}
 				named = false
-				fx.sweeps(name, func() time.Time { return r().m.sweep }, 0, false)
+				fx.sweeps(name, func() time.Time { return r().m.sweep }, 0, 0)
 			})
 			ui.Show(func() bool { return r().tag != "" }, func() {
 				pill := ui.Row().Style(
@@ -1013,55 +814,6 @@ func (v *gitView) details(n spacegit.CommitNode) {
 	})
 }
 
-// gitCheck is a check mark that draws itself.
-func gitCheck(size float32, c s.Color) ui.Element {
-	at := ui.NewAnimated(1, ui.Animation{Duration: 300 * time.Millisecond, Ease: ui.EaseOut})
-	at.Jump(0)
-	at.Animate(1, ui.Animation{Duration: 300 * time.Millisecond, Delay: 60 * time.Millisecond, Ease: ui.EaseOut})
-	box := ui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true)).IgnoreInput(true)
-	box.Draw(func(p *ui.Painter, r ui.Rect) {
-		q := at.Peek()
-		if q <= 0 {
-			return
-		}
-		k := r.W / 24
-		var path ui.Path
-		pts := []ui.Point{{X: 20, Y: 6}, {X: 9, Y: 17}, {X: 4, Y: 12}}
-		for i, pt := range pts {
-			if x, y := r.X+pt.X*k, r.Y+pt.Y*k; i == 0 {
-				path.MoveTo(x, y)
-			} else {
-				path.LineTo(x, y)
-			}
-		}
-		path.Cap(ui.RoundCap).Join(ui.RoundJoin)
-		if q < 1 {
-			path.Trim(0, q)
-		}
-		p.StrokePath(&path, 2*k, c)
-	})
-	ui.Effect(func() { at.Get(); box.Repaint() })
-	return box
-}
-
-// fileIcon is the icon of a file, or the emoji its name begins with.
-func (v *gitView) fileIcon(rel string, size float32) {
-	if leadingEmoji(path.Base(rel)) != "" {
-		fileIconWithInk(rel, path.Base(rel), size, v.pal.dim)
-		return
-	}
-	ui.Icon(gitFileIcon(rel)).Style(s.FontSize(size), s.TextColor(v.pal.dim), s.NoShrink(true))
-}
-
-func (v *gitView) numbers(added, removed int) {
-	if added > 0 {
-		ui.Text(fmt.Sprintf("+%d", added)).Style(s.TextColor(v.pal.added), s.NoWrap(true), s.NoShrink(true))
-	}
-	if removed > 0 {
-		ui.Text(fmt.Sprintf("−%d", removed)).Style(s.TextColor(v.pal.removed), s.NoWrap(true), s.NoShrink(true))
-	}
-}
-
 func (v *gitView) eventRow(list *gitList, key string, r func() *gitRow, indent func() float32) {
 	a, fx, pal := v.a, v.fx, v.pal
 	later := func() gitRise {
@@ -1087,7 +839,7 @@ func (v *gitView) eventRow(list *gitList, key string, r func() *gitRow, indent f
 	list.at[key] = row
 	row.Children(func() {
 		content := ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Start), fx.rises(func() gitRise { return r().m.rise }))
-		fx.sweeps(content, func() time.Time { return r().m.sweep }, 0, true)
+		fx.sweeps(content, func() time.Time { return r().m.sweep }, 0, .38)
 		content.Children(func() {
 			author := ui.Untrack(func() string { return r().author })
 			a.gitAvatar(author, pal, func() bool { fx.tick.Get(); return list.working(r(), fx.now()) }).Style(s.MarginTop(5), s.MarginEnd(8))
@@ -1198,7 +950,7 @@ const (
 func (v *gitView) changeCard() {
 	a, p := v.a, v.p
 	first := true
-	v.card(sideChanges, 2, "git-changes", func() {
+	v.card(sideChanges, 2, "git-changes", v.repo, func() {
 		ui.DynamicOn(func() int {
 			a.watchModel()
 			switch {
@@ -1241,22 +993,6 @@ func (v *gitView) changeCard() {
 	})
 }
 
-func (v *gitView) subhead(text string, count func() string, right func(), attrs ...s.Attr) {
-	ui.Row().Style(s.Height(func() float32 {
-		if v.below() && v.slim() {
-			return 31
-		}
-		return 34
-	}), s.PaddingTop(4), s.PaddingEnd(17), s.PaddingStart(16), s.Gap(6), s.Align(s.Center), s.NoShrink(true), s.FontSize(12.5), s.TextColor(v.pal.dim)).Style(attrs...).Children(func() {
-		ui.Text(text).Style(s.FontWeight(600), s.TextColor(v.pal.ink), s.NoWrap(true))
-		ui.Text(count).Style(s.NoWrap(true), s.FontFeatures("tnum"))
-		ui.Box().Style(s.Grow(1))
-		if right != nil {
-			ui.Row().Style(s.Gap(7)).Children(right)
-		}
-	})
-}
-
 func (v *gitView) files(comes func(int) s.Attr) {
 	a, p := v.a, v.p
 	made := false
@@ -1295,9 +1031,11 @@ func (v *gitView) files(comes func(int) s.Attr) {
 			list.Children(func() {
 				ui.Column().Children(func() {
 					ui.For(func() []string { a.watchModel(); return a.gitFewChanges() }, func(rel string) string { return rel }, func(rel string) {
-						v.fileRow(rel, false, made)
+						v.gitFile(rel, false, made)
 					})
-					ui.Show(func() bool { a.watchModel(); return len(p.snap.Changes) > gitFewFiles }, v.moreFiles)
+					ui.Show(func() bool { a.watchModel(); return len(p.snap.Changes) > gitFewFiles }, func() {
+						v.moreFiles("git-more-files", sideChanges, func() bool { a.watchModel(); return p.allFiles }, func() int { return len(p.snap.Changes) - gitFewFiles }, func() { p.allFiles = !p.allFiles })
+					})
 				})
 			})
 		})
@@ -1320,37 +1058,10 @@ func (a *App) gitFewChanges() []string {
 	return rels
 }
 
-func (v *gitView) moreFiles() {
-	a, p, pal := v.a, v.p, v.pal
-	all := func() bool { a.watchModel(); return p.allFiles }
-	row := ui.ButtonBase().Key("git-more-files").Group().FocusRing(false).Expanded(all)
-	row.Style(s.Height(34), s.Padding(0, 17, 0, 16), s.Gap(8), s.Align(s.Center), s.Justify(s.Start), s.TextColor(pal.dim), s.Cursor(s.CursorPointer), s.NoShrink(true))
-	row.OnClick(func() {
-		p.allFiles = !p.allFiles
-		// The card opens and closes over the others: they take and leave
-		// their room at once.
-		v.l.ease(sideChanges, 170*time.Millisecond)
-		v.fileMove.ExitDuration = -1
-		v.c.After(0, func() { v.fileMove.ExitDuration = 170 * time.Millisecond })
-		a.modelChanged()
-	})
-	row.Children(func() {
-		v.marked(row, 1, func() bool { return false })
-		turn := ui.AnimateTo(func() float32 { return 180 * b2f(all()) }, ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut})
-		ui.Icon(iconChevronDown).Style(s.FontSize(14), ui.LivePose(func() s.Transform { return s.Transform{Rotate: turn.Get()} }))
-		ui.Text(func() string {
-			if all() {
-				return i18n.T("收起")
-			}
-			return gitPlural("还有 %d 个文件", len(p.snap.Changes)-gitFewFiles)
-		}).Style(s.NoWrap(true))
-	})
-}
-
-// fileRow is a changed file. One that a merge brought in tells who changed it
+// gitFile is a changed file. One that a merge brought in tells who changed it
 // and has no menu. later says the list was there before the row.
-func (v *gitView) fileRow(rel string, merged, later bool) {
-	a, p, pal := v.a, v.p, v.pal
+func (v *gitView) gitFile(rel string, merged, later bool) {
+	a, p := v.a, v.p
 	// A file that changed back shows as it was while its row leaves.
 	var last spacegit.FileChange
 	var edited time.Time
@@ -1361,71 +1072,45 @@ func (v *gitView) fileRow(rel string, merged, later bool) {
 		}
 		return last
 	}
-	gone := func() bool { return change().Status == spacegit.StatusDeleted }
-	born := ui.Untrack(func() int { return slices.Index(a.gitFewChanges(), rel) })
-	row := ui.ButtonBase().Key("git-file-" + rel).Group().FocusRing(false).Label(gitFileName(rel)).Tooltip(rel)
-	row.Style(
-		s.Height(func() float32 {
-			if v.below() && v.slim() && !merged {
-				return 33
+	f := sideFile{
+		key: "git-file-" + rel, rel: rel,
+		change: func() sideChange {
+			ch := change()
+			out := sideChange{known: ch.Path != "", added: ch.Added, removed: ch.Removed}
+			switch ch.Status {
+			case spacegit.StatusAdded, spacegit.StatusUntracked:
+				out.status = merge.StatusAdded
+			case spacegit.StatusDeleted:
+				out.status = merge.StatusDeleted
 			}
-			return 34
-		}), s.Padding(0, 17, 0, 16), s.Gap(8), s.Align(s.Center), s.Justify(s.Start), s.NoShrink(true), s.Cursor(s.CursorPointer),
-		ui.Animate(v.fileMove), s.Exit(s.Opacity(0), s.Collapse(true)),
-	)
-	if more := born - gitFewFiles; later && more >= 0 {
-		row.Style(v.fx.comes(28*float32(min(more, 6)), 130, 6, 4))
-	} else {
-		row.Style(s.Enter(s.Opacity(0), s.Y(6), s.Collapse(true)))
-	}
-	row.OnClick(func() { a.gitReview(rel, "") })
-	menu := ui.NewSignal(false).OwnedWrite() // its menu is open
-	if !merged {
-		a.contextMenu(row, func(m *editor.PopupMenu) {
-			menu.Set(true)
-			ui.OnCleanup(func() { menu.Set(false) })
-			menuItem(m, iconFile, i18n.T("打开")).Disabled(ui.Untrack(gone)).OnClick(func() { a.open(rel) })
-			menuItem(m, iconCopy, i18n.T("复制路径")).OnClick(func() {
-				v.c.WriteClipboard(rel)
-				a.gitToast(i18n.T("已复制路径"), "", "", nil)
-			})
-			m.Separator()
-			menuDangerItem(m, iconUndo, i18n.T("放弃改动…")).Disabled(p.busy != gitIdle && p.busy != gitReading).OnClick(func() { a.gitAskDiscard(rel, row) })
-		})
-	}
-	row.Children(func() {
-		shown := func() bool { a.watchModel(); return a.reviewing(rel, "") }
-		v.marked(row, 1, func() bool { return menu.Get() || shown() })
-		v.fileIcon(rel, 15)
-		ui.Text(gitFileName(rel)).Style(s.SingleLine(true), s.Shrink(1), s.MinWidth(0), s.When(shown, s.FontWeight(600)), s.When(gone, s.TextColor(pal.dim), s.Strikethrough(true)))
-		ui.Text(func() string {
-			v.minute.Get()
-			if a.side.tight && !a.sideBelow() {
-				return ""
-			}
+			return out
+		},
+		note: func() string {
 			if merged {
 				a.watchModel()
 				return gitFolder(rel, a.gitChangedBy(rel, true).String(a.gitNow()))
 			}
 			change()
 			return gitFolder(rel, gitEdited(edited, a.gitNow()))
-		}).Style(s.SingleLine(true), s.Shrink(100), s.MinWidth(0), s.FontSize(12), s.TextColor(pal.dim))
-		ui.Box().Style(s.Grow(1))
-		ui.DynamicOn(change, func(ch spacegit.FileChange) {
-			ui.Row().Style(s.Gap(7), s.FontSize(12.5), s.NoShrink(true), s.Align(s.Center)).Children(func() {
-				switch {
-				case ch.Status == spacegit.StatusAdded || ch.Status == spacegit.StatusUntracked:
-					ui.Text(i18n.T("新建")).Style(s.TextColor(pal.added), s.NoWrap(true))
-				case ch.Status == spacegit.StatusDeleted:
-					ui.Text(i18n.T("已删除")).Style(s.TextColor(pal.removed), s.NoWrap(true))
-				case ch.Added == 0 && ch.Removed == 0 && ch.Path != "":
-					ui.Text(i18n.T("已修改")).Style(s.TextColor(pal.dim), s.NoWrap(true))
-				default:
-					v.numbers(ch.Added, ch.Removed)
-				}
-			})
-		})
-	})
+		},
+		shown: func() bool { a.watchModel(); return a.reviewing(rel, "") },
+		open:  func() { a.gitReview(rel, "") },
+		low:   func() bool { return v.below() && v.slim() && !merged },
+		enter: s.Enter(s.Opacity(0), s.Y(6), s.Collapse(true)),
+	}
+	born := ui.Untrack(func() int { return slices.Index(a.gitFewChanges(), rel) })
+	if more := born - gitFewFiles; later && more >= 0 {
+		f.enter = v.fx.comes(28*float32(min(more, 6)), 130, 6, 4)
+	}
+	if !merged {
+		f.menu = func(m *editor.PopupMenu, row ui.Element, gone bool) {
+			menuItem(m, iconFile, i18n.T("打开")).Disabled(gone).OnClick(func() { a.open(rel) })
+			v.copyPath(m, rel)
+			m.Separator()
+			menuDangerItem(m, iconUndo, i18n.T("放弃改动…")).Disabled(p.busy != gitIdle && p.busy != gitReading).OnClick(func() { a.gitAskDiscard(rel, row) })
+		}
+	}
+	v.fileRow(f)
 }
 
 // composer is the message, a note and the button that commits. It is a column
@@ -1549,12 +1234,6 @@ func gitCommitWord() string {
 	return i18n.T("提交")
 }
 
-// inSpaceColor makes what has the color of the space, and makes it anew as
-// that changes: on the way to another space, or while the theme is edited.
-func (a *App) inSpaceColor(build func()) {
-	ui.DynamicOn(func() s.Color { a.watchModel(); return accentFill(a.look) }, func(s.Color) { build() })
-}
-
 // commitButton commits, and its arrow chooses whether that also pushes.
 func (v *gitView) commitButton() {
 	a, p := v.a, v.p
@@ -1643,6 +1322,20 @@ func (a *App) gitConflicts() []gitConflict {
 	return all
 }
 
+// gitConflictCard is what the card of a file of the merge tells.
+func (a *App) gitConflictCard(rel string) sideConflict {
+	for _, c := range a.gitConflicts() {
+		switch {
+		case c.path != rel || c.done:
+		case c.whole:
+			return sideConflict{says: i18n.T(c.says)}
+		default:
+			return a.placesLeft(mergeGit, a.gitSpace(), rel, c.places, bothChanged)
+		}
+	}
+	return sideConflict{done: true, says: i18n.T("已合并")}
+}
+
 func (v *gitView) conflicts(comes func(int) s.Attr) {
 	a, p := v.a, v.p
 	at := ui.NewScrollState()
@@ -1653,7 +1346,7 @@ func (v *gitView) conflicts(comes func(int) s.Attr) {
 			ui.Show(func() bool { a.watchModel(); return len(a.gitConflicts()) > 0 }, func() {
 				v.subhead(i18n.T("需要你决定"), func() string { a.watchModel(); return fmt.Sprint(a.gitPanelConflictCount()) }, nil, comes(0))
 			})
-			ui.Box().Style(comes(1), s.Gap(8), s.Padding(0, 10, 8, 10), s.Columns(func() s.TrackList {
+			ui.Box().Style(comes(1), s.Gap(8), s.Align(s.Start), s.Padding(0, 10, 8, 10), s.Columns(func() s.TrackList {
 				if v.below() {
 					return s.RepeatAutoFit(s.Fr(1).Min(240))
 				}
@@ -1666,7 +1359,9 @@ func (v *gitView) conflicts(comes func(int) s.Attr) {
 						rels = append(rels, c.path)
 					}
 					return rels
-				}, func(rel string) string { return rel }, v.conflictCard)
+				}, func(rel string) string { return rel }, func(rel string) {
+					v.conflictCard("git-conflict-"+rel, rel, "", func() sideConflict { a.watchModel(); return a.gitConflictCard(rel) }, func() { a.gitResolve(rel) })
+				})
 			})
 			merged := func() []string {
 				a.watchModel()
@@ -1680,7 +1375,7 @@ func (v *gitView) conflicts(comes func(int) s.Attr) {
 			}
 			ui.Show(func() bool { return len(merged()) > 0 }, func() {
 				v.subhead(i18n.T("已自动合并"), func() string { return fmt.Sprint(len(merged())) }, nil, comes(2))
-				ui.For(merged, func(rel string) string { return rel }, func(rel string) { v.fileRow(rel, true, false) })
+				ui.For(merged, func(rel string) string { return rel }, func(rel string) { v.gitFile(rel, true, false) })
 				ui.Box().Style(s.Height(7))
 			})
 		})
@@ -1706,194 +1401,7 @@ func (a *App) gitChangedBy(rel string, remote bool) mergeBy {
 	return mergeBy{}
 }
 
-func (v *gitView) conflictCard(rel string) {
-	a, pal := v.a, v.pal
-	type state struct {
-		gitConflict
-		merge *docMerge // while its places show on a page
-		reads int
-		begun bool // the user decided some
-		left  int
-	}
-	get := func() state {
-		a.watchModel()
-		st := state{gitConflict: gitConflict{path: rel, done: true}}
-		for _, c := range a.gitConflicts() {
-			if c.path == rel {
-				st.gitConflict = c
-			}
-		}
-		if m := a.mergeAt(mergeGit, a.gitSpace(), rel); m != nil && m.mergeText != nil && !st.done {
-			st.places, st.left, st.reads = len(m.places), len(m.left()), m.reads
-			st.begun = st.left < st.places
-			if m.open && !m.ended {
-				st.merge = m
-			}
-		}
-		return st
-	}
-	settled := func() bool { st := get(); return st.done || st.merge != nil && st.left == 0 }
-	open := func() bool { return get().merge != nil }
-	card := ui.Column().Key("git-conflict-"+rel).Style(
-		s.Radius(10), s.BorderWidth(1), s.BorderColor(pal.warnLine), s.When(settled, s.BorderColor(pal.okLine)), s.MinWidth(0),
-		ui.Animate(&ui.Transition{Colors: true, Animation: ui.Animation{Duration: 200 * time.Millisecond}}),
-	)
-	card.Children(func() {
-		ui.Row().Style(s.Gap(9), s.Align(s.Center), s.Padding(8, 10, 8, 11), s.MinWidth(0)).Children(func() {
-			v.fileIcon(rel, 15)
-			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-				ui.Text(gitFileName(rel)).Style(s.FontWeight(600), s.FixedLineHeight(18), s.SingleLine(true))
-				v.swaps(func() string {
-					switch st := get(); {
-					case st.done:
-						return i18n.T("已合并")
-					case st.whole:
-						return i18n.T(st.says)
-					case st.merge == nil && !st.begun:
-						return gitPlural("两边都改过 · %d 处冲突", st.places)
-					case st.left == 0:
-						return i18n.T("两边都改过 · 都决定好了")
-					default:
-						return fmt.Sprintf(i18n.T("两边都改过 · 还剩 %d 处"), st.left)
-					}
-				}, 0, 130, 4, s.FontSize(12), s.FixedLineHeight(17), s.SingleLine(true), s.TextColor(func() s.Color {
-					if settled() {
-						return pal.ok
-					}
-					return pal.warn
-				}))
-			})
-			ui.DynamicOn(func() [2]bool { st := get(); return [2]bool{st.done, st.merge != nil} }, func(st [2]bool) {
-				switch {
-				case st[0]:
-					gitCheck(16, pal.ok)
-				case !st[1]:
-					a.inSpaceColor(func() {
-						a.button("git-resolve-"+rel, i18n.T("解决"), sbtnPrimary, false).Label(fmt.Sprintf(i18n.T("解决「%s」的冲突"), gitFileName(rel))).OnClick(func() { a.gitResolve(rel) })
-					})
-				}
-			})
-		})
-		at := opens(open, 170, 170)
-		var last state // the rows stay while they fold away
-		ui.Show(func() bool { return open() || at.Get() > 0 }, func() {
-			box := ui.Column()
-			box.Children(func() {
-				inside := ui.Column()
-				inside.Children(func() {
-					type of struct {
-						merge *docMerge
-						reads int
-					}
-					ui.DynamicOn(func() of {
-						if st := get(); st.merge != nil {
-							last = st
-						}
-						return of{last.merge, last.reads}
-					}, func(of of) {
-						for i, p := range of.merge.places {
-							v.placeRow(of.merge, p).Style(v.fx.comes(22*float32(i+1), 130, 5, 4))
-						}
-						v.autoCount(of.merge)
-					})
-				})
-				unfolds(box, inside, at.Get)
-			})
-		})
-	})
-}
-
-// placeRow says what was decided in a place, and goes there.
-func (v *gitView) placeRow(m *docMerge, p *mergePlace) ui.Element {
-	a, pal := v.a, v.pal
-	done := func() bool { a.watchModel(); return p.choice != chooseNone }
-	name := func() string {
-		a.watchModel()
-		switch {
-		case m.name != "":
-			return fmt.Sprintf(i18n.T("第 %d 行"), p.sides[0].first)
-		case p.name == "":
-			return gitFileName(m.rel)
-		}
-		return p.name
-	}
-	row := ui.ButtonBase().Style(s.Height(30), s.Margin(0, 5), s.Padding(0, 9, 0, 10), s.Gap(9), s.Align(s.Center), s.Radius(7), s.Cursor(s.CursorPointer),
-		s.MinWidth(0), s.Hover(s.Background(pal.hover)), fades(100))
-	row.Label(func() string { return name() + " · " + m.choiceName(p) })
-	v.fx.sweeps(row, func() time.Time { a.watchModel(); return m.took[p] }, 0, true)
-	row.Children(func() {
-		ui.DynamicOn(done, func(on bool) {
-			if on {
-				gitCheck(14, pal.ok)
-				return
-			}
-			ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Margin(0, 3), s.NoShrink(true), s.Shadow(s.BoxShadow{Spread: 2, Color: pal.warnDot}))
-		})
-		ui.Text(name).Style(s.SingleLine(true), s.Shrink(1), s.MinWidth(0), s.MarginRight(s.AutoMargin))
-		ui.Text(func() string { a.watchModel(); return m.choiceName(p) }).Style(s.FontSize(12), s.NoWrap(true), s.NoShrink(true), s.TextColor(func() s.Color {
-			if done() {
-				return pal.dim
-			}
-			return pal.warn
-		}))
-	})
-	row.OnClick(func() { m.visit(p) })
-	return row
-}
-
-// autoCount says how much of the file was merged without asking.
-func (v *gitView) autoCount(m *docMerge) {
-	a, pal := v.a, v.pal
-	ui.DynamicOn(func() [2]int { a.watchModel(); return m.taken() }, func(n [2]int) {
-		if n == [2]int{} {
-			ui.Box().Style(s.Height(6))
-			return
-		}
-		ui.Row().Style(s.Margin(5, 13, 0), s.Padding(7, 0, 9), s.Gap(5), s.Align(s.Center), s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.line),
-			s.FontSize(12), s.FixedLineHeight(18), s.TextColor(pal.dim)).Children(func() {
-			ui.Text(gitPlural("已自动合并 %d 处", n[0]+n[1])).Style(s.NoWrap(true), s.MarginRight(s.AutoMargin))
-			words := m.words()
-			for _, k := range [2]int{1, 0} {
-				if n[k] > 0 {
-					ui.Icon(words[k].icon).Style(s.FontSize(14), s.NoShrink(true))
-					ui.Text(fmt.Sprint(n[k]))
-				}
-			}
-		})
-	})
-}
-
-// primary gives a menu's button the look of a primary button.
-func (v *gitView) primary(b ui.Element, label string) ui.Element {
-	t := ui.Untrack(v.c.Theme)
-	look := v.a.look
-	look.Dark = t.Dark
-	pal := settingsColors(t, look)
-	const r = float32(8.5)
-	b.Style(s.Height(30), s.Padding(0, 14), s.Radius(r), s.Align(s.Center), s.NoShrink(true), s.Cursor(s.CursorPointer),
-		s.Shadow(s.BoxShadow{Y: 2, Blur: 6, Spread: -1, Color: pal.primaryShadow}))
-	b.Draw(func(p *ui.Painter, rect ui.Rect) {
-		top, bot := pal.primaryTop, pal.primaryBot
-		if p.Hovered() {
-			top, bot = pal.primaryHoverTop, pal.primaryHoverBot
-		}
-		p.FillGradient(rect, ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{{Color: top}, {Color: bot, At: 1}}}, r)
-		p.Border(rect, pal.primaryRim, 1, r)
-	})
-	b.Children(func() {
-		ui.Text(label).Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(pal.primaryText), s.NoWrap(true))
-	})
-	return b
-}
-
 // ---- the last line
-
-const (
-	gitFootPlain = iota
-	gitFootBusy
-	gitFootOK
-	gitFootFailed
-)
 
 const (
 	gitDoNone = iota
@@ -1906,17 +1414,6 @@ const (
 	gitDoReload
 )
 
-// gitFoot is what the last line of the panel tells, and its button.
-type gitFoot struct {
-	icon         *ui.SVG
-	tone         int
-	title, sub   string
-	button       string
-	do           int
-	reason       string
-	remoteButton bool
-}
-
 func (a *App) gitFoot() gitFoot {
 	p := &a.gitPanel
 	n, behind := p.timeline.Ahead, p.timeline.Behind
@@ -1924,6 +1421,12 @@ func (a *App) gitFoot() gitFoot {
 	pushing := n
 	if p.op != nil {
 		pushing = p.op.act.Count
+	}
+	settings := func(f gitFoot) gitFoot {
+		if p.failed.remote {
+			f.link, f.linkDo = i18n.T("打开远端设置"), gitDoRemote
+		}
+		return f
 	}
 	switch {
 	case p.snap.PendingMerge != nil && len(p.snap.PendingMerge.Conflicts) > 0:
@@ -1945,14 +1448,14 @@ func (a *App) gitFoot() gitFoot {
 		return gitFoot{icon: iconLoader, tone: gitFootBusy, title: i18n.T("正在拉取远端的提交…"), sub: origin, button: i18n.T("取消"), do: gitDoCancel}
 	case p.failed != nil && p.failed.kind == gitPushing:
 		f := gitFoot{icon: iconAlert, tone: gitFootFailed, title: i18n.T("推送失败"), sub: i18n.T("提交还在本机，没有丢"),
-			button: i18n.T("重试"), do: gitDoPush, reason: p.failed.why, remoteButton: p.failed.remote}
+			button: i18n.T("重试"), do: gitDoPush, reason: p.failed.why}
 		if p.failed.behind { // to push again would fail again
 			f.button, f.do = i18n.T("拉取"), gitDoPull
 		}
-		return f
+		return settings(f)
 	case p.failed != nil:
-		return gitFoot{icon: iconAlert, tone: gitFootFailed, title: i18n.T("拉取失败"), sub: i18n.T("本机的内容没有变"),
-			button: i18n.T("重试"), do: gitDoPull, reason: p.failed.why, remoteButton: p.failed.remote}
+		return settings(gitFoot{icon: iconAlert, tone: gitFootFailed, title: i18n.T("拉取失败"), sub: i18n.T("本机的内容没有变"),
+			button: i18n.T("重试"), do: gitDoPull, reason: p.failed.why})
 	case p.loadErr != "":
 		return gitFoot{icon: iconAlert, tone: gitFootFailed, title: i18n.T("读取失败"), sub: i18n.T("上面可能不是最新的"),
 			button: i18n.T("重新读取"), do: gitDoReload, reason: p.loadErr}
@@ -2012,153 +1515,11 @@ func (v *gitView) footDo(do int) {
 	}
 }
 
-func (v *gitView) foot() {
-	a, fx, pal := v.a, v.fx, v.pal
-	state := ui.NewMemo(func() gitFoot { a.watchModel(); return a.gitFoot() })
-	busy := func() bool { return state.Get().tone == gitFootBusy }
-	v.card(sideFoot, 3, "git-foot", func() {
-		bar := ui.AnimateTo(func() float32 { return b2f(busy()) }, ui.Animation{Duration: 200 * time.Millisecond})
-		line := ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Height(2)).IgnoreInput(true)
-		line.Draw(func(p *ui.Painter, r ui.Rect) {
-			o := bar.Peek()
-			if o == 0 || p.ReduceMotion() {
-				return
-			}
-			p.AnimationFrame()
-			q := gitRunEase(float32(p.Now().UnixMilli()%1050) / 1050)
-			w := .4 * r.W
-			run := ui.Rect{X: r.X + w*lerp(-1, 2.6, q), Y: r.Y, W: w, H: r.H}
-			p.FillGradient(run, ui.LinearGradient{Angle: 90, Stops: []ui.GradientStop{{Color: pal.current.Alpha(0)}, {Color: pal.current.Alpha(o), At: 1}}}, 0)
-		})
-		ui.Effect(func() { bar.Get(); line.Repaint() })
-
-		content := ui.Column().Style(v.f.settles(), s.NoShrink(true))
-		content.Children(func() {
-			row := ui.Row().Style(s.Align(s.Center),
-				s.MinHeight(v.either(56, 44)), s.Gap(v.either(10, 9)),
-				s.PaddingTop(v.either(9, 6)), s.PaddingRight(v.either(10, 7)), s.PaddingBottom(v.either(9, 6)), s.PaddingLeft(15))
-			row.Children(func() {
-				type what struct {
-					icon       *ui.SVG
-					tone       int
-					title, sub string
-				}
-				first := true
-				ui.DynamicOn(func() what { f := state.Get(); return what{f.icon, f.tone, f.title, f.sub} }, func(f what) {
-					comes := s.Of()
-					if !first {
-						v.l.ease(sideFoot, 180*time.Millisecond)
-						comes = fx.comes(0, 140, 4, 4)
-					}
-					first = false
-					ink, icon := pal.ink, pal.dim
-					switch f.tone {
-					case gitFootFailed:
-						ink, icon = pal.err, pal.err
-					case gitFootOK:
-						icon = pal.ok
-					}
-					switch {
-					case f.icon == iconLoader:
-						gitSpinner(16, icon).Style(comes)
-					case f.icon == iconCheck:
-						gitCheck(16, icon).Style(comes)
-					default:
-						ui.Icon(f.icon).Style(s.FontSize(16), s.TextColor(icon), s.NoShrink(true), comes)
-					}
-					ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), comes, s.Direction(func() s.Axis {
-						if v.below() {
-							return s.Horizontal
-						}
-						return s.Vertical
-					}), s.Gap(v.either(0, 9))).Children(func() {
-						ui.Text(f.title).Key("git-foot-title").Style(s.FontSize(12.5), s.FixedLineHeight(18), s.TextColor(ink), s.SingleLine(true), s.NoShrink(v.below))
-						ui.Text(f.sub).Style(s.FontSize(12), s.FixedLineHeight(v.either(17, 18)), s.TextColor(pal.dim), s.SingleLine(true), s.MinWidth(0), s.Shrink(1)).TooltipTruncated()
-					})
-				})
-				named := true
-				type act struct {
-					label string
-					do    int
-				}
-				ui.DynamicOn(func() act { f := state.Get(); return act{f.button, f.do} }, func(b act) {
-					held := v.p.footBtn.Valid() && v.p.footBtn.Focused()
-					v.p.footBtn = ui.Element{}
-					if b.label == "" {
-						return
-					}
-					el := a.button("git-foot-button", b.label, sbtnSecondary, false).OnClick(func() { v.footDo(b.do) })
-					if !named {
-						el.Style(fx.comes(0, 140, 4, 4))
-					}
-					named = false
-					if held {
-						el.Focus(ui.FocusOptions{PreventScroll: true})
-					}
-					v.p.footBtn = el
-				})
-			})
-			ui.DynamicOn(func() [2]string {
-				f := state.Get()
-				return [2]string{f.reason, map[bool]string{true: i18n.T("打开远端设置")}[f.remoteButton]}
-			}, func(k [2]string) {
-				if k[0] == "" {
-					return
-				}
-				ui.RichText(func() {
-					ui.Text(k[0])
-					if k[1] != "" {
-						ui.Text(" ")
-						ui.Link(k[1], "").Key("git-foot-remote").Style(s.TextColor(pal.link)).OnClick(a.openGitRemoteModal)
-					}
-				}).Style(s.FontSize(12), s.FixedLineHeight(19), s.TextColor(pal.dim), s.PaddingLeft(15), s.PaddingRight(15), s.PaddingBottom(v.either(11, 9)),
-					s.MarginTop(v.either(0, -4)), s.Pretty(true), fx.comes(60, 160, 6, 4))
-			})
-		})
-	})
-}
-
-// either is a measure of the panel beside the document, and of it below.
-func (v *gitView) either(beside, below float32) func() float32 {
-	return func() float32 {
-		if v.below() {
-			return below
-		}
-		return beside
-	}
-}
-
-// gitRunEase is how the light runs along the last line while it works.
-var gitRunEase = ui.CubicBezier(.4, .1, .5, 1)
-
-func gitSpinner(size float32, c s.Color) ui.Element {
-	return ui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true)).IgnoreInput(true).Draw(func(p *ui.Painter, r ui.Rect) {
-		turn := float32(0)
-		if !p.ReduceMotion() {
-			p.AnimationFrame()
-			turn = float32(p.Now().UnixMilli()%900) / 900 * 2 * math.Pi
-		}
-		var path ui.Path
-		radius := r.W * 9 / 24
-		const from, sweep = float32(0), float32(1.56 * math.Pi)
-		for i := range 33 {
-			at := float64(turn + from + sweep*float32(i)/32)
-			x, y := r.X+r.W/2+radius*float32(math.Cos(at)), r.Y+r.H/2+radius*float32(math.Sin(at))
-			if i == 0 {
-				path.MoveTo(x, y)
-			} else {
-				path.LineTo(x, y)
-			}
-		}
-		p.StrokePath(path.Cap(ui.RoundCap), r.W/12, c)
-	})
-}
-
 // ---- a space without a repository
 
 func (v *gitView) blankCard() {
 	a, p, pal := v.a, v.p, v.pal
-	v.card(sideBlank, 1, "git-blank", func() {
+	v.card(sideBlank, 1, "git-blank", func() bool { return !v.repo() }, func() {
 		ui.Show(func() bool { return !v.repo() }, func() {
 			ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), v.f.settles(),
 				s.PaddingTop(v.either(64, 0)), s.PaddingRight(v.either(40, 20)), s.PaddingBottom(v.either(26, 0)), s.PaddingLeft(v.either(40, 20)),
@@ -2203,8 +1564,8 @@ func (a *App) gitQuestionPopup(l *sideLayout) {
 			if b := p.from.Bounds(); b.W > 0 {
 				at = b
 			}
-		} else if p.footBtn.Valid() {
-			at = p.footBtn.Bounds()
+		} else if l.footBtn.Valid() {
+			at = l.footBtn.Bounds()
 		}
 		align := s.End
 		// Below the document a question must not cross the sidebar.
@@ -2265,20 +1626,6 @@ const gitAskWidth = float32(324)
 
 // ---- the toolbar's button
 
-// gitBadge is what the button in the toolbar tells about the space.
-type gitBadge struct {
-	kind  uint8
-	count int
-}
-
-const (
-	gitBadgeNone uint8 = iota
-	gitBadgeChanges
-	gitBadgeConflicts
-	gitBadgeBusy
-	gitBadgeFailed
-)
-
 func (a *App) gitBadge() gitBadge {
 	p := &a.gitPanel
 	switch {
@@ -2316,83 +1663,19 @@ func (a *App) gitToolbarTooltip() string {
 	return a.withKey(tip, "git")
 }
 
-func (a *App) paintGitToolbarBadge(dark bool) {
-	pal := gitColors(dark)
-	pops := func(t float32) float32 {
-		// A little more than its size, and back.
-		if t < .6 {
-			return ui.EaseOut(t/.6) * 1.18
-		}
-		return lerp(1.18, 1, ui.EaseOut((t-.6)/.4))
-	}
-	ui.DynamicOn(func() gitBadge { a.watchModel(); return a.gitBadge() }, func(b gitBadge) {
-		enter := s.Of(ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: ui.Animation{Duration: 220 * time.Millisecond, Ease: pops}}), s.Enter(s.Scale(.3), s.Opacity(.3)))
-		dot := func(c s.Color) ui.Element {
-			return ui.Box().Key("git-toolbar-dot").Style(s.Position(s.Absolute), s.Top(1), s.Right(1), s.Width(7), s.Height(7), s.Radius(3.5), s.Background(c), enter).PassThrough(true)
-		}
-		switch b.kind {
-		case gitBadgeBusy:
-			c := pal.current
-			ui.Box().Key("git-toolbar-busy").Style(s.Position(s.Absolute), s.Top(1), s.Right(1), s.Width(7), s.Height(7)).PassThrough(true).Draw(func(p *ui.Painter, r ui.Rect) {
-				size, alpha := float32(1), float32(1)
-				if !p.ReduceMotion() {
-					p.AnimationFrame()
-					wave := (1 - float32(math.Cos(2*math.Pi*float64(p.Now().UnixMilli()%1000)/1000))) / 2
-					size, alpha = lerp(1, .55, wave), lerp(1, .5, wave)
-				}
-				d := r.W * size
-				p.Fill(ui.Rect{X: r.X + (r.W-d)/2, Y: r.Y + (r.H-d)/2, W: d, H: d}, c.Alpha(alpha), d/2)
-			})
-		case gitBadgeFailed:
-			dot(pal.failed)
-		case gitBadgeChanges, gitBadgeConflicts:
-			ink := white
-			bg := func() s.Color { a.watchModel(); return accentFill(a.look) }
-			if b.kind == gitBadgeConflicts {
-				warn := pal.warn
-				if dark {
-					warn, ink = pal.warnDot, s.Hex("#1B1406")
-				}
-				bg = func() s.Color { return warn }
-			}
-			label := fmt.Sprint(b.count)
-			if b.count > 99 {
-				label = "99+"
-			}
-			ui.Row().Key("git-toolbar-count").Style(
-				s.Position(s.Absolute), s.Right(-3), s.Top(-1), s.MinWidth(14), s.Height(13), s.Padding(0, 4), s.Radius(7), s.Background(bg),
-				s.Align(s.Center), s.Justify(s.Center), enter,
-			).PassThrough(true).Children(func() {
-				ui.Text(label).Style(s.FontSize(8.5), s.FontWeight(700), s.TextColor(ink), s.SingleLine(true))
-			})
-		}
-	})
-}
-
 func (a *App) gitPanelToolbarButton(t *ui.Theme) {
-	a.gitToolbarButtonIn("git-panel-toolbar", func() s.Color { return glass(t) }, t.Dark, func(off bool) ui.Element {
+	a.gitButton("git-panel-toolbar", func() s.Color { return glass(t) }, t.Dark, func(off bool) ui.Element {
 		return iconButtonWithTheme(t, "git-panel", iconGitBranch, i18n.T("版本控制"), "", off)
 	})
 }
 
 func (a *App) topGitToolbarButton() {
-	a.gitToolbarButtonIn("top-git-panel-toolbar", a.navColor(glass), a.paperLook.Dark, func(off bool) ui.Element {
+	a.gitButton("top-git-panel-toolbar", a.navColor(glass), a.paperLook.Dark, func(off bool) ui.Element {
 		return a.navIconButton("top-git-panel", iconGitBranch, i18n.T("版本控制"), "", off)
 	})
 }
 
-func (a *App) gitToolbarButtonIn(key string, open func() s.Color, dark bool, button func(off bool) ui.Element) {
+func (a *App) gitButton(key string, open func() s.Color, dark bool, button func(off bool) ui.Element) {
 	sp := a.state.ActiveSpace()
-	ui.Box().Key(key).Style(s.Width(30), s.Height(30), s.NoShrink(true)).Children(func() {
-		b := button(sp == nil || sp.IsExternal())
-		b.Style(s.Dynamic(func() s.Attr {
-			a.watchModel()
-			if !a.gitPanel.open {
-				return s.Of()
-			}
-			return s.Background(open())
-		}))
-		b.Tooltip(func() string { a.watchModel(); return a.gitToolbarTooltip() }).OnClick(a.toggleGitPanel)
-		a.paintGitToolbarBadge(dark)
-	})
+	a.sideButton(key, sideGit, open, dark, a.gitBadge, a.gitToolbarTooltip, a.toggleGitPanel, func() ui.Element { return button(sp == nil || sp.IsExternal()) })
 }

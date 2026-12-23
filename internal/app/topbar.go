@@ -202,6 +202,9 @@ func (a *App) topTabStrip(caption float32, cardWidth func() float32, bar ui.Titl
 		a.navIconButton("topbar-search", iconSearch, i18n.T("命令栏"), a.withKey(i18n.T("命令栏"), "palette"), false).OnClick(func() {
 			a.openPalette()
 		})
+		if a.cloudInToolbar() {
+			a.topCloudToolbarButton()
+		}
 		if a.gitPanel.snap.IsRepo || a.gitPanel.open {
 			a.topGitToolbarButton()
 		}

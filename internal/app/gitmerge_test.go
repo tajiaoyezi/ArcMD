@@ -3,14 +3,12 @@ package app
 import (
 	"crypto/md5"
 	"encoding/hex"
-	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/Ciao1019/ArcMD/internal/space"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/egoist/mygo/ui"
 )
@@ -43,18 +41,18 @@ func setupSyncedWebDAVApp(t *testing.T) (*App, *ui.Tester, *appDAVServer) {
 	return a, tt, dav
 }
 
-func TestGitChangesDiffViewerAndSkipExpand(t *testing.T) {
+func TestCloudPanelListsChangesAndShowsThem(t *testing.T) {
 	a, tt, _ := setupSyncedWebDAVApp(t)
 	sp := a.state.ActiveSpace()
 
-	// Seed a multi-section document with >14 unchanged middle lines so UnifiedDiff produces a SkipBlockRow.
+	// Between what changes are paragraphs that do not.
 	var baseLines []string
 	baseLines = append(baseLines, "# Architecture Overview", "Status: Draft")
 	for i := 1; i <= 14; i++ {
 		baseLines = append(baseLines, "Paragraph line "+string(rune('A'+i-1))+" — unchanged specification detail.")
 	}
 	baseLines = append(baseLines, "Footer: v0.1")
-	if err := vault.Write(sp.Root, "Architecture.md", strings.Join(baseLines, "\n")+"\n"); err != nil {
+	if err := vault.Write(sp.Root, "Architecture.md", strings.Join(baseLines, "\n\n")+"\n"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -66,41 +64,53 @@ func TestGitChangesDiffViewerAndSkipExpand(t *testing.T) {
 	modLines := append([]string(nil), baseLines...)
 	modLines[1] = "Status: Approved for Release"
 	modLines[len(modLines)-1] = "Footer: v1.0"
-	if err := vault.Write(sp.Root, "Architecture.md", strings.Join(modLines, "\n")+"\n"); err != nil {
+	if err := vault.Write(sp.Root, "Architecture.md", strings.Join(modLines, "\n\n")+"\n"); err != nil {
 		t.Fatal(err)
 	}
 	if err := vault.Write(sp.Root, "Roadmap.md", "# Roadmap\n\n- 3-Way Merge\n"); err != nil {
 		t.Fatal(err)
 	}
 
-	// Open Git Changes modal via top toolbar button.
-	if err := tt.Click("变更与冲突"); err != nil {
+	// The toolbar's button opens the panel.
+	if err := tt.Click("变更"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Frame()
-
-	if !a.gitChanges.open || !tt.HasText("2 个文件变更") || !tt.HasText("修改") || !tt.HasText("新增") {
-		t.Fatalf("unexpected Git Changes header/cards: %q", tt.Texts())
-	}
-	// Hidden middle lines are collapsed behind SkipBlockRow initially.
-	if tt.HasText("Paragraph line G — unchanged specification detail.") {
-		t.Fatal("expected middle unchanged lines to be collapsed initially")
-	}
-	if !tt.HasText("展开隐藏的 8 行未改动内容") {
-		t.Fatalf("expected SkipBlockRow prompt, got: %q", tt.Texts())
+	settleGit(tt)
+	for _, want := range []string{"本机改动", "2", "Architecture", "+2", "−2", "Roadmap", "新建", "2 篇文档等待上传"} {
+		if !a.cloud.open || !tt.HasText(want) {
+			t.Fatalf("the panel does not show %q: %q", want, tt.Texts())
+		}
 	}
 
-	// Expand SkipBlockRow and verify hidden lines appear.
-	if err := tt.Click("展开隐藏的 8 行"); err != nil {
+	// A row shows what changed on the page. What did not is folded, and shows
+	// when asked for.
+	if err := tt.Click("Architecture"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Frame()
-	if !tt.HasText("Paragraph line G — unchanged specification detail.") {
-		t.Fatalf("SkipBlockRow did not expand middle context: %q", tt.Texts())
+	settleGit(tt)
+	middle := "Paragraph line G — unchanged specification detail."
+	cmp := a.reviewFor(a.doc)
+	if cmp == nil || !tt.HasText("和上次同步时相比") {
+		t.Fatalf("the page does not show the changes: %q", tt.Texts())
+	}
+	page := func() string { return a.reviewFor(a.doc).ed.Text() }
+	if strings.Contains(page(), middle) || !strings.Contains(page(), "Approved for Release") || !strings.Contains(page(), "Footer: v0.1") {
+		t.Fatalf("the page of changes shows:\n%s", page())
+	}
+	if err := tt.Click("12 段没有改动"); err != nil {
+		t.Fatalf("%v: %q", err, tt.Texts())
+	}
+	settleGit(tt)
+	if !strings.Contains(page(), middle) {
+		t.Fatalf("the unchanged lines do not show when asked for:\n%s", page())
 	}
 
-	// Copy file path button copies path to clipboard.
-	if err := tt.Click("复制路径 Architecture.md"); err != nil {
+	// The menu of a row copies where its file is.
+	if err := tt.RightClick("Architecture"); err != nil {
+		t.Fatal(err)
+	}
+	settleGit(tt)
+	if err := tt.Click("复制路径"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -108,13 +118,12 @@ func TestGitChangesDiffViewerAndSkipExpand(t *testing.T) {
 		t.Fatalf("clipboard = %q, want Architecture.md", got)
 	}
 
-	// Collapsing the card hides its diff body.
-	if err := tt.Click("折叠或展开 Architecture.md"); err != nil {
+	if err := tt.Click("收起面板"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Frame()
-	if tt.HasText("Paragraph line G — unchanged specification detail.") {
-		t.Fatal("expected diff body to hide after collapsing card")
+	settleGit(tt)
+	if a.cloud.open || tt.HasText("本机改动") {
+		t.Fatal("the panel still shows after it was closed")
 	}
 }
 
@@ -192,7 +201,7 @@ func TestThreeWayMergeCloudSyncConflict(t *testing.T) {
 	if len(matches) != 0 {
 		t.Fatalf("expected ZERO conflict copy files on disk, got %v", matches)
 	}
-	for _, want := range []string{"1 篇文档在本机和云端都改过", "这篇文档在本机和云端都改过", "解决冲突"} {
+	for _, want := range []string{"同步完成，1 篇文档需要你决定", "这篇文档在本机和云端都改过", "解决冲突"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected %q after a sync with a conflict, got %q", want, tt.Texts())
 		}
@@ -315,116 +324,4 @@ func TestThreeWayMergeDiskConflict(t *testing.T) {
 	if !strings.Contains(diskAfter, "Local Header Note") || !strings.Contains(diskAfter, "Edited externally by another tool.") {
 		t.Fatalf("merged disk document missing expected content:\n%s", diskAfter)
 	}
-}
-
-func TestGitMergeSnapshot(t *testing.T) {
-	dir := snapshotDir(t, "set ARCMD_SNAPSHOT to render the list of changes")
-
-	saveShot := func(tt *ui.Tester, name string) {
-		t.Helper()
-		for range 6 {
-			tt.Frame()
-			tt.Advance(200 * time.Millisecond)
-		}
-		f, err := os.Create(filepath.Join(dir, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer f.Close()
-		if err := png.Encode(f, tt.Image()); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	a, tt, dav := setupSyncedWebDAVApp(t)
-	tt.Resize(1280, 800)
-	if sp := a.state.ActiveSpace(); sp != nil {
-		sp.SetTheme(space.Theme{
-			Colors:     []string{"#EAB8C2", "#F1D4C2"},
-			Intensity:  0.72,
-			Noise:      0.20,
-			Appearance: space.AppearanceLight,
-		})
-		a.paperDark = false
-	}
-
-	sp := a.state.ActiveSpace()
-	baseArch := strings.Join([]string{
-		"# Cloud Sync & Merge Architecture",
-		"",
-		"Transport: S3 SigV4 + WebDAV",
-		"Sandbox: wazero pure-Go WASM (CGO_ENABLED=0)",
-		"",
-		"## Storage Layout",
-		"- Manifest stored in plugin state directory",
-		"- Credentials isolated in OS Keychain / 0600 store",
-		"- Unsynced drafts stay in memory",
-		"- Deleted files move into 30-day Trashbin",
-		"- Conflict copies keep both sides intact",
-		"- Snapshots enable 3-way structural merge",
-		"- Atomic rename prevents partial writes",
-		"- Deterministic line-level LCS anchors",
-		"- Grapheme-level intra-line spans",
-		"",
-		"## Merge Strategy",
-		"Mode: Manual copy inspection",
-	}, "\n") + "\n"
-	_ = vault.Write(sp.Root, "Architecture.md", baseArch)
-
-	baseWelcome := strings.Join([]string{
-		"# Sprint 14 Release Notes",
-		"",
-		"Lead: Design & Core Runtime",
-		"Status: In Review",
-		"",
-		"## Highlights",
-		"- Translucent frosted glass plugin cards",
-		"- Incremental S3 and WebDAV sync",
-		"",
-		"## Conflict Resolution",
-		"- Preserve conflict copy on divergence",
-		"",
-		"## Verification",
-		"- macOS, Linux, and Windows builds pass",
-	}, "\n") + "\n"
-	_ = vault.Write(sp.Root, "Welcome.md", baseWelcome)
-	a.openIn(sp, "Welcome.md")
-	a.checkDisk()
-	tt.Frame()
-
-	p := a.findInstalledPlugin(cloudSyncPluginID)
-	a.runPluginCommand(p, "sync-now", nil, false)
-	tt.Frame()
-
-	// Create 3-way conflict on Welcome.md (local edits Status + Conflict Resolution; remote edits Conflict Resolution + Verification).
-	localWelcome := strings.Replace(baseWelcome, "Status: In Review", "Status: Ready to Ship", 1)
-	localWelcome = strings.Replace(localWelcome, "- Preserve conflict copy on divergence", "- Interactive 3-pane merge with Bezier ribbons\n- Clickable » / « chunk actions", 1)
-	_ = vault.Write(sp.Root, "Welcome.md", localWelcome)
-	a.checkDisk()
-
-	remoteWelcome := strings.Replace(baseWelcome, "- Preserve conflict copy on divergence", "- Automatic non-conflicting hunk merge\n- Move resolved conflict copies to Trashbin", 1)
-	remoteWelcome = strings.Replace(remoteWelcome, "- macOS, Linux, and Windows builds pass", "- macOS, Linux, Windows, and WASM builds pass", 1)
-	sum := md5.Sum([]byte(remoteWelcome))
-	dav.mu.Lock()
-	dav.files["/dav/ArcMD/Personal/Welcome.md"] = appDAVObj{
-		data:    []byte(remoteWelcome),
-		etag:    hex.EncodeToString(sum[:]),
-		modTime: time.Now().Add(5 * time.Second).UTC(),
-	}
-	dav.mu.Unlock()
-	a.runPluginCommand(p, "sync-now", nil, false)
-
-	// Modify Architecture.md locally after sync so Git Changes shows both Conflict + Modified (with SkipBlockRow).
-	modArch := strings.Replace(baseArch, "Transport: S3 SigV4 + WebDAV", "Transport: S3 SigV4, R2, MinIO + WebDAV", 1)
-	modArch = strings.Replace(modArch, "Mode: Manual copy inspection", "Mode: IntelliJ IDEA 3-Way Merge + Git Diff", 1)
-	_ = vault.Write(sp.Root, "Architecture.md", modArch)
-	a.undos = nil
-	a.notices = nil
-	tt.Frame()
-
-	a.openGitChanges()
-	if len(a.gitChanges.items) > 1 {
-		a.gitChanges.items[0].Collapsed = true
-	}
-	saveShot(tt, "git-changes-diff.png")
 }

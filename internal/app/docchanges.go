@@ -24,17 +24,19 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// docReview shows what changed about a file: since the last commit, or in one
-// commit. It takes the place of a document's page, whose own editor keeps its
-// text, its caret and its scroll in the meantime.
+// docReview shows what changed about a file: since the last commit, in one
+// commit, or since the last sync. It takes the place of a document's page,
+// whose own editor keeps its text, its caret and its scroll in the meantime.
 type docReview struct {
 	a     *App
 	space *space.Space
 	rel   string
-	hash  string    // the commit; "" compares the last one with the file as it is
-	by    string    // who made the commit, and when
-	over  *document // whose page it takes: the file's own, or what showed before
-	mine  bool      // over is the file's own
+	cloud bool         // it is about what the cloud sync takes, and not about commits
+	home  *space.Space // the current one while it shows
+	hash  string       // the commit; "" compares the last one with the file as it is
+	by    string       // who made the commit, and when
+	over  *document    // whose page it takes: the file's own, or what showed before
+	mine  bool         // over is the file's own
 	*fileVersions
 
 	files  *document      // loads the pictures the folder has
@@ -54,6 +56,9 @@ type fileVersions struct {
 	existed, exists bool
 	here            bool // the folder has the file, whatever the versions say
 	added, removed  int
+	base            versionBase
+	lost            bool  // what the file was is not kept
+	size            int64 // but how long it was
 
 	git      *spacegit.Versions
 	old, new *model.Document    // the versions of a document
@@ -62,6 +67,15 @@ type fileVersions struct {
 	pictures map[versionPicture]editor.ImageResource
 	err      error
 }
+
+// versionBase is where the old version of a file is from.
+type versionBase uint8
+
+const (
+	sinceCommit  versionBase = iota
+	sinceSync                // the last sync
+	sinceVersion             // the space's older versions
+)
 
 // versionPicture is a picture as the old or the new version has it.
 type versionPicture struct {
@@ -94,22 +108,70 @@ func readVersions(sp space.Space, hash, rel string, unsaved []byte, open map[str
 		info, err := os.Stat(full)
 		v.here = err == nil && info.Mode().IsRegular()
 	}
+	v.pair(sp, rel, hash == "", open)
+	return v
+}
+
+// pair puts the two versions on one page, or finds what to show side by side.
+// working says that the new one is the file as it is.
+func (v *fileVersions) pair(sp space.Space, rel string, working bool, open map[string]bool) {
+	v.size = int64(len(v.before))
 	switch {
-	case vault.IsMarkdown(rel) || isArcmdFile(rel):
-		v.old, v.new = readVersion(rel, v.before, v.existed), readVersion(rel, v.after, v.exists)
-	case vault.IsWhiteboard(rel), isDisplayImageExt(rel), !isReviewedText(v.before), !isReviewedText(v.after):
-		if v.existed {
+	case v.lost, vault.IsWhiteboard(rel), isDisplayImageExt(rel), !isReviewedText(v.before), !isReviewedText(v.after):
+		if v.existed && !v.lost {
 			v.pictures[versionPicture{old: true}] = versionImage(rel, v.before)
 		}
 		if v.exists {
 			v.pictures[versionPicture{}] = versionImage(rel, v.after)
 		}
-		return v
+		return
+	case mergesText(rel):
+		v.old, v.new = readVersion(rel, v.before, v.existed), readVersion(rel, v.after, v.exists)
 	}
 	d := merge.UnifiedDiff(string(v.before), string(v.after), 0)
 	v.added, v.removed = d.Added, d.Removed
 	v.compare(rel, open)
-	v.readPictures(sp, rel, hash == "")
+	v.readPictures(sp, rel, working)
+}
+
+// fileVersions reads the file rel as the last sync left it, or as an older
+// version has it, and as it is, and puts the two on one page. It runs in the
+// background.
+func (r *cloudRoot) fileVersions(rel string, open map[string]bool) *fileVersions {
+	v := &fileVersions{base: sinceVersion, pictures: map[versionPicture]editor.ImageResource{}}
+	last, synced := persistedBaseline{}, false
+	if r.syncs {
+		last, synced = readCloudBaseline(r.stateDir, r.ID)
+	}
+	var old string
+	if synced {
+		v.base = sinceSync
+		if _, v.existed = last.Files[rel]; v.existed {
+			old, synced = readCloudBaseSnapshot(r.stateDir, r.ID, rel)
+			v.lost = !synced
+		}
+	} else {
+		old, v.existed = openedVersion(r.versions, rel)
+	}
+	v.before = []byte(old)
+	full, err := resolveFile(&r.Space, rel)
+	if err != nil {
+		v.err = err
+		return v
+	}
+	if info, err := os.Stat(full); err == nil && info.Mode().IsRegular() {
+		v.here, v.exists = true, true
+		if v.after, v.err = os.ReadFile(full); v.err != nil {
+			return v
+		}
+		if text, ok := r.unsaved[rel]; ok {
+			v.after = text
+		}
+	}
+	v.pair(r.Space, rel, true, open)
+	if v.lost {
+		v.size = last.Files[rel].LocalSize
+	}
 	return v
 }
 
@@ -213,7 +275,7 @@ func (v *fileVersions) readPicture(sp space.Space, rel, url string, old bool) ed
 	if err != nil {
 		return editor.ImageResource{Problem: editor.ImageInvalid}
 	}
-	if in, err := filepath.Rel(sp.Root, full); err == nil && filepath.IsLocal(in) {
+	if in, err := filepath.Rel(sp.Root, full); v.git != nil && err == nil && filepath.IsLocal(in) {
 		read := v.git.New
 		if old {
 			read = v.git.Old
@@ -253,6 +315,19 @@ func (a *App) gitReview(rel, hash string) {
 	if n := a.gitPanel.node(hash); n != nil {
 		r.by = n.Author + " · " + gitWhen(n.When, a.gitNow())
 	}
+	a.startReview(r)
+}
+
+// cloudReview shows what changed about a file since the last sync, or without
+// one since an older version. That of another space shows in this one.
+func (a *App) cloudReview(id, rel string) {
+	if sp := a.state.Get(id); sp != nil {
+		a.startReview(&docReview{a: a, space: sp, rel: rel, cloud: true, open: map[string]bool{}})
+	}
+}
+
+func (a *App) startReview(r *docReview) {
+	sp, rel := r.space, r.rel
 	a.reviewAsked++
 	asked := a.reviewAsked
 	r.read(func(v *fileVersions) {
@@ -263,8 +338,14 @@ func (a *App) gitReview(rel, hash string) {
 			a.notify("无法读取差异：%v", v.err)
 			return
 		}
+		if v.lost && v.exists && isReviewedText(v.after) && vault.IsDocument(rel) {
+			a.openAnywhere(sp.ID, rel)
+			a.notify("没有保留上次同步时的内容，看不到改了哪里。")
+			return
+		}
 		r.fileVersions = v
-		if v.here && vault.IsDocument(rel) {
+		here := sp == a.state.ActiveSpace() || a.doc != nil && a.doc.space == sp && a.doc.rel == rel
+		if v.here && here && vault.IsDocument(rel) {
 			was := a.doc
 			a.openIn(sp, rel, func(d *document) { r.show(d, d != was) })
 			return
@@ -276,6 +357,17 @@ func (a *App) gitReview(rel, hash string) {
 
 // read reads the versions in the background and gives them to done.
 func (r *docReview) read(done func(*fileVersions)) {
+	if r.cloud {
+		root, rel, open := r.a.cloudRoot(r.space), r.rel, r.open
+		r.a.inBackground(func() func() {
+			v := root.fileVersions(rel, open)
+			return func() {
+				done(v)
+				r.a.modelChanged()
+			}
+		})
+		return
+	}
 	sp, hash, rel, open := *r.space, r.hash, r.rel, r.open
 	var unsaved []byte
 	if hash == "" {
@@ -309,7 +401,7 @@ func (a *App) unsavedFile(sp *space.Space, rel string) []byte {
 // space's home.
 func (r *docReview) show(d *document, came bool) {
 	a := r.a
-	r.over, r.came = d, came
+	r.over, r.came, r.home = d, came, a.state.ActiveSpace()
 	r.mine = r.own()
 	r.files = &document{space: r.space, rel: r.rel, onImageChange: func() {
 		if r.ed != nil {
@@ -346,7 +438,7 @@ func (a *App) reviewFor(d *document) *docReview {
 	if d != nil {
 		return d.shownReview()
 	}
-	if r := a.homeReview; r != nil && r.space == a.state.ActiveSpace() {
+	if r := a.homeReview; r != nil && r.home == a.state.ActiveSpace() {
 		return r
 	}
 	return nil
@@ -381,7 +473,14 @@ func (a *App) pageShows(space, rel string) bool {
 // since the last commit, or in the commit hash.
 func (a *App) reviewing(rel, hash string) bool {
 	r := a.reviewFor(a.doc)
-	return r != nil && r.space == a.gitSpace() && r.rel == rel && r.hash == hash
+	return r != nil && !r.cloud && r.space == a.gitSpace() && r.rel == rel && r.hash == hash
+}
+
+// cloudReviewing reports whether the page shows what changed about a file
+// since the last sync.
+func (a *App) cloudReviewing(id, rel string) bool {
+	r := a.reviewFor(a.doc)
+	return r != nil && r.cloud && r.space.ID == id && r.rel == rel
 }
 
 func (r *docReview) strip() docStrip {
@@ -400,15 +499,24 @@ func (r *docReview) strip() docStrip {
 		}
 	case !r.existed:
 		st.tone, st.icon, st.added = stripOK, iconFilePlus, 0
-		st.text = i18n.T("新建的文档，还没有提交")
-		if !doc {
+		switch {
+		case r.cloud && doc:
+			st.text = i18n.T("新建的文档，还没有上传")
+		case r.cloud:
+			st.text = i18n.T("新加的文件，还没有上传")
+		case doc:
+			st.text = i18n.T("新建的文档，还没有提交")
+		default:
 			st.text = i18n.T("新加的文件，还没有提交")
 		}
 	case !r.exists:
 		st.tone, st.icon, st.removed = stripGone, iconTrash, 0
 		st.text = i18n.T("已经删除，提交以后其他人那里也会删除")
+		if r.cloud {
+			st.text = i18n.T("已经在本机删除，下次同步时云端也会删除")
+		}
 	default:
-		st.text = i18n.T("和上次提交相比")
+		st.text = i18n.T([...]string{sinceCommit: "和上次提交相比", sinceSync: "和上次同步时相比", sinceVersion: "和版本历史里的旧版本相比"}[r.base])
 	}
 	if r.cmp == nil || !r.existed || !r.exists {
 		return st
@@ -530,10 +638,11 @@ func (r *docReview) commands(cmd func(title, hint string, run func())) {
 	cmd(leave, "Esc", r.leave)
 }
 
-// closeReviews has every page of the space sp show its document again.
+// closeReviews has every page about the commits of the space sp show its
+// document again.
 func (a *App) closeReviews(sp *space.Space) {
 	for _, d := range append(a.residentDocuments(), nil) {
-		if r := a.reviewFor(d); r != nil && r.space == sp {
+		if r := a.reviewFor(d); r != nil && !r.cloud && r.space == sp {
 			r.leave()
 		}
 	}
@@ -626,15 +735,16 @@ func (r *docReview) picture(url string, probe bool) editor.ImageResource {
 }
 
 // refreshReviews reads the files whose changes since the last commit show
-// again, as after a save or a commit. A file without changes shows as itself.
-func (a *App) refreshReviews() {
+// again, or those since the last sync, as after a save, a commit or a sync. A
+// file without changes shows as itself.
+func (a *App) refreshReviews(cloud bool) {
 	sp := a.gitSpace()
 	shown := []*docReview{a.homeReview}
 	for _, d := range a.residentDocuments() {
 		shown = append(shown, d.review)
 	}
 	for _, r := range shown {
-		if r == nil || r.hash != "" || r.space != sp {
+		if r == nil || r.cloud != cloud || !cloud && (r.hash != "" || r.space != sp) {
 			continue
 		}
 		if r.mine && (!r.own() || r.over.shownReview() == nil) {
@@ -644,7 +754,7 @@ func (a *App) refreshReviews() {
 		r.read(func(v *fileVersions) {
 			switch {
 			case a.reviewFor(r.over) != r || v.err != nil:
-			case v.existed == v.exists && bytes.Equal(v.before, v.after):
+			case !v.lost && v.existed == v.exists && bytes.Equal(v.before, v.after):
 				r.leave()
 			case v.existed != r.existed || v.exists != r.exists || !bytes.Equal(v.before, r.before) || !bytes.Equal(v.after, r.after):
 				r.replace(v)
@@ -655,7 +765,7 @@ func (a *App) refreshReviews() {
 
 // replace shows v where r showed what the file was a moment ago.
 func (r *docReview) replace(v *fileVersions) {
-	next := &docReview{a: r.a, space: r.space, rel: r.rel, open: r.open, fileVersions: v, seen: true}
+	next := &docReview{a: r.a, space: r.space, rel: r.rel, cloud: r.cloud, open: r.open, fileVersions: v, seen: true}
 	next.show(r.over, false)
 	next.since = time.Time{}
 	if v.cmp != nil {

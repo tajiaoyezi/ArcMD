@@ -567,7 +567,4 @@ func (a *App) releaseClosedModals() {
 			a.retireClosedDocuments(old)
 		}
 	}
-	if !a.gitChanges.open {
-		a.gitChanges.items = nil
-	}
 }

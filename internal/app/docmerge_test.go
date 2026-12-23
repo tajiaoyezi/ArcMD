@@ -918,7 +918,8 @@ func TestMergeWithoutOverlap(t *testing.T) {
 			t.Fatalf("expected %q in %q", want, got)
 		}
 	}
-	d.has("「周会纪要」已合并并保存")
+	d.has("合并完成，已经上传到云端")
+	d.lacks("「周会纪要」已合并并保存") // one notice is enough
 }
 
 // ---- where a document shows
@@ -1083,7 +1084,7 @@ func TestMergeCommands(t *testing.T) {
 		}
 		t.Fatalf("no command %q in %s", title, titles())
 	}
-	run("解决冲突")
+	run("解决这篇文档的冲突")
 	m := d.merge()
 	if all := titles(); strings.Contains(all, "\n完成合并\n") || !strings.Contains(all, "\n下一处冲突\n") {
 		t.Fatalf("got %s", all)
@@ -1094,13 +1095,14 @@ func TestMergeCommands(t *testing.T) {
 	}
 	run("以后再说")
 	d.noMerge()
-	run("解决冲突")
+	run("解决这篇文档的冲突")
 	run("完成合并")
 	settleGit(d.tt)
 	if d.read(gitDemoMinutes) != mergedMinutes(mergeDecisionTheirs, mergeTodoTheirs) {
 		t.Fatalf("got %q", d.read(gitDemoMinutes))
 	}
-	if all := titles(); strings.Contains(all, "冲突\n") {
+	// One command only opens the panel of the cloud sync.
+	if all := strings.Replace(titles(), "\n查看变更和冲突\n", "\n", 1); strings.Contains(all, "冲突\n") {
 		t.Fatalf("still offers to settle something: %s", all)
 	}
 }

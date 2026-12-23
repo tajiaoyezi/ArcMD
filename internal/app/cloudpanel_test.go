@@ -1,0 +1,923 @@
+package app
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"image/color"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Ciao1019/ArcMD/internal/i18n"
+	"github.com/Ciao1019/ArcMD/internal/merge"
+	"github.com/Ciao1019/ArcMD/internal/plugin"
+	"github.com/Ciao1019/ArcMD/internal/prefs"
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+)
+
+// files are the changed files the panel knows of in the space id.
+func (d *cloudDemo) files(id string) map[string]cloudFile {
+	out := map[string]cloudFile{}
+	for _, f := range d.a.cloudRows(id) {
+		out[f.path] = f
+	}
+	return out
+}
+
+// forgets has the sync not keep what a file was when it was last synced.
+func (d *cloudDemo) forgets(rel string) {
+	d.t.Helper()
+	sum := sha256.Sum256([]byte(d.here() + "\x00" + rel))
+	d.must(os.Remove(filepath.Join(d.a.cloudSyncStateDir(), "base_"+hex.EncodeToString(sum[:])[:32]+".txt")))
+}
+
+func (d *cloudDemo) here() string { return d.a.state.ActiveSpace().ID }
+
+// says reports whether one of the texts is just this one.
+func (d *cloudDemo) says(text string) bool { return slices.Contains(d.tt.Texts(), text) }
+
+func (d *cloudDemo) foot(want ...string) {
+	d.t.Helper()
+	f := d.a.cloudFoot()
+	got := []string{f.title, f.sub, f.button, f.reason}
+	for len(want) < len(got) {
+		want = append(want, "")
+	}
+	if !slices.Equal(got, want) {
+		d.t.Fatalf("the last line says %q, expected %q", got, want)
+	}
+	for _, text := range want {
+		if text != "" {
+			d.has(text)
+		}
+	}
+}
+
+func TestCloudPanelSinceTheLastSync(t *testing.T) {
+	cloudPlaces(t, func(t *testing.T, d *cloudDemo) {
+		d.changes(4)
+		d.show()
+		d.has("变更", "Personal", "本机改动", "4", "周会纪要", "Ideas", "发布清单", "旧版路线图草稿", "+3", "新建", "已删除", "10 分钟前", "今天 11:02")
+		d.lacks("需要你决定", "其他空间", "和云端一致")
+		d.foot("上次同步 14:20", "4 篇文档等待上传", "立即同步")
+		last := float32(0)
+		for _, name := range []string{"周会纪要", "Ideas", "发布清单", "旧版路线图草稿"} {
+			if y := d.spot(name).Y; y <= last {
+				t.Fatalf("%q is not below what was written after it", name)
+			} else {
+				last = y
+			}
+		}
+		d.click("收起面板")
+		if d.a.cloud.open || d.tt.HasText("本机改动") {
+			t.Fatal("expected the panel closed")
+		}
+	})
+}
+
+// TestCloudPanelKnowsWhatChanged covers what a file can be since the last
+// sync.
+func TestCloudPanelKnowsWhatChanged(t *testing.T) {
+	d := newCloudDemo(t)
+	const lone = "没留旧内容.md"
+	d.write(lone, gitLines("没留旧内容", 4))
+	d.sync()
+	d.forgets(lone)
+
+	d.add(gitDemoIdeas, "再写一条。\n")
+	d.add(lone, "再写一条。\n")
+	d.write(gitDemoPicture, "\x89PNG\r\n\x1a\n\x00second")
+	d.write(gitDemoRoadmap, d.read(gitDemoRoadmap)) // written again, but the same
+	d.write("assets/封面.png", "\x89PNG\r\n\x1a\n\x00cover")
+	d.write("录音.xyz", "\x00\x01") // the sync leaves it alone
+	d.write(".arcmd/history/x.md", "# 隐藏\n")
+	d.must(os.Remove(filepath.Join(d.root, gitDemoOld)))
+	d.a.prefs.NoAutosave = true
+	d.a.refreshTree()
+	d.a.open("Welcome.md")
+	d.a.doc.ed.SetSelection(0, 0)
+	d.a.doc.ed.ReplaceText(nil, "New ")
+	d.a.openCloudPanel()
+	d.settle()
+
+	got := d.files(d.here())
+	want := map[string]cloudFile{
+		gitDemoIdeas:    {status: merge.StatusModified, added: 1, counted: true},
+		lone:            {status: merge.StatusModified},
+		gitDemoPicture:  {status: merge.StatusModified},
+		"assets/封面.png": {status: merge.StatusAdded},
+		gitDemoOld:      {status: merge.StatusDeleted},
+		"Welcome.md":    {status: merge.StatusModified, added: 2, removed: 1, counted: true},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %+v", got)
+	}
+	for rel, w := range want {
+		g := got[rel]
+		if g.status != w.status || g.added != w.added || g.removed != w.removed || g.counted != w.counted {
+			t.Fatalf("%s: got %+v, expected %+v", rel, g, w)
+		}
+	}
+	d.has("已修改", "首页截图.png", "封面.png")
+	d.foot("上次同步 刚刚", "6 个文件等待上传", "立即同步")
+
+	// What is as it was again is no change.
+	d.a.doc.ed.Undo()
+	d.write(gitDemoIdeas, gitLines("Ideas", 6))
+	d.a.onCloudFilesChanged(d.here())
+	d.settle()
+	got = d.files(d.here())
+	if _, ok := got["Welcome.md"]; ok || len(got) != 4 {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestCloudPanelShowsAChange(t *testing.T) {
+	cloudPlaces(t, func(t *testing.T, d *cloudDemo) {
+		d.changes(4)
+		d.show()
+		d.click("周会纪要")
+		settleGit(d.tt)
+		r := d.a.reviewFor(d.a.doc)
+		if r == nil || d.a.doc.rel != gitDemoMinutes || !d.a.cloudReviewing(d.here(), gitDemoMinutes) {
+			t.Fatal("the page does not show what changed")
+		}
+		d.has("和上次同步时相比", "返回编辑")
+		d.click("发布清单")
+		settleGit(d.tt)
+		d.has("新建的文档，还没有上传")
+		d.click("旧版路线图草稿")
+		settleGit(d.tt)
+		d.has("已经在本机删除，下次同步时云端也会删除")
+		d.tap("关闭")
+		if d.a.cloudReviewing(d.here(), gitDemoOld) {
+			t.Fatal("the page of changes stays")
+		}
+	})
+}
+
+func TestCloudPanelFollowsSaves(t *testing.T) {
+	d := newCloudDemo(t)
+	d.show()
+	d.has("和云端一致", "改过的文档会出现在这里")
+	d.lacks("本机改动")
+	d.foot("上次同步 14:20", "没有等待上传的文档", "立即同步")
+
+	d.a.doc.ed.SetSelection(0, 0)
+	d.a.doc.ed.ReplaceText(nil, "New ")
+	d.must(d.a.doc.save())
+	settleGit(d.tt)
+	d.has("本机改动", "+2", "−1")
+	d.lacks("和云端一致")
+	d.foot("上次同步 14:20", "1 篇文档等待上传", "立即同步")
+
+	d.click("立即同步")
+	settleGit(d.tt)
+	d.has("和云端一致")
+	d.lacks("本机改动")
+	if got := d.cloudHas(d.a.state.ActiveSpace(), gitDemoIdeas); got != d.read(gitDemoIdeas) {
+		t.Fatalf("the cloud has %q", got)
+	}
+}
+
+func TestCloudPanelOtherSpaces(t *testing.T) {
+	cloudPlaces(t, func(t *testing.T, d *cloudDemo) {
+		d.changes(2)
+		d.others()
+		d.show()
+		d.has("其他空间", "1", "工作", "3 篇改动")
+		d.lacks("季度复盘")
+		d.foot("上次同步 14:20", "2 篇文档等待上传", "立即同步") // it is about this space
+
+		d.click("工作")
+		d.has("季度复盘", "+12", "客户名单", "旧合同说明", "已删除", "今天 10:05", "昨天 17:30")
+		here := d.here()
+		d.click("季度复盘")
+		settleGit(d.tt)
+		if d.here() != here || !d.a.cloudReviewing(d.work.ID, cloudDemoReview) {
+			t.Fatal("expected the changes of the other space without a switch to it")
+		}
+		d.has("和上次同步时相比")
+
+		d.menu(cloudDemoReview)
+		d.has("打开", "复制路径")
+		d.lacks("放弃改动…")
+		d.press("复制路径")
+		if got := d.tt.Clipboard(); got != cloudDemoReview {
+			t.Fatalf("copied %q", got)
+		}
+		d.menu(cloudDemoReview)
+		d.press("打开")
+		if d.here() != d.work.ID || d.a.doc.rel != cloudDemoReview {
+			t.Fatalf("expected the document opened in its space, got %s", d.a.doc.rel)
+		}
+		// Now it is the current space, and the other one has two.
+		d.has("本机改动", "3", "其他空间", "Personal", "2 篇改动")
+	})
+}
+
+// TestCloudPanelManyFiles checks that a long list shows its first files, and
+// all of them when asked to.
+func TestCloudPanelManyFiles(t *testing.T) {
+	d := newCloudDemo(t)
+	for i := range 60 {
+		d.write(filepath.ToSlash(filepath.Join("many", "第"+string(rune('A'+i/26))+string(rune('a'+i%26))+".md")), "# 新\n")
+	}
+	d.add(gitDemoRoadmap, "最新的一条。\n")
+	d.must(os.Chtimes(filepath.Join(d.root, gitDemoRoadmap), time.Now().Add(time.Hour), time.Now().Add(time.Hour)))
+	d.show()
+	rows := func() (n int) {
+		for _, el := range d.tt.AccessAll() {
+			if strings.HasPrefix(el.Name, "第") {
+				n++
+			}
+		}
+		return n
+	}
+	more := gitPlural("还有 %d 个文件", 61-cloudFewFiles)
+	d.has("61", more)
+	d.tt.Scroll(d.spot("Q4 产品路线图"), 0, 4000)
+	d.settle()
+	if n := rows(); n != cloudFewFiles-1 {
+		t.Fatalf("%d rows", n)
+	}
+	d.must(d.tt.Click(more))
+	d.settle()
+	if n := rows(); n != 60 {
+		t.Fatalf("%d rows", n)
+	}
+	d.lacks(more)
+}
+
+// ---- what the user has to decide about
+
+func TestCloudPanelConflicts(t *testing.T) {
+	cloudPlaces(t, func(t *testing.T, d *cloudDemo) {
+		d.conflicts(gitDemoRoadmap, gitDemoMinutes)
+		d.write(gitDemoCheck, gitLines("发布清单", 8))
+		d.sync()
+		settleGit(d.tt)
+		d.has("同步完成，2 篇文档需要你决定", "查看")
+		if d.a.cloud.open || d.says("需要你决定") {
+			t.Fatal("the panel opened by itself")
+		}
+		d.press("查看")
+		d.settle()
+		if !d.a.cloud.open || d.tt.HasText("同步完成，2 篇文档需要你决定") {
+			t.Fatal("expected the panel in place of the notice")
+		}
+		d.a.open("Welcome.md")
+		d.diskConflict(gitDemoCheck, "第 1 条内容。", "这里写的。", "别处写的。")
+		d.settle()
+		d.has("需要你决定", "3", "Q4 产品路线图", "两边都改过 · 2 处冲突", "周会纪要", "两边都改过 · 2 处冲突", "发布清单", "文件在别处改过 · 1 处冲突")
+		if _, ok := d.files(d.here())[gitDemoMinutes]; ok || d.tt.HasText("本机改动") {
+			t.Fatal("what is to be decided about is listed twice")
+		}
+		if got := d.a.cloudBadge(); got != (gitBadge{gitBadgeConflicts, 3}) {
+			t.Fatalf("the button shows %+v", got)
+		}
+		d.foot("上次同步 刚刚", "合并完成后自动上传", "立即同步")
+
+		// A document in conflict with the disk is not left before that is
+		// settled.
+		d.click("解决「发布清单」的冲突")
+		settleMerge(d.tt)
+		d.tap("采用这里的修改")
+		d.tap("完成合并")
+		settleGit(d.tt)
+		if got := d.read(gitDemoCheck); !strings.Contains(got, "这里写的。") {
+			t.Fatalf("got %q", got)
+		}
+		if got := d.a.cloudBadge(); got != (gitBadge{gitBadgeConflicts, 2}) {
+			t.Fatalf("the button shows %+v", got)
+		}
+
+		// The card shows what is decided on the page.
+		d.click("解决「Q4 产品路线图」的冲突")
+		settleMerge(d.tt)
+		if d.a.doc.rel != gitDemoRoadmap || d.merge() == nil {
+			t.Fatal("expected the document with both sides")
+		}
+		d.has("两边都改过 · 还剩 2 处", "上线安排", "风险", "未决定", "已自动合并 2 处")
+		d.tap("采用本机")
+		d.has("两边都改过 · 还剩 1 处")
+		d.tap("采用云端")
+		d.has("两边都改过 · 都决定好了")
+		d.tap("完成合并")
+		d.has("需要你决定", "1")
+		if got := d.read(gitDemoRoadmap); !strings.Contains(got, "10 月 20 日") || !strings.Contains(got, "周五前会有结果") || !strings.Contains(got, "一万二") || !strings.Contains(got, "看一遍数据") {
+			t.Fatalf("got %q", got)
+		}
+
+		d.click("解决「周会纪要」的冲突")
+		settleMerge(d.tt)
+		for len(d.merge().left()) > 0 {
+			d.tap("采用云端")
+		}
+		d.tap("完成合并")
+		settleGit(d.tt)
+		// The last one from the cloud was merged, so all are uploaded.
+		d.has("合并完成，已经上传到云端")
+		for _, rel := range []string{gitDemoRoadmap, gitDemoMinutes} {
+			if got := d.cloudHas(d.a.state.ActiveSpace(), rel); got != d.read(rel) {
+				t.Fatalf("the cloud has %q of %s", got, rel)
+			}
+		}
+
+		if d.says("需要你决定") {
+			t.Fatal("a card is left")
+		}
+		if got := d.a.cloudBadge(); got != (gitBadge{}) {
+			t.Fatalf("the button shows %+v", got)
+		}
+	})
+}
+
+// TestCloudPanelSaysMerged checks the moment between a merge and its card
+// leaving.
+func TestCloudPanelSaysMerged(t *testing.T) {
+	cloudPlaces(t, func(t *testing.T, d *cloudDemo) {
+		d.conflicts(gitDemoRoadmap, gitDemoMinutes)
+		d.sync()
+		d.show()
+		d.click("解决「周会纪要」的冲突")
+		settleMerge(d.tt)
+		for len(d.merge().left()) > 0 {
+			d.tap("采用云端")
+		}
+		settleMerge(d.tt)
+		d.must(d.tt.Click("完成合并"))
+		d.tt.Frame()
+		d.tt.Advance(200 * time.Millisecond)
+		// The number is that of the cards, and the button already knows.
+		if !d.says("已合并") || !d.says("2") {
+			t.Fatalf("got %q", d.tt.Texts())
+		}
+		if got := d.a.cloudBadge(); got != (gitBadge{gitBadgeConflicts, 1}) {
+			t.Fatalf("the button shows %+v", got)
+		}
+		settleGit(d.tt)
+		if d.says("已合并") || d.says("2") {
+			t.Fatal("the card stays")
+		}
+		d.has("需要你决定", "Q4 产品路线图")
+		d.lacks("已经上传到云端") // one is still to be decided about
+	})
+}
+
+// TestCloudPanelCardBesideAnother checks that a card below the document keeps
+// its height while the one beside it opens.
+func TestCloudPanelCardBesideAnother(t *testing.T) {
+	d := newCloudDemo(t)
+	d.a.prefs.PanelPlace = prefs.PanelBottom
+	d.tt.Resize(1360, 820)
+	d.conflicts(gitDemoRoadmap, gitDemoMinutes)
+	d.sync()
+	d.show()
+	button := d.spot("解决「周会纪要」的冲突")
+	x, y := int(button.X), int(button.Y)
+	card := func() (px []color.Color) {
+		img := d.tt.Image()
+		for dy := range 130 {
+			px = append(px, img.At(x-60, y+dy))
+		}
+		return px
+	}
+	was := card()
+	d.click("解决「Q4 产品路线图」的冲突")
+	settleMerge(d.tt)
+	d.has("上线安排", "已自动合并 2 处")
+	if d.spot("解决「周会纪要」的冲突") != button || !slices.Equal(card(), was) {
+		t.Fatal("the card beside the one that opened changed")
+	}
+}
+
+// TestCloudPanelFindsConflictCopies checks that a copy an older version of the
+// sync left is offered beside its document, until it is gone.
+func TestCloudPanelFindsConflictCopies(t *testing.T) {
+	d := newCloudDemo(t)
+	const kept = "Journal/周会纪要 (冲突副本 2026-10-15).md"
+	d.a.trashFile = os.Remove
+	d.write(gitDemoMinutes, mergeDemoMinutes[1])
+	d.write(kept, mergeDemoMinutes[2])
+	d.show()
+	d.has("需要你决定", "两边都改过 · ")
+	if n := len(d.a.cloudConflicts()); n != 1 {
+		t.Fatalf("%d conflicts", n)
+	}
+	files := d.files(d.here())
+	if _, ok := files[kept]; ok {
+		t.Fatal("the copy is listed as a new file")
+	}
+	d.foot("上次同步 14:20", "没有等待上传的文档", "立即同步") // the next sync takes what is decided
+
+	d.must(os.Remove(filepath.Join(d.root, filepath.FromSlash(kept))))
+	d.click("重新读取")
+	settleGit(d.tt)
+	d.lacks("需要你决定")
+	if _, ok := d.files(d.here())[gitDemoMinutes]; !ok {
+		t.Fatal("what changed here is not listed")
+	}
+}
+
+// TestCloudPanelAsksInOtherSpaces checks a conflict in a space that is not the
+// current one.
+func TestCloudPanelAsksInOtherSpaces(t *testing.T) {
+	d := newCloudDemo(t)
+	d.workWrites(cloudDemoReview, mergeDemoMinutes[0])
+	d.sync()
+	d.workWrites(cloudDemoReview, mergeDemoMinutes[1])
+	d.cloudGets(d.work, cloudDemoReview, mergeDemoMinutes[2])
+	d.sync()
+	d.show()
+	d.has("需要你决定", "季度复盘", "工作", "两边都改过 · ")
+	d.lacks("其他空间")
+	d.click("解决「季度复盘」的冲突")
+	settleMerge(d.tt)
+	if d.here() != d.work.ID || d.a.doc.rel != cloudDemoReview || d.merge() == nil {
+		t.Fatal("expected the document of the other space with both sides")
+	}
+}
+
+// ---- without a sync
+
+func TestCloudPanelWithoutASync(t *testing.T) {
+	// history leaves a document that was changed since it was opened, one
+	// that was not, and one that has no older version.
+	history := func(d *cloudDemo) {
+		d.a.refreshTree()
+		d.a.open(gitDemoIdeas)
+		d.a.doc.ed.SetSelection(0, 0)
+		d.a.doc.ed.ReplaceText(nil, "New ")
+		d.must(d.a.doc.save())
+		d.tt.Frame()
+		d.write("没有历史.md", "# 没有历史\n")
+	}
+	check := func(d *cloudDemo) {
+		d.t.Helper()
+		d.has("本机改动", "1", "Ideas", "+2", "−1")
+		d.lacks("其他空间")
+		if files := d.files(d.here()); len(files) != 1 {
+			d.t.Fatalf("got %+v", files)
+		}
+		d.click("Ideas")
+		settleGit(d.tt)
+		d.has("和版本历史里的旧版本相比")
+		d.click("Ideas")
+		settleGit(d.tt)
+	}
+	t.Run("off", func(t *testing.T) {
+		d := newCloudDemo(t)
+		history(d)
+		d.a.setPluginEnabled(cloudSyncPluginID, false)
+		d.show()
+		check(d)
+		d.foot("没有开启云端同步", "和版本历史里的旧版本对照")
+		if !d.a.cloudInToolbar() {
+			t.Fatal("the panel shows, and its button does not")
+		}
+		d.click("收起面板")
+		settleGit(d.tt)
+		if d.a.cloudInToolbar() {
+			t.Fatal("there is a button for a sync that is off")
+		}
+	})
+	t.Run("never", func(t *testing.T) {
+		d := unsyncedCloudDemo(t)
+		history(d)
+		d.show()
+		check(d)
+		d.foot("还没有同步过", "先和版本历史对照", "立即同步")
+		d.click("立即同步")
+		settleGit(d.tt)
+		d.has("和云端一致")
+		d.foot("上次同步 刚刚", "没有等待上传的文档", "立即同步")
+	})
+	t.Run("another space", func(t *testing.T) {
+		d := newCloudDemo(t)
+		history(d)
+		d.takes(d.work)
+		d.others()
+		d.show()
+		d.has("本机改动", "Ideas", "其他空间", "工作", "3 篇改动")
+		d.foot("这个空间没有加入云端同步", "和版本历史里的旧版本对照", "设置…")
+		d.click("设置…")
+		if !d.a.pluginsUI.settings.open || d.a.pluginsUI.settings.pluginID != cloudSyncPluginID {
+			t.Fatal("expected the settings of the sync")
+		}
+	})
+	t.Run("external", func(t *testing.T) {
+		d := newCloudDemo(t)
+		d.a.prefs.ExternalRemember = true
+		file := externalFile(t, "说明.md", "# 说明\n\n第一条。\n")
+		other := externalFile(t, "清单.md", "# 清单\n")
+		if !d.a.openSystemFile(other) || !d.a.openSystemFile(file) {
+			t.Fatal("setup: a file did not open")
+		}
+		d.a.doc.ed.SetSelection(0, 0)
+		d.a.doc.ed.ReplaceText(nil, "New ")
+		d.must(d.a.doc.save())
+		d.a.openCloudPanel()
+		d.settle()
+		d.has("外部空间", "本机改动", "1", "说明", "+1", "−1")
+		d.foot("外部空间不能加入云端同步", "和版本历史里的旧版本对照")
+		// Another program changes the file that does not show.
+		d.must(os.WriteFile(other, []byte("# 清单\n\n新的一条。\n"), 0o600))
+		ext := d.a.state.ActiveSpace()
+		var asked bool
+		d.a.gitPanel.background = func(work func() func()) { asked = true; work()() }
+		d.a.externalChanged(ext, "清单.md", other, []mygo.FileEvent{{Op: mygo.FileWrite, Path: "清单.md"}})
+		settleGit(d.tt)
+		if !asked {
+			t.Fatal("the panel does not follow the file")
+		}
+	})
+	t.Run("nothing", func(t *testing.T) {
+		d := unsyncedCloudDemo(t)
+		d.show()
+		d.has("最近没有改动", "改过的文档会出现在这里")
+		d.lacks("和云端一致")
+	})
+}
+
+// ---- how a sync goes
+
+// soft has the sync answer as the plugin does when something went wrong.
+func (d *cloudDemo) soft(status string) (restore func()) {
+	instances := d.a.pluginsUI.instances
+	was := instances[cloudSyncPluginID]
+	instances[cloudSyncPluginID] = pullCommand(func(plugin.Request) *plugin.Response {
+		return &plugin.Response{Toast: "云端同步部分失败：" + status, Status: "同步失败：" + status}
+	})
+	return func() { instances[cloudSyncPluginID] = was }
+}
+
+func TestCloudPanelSyncFails(t *testing.T) {
+	cloudPlaces(t, func(t *testing.T, d *cloudDemo) {
+		d.changes(3)
+		d.show()
+		restore := d.soft("云端拒绝写入。")
+		d.click("立即同步")
+		settleGit(d.tt)
+		d.foot("同步失败", "改动还在本机，没有丢", "重试", "云端拒绝写入。")
+		d.has("本机改动", "3")
+		d.lacks("云端同步部分失败：云端拒绝写入。") // the panel says it already
+		if got := d.a.cloudBadge(); got != (gitBadge{kind: gitBadgeFailed}) || d.a.cloudToolbarTooltip() != "变更 · 同步失败" {
+			t.Fatalf("the button shows %+v and says %q", got, d.a.cloudToolbarTooltip())
+		}
+		restore()
+		d.click("重试")
+		settleGit(d.tt)
+		d.has("和云端一致")
+		if got := d.a.cloudBadge(); got != (gitBadge{}) {
+			t.Fatalf("the button shows %+v", got)
+		}
+	})
+}
+
+// TestCloudSyncFailsUnseen checks who tells of a sync that failed while the
+// panel does not show.
+func TestCloudSyncFailsUnseen(t *testing.T) {
+	d := newCloudDemo(t)
+	d.changes(1)
+	restore := d.soft("云端拒绝写入。")
+	d.a.cloudSync()
+	settle(d.tt)
+	d.has("云端同步部分失败：云端拒绝写入。")
+	restore()
+	d.a.notices = nil
+
+	d.a.pluginsUI.startInstance = func(*plugin.Installed) (plugin.Instance, error) { return nil, errors.New("读不了插件") }
+	delete(d.a.pluginsUI.instances, cloudSyncPluginID)
+	d.a.cloudSync()
+	settle(d.tt)
+	d.has("读不了插件")
+	d.show()
+	d.foot("同步失败", "改动还在本机，没有丢", "重试", d.a.cloud.failed)
+	if !strings.Contains(d.a.cloud.failed, "读不了插件") {
+		t.Fatalf("the reason is %q", d.a.cloud.failed)
+	}
+}
+
+func TestCloudPanelWhileItSyncs(t *testing.T) {
+	d := newCloudDemo(t)
+	d.changes(3)
+	d.show()
+	st := d.a.pluginRunState(cloudSyncPluginID)
+	st.busy, st.busyCmd = true, "sync-now"
+	d.a.modelChanged()
+	d.settle()
+	d.foot("正在同步…", "3 篇文档等待上传", "立即同步")
+	button, ok := d.tt.AccessByRole(ui.RoleButton, "立即同步")
+	if !ok || !button.Disabled {
+		t.Fatal("the button works while a sync is under way")
+	}
+	if got := d.a.cloudBadge(); got != (gitBadge{kind: gitBadgeBusy}) || d.a.cloudToolbarTooltip() != "变更 · 正在同步" {
+		t.Fatalf("the button shows %+v and says %q", got, d.a.cloudToolbarTooltip())
+	}
+	// What changed can be read meanwhile.
+	d.click("周会纪要")
+	settleGit(d.tt)
+	d.has("和上次同步时相比")
+
+	// Another command of the plugin is no sync.
+	st.busyCmd = "test-connection"
+	d.a.modelChanged()
+	d.settle()
+	d.foot("上次同步 14:20", "3 篇文档等待上传", "立即同步")
+}
+
+// TestCloudPanelRowsLeave checks that the files a sync took leave one after
+// another, and that it is said to go on until the last did.
+func TestCloudPanelRowsLeave(t *testing.T) {
+	d := newCloudDemo(t)
+	d.changes(3)
+	d.show()
+	d.tt.ClickAt(d.spot("立即同步"))
+	d.tt.Frame()
+	seen := []int{3}
+	for range 60 {
+		d.tt.Advance(50 * time.Millisecond)
+		n := len(d.a.cloudRows(d.here()))
+		if n != seen[len(seen)-1] {
+			seen = append(seen, n)
+		}
+		if busy := d.a.cloudSyncing(); n > 0 && !busy {
+			t.Fatalf("%d files are left, and the sync is said to have ended", n)
+		}
+	}
+	if !slices.Equal(seen, []int{3, 2, 1, 0}) {
+		t.Fatalf("the counts were %v", seen)
+	}
+	d.settle()
+	d.has("和云端一致")
+	d.foot("上次同步 刚刚", "没有等待上传的文档", "立即同步")
+
+	// Without motion they are gone at once.
+	d.tt.SetReduceMotion(true)
+	d.changes(3)
+	d.click("重新读取")
+	d.has("本机改动")
+	d.tt.ClickAt(d.spot("立即同步"))
+	d.tt.Frame()
+	d.tt.Frame()
+	if n := len(d.a.cloudRows(d.here())); n != 0 || d.a.cloudSyncing() {
+		t.Fatalf("%d files are left", n)
+	}
+}
+
+// TestCloudPanelGoesEmpty checks that the card for no changes has its whole
+// place from the first frame on, whatever leaves for it.
+func TestCloudPanelGoesEmpty(t *testing.T) {
+	cloudPlaces(t, func(t *testing.T, d *cloudDemo) {
+		d.changes(1)
+		d.show()
+		d.tt.ClickAt(d.spot("立即同步"))
+		var first, last ui.Rect
+		for range 120 {
+			d.tt.Frame()
+			r, ok := d.tt.Find("和云端一致")
+			if !ok {
+				continue
+			}
+			if last = r; first == (ui.Rect{}) {
+				first = r
+			}
+			if r.X != first.X || r.W != first.W {
+				t.Fatalf("it came at %+v and is at %+v", first, r)
+			}
+		}
+		if dy := first.Y - last.Y; first == (ui.Rect{}) || dy < 0 || dy > 8 {
+			t.Fatalf("it came at %+v and stays at %+v", first, last)
+		}
+	})
+}
+
+// TestCloudSyncByItself checks that a sync nobody asked for says nothing, and
+// leaves its number on the button.
+func TestCloudSyncByItself(t *testing.T) {
+	d := newCloudDemo(t)
+	d.conflicts(gitDemoMinutes)
+	settleGit(d.tt)
+	d.a.notices = nil
+	d.a.closeGitToast()
+	d.a.runPluginCommand(d.a.cloudPlugin(), "sync-now", map[string]any{"trigger": "auto"}, true)
+	settleGit(d.tt)
+	d.lacks("需要你决定", "同步完成")
+	if got := d.a.cloudBadge(); got != (gitBadge{gitBadgeConflicts, 1}) || d.a.cloudToolbarTooltip() != "变更 · 1 篇文档有冲突" {
+		t.Fatalf("the button shows %+v and says %q", got, d.a.cloudToolbarTooltip())
+	}
+	d.has("1")
+}
+
+// ---- reading
+
+// held has what is read in the background wait.
+type heldWork struct{ jobs []func() func() }
+
+func (h *heldWork) add(work func() func()) { h.jobs = append(h.jobs, work) }
+
+// run does the first n jobs, or all with 0.
+func (h *heldWork) run(n int) {
+	for i := 0; len(h.jobs) > 0 && (n == 0 || i < n); i++ {
+		job := h.jobs[0]
+		h.jobs = h.jobs[1:]
+		job()()
+	}
+}
+
+// TestCloudPanelDropsAnotherSpace checks that what was still being read when
+// the space changed does not show in the new one.
+func TestCloudPanelDropsAnotherSpace(t *testing.T) {
+	d := newCloudDemo(t)
+	d.changes(4)
+	d.others()
+	d.a.refreshTree()
+	d.a.open(gitDemoIdeas)
+	var held heldWork
+	d.a.gitPanel.background = held.add
+	personal := d.here()
+	d.a.openCloudPanel()
+	d.settle()
+	d.has("正在读取改动…")
+	if len(held.jobs) == 0 {
+		t.Fatal("nothing is read in the background")
+	}
+	old := held.jobs
+	held.jobs = nil
+
+	d.a.switchSpace(d.work.ID)
+	d.settle()
+	for _, job := range old {
+		job()()
+	}
+	d.settle()
+	if known := d.a.cloud.spaces[personal]; known.read {
+		t.Fatal("what was read for the space before was kept")
+	}
+	d.lacks("本机改动", "周会纪要")
+	held.run(0)
+	d.settle()
+	d.has("本机改动", "季度复盘", "其他空间", "Personal")
+	if d.a.cloud.reading != nil {
+		t.Fatal("something is still being read")
+	}
+
+	// Closing the panel ends it as well.
+	d.click("重新读取")
+	d.a.closeCloudPanel()
+	held.run(0)
+	d.settle()
+	if d.a.cloud.reading != nil {
+		t.Fatal("something is still being read")
+	}
+}
+
+// TestCloudPanelReadsOnceMore checks that what changes while it reads is read
+// after it, once.
+func TestCloudPanelReadsOnceMore(t *testing.T) {
+	d := newCloudDemo(t)
+	d.show()
+	var held heldWork
+	d.a.gitPanel.background = held.add
+	d.changes(1)
+	for range 5 {
+		d.a.onCloudFilesChanged(d.here())
+	}
+	d.settle()
+	if n := len(held.jobs); n != 1 {
+		t.Fatalf("%d jobs for one burst of changes", n)
+	}
+	d.write("新的.md", "# 新\n")
+	for range 3 {
+		d.a.onCloudFilesChanged(d.here())
+		d.settle()
+	}
+	held.run(1)
+	d.settle()
+	if n := len(held.jobs); n != 1 {
+		t.Fatalf("%d jobs after more changes", n)
+	}
+	held.run(1)
+	d.settle()
+	d.has("新的", "周会纪要", "2")
+	if len(held.jobs) != 0 || d.a.cloud.reading != nil {
+		t.Fatal("it does not come to an end")
+	}
+}
+
+func TestCloudPanelFolderGone(t *testing.T) {
+	d := newCloudDemo(t)
+	d.changes(3)
+	d.show()
+	away := d.root + "-away"
+	d.must(os.Rename(d.root, away))
+	d.click("重新读取")
+	settleGit(d.tt)
+	d.has("读取改动失败", "上面可能不是最新的", "找不到这个空间的文件夹，它可能被移走了。", "重新读取")
+	d.has("本机改动", "3") // as it was known
+	d.must(os.Rename(away, d.root))
+	d.tt.ClickAt(d.spot("重新读取"))
+	settleGit(d.tt)
+	d.lacks("读取改动失败")
+	d.foot("上次同步 14:20", "3 篇文档等待上传", "立即同步")
+}
+
+// ---- where it opens from
+
+func TestCloudPanelTakesTurnsWithGit(t *testing.T) {
+	d := newCloudDemo(t)
+	d.a.gitPanel.open = false
+	d.write(".gitignore", ".arcmd\n")
+	d.tt.Resize(1360, 820)
+	d.changes(2)
+	d.show()
+	width := d.a.sideWidth(ui.Size{Width: 1360, Height: 820})
+	d.a.openGitPanel()
+	d.settle()
+	if d.a.cloud.open || !d.a.gitPanel.open || d.a.sideShows() != sideGit {
+		t.Fatal("expected version control in the place of the changes")
+	}
+	d.a.openCloudPanel()
+	d.settle()
+	if !d.a.cloud.open || d.a.gitPanel.open || d.a.sideShows() != sideCloud {
+		t.Fatal("expected the changes in the place of version control")
+	}
+	if now := d.a.sideWidth(ui.Size{Width: 1360, Height: 820}); now != width {
+		t.Fatalf("the document is moved: %v, then %v", width, now)
+	}
+	d.click("移到下边")
+	settleGit(d.tt)
+	if !d.a.sideBelow() || !d.a.cloud.open {
+		t.Fatal("expected the panel below the document")
+	}
+	d.has("本机改动", "周会纪要")
+	d.click("移到右边")
+	settleGit(d.tt)
+	if d.a.sideBelow() {
+		t.Fatal("expected the panel right of the document")
+	}
+}
+
+func TestCloudPanelCommands(t *testing.T) {
+	d := newCloudDemo(t)
+	d.conflicts(gitDemoMinutes)
+	d.sync()
+	run := func(title string) {
+		t.Helper()
+		for _, act := range d.a.actions() {
+			if act.title == title {
+				act.run()
+				settleGit(d.tt)
+				return
+			}
+		}
+		t.Fatalf("no command %q", title)
+	}
+	run("查看变更和冲突")
+	if d.a.sideShows() != sideCloud {
+		t.Fatal("the panel did not open")
+	}
+	place := d.a.sideBelow()
+	run(map[bool]string{false: "面板：移到下边", true: "面板：移到右边"}[place])
+	if d.a.sideBelow() == place {
+		t.Fatal("the panel did not move")
+	}
+	d.a.closeCloudPanel()
+	d.a.open(gitDemoMinutes)
+	settleGit(d.tt)
+	run("解决这篇文档的冲突")
+	if d.merge() == nil {
+		t.Fatal("the merge did not open")
+	}
+	// The page of the plugin has a button for it.
+	d.a.openPlugins()
+	settle(d.tt)
+	d.must(d.tt.Click("变更"))
+	settleGit(d.tt)
+	if d.a.library.open || d.a.sideShows() != sideCloud {
+		t.Fatal("the button of the plugin did not open the panel")
+	}
+}
+
+func TestCloudPanelInEnglish(t *testing.T) {
+	d := newCloudDemo(t)
+	i18n.SetLanguage("en")
+	t.Cleanup(func() { i18n.SetLanguage("zh-Hans") })
+	d.changes(1)
+	d.others()
+	d.show()
+	d.has("Changes", "Changes on this computer", "Other spaces", "3 documents changed", "Last synced 14:20", "2 documents waiting to upload", "Sync Now")
+	d.click("Sync Now")
+	settleGit(d.tt)
+	d.has("In sync with the cloud", "Documents you change show up here", "Last synced just now", "Nothing waiting to upload")
+	d.add("Welcome.md", "One more line.\n")
+	d.click("Refresh")
+	settleGit(d.tt)
+	d.has("1 document waiting to upload")
+}

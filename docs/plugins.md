@@ -124,7 +124,7 @@ protocol surface for v1.
 
 All official WASM plugins are maintained and released separately in [`Ciao1019/arcmd-plugins`](https://github.com/Ciao1019/arcmd-plugins) so desktop releases stay small and plugin versions ship independently:
 
-- **`dev.arcmd.cloud-sync` (云端同步)**: Pure-Go **S3** (AWS Signature V4 `AWS4-HMAC-SHA256`, Virtual-Hosted & Path-Style, presets for Cloudflare R2, AWS S3, Aliyun OSS, Tencent COS, Backblaze B2, local MinIO) and **WebDAV** (`PROPFIND` `Depth: 1` / `0`, `MKCOL`, `GET`/`PUT`/`DELETE`, Basic Auth, presets for 坚果云 / Nextcloud / Alist) with 3-way incremental sync, conflict staging for ArcMD's 3-pane merge UI, sync history, and frame-clock auto-sync.
+- **`dev.arcmd.cloud-sync` (云端同步)**: Pure-Go **S3** (AWS Signature V4 `AWS4-HMAC-SHA256`, Virtual-Hosted & Path-Style, presets for Cloudflare R2, AWS S3, Aliyun OSS, Tencent COS, Backblaze B2, local MinIO) and **WebDAV** (`PROPFIND` `Depth: 1` / `0`, `MKCOL`, `GET`/`PUT`/`DELETE`, Basic Auth, presets for 坚果云 / Nextcloud / Alist) with 3-way incremental sync, conflicts kept for ArcMD to settle on the document's own page, sync history, and frame-clock auto-sync.
 - **`dev.arcmd.image-host` (图床上传)**: Auto-uploads pasted/dropped/inserted images to S3-compatible object storage or custom multipart HTTP endpoints, inserts remote URLs into the document (preserving pre-cached bitmaps under `ConfigDir/cache/remote-images`), avoids storing duplicates inside the Space folder, and supports one-click migration of existing local document images.
 
 Release & distribution model:

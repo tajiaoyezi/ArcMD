@@ -480,11 +480,17 @@ func TestMDZInPlaceEditExternalConflictAndMissing(t *testing.T) {
 		if len(a.merges) != 0 {
 			t.Fatalf("a .mdz archive must not be merged as text")
 		}
-		a.refreshGitChanges()
-		for _, item := range a.gitChanges.items {
-			if strings.HasPrefix(item.Key, "disk-conflict:") && item.Path == a.doc.rel {
-				t.Fatalf("git changes must not list a binary .mdz disk conflict as text diff: %+v", item)
-			}
+		// The changes panel tells of it, and leaves the choice to the strip.
+		waits := a.cloudConflicts()
+		if len(waits) != 1 || waits[0].rel != a.doc.rel || !waits[0].whole {
+			t.Fatalf("the changes panel lists %+v for a binary .mdz disk conflict", waits)
+		}
+		if card, ok := a.cloudCard(waits[0].id()); !ok || card.says != "文件在别处改过" {
+			t.Fatalf("the card of a binary .mdz disk conflict says %q", card.says)
+		}
+		a.cloudResolve(waits[0].id())
+		if len(a.merges) != 0 {
+			t.Fatalf("a .mdz archive must not be merged as text from the changes panel")
 		}
 
 		// Choose "使用磁盘上的版本".

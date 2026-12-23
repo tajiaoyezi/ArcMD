@@ -339,7 +339,7 @@ func (a *App) modalOwnsKeyboard() bool {
 	return a.palette.open || a.cardModal.open || a.cardPicker.open || a.cardDeleteModal.open || a.cardLightbox.IsOpen() || a.newModal.open || a.webClipModal.open || a.settingsOpen || a.toolbarModal.open || a.replace.open || a.tagRename.open ||
 		a.versions.open || a.cleanupModal.open || a.assetsNameModal.open || a.updates.window || a.updates.communityOpen || a.updates.sponsorOpen ||
 		a.pdfExport != nil || a.imgExport != nil || a.docxExport != nil || a.pluginModalOpen() ||
-		a.gitChanges.open || a.gitPanel.remote.open || a.unsaved.open || a.qa.historyDeleteID != "" ||
+		a.gitPanel.remote.open || a.unsaved.open || a.qa.historyDeleteID != "" ||
 		a.spaceForm.open || a.renaming != "" || a.tour.open || a.recording != "" ||
 		(a.dbPeek.open && a.dbPeek.mode == dbview.OpenCenterPeek)
 }

@@ -600,14 +600,11 @@ func (a *App) actions() []action {
 		cmd(i18n.T("上一个空间"), a.keyLabel("prev-space"), func() { a.stepSpace(-1) })
 	}
 	cmd(i18n.T("插件…"), "", a.openPlugins)
-	cmd(i18n.T("同步变更与冲突…"), "", a.openGitChanges)
+	cmdKey(i18n.T("查看变更和冲突"), "", "sync cloud changes conflicts 云端 同步 变更 冲突", a.openCloudPanel)
 	if a.gitSpace() != nil {
-		open, place := i18n.T("Git：打开版本控制"), i18n.T("面板：移到下边")
+		open := i18n.T("Git：打开版本控制")
 		if a.gitPanel.open {
 			open = i18n.T("Git：收起版本控制")
-		}
-		if a.sideBelow() {
-			place = i18n.T("面板：移到右边")
 		}
 		cmdKey(open, a.keyLabel("git"), "git branch history 分支 历史", a.toggleGitPanel)
 		if a.gitPanel.snap.IsRepo {
@@ -617,8 +614,12 @@ func (a *App) actions() []action {
 		} else {
 			cmd(i18n.T("Git：在这个空间开启 Git"), "", func() { a.gitCommand(a.gitInitRepo) })
 		}
-		cmdKey(place, a.keyLabel("panel-place"), "git position 位置", a.switchSidePlace)
 	}
+	place := i18n.T("面板：移到下边")
+	if a.sideBelow() {
+		place = i18n.T("面板：移到右边")
+	}
+	cmdKey(place, a.keyLabel("panel-place"), "git sync position 同步 变更 位置", a.switchSidePlace)
 	cmd(i18n.T("设置…"), a.keyLabel("settings"), func() { a.openSettings(tabGeneral) })
 	cmd(i18n.T("键盘快捷键"), "", func() { a.openSettings(tabShortcuts) })
 	cmd(i18n.T("关于 ArcMD"), "", func() { a.openSettings(tabAbout) })
@@ -690,9 +691,9 @@ func (a *App) actions() []action {
 			danger(i18n.T("放弃修改并关闭"), "", a.useDisk)
 		default:
 			if c, ok := a.conflictOf(a.doc); ok {
-				label := i18n.T("解决冲突")
+				label := i18n.T("解决这篇文档的冲突")
 				if a.conflictLocked(c) {
-					label = i18n.T("解锁并解决冲突")
+					label = i18n.T("解锁并解决这篇文档的冲突")
 				}
 				cmd(label, "", func() { a.unlockAndSettle(a.doc) })
 			}

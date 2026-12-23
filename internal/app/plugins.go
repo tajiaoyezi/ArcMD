@@ -355,7 +355,7 @@ func (a *App) pluginConfig(p *plugin.Installed) map[string]any {
 }
 
 func (a *App) pluginModalOpen() bool {
-	return a.pluginsUI.install.open || a.pluginsUI.settings.open || a.pluginsUI.sheet.open || a.gitChanges.open
+	return a.pluginsUI.install.open || a.pluginsUI.settings.open || a.pluginsUI.sheet.open
 }
 
 func pluginIconSVG(name string) *ui.SVG {
@@ -765,9 +765,7 @@ func (a *App) installedPluginCard(p *plugin.Installed) {
 					break
 				}
 				if m.ID == cloudSyncPluginID {
-					a.pluginGlassButton("git-"+m.ID, i18n.T("变更"), i18n.T("查看变更与冲突"), false).OnClick(func() {
-						a.openGitChanges()
-					})
+					a.pluginGlassButton("changes-"+m.ID, i18n.T("变更"), i18n.T("查看变更和冲突"), false).OnClick(a.openCloudPanel)
 				}
 				if len(m.Contributes.Settings) > 0 {
 					a.pluginGlassButton("settings-"+m.ID, i18n.T("设置…"), name+" "+i18n.T("设置"), false).OnClick(func() {
@@ -1299,6 +1297,9 @@ func (a *App) uninstallPlugin(id string) {
 		a.pluginsUI.settings = pluginSettingsState{}
 	}
 	delete(a.pluginsUI.status, id)
+	if id == cloudSyncPluginID {
+		a.cloud.failed = ""
+	}
 	a.reloadPlugins()
 	a.notify("已卸载插件「%s」。", name)
 }
@@ -1443,6 +1444,9 @@ func (a *App) savePluginSettings() bool {
 	a.pluginsUI.cachedConfigs[p.Manifest.ID] = maps.Clone(ss.values)
 	ss.spacesViewDirty = true
 	ss.spacesViewRevision++
+	if p.Manifest.ID == cloudSyncPluginID {
+		a.onCloudSpace()
+	}
 	return true
 }
 
@@ -2104,18 +2108,18 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 	onlySpaceIDs := stringSliceValue(args["spaceIds"])
 	isCloudSync := p.Manifest.ID == cloudSyncPluginID && cmdID == "sync-now"
 	isPull := isCloudSync && args["trigger"] == "pull" && len(onlySpaceIDs) != 0
+	trigger, _ := args["trigger"].(string)
 	st := a.pluginRunState(p.Manifest.ID)
 	if st.busy {
 		if isCloudSync && len(onlySpaceIDs) == 0 {
-			trig, _ := args["trigger"].(string)
 			if !st.pendingSync {
 				st.pendingSync = true
-				st.pendingSyncTrigger = trig
+				st.pendingSyncTrigger = trigger
 				st.pendingSyncQuiet = quiet
 			} else {
 				st.pendingSyncQuiet = st.pendingSyncQuiet && quiet
-				if trig == "post-merge" || (!quiet && st.pendingSyncTrigger != "post-merge") {
-					st.pendingSyncTrigger = trig
+				if trigger == "post-merge" || (!quiet && st.pendingSyncTrigger != "post-merge") {
+					st.pendingSyncTrigger = trigger
 				}
 			}
 		}
@@ -2128,8 +2132,11 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 			a.pluginsUI.settings.pullingFolders = nil
 			a.finalizePendingPulls(onlySpaceIDs, nil, true)
 		}
-		if !quiet {
+		if !quiet && !(isCloudSync && a.cloudTells(trigger, true)) {
 			a.notify("%v", err)
+		}
+		if isCloudSync && !isPull {
+			a.cloudSyncEnds(err.Error(), trigger, quiet)
 		}
 		return
 	}
@@ -2236,7 +2243,7 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 		case "test-connection":
 			st.busyLabel = i18n.T("正在测试连接…")
 		case "sync-now":
-			if trig, _ := args["trigger"].(string); trig == "pull" && st.status != "" {
+			if trigger == "pull" && st.status != "" {
 				st.busyLabel = st.status
 			} else {
 				st.busyLabel = i18n.T("正在同步云端空间…")
@@ -2244,6 +2251,9 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 		}
 	}
 	st.err = ""
+	if isCloudSync {
+		a.modelChanged()
+	}
 
 	discoveryGen := a.pluginsUI.settings.remoteSpacesGen
 	finish := func(resp *plugin.Response, err error) {
@@ -2258,8 +2268,11 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 				a.pluginsUI.settings.pullingFolders = nil
 				a.finalizePendingPulls(onlySpaceIDs, nil, len(onlySpaceIDs) == 1)
 			}
-			if !quiet {
+			if !quiet && !(isCloudSync && a.cloudTells(trigger, true)) {
 				a.notify("插件「%s」执行失败。%v", i18n.T(p.Manifest.Name), err)
+			}
+			if isCloudSync && !isPull {
+				a.cloudSyncEnds(err.Error(), trigger, quiet)
 			}
 			return
 		}
@@ -2288,7 +2301,7 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 				if !quiet {
 					a.notify("%s", i18n.T(editNotice))
 				}
-			} else if resp.Toast != "" && (!quiet || strings.Contains(resp.Toast, "失败") || strings.Contains(resp.Toast, "冲突") ||
+			} else if resp.Toast != "" && !(isCloudSync && !isPull && a.cloudTells(trigger, st.err != "")) && (!quiet || strings.Contains(resp.Toast, "失败") || strings.Contains(resp.Toast, "冲突") ||
 				strings.Contains(resp.Toast, "上传") || strings.Contains(resp.Toast, "下载") || strings.Contains(resp.Toast, "删除")) {
 				a.notify("%s", resp.Toast)
 			}
@@ -2348,18 +2361,12 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 				}
 			}
 		}
-		if a.gitChanges.open {
-			a.refreshGitChanges()
+		switch {
+		case isCloudSync && !isPull:
+			a.cloudSyncEnds(strings.TrimPrefix(st.err, "同步失败："), trigger, quiet)
+		case len(touched) > 0 || isPull:
+			a.refreshCloud(cloudAll)
 		}
-		if cmdID == "sync-now" && !quiet {
-			if n := a.conflictsLeft(mergeCloud); n > 0 {
-				a.gitToast(gitPlural("%d 篇文档在本机和云端都改过", n), i18n.T("决定以后会自动上传"), i18n.T("解决"), func() {
-					a.pluginsUI.settings.open, a.gitChanges.open = false, false
-					a.settleNext(mergeCloud)
-				})
-			}
-		}
-
 	}
 
 	timeout := 2 * time.Minute
@@ -3763,7 +3770,7 @@ func (a *App) cloudBindConfirmBanner(t *ui.Theme, bc *bindConfirmState) {
 		if bc.starterOnly != "" {
 			desc = fmt.Sprintf(i18n.T("本机空间当前仅含未修改的初始引导页「%s」，可先移除后再拉取，避免与云端撞车。"), bc.starterOnly)
 		} else {
-			desc = fmt.Sprintf(i18n.T("本机空间已有 %d 个文件，关联后将双向合并同步；同名且内容不同的文件会进入三栏冲突合并。"), bc.fileCount)
+			desc = fmt.Sprintf(i18n.T("本机空间已有 %d 个文件，关联后将双向合并同步；同名且内容不同的文档会由你逐处决定。"), bc.fileCount)
 		}
 		ui.Text(desc).Style(style.FontSize(11.5), style.TextColor(t.TextMuted))
 		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {

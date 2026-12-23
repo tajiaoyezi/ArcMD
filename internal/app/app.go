@@ -379,7 +379,7 @@ type App struct {
 	// versions is the history window (versions.go); bin keeps what was
 	// deleted recently, which the library lists (trash.go).
 	versions     versionsState
-	gitChanges   gitChangesState
+	cloud        cloudPanelState
 	cleanupModal attachmentCleanupModal
 	bin          trashbin.Bin
 	// printFile, when set, takes the PDF to print in place of the system's
@@ -2298,6 +2298,7 @@ func (a *App) switchSpaceOnly(id string) bool {
 	a.openAfterRename = ""
 	a.syncTree()
 	a.syncGitSpace()
+	a.onCloudSpace()
 	a.ensureSplitRestored(next)
 	a.pager.swipe = 0
 	a.pagerSettle(a.spaceIndex(id), from)
@@ -2583,6 +2584,7 @@ func (a *App) reloadPlugins() {
 	}
 	a.syncPluginInstances()
 	a.invalidateConflictsCache()
+	a.onCloudSpace()
 }
 
 // defaultSpacesDir returns the parent folder where newly created spaces go by

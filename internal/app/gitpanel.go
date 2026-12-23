@@ -137,7 +137,6 @@ type gitPanelState struct {
 	question   *gitQuestion
 	from       ui.Element // what the question points to
 	branchBtn  ui.Element
-	footBtn    ui.Element
 	message    ui.Element
 
 	remote gitRemoteModalState
@@ -164,25 +163,28 @@ func (a *App) gitNow() time.Time {
 	return time.Now()
 }
 
+// inBackground runs work in the background and then, in the window, what it
+// returns. Without a window it waits for the work.
+func (a *App) inBackground(work func() (done func())) {
+	switch {
+	case a.gitPanel.background != nil:
+		a.gitPanel.background(work)
+	case a.win == nil:
+		work()()
+	default:
+		go func() { a.win.Update(work()) }()
+	}
+}
+
 // gitDo runs work in the background and then done in the window, unless the
-// space is no longer the current one. Without a window it waits for the work.
+// space is no longer the current one.
 func gitDo[T any](a *App, work func() T, done func(T)) {
 	sp := a.gitSpace()
 	if sp == nil {
 		return
 	}
 	id := sp.ID
-	run := a.gitPanel.background
-	if run == nil {
-		run = func(work func() func()) {
-			if a.win == nil {
-				work()()
-				return
-			}
-			go func() { a.win.Update(work()) }()
-		}
-	}
-	run(func() func() {
+	a.inBackground(func() func() {
 		v := work()
 		return func() {
 			if cur := a.state.ActiveSpace(); cur != nil && cur.ID == id {
@@ -267,7 +269,7 @@ func (a *App) gitShowCards(d gitData) {
 	}
 	a.modelChanged()
 	a.refreshMerges()
-	a.refreshReviews()
+	a.refreshReviews(false)
 }
 
 func (a *App) gitShowRows(d gitData, cue gitCue) {
@@ -348,14 +350,7 @@ func (a *App) gitPanelConflictCount() int {
 func (a *App) toggleGitPanel() {
 	switch {
 	case a.state.ActiveSpace() == nil:
-	case a.focus || a.library.open:
-		a.focus = false
-		a.clearLibraryState()
-		a.moreMenuOpen = false
-		a.peek = false
-		a.peekLeave = time.Time{}
-		a.openGitPanel()
-	case a.gitPanel.open:
+	case a.gitPanel.open && !a.focus && !a.library.open:
 		a.closeGitPanel()
 	default:
 		a.openGitPanel()
@@ -365,6 +360,10 @@ func (a *App) toggleGitPanel() {
 func (a *App) openGitPanel() {
 	if a.state.ActiveSpace() == nil {
 		return
+	}
+	a.leaveToSidePanel()
+	if a.cloud.open {
+		a.closeCloudPanel()
 	}
 	p := &a.gitPanel
 	p.ensure()

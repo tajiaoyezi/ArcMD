@@ -65,7 +65,7 @@ func (a *App) canZoomPage(d *document) bool {
 }
 
 func (a *App) overlayBlocksZoom() bool {
-	return a.modalBlocksSidebarKeys() || a.gitChanges.open || a.gitPanel.remote.open || a.dbPeek.open
+	return a.modalBlocksSidebarKeys() || a.gitPanel.remote.open || a.dbPeek.open
 }
 
 func (a *App) setPageZoomFor(d *document, zoom float32) {

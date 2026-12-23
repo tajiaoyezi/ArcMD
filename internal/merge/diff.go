@@ -17,7 +17,6 @@ const (
 	StatusModified FileStatus = iota
 	StatusAdded
 	StatusDeleted
-	StatusConflict
 )
 
 // LineKind classifies a single row in a unified diff hunk.

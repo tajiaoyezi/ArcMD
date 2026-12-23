@@ -446,10 +446,6 @@ func TestClosedModalsReleaseDocumentAndDiffState(t *testing.T) {
 		for_: conflictDoc,
 		diff: []history.Line{{Text: "old"}},
 	}
-	a.gitChanges = gitChangesState{
-		open:  false,
-		items: []gitChangeEntry{{Path: "ModalDoc.md", OldText: "old", NewText: "new"}},
-	}
 	conflictDoc = nil
 	a.modelChanged()
 	tt.Frame()
@@ -457,9 +453,6 @@ func TestClosedModalsReleaseDocumentAndDiffState(t *testing.T) {
 
 	if a.versions.for_ != nil || a.versions.diff != nil {
 		t.Fatalf("expected closed versions modal state cleared")
-	}
-	if a.gitChanges.items != nil {
-		t.Fatalf("expected closed gitChanges items cleared")
 	}
 	if conflictWeak.Value() != nil {
 		t.Fatalf("expected conflict document referenced only by closed modals to be reclaimed")

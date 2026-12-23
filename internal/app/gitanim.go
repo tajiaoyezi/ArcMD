@@ -118,8 +118,9 @@ func gitBand(at, half, low float32) ui.Mask {
 
 // sweeps has a band of lower opacity cross el from its left to its right. It
 // begins at start and is about four letters wide at one speed for a name; a
-// whole row takes a wider one in the same time whatever its width.
-func (fx *gitFX) sweeps(el ui.Element, start func() time.Time, delay float32, row bool) {
+// whole row takes a wider one, as faint as row says at its middle, in the same
+// time whatever its width.
+func (fx *gitFX) sweeps(el ui.Element, start func() time.Time, delay, row float32) {
 	on := false
 	ui.Effect(func() {
 		at := start()
@@ -133,8 +134,8 @@ func (fx *gitFX) sweeps(el ui.Element, start func() time.Time, delay float32, ro
 		w := el.LayoutBounds().W
 		ms, half, low := w*4.8, 16.8/max(w, 1), float32(.36)
 		from, to := float32(-.1), float32(1.1)
-		if row {
-			ms, half, low, from, to = 355, .165, .38, -.14, 1.14
+		if row > 0 {
+			ms, half, low, from, to = 355, .165, row, -.14, 1.14
 		}
 		if w == 0 { // not laid out yet
 			fx.tick.Get()

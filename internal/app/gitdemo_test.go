@@ -56,7 +56,7 @@ func gitLines(first string, n int) string {
 	var b strings.Builder
 	b.WriteString("# " + first + "\n")
 	for i := range n - 1 {
-		b.WriteString("第 " + string(rune('一'+i)) + " 条内容。\n")
+		fmt.Fprintf(&b, "第 %d 条内容。\n", i+1)
 	}
 	return b.String()
 }
@@ -142,7 +142,7 @@ func newGitDemo(t *testing.T) *gitDemo {
 	d.commit("试一种更短的开头", "", "林夏", at(13, 10, 32))
 	d.must(spacegit.SwitchBranch(d.root, "main"))
 
-	d.write(gitDemoRoadmap, strings.Replace(gitLines("Q4 产品路线图", 18), "第 一 条内容。\n第 丁 条内容。\n", "先覆盖 10% 的用户。\n每天看一次崩溃率。\n超过 0.5% 就暂停。\n", 1))
+	d.write(gitDemoRoadmap, strings.Replace(gitLines("Q4 产品路线图", 18), "第 1 条内容。\n第 2 条内容。\n", "先覆盖 10% 的用户。\n每天看一次崩溃率。\n超过 0.5% 就暂停。\n", 1))
 	d.write(gitDemoMinutes, strings.Replace(gitDemoMinutesV1, "先覆盖 10%", "先覆盖 5%", 1))
 	d.commit("更新灰度范围", "和 @林夏 确认过：先开放 10%，两天没有严重问题再放大。", "周远", at(14, 15, 12))
 	d.push()
