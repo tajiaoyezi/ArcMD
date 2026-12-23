@@ -161,16 +161,16 @@ func CommitAll(root, title, body, authorName, authorEmail string) (CommitNode, e
 		short = short[:7]
 	}
 	return CommitNode{
-		Hash:           h,
-		ShortHash:      short,
-		Title:          title,
-		Body:           strings.TrimSpace(body),
-		Author:         authorName,
-		When:           now,
-		Parents:        parents,
-		IsHead:         true,
-		OnActiveBranch: true,
-		IsMerge:        len(parents) > 1,
+		Hash:      h,
+		ShortHash: short,
+		Title:     title,
+		Body:      strings.TrimSpace(body),
+		Author:    authorName,
+		When:      now,
+		Parents:   parents,
+		IsHead:    true,
+		Reachable: true,
+		IsMerge:   len(parents) > 1,
 	}, nil
 }
 

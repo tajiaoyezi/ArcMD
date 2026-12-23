@@ -89,7 +89,7 @@ func TestInitGitignoreAndCommit(t *testing.T) {
 	}
 }
 
-func TestRewindBranchesAndTimelineLanes(t *testing.T) {
+func TestRewindBranchesAndTimelineSides(t *testing.T) {
 	dir := t.TempDir()
 	writeTestFile(t, dir, "doc.md", "v1\n")
 	if err := Init(dir); err != nil {
@@ -140,23 +140,27 @@ func TestRewindBranchesAndTimelineLanes(t *testing.T) {
 	if tl.BranchCount != 2 {
 		t.Fatalf("expected 2 branches, got %d", tl.BranchCount)
 	}
-	if tl.MaxLane < 1 {
-		t.Fatalf("expected side lane >= 1 after rewind fork, got %d", tl.MaxLane)
-	}
-	var headFound, oldMainOnSide bool
+	var headFound bool
 	for _, n := range tl.Nodes {
 		if n.IsHead {
 			headFound = true
-			if n.Lane != 0 || !n.OnActiveBranch {
-				t.Fatalf("HEAD should be on lane 0 active branch, got %+v", n)
+			if !n.Reachable || n.Title != "Alt path" {
+				t.Fatalf("HEAD should be the newest commit of the current version, got %+v", n)
 			}
 		}
-		if n.Title == "Third" && n.Lane > 0 && !n.OnActiveBranch && n.IsStoppedTip {
-			oldMainOnSide = true
-		}
 	}
-	if !headFound || !oldMainOnSide {
-		t.Fatalf("timeline lanes wrong: headFound=%v oldMainOnSide=%v nodes=%+v", headFound, oldMainOnSide, tl.Nodes)
+	if !headFound {
+		t.Fatalf("no HEAD in %+v", tl.Nodes)
+	}
+	// The branch left behind keeps the two commits after the chosen one.
+	if len(tl.Sides) != 1 || tl.Sides[0].Name != "main" || len(tl.Sides[0].Rows) != 2 {
+		t.Fatalf("expected main to be left behind with 2 commits, got %+v", tl.Sides)
+	}
+	for i, want := range []string{"Second", "Third"} {
+		n := tl.Nodes[tl.Sides[0].Rows[i]]
+		if n.Title != want || n.Reachable {
+			t.Fatalf("side row %d: want %s outside the current version, got %+v", i, want, n)
+		}
 	}
 }
 
