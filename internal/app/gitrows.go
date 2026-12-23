@@ -352,6 +352,17 @@ func gitCommitSays(n spacegit.CommitNode) []gitWord {
 	return append(says, gitNumbers(n.TotalAdd, n.TotalDel)...)
 }
 
+// gitPushSays tells of a push with one of two texts, for a number of commits
+// and for a whole branch. Only English tells a push that worked from one that
+// did not and one under way: a {} more, which stays empty, keeps them apart.
+func gitPushSays(act spacegit.Activity, count, whole string) []gitWord {
+	to := gitChip(iconCloud, act.Remote)
+	if act.Count > 0 {
+		return gitSay(gitPlural(count, act.Count), to)
+	}
+	return gitSay(i18n.T(whole), to)
+}
+
 // gitActivityRow tells what was done besides commits.
 func gitActivityRow(act spacegit.Activity, now time.Time) gitRow {
 	r := gitRow{key: gitActivityKey(act), kind: gitEventRow, author: act.Author, when: act.When}
@@ -360,20 +371,17 @@ func gitActivityRow(act spacegit.Activity, now time.Time) gitRow {
 	case spacegit.ActivityInit:
 		r.says = gitSay(i18n.T("开启了 Git"))
 	case spacegit.ActivityPush:
-		to := gitChip(iconCloud, act.Remote)
-		if act.Count > 0 {
-			r.says = gitSay(gitPlural("推送 %d 个提交到 {}", act.Count), to)
-		} else {
-			r.says = gitSay(i18n.T("推送这个分支到 {}"), to)
-		}
+		count, whole := "推送 %d 个提交到 {}{}", "推送这个分支到 {}{}"
 		switch act.Result {
 		case spacegit.ActivityFailed:
 			r.badge, r.tone, r.dot = i18n.T("推送失败"), gitToneFailed, gitDotFailed
 		case spacegit.ActivityCanceled:
 			r.badge = i18n.T("已取消")
 		default:
+			count, whole = "推送 %d 个提交到 {}", "推送这个分支到 {}"
 			r.badge, r.tone = i18n.T("已推送"), gitToneOK
 		}
+		r.says = gitPushSays(act, count, whole)
 	case spacegit.ActivityRewind:
 		r.says = gitSay(gitFill(i18n.T("回到%s的版本 {}"), gitWhen(act.CommitTime, now)), branch)
 	case spacegit.ActivitySwitch:
@@ -497,6 +505,7 @@ func (a *App) gitEventRows() []gitRow {
 	if op := p.op; op != nil {
 		r := gitActivityRow(op.act, now)
 		r.key, r.work, r.badge, r.dot = p.events.keyOf(gitActivityKey(op.act)), true, "", gitDotPlain
+		r.says = gitPushSays(op.act, "推送 %d 个提交到 {}{}{}", "推送这个分支到 {}{}{}")
 		own(r)
 	}
 	if pm := p.pending; pm != nil {

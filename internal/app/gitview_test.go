@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/prefs"
 	"github.com/Ciao1019/ArcMD/internal/spacegit"
 	"github.com/Ciao1019/ArcMD/internal/trashbin"
@@ -181,6 +182,32 @@ func TestGitCommitWithoutMessage(t *testing.T) {
 	if d.a.gitPanel.snap.HeadHash != snap.HeadHash {
 		t.Fatal("committed nothing as a version")
 	}
+}
+
+// TestGitPanelInEnglish checks that one of something reads as one, that a day
+// within a sentence begins small, and that a title nobody wrote is known.
+func TestGitPanelInEnglish(t *testing.T) {
+	d := newGitDemo(t)
+	i18n.SetLanguage("en")
+	t.Cleanup(func() { i18n.SetLanguage("zh-Hans") })
+	d.push()
+	d.add("Welcome.md", "One more line.\n")
+	d.show()
+	d.has("Version Control", "9 versions · 2 branches", "Changes", "In sync with the remote")
+	d.click("Commit")
+	settleGit(d.tt)
+	d.has("Update 1 file", "10 versions · 2 branches", "1 commit not pushed")
+	d.click("Activity")
+	d.has("updated", "Yesterday")
+	d.must(spacegit.SetRemote(d.root, "origin", filepath.Join(d.bare, "gone")))
+	d.a.gitPush()
+	d.tt.Advance(200 * time.Millisecond)
+	d.has("is pushing 1 commit to")
+	settleGit(d.tt)
+	d.has("tried to push 1 commit to", "Push failed")
+	d.a.gitRewind(d.at("整理上线安排"), ui.Element{})
+	settleGit(d.tt)
+	d.has("Back at the version from yesterday 18:05", "main still has its 1 later commit", "Switch Back to main")
 }
 
 func TestGitCommitWithNoteAndPush(t *testing.T) {

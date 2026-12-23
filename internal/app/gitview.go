@@ -247,7 +247,11 @@ func (v *gitView) title() {
 			// drags the window as it does.
 			ui.Box().Style(s.Position(s.Absolute), s.Insets(0)).Hidden(v.f.titleBelow).DragWindow()
 			ui.Icon(iconGitBranch).Style(s.FontSize(15), s.TextColor(s.Palette.Text.Alpha(.8)), s.NoShrink(true)).IgnoreInput(true)
-			ui.Show(func() bool { return room() >= 270 }, func() {
+			named := float32(270) // the branch needs the room more than the title does
+			if i18n.Language() == "en" {
+				named = 320
+			}
+			ui.Show(func() bool { return room() >= named }, func() {
 				ui.Text(i18n.T("版本控制")).Style(s.FontWeight(600), s.NoWrap(true), s.NoShrink(true)).IgnoreInput(true)
 			})
 			ui.Show(v.repo, v.branchButton)
@@ -401,8 +405,9 @@ type gitCountText struct {
 	busy bool
 }
 
-// countText is what the heading tells at its right.
-func (a *App) gitCountText() gitCountText {
+// gitCountText is what the heading tells at its right, the branches only
+// where there is room for them.
+func (a *App) gitCountText(short bool) gitCountText {
 	p := &a.gitPanel
 	switch p.busy {
 	case gitPushing:
@@ -427,13 +432,19 @@ func (a *App) gitCountText() gitCountText {
 			n++
 		}
 	}
+	if short {
+		return gitCountText{gitPlural("%d 个版本", n), false}
+	}
 	return gitCountText{gitPlural("%d 个版本 · %d 个分支", n, max(1, p.timeline.BranchCount)), false}
 }
 
 func (v *gitView) count(dim s.Color) {
+	short := func() bool {
+		return i18n.Language() == "en" && !v.f.titleBelow() && v.a.sideWidth(v.c.Size().Get()) < 380
+	}
 	first := true
-	ui.DynamicOn(func() gitCountText { v.a.watchModel(); return v.a.gitCountText() }, func(t gitCountText) {
-		el := ui.Text(t.text).Key("git-count").Style(s.NoWrap(true), s.TextColor(dim), s.FontFeatures("tnum"), s.NoShrink(true)).IgnoreInput(true)
+	ui.DynamicOn(func() gitCountText { v.a.watchModel(); return v.a.gitCountText(short()) }, func(t gitCountText) {
+		el := ui.Text(t.text).Key("git-count").Style(s.SingleLine(true), s.Shrink(1), s.MinWidth(0), s.TextColor(dim), s.FontFeatures("tnum")).IgnoreInput(true)
 		if t.busy {
 			v.fx.shimmers(el, func() bool { return true })
 		} else if !first {
@@ -851,15 +862,24 @@ func (v *gitView) meta(r func() *gitRow, hides *ui.Memo[bool], dimmed func() flo
 					return s.Transform{Y: 6 * (1 - sideEase(fx.part(x.m.raised, 0, 140)))}
 				}))
 		})
-		// The arrows stay in line where nothing is counted.
-		ui.Row().Style(s.Width(34), s.Gap(5), s.Align(s.Center)).Children(func() {
-			ui.Show(func() bool { return r().count > 0 }, func() {
-				ui.Box().Style(s.Width(13), s.Height(12), s.NoShrink(true)).Draw(func(p *ui.Painter, b ui.Rect) { paintGitFolder(p, b, pal.dim.Alpha(.8)) })
-				ui.Text(func() string { return fmt.Sprint(r().count) }).Style(s.NoWrap(true), s.FontFeatures("tnum"))
+		// The arrows stay in line where nothing is counted. Where a branch
+		// goes on there is no arrow, and its name needs the room.
+		starts := func() bool { return r().kind == gitStartRow }
+		ui.Show(starts, func() {}, func() {
+			ui.Row().Style(s.Width(34), s.Gap(5), s.Align(s.Center)).Children(func() {
+				ui.Show(func() bool { return r().count > 0 }, func() {
+					ui.Box().Style(s.Width(13), s.Height(12), s.NoShrink(true)).Draw(func(p *ui.Painter, b ui.Rect) { paintGitFolder(p, b, pal.dim.Alpha(.8)) })
+					ui.Text(func() string { return fmt.Sprint(r().count) }).Style(s.NoWrap(true), s.FontFeatures("tnum"))
+				})
 			})
 		})
 		ui.Text(func() string { v.minute.Get(); return gitWhen(r().when, v.a.gitNow()) }).
-			Style(s.MinWidth(wide), s.TextAlign(s.End), s.NoWrap(true), s.FontFeatures("tnum"))
+			Style(s.MinWidth(func() float32 {
+				if starts() {
+					return 1
+				}
+				return wide
+			}), s.TextAlign(s.End), s.NoWrap(true), s.FontFeatures("tnum"))
 	})
 }
 
