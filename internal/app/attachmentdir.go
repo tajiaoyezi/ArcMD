@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/fsutil"
 	"github.com/Ciao1019/ArcMD/internal/history"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/space"
@@ -957,6 +958,7 @@ func (a *App) applyAttachmentRewrite(sp *space.Space, change attachmentRewrite) 
 		a.notify("更新图片引用失败。%v", err)
 		return
 	}
+	defer fsutil.Exclusive()()
 	if now, err := readFile(sp, change.rel); err != nil || now != change.before {
 		return
 	}

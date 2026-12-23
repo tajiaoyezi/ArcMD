@@ -110,6 +110,7 @@ type threeWayMergeState struct {
 	hasRemoteMeta    bool
 	gitMerge         bool
 	diskConflictDoc  *document
+	file, local      string // the file and this side of the merge when it opened
 
 	leftTitle  string
 	rightTitle string
@@ -731,7 +732,35 @@ func (a *App) openThreeWayMerge(spaceID, spaceName, rel, conflictCopyRel, baseTe
 		rawResult:        sess.ResultText(),
 		editingLine:      -1,
 		focusChunk:       firstConflict,
+		local:            localText,
 	}
+	a.mergeUI.file = a.mergeFile()
+}
+
+// mergeFile is what the file of the merge holds, as far as ArcMD knows: with
+// the document open what it last read or wrote, or what another program wrote
+// when that is in conflict with edits here.
+func (a *App) mergeFile() string {
+	switch d := a.mergeTarget(); {
+	case d == nil:
+		if sp := a.state.Get(a.mergeUI.spaceID); sp != nil {
+			text, _ := vault.Read(sp.Root, a.mergeUI.rel)
+			return text
+		}
+		return ""
+	case d.conflict:
+		return d.diskNow
+	default:
+		return d.diskText
+	}
+}
+
+// mergeOutdated reports whether the file has changed since the merge read it,
+// other than by saving what the editor already had. The merged text knows
+// nothing of what is new there and would write over it.
+func (a *App) mergeOutdated() bool {
+	now := a.mergeFile()
+	return now != a.mergeUI.file && now != a.mergeUI.local
 }
 
 func (a *App) openGitFileDiff(sp *space.Space, title, rel, oldText, newText string, status merge.FileStatus) {
@@ -907,7 +936,7 @@ func (a *App) mergeBlocked() string {
 
 // saveMerged gives the open document the merged text and saves it. It writes
 // the file first, so that when that fails the editor still has what the user
-// left in it.
+// left in it. What another program wrote there since is a new conflict.
 func (d *document) saveMerged(text string) error {
 	var (
 		view *dbview.State
@@ -927,7 +956,7 @@ func (d *document) saveMerged(text string) error {
 		text = editor.NormalizeLineEndings(text, d.targetLineEnding())
 	}
 	if err == nil {
-		err = writeFile(d.space, d.rel, text)
+		err = d.replaceKnown(text)
 	}
 	if err != nil {
 		return err
@@ -939,6 +968,27 @@ func (d *document) saveMerged(text string) error {
 		d.refreshSourceFromModel()
 	}
 	return d.write(true)
+}
+
+// replaceKnown writes text over the file, as long as it still holds what the
+// document knows of it.
+func (d *document) replaceKnown(text string) error {
+	d.waitAsyncSave()
+	defer fsutil.Exclusive()()
+	known := d.diskText
+	if d.conflict {
+		known = d.diskNow
+	}
+	disk, err := readFile(d.space, d.rel)
+	switch {
+	case isMissingDocFile(d.space, d.rel, err):
+	case err != nil:
+		return err
+	case disk != known:
+		d.conflict, d.diskNow = true, disk
+		return errConflict
+	}
+	return writeFile(d.space, d.rel, text)
 }
 
 func (a *App) commitThreeWayMerge() {
@@ -957,6 +1007,10 @@ func (a *App) commitThreeWayMerge() {
 	if ms.editMode == 1 {
 		mergedText = ms.rawResult
 	}
+	if a.mergeOutdated() {
+		a.notify("保存合并结果失败。%v", i18n.T(errConflict.Error()))
+		return
+	}
 
 	// Case 1: External disk conflict on a live document.
 	if ms.diskConflictDoc != nil {
@@ -967,7 +1021,7 @@ func (a *App) commitThreeWayMerge() {
 		}
 		a.activateDocument(d)
 		if err := d.saveMerged(mergedText); err != nil {
-			a.notify("保存合并结果失败。%v", err)
+			a.notify("保存合并结果失败。%v", i18n.T(err.Error()))
 			return
 		}
 		ms.open = false
@@ -991,7 +1045,7 @@ func (a *App) commitThreeWayMerge() {
 		var err error
 		a.withDocument(openTarget, func() { err = openTarget.saveMerged(mergedText) })
 		if err != nil {
-			a.notify("保存合并结果失败。%v", err)
+			a.notify("保存合并结果失败。%v", i18n.T(err.Error()))
 			return
 		}
 	} else {
@@ -999,8 +1053,14 @@ func (a *App) commitThreeWayMerge() {
 			prevDisk, _ := vault.Read(sp.Root, ms.rel)
 			mergedText = editor.NormalizeLineEndings(mergedText, editor.ResolveLineEnding(a.lineEndingPref(), prevDisk))
 		}
-		if err := vault.Write(sp.Root, ms.rel, mergedText); err != nil {
-			a.notify("保存合并结果失败。%v", err)
+		done := fsutil.Exclusive()
+		err := errConflict
+		if !a.mergeOutdated() {
+			err = vault.Write(sp.Root, ms.rel, mergedText)
+		}
+		done()
+		if err != nil {
+			a.notify("保存合并结果失败。%v", i18n.T(err.Error()))
 			return
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/md5"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -417,6 +418,93 @@ func TestMergeSaveFailureKeepsSourceEdits(t *testing.T) {
 	a.commitThreeWayMerge()
 	tt.Frame()
 	if a.mergeUI.open || a.doc.conflict || a.doc.text() != theirs {
+		t.Fatalf("open=%v conflict=%v editor=%q", a.mergeUI.open, a.doc.conflict, a.doc.text())
+	}
+}
+
+// What another program writes while the merge is open is in none of its texts.
+// Saving leaves it alone, and the merge starts again with it.
+func TestMergeKeepsNewerFile(t *testing.T) {
+	const newer = "# Plan\n\nTarget: LOCAL\n\nTail\n\nWritten since\n"
+	for name, told := range map[string]bool{"unnoticed": false, "reloaded": true} {
+		t.Run(name, func(t *testing.T) {
+			eachMerge(t, func(t *testing.T, m waitingMerge) {
+				shared := m.shared()
+				m.click(t, "采纳右侧修改")
+				writeGitTestDoc(t, root(m.a), "Welcome.md", newer)
+				if told {
+					m.a.checkDisk()
+				}
+				m.click(t, "完成合并并保存")
+				if !m.a.mergeUI.open || m.pending() != 1 || m.file(t) != newer || m.shared() != shared {
+					t.Fatalf("open=%v pending=%d file=%q", m.a.mergeUI.open, m.pending(), m.file(t))
+				}
+				m.a.mergeUI.open = false
+				m.a.checkDisk()
+				if m.a.doc.conflict {
+					m.a.useDisk()
+				}
+				for _, cf := range m.a.loadPersistedConflicts() {
+					m.a.openMergeForConflict(cf)
+				}
+				if !m.a.mergeUI.open {
+					m.a.gitOpenNextConflict()
+				}
+				m.tt.Frame()
+				m.click(t, "采纳右侧修改")
+				m.click(t, "完成合并并保存")
+				m.wantMerged(t, "# Plan\n\nTarget: REMOTE\n\nTail\n\nWritten since\n")
+			})
+		})
+	}
+}
+
+func TestMergeKeepsNewerFileOfClosedDocument(t *testing.T) {
+	m := cloudMerge(t, "Welcome.md")
+	sp := m.a.state.ActiveSpace()
+	m.a.mergeUI.open = false
+	m.a.openIn(sp, "Journal/Ideas.md")
+	m.a.openMergeForConflict(m.a.loadPersistedConflicts()[0])
+	m.tt.Frame()
+	if m.a.residentDocument(sp.ID, "Welcome.md") != nil {
+		t.Fatal("Welcome.md is still open")
+	}
+	writeGitTestDoc(t, sp.Root, "Welcome.md", "# Written since\n")
+	m.click(t, "采纳右侧修改")
+	m.click(t, "完成合并并保存")
+	if !m.a.mergeUI.open || m.pending() != 1 || m.file(t) != "# Written since\n" {
+		t.Fatalf("open=%v pending=%d file=%q", m.a.mergeUI.open, m.pending(), m.file(t))
+	}
+}
+
+// The same for a merge with what another program wrote before.
+func TestDiskMergeKeepsNewerFile(t *testing.T) {
+	a, tt, w := watchApp(t)
+	a.doc.ed.SetSelection(0, 0)
+	a.doc.ed.ReplaceText(nil, "Mine ")
+	tt.Frame()
+	writeElsewhere(t, a, "Welcome.md", "# Theirs\n")
+	w.fire(t, a, tt, written("Welcome.md"))
+	mine := a.doc.text()
+	for _, told := range []bool{false, true} {
+		a.openMergeForDiskConflict(a.doc)
+		a.mergeUI.session.AcceptAllRight()
+		newer := fmt.Sprintf("# Theirs, newer %v\n", told)
+		writeElsewhere(t, a, "Welcome.md", newer)
+		if told {
+			w.fire(t, a, tt, written("Welcome.md"))
+		}
+		a.commitThreeWayMerge()
+		tt.Frame()
+		disk, err := vault.Read(root(a), "Welcome.md")
+		if err != nil || disk != newer || !a.mergeUI.open || !a.doc.conflict || a.doc.diskNow != newer || a.doc.text() != mine {
+			t.Fatalf("told=%v: open=%v conflict=%v disk=%q (%v) editor=%q", told, a.mergeUI.open, a.doc.conflict, disk, err, a.doc.text())
+		}
+	}
+	a.openMergeForDiskConflict(a.doc)
+	a.mergeUI.session.AcceptAllRight()
+	a.commitThreeWayMerge()
+	if a.mergeUI.open || a.doc.conflict || a.doc.text() != "# Theirs, newer true\n" {
 		t.Fatalf("open=%v conflict=%v editor=%q", a.mergeUI.open, a.doc.conflict, a.doc.text())
 	}
 }

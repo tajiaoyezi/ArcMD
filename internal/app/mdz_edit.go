@@ -885,6 +885,7 @@ func executeMDZSave(snap mdzSaveSnapshot, force bool) asyncSaveResult {
 	}()
 
 	// Repacking can take time. Check for external edits just before publishing.
+	defer fsutil.Exclusive()()
 	if !force {
 		stamp, missing, conflict, err := checkMDZDiskState(snap.fullPath, snap.expectedModNano, snap.expectedSize, snap.expectedHash, snap.hashKnown)
 		switch {
