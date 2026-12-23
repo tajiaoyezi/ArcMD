@@ -58,6 +58,7 @@ type minimapKey struct {
 	totalH     float32
 	handles    int
 	lazy       bool
+	slotRev    uint64
 }
 
 type minimapState struct {
@@ -186,6 +187,7 @@ func (e *Editor) minimapProfile() *minimapProfile {
 		totalH:     totalH,
 		handles:    len(e.handles),
 		lazy:       e.hasLazyY,
+		slotRev:    e.slotLayoutRev,
 	}
 	if s.valid && s.key == key {
 		return &s.profile
@@ -207,10 +209,7 @@ func (e *Editor) minimapProfile() *minimapProfile {
 			continue
 		}
 		top := h.top
-		bottom := e.contentEnd
-		if i+1 < len(e.handles) {
-			bottom = e.indexedHandle(i + 1).top
-		}
+		bottom := e.handleBottom(i)
 		if bottom <= top {
 			bottom = top + 1
 		}
@@ -282,7 +281,7 @@ func (e *Editor) scrollFromMinimap(y float32, track ui.Rect, thumbH float32) {
 	// Taking the pointer cancels an outline jump or a glide even when the
 	// target happens to be where the page already is.
 	e.scrollGlide.active = false
-	e.outlineState.jump.id = ""
+	e.outlineState.jump = outlineJump{}
 	if target == e.Scroll.Y() {
 		return
 	}

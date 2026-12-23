@@ -157,12 +157,15 @@ type outlineSlideState struct {
 	start    time.Time
 }
 
-// outlineJump scrolls the page to a heading picked in the outline.
+// outlineJump scrolls the page to a heading picked in the outline, a block, or a slot.
 type outlineJump struct {
 	id             string
+	slot           string
 	from, to, last float32
 	start          time.Time
 }
+
+func (j outlineJump) active() bool { return j.id != "" || j.slot != "" }
 
 // hasHeadings reports whether the outline has more than the page title to
 // list.
@@ -330,25 +333,44 @@ func (e *Editor) jumpTo(id string, y float32) {
 	e.startScrollLoop()
 }
 
+// jumpToSlot smoothly scrolls the page to the laid-out slot identified by key.
+func (e *Editor) jumpToSlot(key string, y float32) {
+	c := ui.Current()
+	e.scrollGlide.active = false
+	to := min(max(0, y-24), e.outlineState.scrollMax)
+	if c.Preferences().ReduceMotion {
+		e.Scroll.SetY(to)
+		return
+	}
+	e.outlineState.jump = outlineJump{slot: key, from: e.Scroll.Y(), to: to, last: e.Scroll.Y(), start: c.Now()}
+	e.startScrollLoop()
+}
+
 // stepJump moves a jump on; scrolling by hand stops it.
 func (e *Editor) stepJump() {
 	c := ui.Current()
 	j := &e.outlineState.jump
-	if j.id == "" {
+	if !j.active() {
 		return
 	}
 	if d := e.Scroll.Y() - j.last; d > 1 || d < -1 {
-		j.id = ""
+		*j = outlineJump{}
 		return
 	}
-	if hi, ok := e.handleIDs[j.id]; ok {
+	if j.slot != "" {
+		if rc, ok := e.SlotRect(j.slot); ok {
+			j.to = min(max(0, rc.Y-24), e.outlineState.scrollMax)
+		}
+	} else if hi, ok := e.handleIDs[j.id]; ok {
 		h := *e.indexedHandle(hi)
 		j.to = min(max(0, h.top-24), e.outlineState.scrollMax)
+	} else if rc, ok := e.BlockRect(j.id); ok {
+		j.to = min(max(0, rc.Y-24), e.outlineState.scrollMax)
 	}
 	t := float32(c.Now().Sub(j.start)) / float32(jumpDuration)
 	if t >= 1 {
 		e.Scroll.SetY(j.to)
-		j.id = ""
+		*j = outlineJump{}
 		return
 	}
 	t = 1 - (1-t)*(1-t)*(1-t)

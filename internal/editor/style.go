@@ -49,6 +49,8 @@ type Page struct {
 	FindMatch, FindCurrent s.Color
 	// Comment holds Plate-style inline comment highlight and margin badge tokens.
 	Comment CommentStyle
+	// Changes holds inline and block change marker colors.
+	Changes ChangeStyle
 	// OnMarker is drawn on Marker, as a pin's plus.
 	OnMarker s.Color
 	// Popover is the fill of menus and floating bars.
@@ -169,6 +171,17 @@ type CommentStyle struct {
 	BadgeActiveInk              s.Color
 }
 
+// ChangeStyle holds the page colors for inline and block change markers.
+type ChangeStyle struct {
+	AddedSpan    s.Color
+	AddedBlock   s.Color
+	AddedBar     s.Color
+	RemovedSpan  s.Color
+	RemovedBlock s.Color
+	RemovedBar   s.Color
+	RemovedText  s.Color
+}
+
 // pageOf fills a Page from the theme where the host left it empty.
 func pageOf(p Page, t *ui.Theme) Page {
 	zero := s.Color{}
@@ -242,6 +255,24 @@ func pageOf(p Page, t *ui.Theme) Page {
 		set(&p.Comment.BadgeActive, amber.Alpha(.16))
 		set(&p.Comment.BadgeInk, t.Text.Alpha(.55))
 		set(&p.Comment.BadgeActiveInk, s.Hex("#B45309"))
+	}
+	ch := &p.Changes
+	if t.Dark {
+		set(&ch.AddedSpan, t.Success.Alpha(.24))
+		set(&ch.AddedBlock, t.Success.Alpha(.12))
+		set(&ch.AddedBar, t.Success)
+		set(&ch.RemovedSpan, t.Danger.Alpha(.20))
+		set(&ch.RemovedBlock, t.Danger.Alpha(.11))
+		set(&ch.RemovedBar, t.Warning.Mix(t.Danger, .45))
+		set(&ch.RemovedText, t.TextMuted.Mix(t.Danger, .25))
+	} else {
+		set(&ch.AddedSpan, t.Success.Alpha(.18))
+		set(&ch.AddedBlock, t.Success.Alpha(.10))
+		set(&ch.AddedBar, t.Success)
+		set(&ch.RemovedSpan, t.Danger.Alpha(.12))
+		set(&ch.RemovedBlock, t.Danger.Alpha(.075))
+		set(&ch.RemovedBar, t.Warning.Mix(t.Danger, .55))
+		set(&ch.RemovedText, t.TextMuted.Mix(t.Danger, .30))
 	}
 	set(&p.TagFill, t.Accent.Alpha(.1))
 	if p.Tags == ([TagPaletteSize]TagBadge{}) {
@@ -411,6 +442,7 @@ func samePage(a, b Page) bool {
 		a.DangerCell == b.DangerCell &&
 		a.FindMatch == b.FindMatch &&
 		a.FindCurrent == b.FindCurrent &&
+		a.Changes == b.Changes &&
 		a.OnMarker == b.OnMarker &&
 		a.Popover == b.Popover &&
 		a.TagFill == b.TagFill &&

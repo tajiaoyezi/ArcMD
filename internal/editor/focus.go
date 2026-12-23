@@ -17,10 +17,7 @@ func (e *Editor) paintDim(p *ui.Painter, bounds ui.Rect, t *ui.Theme) {
 		if h.id == owner {
 			continue
 		}
-		bottom := e.contentEnd
-		if j+1 < len(e.handles) {
-			bottom = e.indexedHandle(j + 1).top
-		}
+		bottom := e.handleBottom(j)
 		dy := e.ownerVisualDY(h.id)
 		if bottom+dy < e.Scroll.Y() || h.top+dy > e.Scroll.Y()+e.viewport {
 			continue

@@ -1117,6 +1117,15 @@ func pageStyle(dark bool) editor.Page {
 			BadgeInk:        style.Hex("#1F2329").Alpha(0.55),
 			BadgeActiveInk:  style.Hex("#B45309"),
 		},
+		Changes: editor.ChangeStyle{
+			AddedSpan:    style.RGBA(22, 163, 74, 0.18),
+			AddedBlock:   style.RGBA(22, 163, 74, 0.10),
+			AddedBar:     style.Hex("#15803D"),
+			RemovedSpan:  style.RGBA(220, 38, 38, 0.12),
+			RemovedBlock: style.RGBA(220, 38, 38, 0.075),
+			RemovedBar:   style.Hex("#C2410C"),
+			RemovedText:  style.Hex("#8A5A55"),
+		},
 		// Text colors and highlights, by document.TextColors and
 		// document.TextHighlights name.
 		TextColors: map[string]style.Color{
@@ -1298,6 +1307,15 @@ func darkPageStyle() editor.Page {
 			BadgeActive:     style.Hex("#FBBF24").Alpha(0.20),
 			BadgeInk:        white.Alpha(0.62),
 			BadgeActiveInk:  style.Hex("#FCD34D"),
+		},
+		Changes: editor.ChangeStyle{
+			AddedSpan:    style.RGBA(74, 222, 128, 0.24),
+			AddedBlock:   style.RGBA(74, 222, 128, 0.12),
+			AddedBar:     style.Hex("#4ADE80"),
+			RemovedSpan:  style.RGBA(248, 113, 113, 0.20),
+			RemovedBlock: style.RGBA(248, 113, 113, 0.11),
+			RemovedBar:   style.Hex("#FB923C"),
+			RemovedText:  style.Hex("#C9A3A1"),
 		},
 		TextColors: map[string]style.Color{
 			"gray": style.Hex("#8F959E"), "red": style.Hex("#F76964"), "orange": style.Hex("#FF9A2E"), "yellow": style.Hex("#FFC60A"),
