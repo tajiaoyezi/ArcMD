@@ -807,10 +807,7 @@ func (e *Editor) blockBottom(j int) float32 {
 	if e.handles[j].pairSide < 0 {
 		j++
 	}
-	if j+1 < len(e.handles) {
-		return e.indexedHandle(j + 1).top
-	}
-	return e.contentEnd
+	return e.handleBottom(j)
 }
 
 func (e *Editor) clearBlockDrag() {

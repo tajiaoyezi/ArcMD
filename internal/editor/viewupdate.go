@@ -55,7 +55,7 @@ func (e *Editor) bindView() *editorMount {
 	m.next = ui.OnFrame(func(ui.Frame) bool { m.revision.Set(m.revision.Peek() + 1); return false })
 	m.next.Stop()
 	m.glide = ui.OnFrame(func(ui.Frame) bool { return e.stepScrollAnimations() })
-	if !e.scrollGlide.active && e.outlineState.jump.id == "" {
+	if !e.scrollGlide.active && !e.outlineState.jump.active() {
 		m.glide.Stop()
 	}
 	if e.mounts == nil {
@@ -123,7 +123,7 @@ func (e *Editor) notifyScrollbars(dx, dy float32) {
 func (e *Editor) stepScrollAnimations() bool {
 	e.stepJump()
 	e.stepScrollGlide()
-	return e.scrollGlide.active || e.outlineState.jump.id != ""
+	return e.scrollGlide.active || e.outlineState.jump.active()
 }
 
 func (e *Editor) repaintSurfaces() {

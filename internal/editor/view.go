@@ -126,6 +126,7 @@ type Editor struct {
 	rowYOff, decYOff                               fenwick64
 	handleYOff, foldYOff                           fenwick64
 	resizerYOff, outlineYOff                       fenwick64
+	slotYOff                                       fenwick64
 	handleEnds                                     []blockSliceEnd
 	hasLazyY                                       bool
 	rows                                           []row
@@ -421,6 +422,14 @@ type Editor struct {
 	changes                     Changes
 	hasChanges                  bool
 	changeIdx                   changeIndex
+	slots                       []Slot
+	laidSlots                   []laidSlot
+	slotIDs                     map[string]int
+	laidSlotSpec                []slotSpec
+	laidSlotsDisabled           bool
+	staticPreview               bool
+	slotLayoutRev               uint64
+	pendingScroll               pendingTargetScroll
 	codeMaxHeight               float32
 	imageMaxHeight              float32
 	codeExpanded                map[string]bool
@@ -758,7 +767,7 @@ func CalloutName(tone string) string {
 // blockHandle is the grip beside a top-level block, with the add button
 // before it; top is where the block begins, where a dragged block drops.
 type blockSliceEnd struct {
-	rowEnd, decEnd, resEnd, foldEnd, outEnd int
+	rowEnd, decEnd, resEnd, foldEnd, outEnd, slotEnd int
 }
 
 type blockHandle struct {
@@ -1110,6 +1119,9 @@ type Options struct {
 	OnCommentHover      func(threadID string)
 	// Changes highlights added, removed, and format-only diffs on the page.
 	Changes Changes
+	// Slots reserves vertical space between top-level blocks for host-provided
+	// native controls. Empty leaves layout and rendering unchanged.
+	Slots []Slot
 }
 
 func New(markdown string) *Editor { return FromOwnedDocument(ImportMarkdown(markdown)) }
@@ -1410,6 +1422,8 @@ func View(e *Editor, o Options) ui.Element {
 		e.onCommentBlockClick = o.OnCommentBlockClick
 		e.onCommentHover = o.OnCommentHover
 		e.setChanges(o.Changes)
+		e.setSlots(o.Slots)
+		e.staticPreview = o.StaticPreviewHeight > 0
 
 		if cb := o.SetOutline; cb != nil {
 			o.SetOutline = func(open bool) { mount.options.Outline = open; cb(open) }
@@ -1913,6 +1927,7 @@ func View(e *Editor, o Options) ui.Element {
 					height := e.scrollContentHeight(o.Footer != nil)
 					e.outlineState.scrollMax = max(0, height-e.viewport)
 					e.revealPending()
+					e.runPendingScroll()
 					targetH := max(height, e.viewport)
 					if !contentStyled || o.Width != lastContentW || targetH != lastContentH || leftReserve != lastLeftReserve {
 						contentStyled = true
@@ -2336,6 +2351,8 @@ func (e *Editor) layout(o Options) {
 	e.fontRevision = o.FontRevision
 	e.compactMargins, e.hideHeader = o.CompactMargins, o.HideHeader
 	e.pdfBodyFont, e.pdfBodyLatinFont, e.pdfCodeFont = o.PDFBodyFont, o.PDFBodyLatinFont, o.PDFCodeFont
+	e.setSlots(o.Slots)
+	e.staticPreview = o.StaticPreviewHeight > 0
 	e.pageZoom = clampPageZoom(o.Zoom)
 	z := e.zoomFactor()
 	defer func() { e.laidInline, e.laidEscape = e.inlineEditing, e.showingEscape() }()
@@ -2363,9 +2380,12 @@ func (e *Editor) layout(o Options) {
 	finishResize := e.resizePending && (!o.Resizing || e.resizeBatch)
 	refreshResize := e.resizePending && e.resizeScroll != e.Scroll.Y()
 	zoomChanged := e.laidPage.has && e.laidPage.zoom != pageKey.zoom
+	slotsSame, slotsHeightsOnly := e.classifySlotChange(o)
 	anchor := resizeAnchor{}
 	if e.resizePending || o.Resizing || zoomChanged {
 		anchor = e.resizeAnchor()
+	} else if !slotsSame && e.ready && e.Scroll.Y() > 0 {
+		anchor = e.materializeAnchor()
 	}
 	pageSame := sameLayoutPageKey(e.laidPage, pageKey)
 	findKey := ""
@@ -2405,10 +2425,15 @@ func (e *Editor) layout(o Options) {
 		headerSlotH = e.headerSlotH
 	}
 	same := !finishResize && !refreshResize && !embedStale && e.ready && e.width == o.Width && e.cacheTheme == *o.Theme && pageSame && e.laidFM == fmKey && e.laidHeaderSlotH == headerSlotH && e.laidMath == e.mathEditing && e.laidMermaid == e.mermaidEditing && e.laidBoard == e.boardEditing && e.laidModalBoard == e.boardModalID && e.laidPDF == e.pdfBrowsing && e.laidModalPDF == e.pdfModalID && e.laidBook == e.bookBrowsing && e.laidModalBook == e.bookModalID && e.laidFindKey == findKey && e.laidInline == e.inlineEditing
-	if same && e.cacheRevision == e.Revision() && e.laidEscape == e.showingEscape() {
+	if same && slotsSame && e.cacheRevision == e.Revision() && e.laidEscape == e.showingEscape() {
 		return
 	}
-	if same && e.relayoutText(o) {
+	if same && slotsHeightsOnly && e.cacheRevision == e.Revision() && e.laidEscape == e.showingEscape() {
+		if e.relayoutSlots(o) {
+			return
+		}
+	}
+	if same && slotsSame && e.relayoutText(o) {
 		e.cacheRevision = e.Revision()
 		return
 	}
@@ -2532,6 +2557,8 @@ func (e *Editor) layout(o Options) {
 	e.outline = e.outline[:0]
 	e.foldButtons = e.foldButtons[:0]
 	e.handleEnds = e.handleEnds[:0]
+	e.laidSlots = e.laidSlots[:0]
+	slotGroups := e.buildSlotGroups(o)
 	for i := 0; i < len(e.Doc.Blocks); i++ {
 		b := e.Doc.Blocks[i]
 		if hidden[b.ID] != "" {
@@ -2540,6 +2567,7 @@ func (e *Editor) layout(o Options) {
 		if e.printing && b.Kind == "raw" && isHTMLCommentBlock(b.Text()) {
 			continue
 		}
+		e.emitSlotsBefore(slotGroups, b.ID, &y, z)
 		// Lay out two consecutive compact knowledge card embeds side by side
 		// ONLY when the user explicitly paired them via manual drag (pair=1);
 		// a lone or unpaired compact card sits at half-width on its own row.
@@ -2554,7 +2582,7 @@ func (e *Editor) layout(o Options) {
 				if e.printing && nb.Kind == "raw" && isHTMLCommentBlock(nb.Text()) {
 					continue
 				}
-				if e.compactCardEmbedAt(nb) && hasCardPairLabel(nb.Text()) {
+				if len(slotGroups[nb.ID]) == 0 && e.compactCardEmbedAt(nb) && hasCardPairLabel(nb.Text()) {
 					nextIdx = j
 				}
 				break
@@ -2612,6 +2640,7 @@ func (e *Editor) layout(o Options) {
 					resEnd:  len(e.resizers),
 					foldEnd: len(e.foldButtons),
 					outEnd:  len(e.outline),
+					slotEnd: len(e.laidSlots),
 				})
 			}
 			if nb != nil {
@@ -2637,6 +2666,7 @@ func (e *Editor) layout(o Options) {
 						resEnd:  len(e.resizers),
 						foldEnd: len(e.foldButtons),
 						outEnd:  len(e.outline),
+						slotEnd: len(e.laidSlots),
 					})
 				}
 				i = nextIdx
@@ -2722,9 +2752,26 @@ func (e *Editor) layout(o Options) {
 				resEnd:  len(e.resizers),
 				foldEnd: len(e.foldButtons),
 				outEnd:  len(e.outline),
+				slotEnd: len(e.laidSlots),
 			})
 		}
 		y += h
+	}
+	e.emitSlotsBefore(slotGroups, "", &y, z)
+	if len(e.laidSlots) > 0 {
+		if e.slotIDs == nil {
+			e.slotIDs = make(map[string]int, len(e.laidSlots))
+		}
+		clear(e.slotIDs)
+		for i, sl := range e.laidSlots {
+			e.slotIDs[sl.key] = i
+		}
+	} else if e.slotIDs != nil {
+		clear(e.slotIDs)
+	}
+	e.recordLaidSlotSpec(o)
+	if !slotsSame || len(e.laidSlots) > 0 {
+		e.slotLayoutRev++
 	}
 	outlineDigest := fnvMixUint64(14695981039346656037, uint64(len(e.outline)))
 	for _, item := range e.outline {
@@ -2788,6 +2835,7 @@ func (e *Editor) layout(o Options) {
 		e.foldYOff.reset(len(e.foldButtons))
 		e.resizerYOff.reset(len(e.resizers))
 		e.outlineYOff.reset(len(e.outline))
+		e.slotYOff.reset(len(e.laidSlots))
 	} else {
 		e.rowYOff.reset(0)
 		e.decYOff.reset(0)
@@ -2795,10 +2843,14 @@ func (e *Editor) layout(o Options) {
 		e.foldYOff.reset(0)
 		e.resizerYOff.reset(0)
 		e.outlineYOff.reset(0)
+		e.slotYOff.reset(0)
 	}
 	e.rowSpace.reset(len(e.rows), func(i int) ui.Rect { return e.indexedRow(i).rect })
 	e.decorationSpace.reset(len(e.decorations), func(i int) ui.Rect { return e.indexedDecoration(i).rect })
 	e.restoreResizeAnchor(anchor)
+	if !slotsSame {
+		e.motion.ready = false
+	}
 	if anchorPlaced {
 		e.resizeScroll = e.Scroll.Y()
 	}
@@ -2859,6 +2911,7 @@ func (e *Editor) layoutOptions() Options {
 		LoadRawImage:     e.loadRawImage,
 		LoadWhiteboard:   e.loadWhiteboard,
 		LoadNoteSection:  e.loadNoteSection,
+		Slots:            e.slots,
 	}
 }
 

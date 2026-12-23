@@ -154,7 +154,7 @@ func (e *Editor) reanchorScroll(nextY float32) {
 			e.scrollGlide.pending = nextY
 		}
 	}
-	if e.outlineState.jump.id != "" {
+	if e.outlineState.jump.active() {
 		e.outlineState.jump.from = max(0, e.outlineState.jump.from+dy)
 		e.outlineState.jump.to = max(0, e.outlineState.jump.to+dy)
 		e.outlineState.jump.last = max(0, e.outlineState.jump.last+dy)

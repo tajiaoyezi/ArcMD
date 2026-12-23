@@ -405,10 +405,7 @@ func (e *Editor) BlockBand(id string) (top, bottom float32, ok bool) {
 		return 0, 0, false
 	}
 	h := e.indexedHandle(hi)
-	bottom = e.contentEnd
-	if hi+1 < len(e.handles) {
-		bottom = e.indexedHandle(hi + 1).top
-	}
+	bottom = e.handleBottom(hi)
 	if bottom < h.top {
 		bottom = h.top
 	}
@@ -620,7 +617,7 @@ func (e *Editor) SourceAnchor() SourceAnchor {
 	if e.scrollGlide.active {
 		viewY = e.scrollGlide.to
 	}
-	if e.outlineState.jump.id != "" {
+	if e.outlineState.jump.active() {
 		viewY = e.outlineState.jump.to
 	}
 	if e.bookmarks.reveal != "" {
@@ -697,10 +694,7 @@ func (e *Editor) SourceAnchor() SourceAnchor {
 	}
 	for j := range e.handles {
 		h := *e.indexedHandle(j)
-		bottom := e.contentEnd
-		if j+1 < len(e.handles) {
-			bottom = e.indexedHandle(j + 1).top
-		}
+		bottom := e.handleBottom(j)
 		if bottom >= viewY+16 {
 			return SourceAnchor{BlockID: h.id}
 		}
@@ -753,10 +747,7 @@ func (e *Editor) revealPending() {
 	if ok {
 		h := *e.indexedHandle(hi)
 		if locate {
-			bottom := e.contentEnd
-			if hi+1 < len(e.handles) {
-				bottom = e.indexedHandle(hi + 1).top
-			}
+			bottom := e.handleBottom(hi)
 			bh := max(24, bottom-h.top)
 			vp := e.viewport
 			if locateTargetY >= 0 && vp > 96 {
@@ -825,10 +816,7 @@ func (e *Editor) blockSpan(id string) (ui.Rect, bool) {
 		if e.Doc.Frontmatter == "" || e.hideFrontmatter {
 			return ui.Rect{}, false
 		}
-		bottom := e.contentEnd
-		if len(e.handles) > 0 {
-			bottom = e.indexedHandle(0).top
-		}
+		bottom := e.firstBodyTop()
 		if bottom <= 16 {
 			return ui.Rect{}, false
 		}
@@ -836,10 +824,7 @@ func (e *Editor) blockSpan(id string) (ui.Rect, bool) {
 	}
 	if j, ok := e.handleIDs[id]; ok {
 		h := *e.indexedHandle(j)
-		bottom := e.contentEnd
-		if j+1 < len(e.handles) {
-			bottom = e.indexedHandle(j + 1).top
-		}
+		bottom := e.handleBottom(j)
 		bx, bw := e.padding, e.bodyWidth()
 		if d, ok := e.tableDecoration(id); ok {
 			bx = min(bx, d.rect.X)

@@ -2,6 +2,7 @@ package editor
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/document"
 	s "github.com/egoist/mygo/style"
@@ -990,5 +992,669 @@ func TestChangesVisualSnapshots(t *testing.T) {
 			}
 		})
 		savePNG("changes-deldoc-"+suffix, tt4.Image())
+	}
+}
+
+func assertNear32(t *testing.T, label string, got, want, tol float32) {
+	t.Helper()
+	if diff := abs32(got - want); diff > tol {
+		t.Fatalf("%s = %.3f, want %.3f (diff %.3f > tol %.3f)", label, got, want, diff, tol)
+	}
+}
+
+func TestSlotsLayoutPositionsOutlineMinimapAndScroll(t *testing.T) {
+	h1 := document.NewBlock("heading", "Intro Heading")
+	h1.Level = 1
+	p1 := document.NewBlock("paragraph", "First paragraph before middle slots.")
+	h2 := document.NewBlock("heading", "Target Section")
+	h2.Level = 2
+	p2 := document.NewBlock("paragraph", "Click right here below the middle slots.")
+	h3 := document.NewBlock("heading", "Folded Section")
+	h3.Level = 2
+	p3 := document.NewBlock("paragraph", "Hidden under folded heading initially.")
+	doc := &document.Document{Blocks: []*document.Block{h1, p1, h2, p2, h3, p3}}
+
+	// Baseline without slots.
+	eBase, _, _, _ := newChangesTester(doc.Clone(), false, 900, 420, func(o *Options) {
+		o.Minimap = true
+	})
+	baseContentEnd := eBase.contentEnd
+	baseH1Rect, ok := eBase.BlockRect(h1.ID)
+	if !ok {
+		t.Fatal("missing baseline h1 rect")
+	}
+	baseH2Rect, ok := eBase.BlockRect(h2.ID)
+	if !ok {
+		t.Fatal("missing baseline h2 rect")
+	}
+	baseP2Rect, ok := eBase.BlockRect(p2.ID)
+	if !ok {
+		t.Fatal("missing baseline p2 rect")
+	}
+
+	// Same document with slots at start, two stacked slots before h2, one at end,
+	// plus invalid/duplicate/negative entries that must be handled safely.
+	slots := []Slot{
+		{Key: "top-slot", Before: h1.ID, Height: 60},
+		{Key: "mid-a", Before: h2.ID, Height: 50},
+		{Key: "mid-b", Before: h2.ID, Height: 70},
+		{Key: "mid-a", Before: p2.ID, Height: 999},      // duplicate key ignored
+		{Key: "", Before: p2.ID, Height: 999},           // empty key ignored
+		{Key: "missing", Before: "no-such", Height: 80}, // missing block ignored
+		{Key: "neg-slot", Before: p2.ID, Height: -40},   // negative clamps to 0
+		{Key: "end-slot", Before: "", Height: 90},
+	}
+	e, tt, _, _ := newChangesTester(doc, false, 900, 620, func(o *Options) {
+		o.Minimap = true
+		o.Slots = slots
+	})
+
+	// Check SlotRect positions and ordering.
+	topRc, ok := e.SlotRect("top-slot")
+	if !ok {
+		t.Fatal("missing top-slot rect")
+	}
+	assertNear32(t, "top-slot.Y", topRc.Y, baseH1Rect.Y, 0.01)
+	assertNear32(t, "top-slot.H", topRc.H, 60, 0.01)
+	assertNear32(t, "top-slot.X", topRc.X, e.Padding(), 0.01)
+	assertNear32(t, "top-slot.W", topRc.W, e.BodyWidth(), 0.01)
+
+	h1Rc, ok := e.BlockRect(h1.ID)
+	if !ok {
+		t.Fatal("missing h1 rect")
+	}
+	assertNear32(t, "h1.Y shifted by top-slot", h1Rc.Y, baseH1Rect.Y+60, 0.01)
+
+	midA, ok := e.SlotRect("mid-a")
+	if !ok {
+		t.Fatal("missing mid-a rect")
+	}
+	midB, ok := e.SlotRect("mid-b")
+	if !ok {
+		t.Fatal("missing mid-b rect")
+	}
+	assertNear32(t, "mid-a.Y", midA.Y, baseH2Rect.Y+60, 0.01)
+	assertNear32(t, "mid-a.H", midA.H, 50, 0.01)
+	assertNear32(t, "mid-b.Y", midB.Y, midA.Y+50, 0.01)
+	assertNear32(t, "mid-b.H", midB.H, 70, 0.01)
+
+	h2Rc, ok := e.BlockRect(h2.ID)
+	if !ok {
+		t.Fatal("missing h2 rect")
+	}
+	assertNear32(t, "h2.Y shifted by top+mid", h2Rc.Y, baseH2Rect.Y+60+50+70, 0.01)
+
+	// BlockBand / BlockRect of p1 must stop at mid-a, not swallow mid-a + mid-b.
+	_, p1Bot, ok := e.BlockBand(p1.ID)
+	if !ok {
+		t.Fatal("missing p1 BlockBand")
+	}
+	assertNear32(t, "p1 BlockBand bottom stops at mid-a", p1Bot, midA.Y, 0.01)
+
+	p2Rc, ok := e.BlockRect(p2.ID)
+	if !ok {
+		t.Fatal("missing p2 rect")
+	}
+	assertNear32(t, "p2.Y shifted by top+mid", p2Rc.Y, baseP2Rect.Y+180, 0.01)
+
+	negRc, ok := e.SlotRect("neg-slot")
+	if !ok || negRc.H != 0 {
+		t.Fatalf("neg-slot expected H=0, got ok=%v rect=%+v", ok, negRc)
+	}
+	if _, ok := e.SlotRect("missing"); ok {
+		t.Fatal("slot with unknown Before must not be laid out")
+	}
+
+	endRc, ok := e.SlotRect("end-slot")
+	if !ok {
+		t.Fatal("missing end-slot rect")
+	}
+	assertNear32(t, "end-slot.Y", endRc.Y, baseContentEnd+180, 0.01)
+	assertNear32(t, "end-slot.H", endRc.H, 90, 0.01)
+	assertNear32(t, "contentEnd includes all slots", e.contentEnd, baseContentEnd+60+50+70+90, 0.01)
+
+	// Outline heading Y must follow the shifted heading position.
+	foundH2Outline := false
+	for i := range e.outline {
+		item := e.indexedOutline(i)
+		if item.id == h2.ID {
+			foundH2Outline = true
+			assertNear32(t, "outline h2.Y", item.y, h2Rc.Y, 0.01)
+		}
+	}
+	if !foundH2Outline {
+		t.Fatal("h2 missing from outline")
+	}
+
+	// Minimap profile must leave empty rows across the tall middle slot gap and
+	// rebuild when slot height changes.
+	prof1 := *e.minimapProfile()
+	builds1 := e.minimap.builds
+	totalH := e.minimapTotalHeight()
+	midSlotCenterRow := int(float64(midA.Y+60) / float64(totalH) * minimapRows)
+	if midSlotCenterRow >= 0 && midSlotCenterRow < minimapRows && prof1.rows[midSlotCenterRow].tone != minimapToneNone {
+		t.Fatalf("minimap row %d inside slot gap should be empty, got tone=%v", midSlotCenterRow, prof1.rows[midSlotCenterRow].tone)
+	}
+	changeOptions(e, func(o *Options) {
+		o.Slots = []Slot{
+			{Key: "top-slot", Before: h1.ID, Height: 60},
+			{Key: "mid-a", Before: h2.ID, Height: 120},
+			{Key: "mid-b", Before: h2.ID, Height: 70},
+			{Key: "end-slot", Before: "", Height: 90},
+		}
+	})
+	tt.Frame()
+	_ = e.minimapProfile()
+	if e.minimap.builds <= builds1 {
+		t.Fatalf("minimap profile did not rebuild after slot height change (builds=%d)", e.minimap.builds)
+	}
+
+	// Clicking directly on p2 (below the slots) must place the caret inside p2.
+	bounds, ok := tt.Find("文档")
+	if !ok {
+		t.Fatal("missing writing surface")
+	}
+	p2RowIdx := e.rowIDs[p2.ID]
+	p2Row := e.indexedRow(p2RowIdx)
+	clickPt := ui.Point{X: bounds.X + p2Row.x + 24, Y: bounds.Y + p2Row.y + 8}
+	tt.ClickAt(clickPt)
+	tt.Frame()
+	if got := e.Engine.LeafAt(e.Caret).Block.ID; got != p2.ID {
+		t.Fatalf("click below slots placed caret in block %q, want %q", got, p2.ID)
+	}
+
+	// SmoothScrollToSlot and SmoothScrollToBlock (including unfolding a folded
+	// section) must smoothly animate scroll toward target using tt.Advance.
+	var tallBlocks []*document.Block
+	tallBlocks = append(tallBlocks, h1, p1, h2, p2)
+	for i := range 30 {
+		tallBlocks = append(tallBlocks, document.NewBlock("paragraph", fmt.Sprintf("Spacer paragraph %d to make document scrollable.", i)))
+	}
+	tallBlocks = append(tallBlocks, h3, p3)
+	docTall := &document.Document{Blocks: tallBlocks}
+	e2, tt2, _, _ := newChangesTester(docTall, false, 900, 320, func(o *Options) {
+		o.Slots = []Slot{
+			{Key: "deep-slot", Before: h3.ID, Height: 80},
+			{Key: "tail-slot", Before: "", Height: 60},
+		}
+	})
+	e2.toggleFold(h3.ID)
+	tt2.Frame()
+	if _, visible := e2.BlockRect(p3.ID); visible {
+		t.Fatal("expected p3 to be hidden while h3 is folded")
+	}
+	if e2.SmoothScrollToSlot("does-not-exist") {
+		t.Fatal("SmoothScrollToSlot should return false for unknown key")
+	}
+	if e2.SmoothScrollToBlock("does-not-exist") {
+		t.Fatal("SmoothScrollToBlock should return false for unknown block")
+	}
+
+	if !e2.SmoothScrollToSlot("deep-slot") {
+		t.Fatal("SmoothScrollToSlot(deep-slot) returned false")
+	}
+	tt2.Frame()
+	for range 20 {
+		tt2.Advance(25 * time.Millisecond)
+	}
+	deepRc, ok := e2.SlotRect("deep-slot")
+	if !ok {
+		t.Fatal("missing deep-slot rect")
+	}
+	wantSlotScroll := min(max(0, deepRc.Y-24), e2.outlineState.scrollMax)
+	assertNear32(t, "SmoothScrollToSlot settled Scroll.Y", e2.Scroll.Y(), wantSlotScroll, 4)
+
+	// Reset to top and SmoothScrollToBlock(p3.ID) which is currently folded.
+	e2.Scroll.SetY(0)
+	tt2.Frame()
+	if !e2.SmoothScrollToBlock(p3.ID) {
+		t.Fatal("SmoothScrollToBlock(p3) returned false")
+	}
+	tt2.Frame()
+	for range 20 {
+		tt2.Advance(25 * time.Millisecond)
+	}
+	p3Rc, ok := e2.BlockRect(p3.ID)
+	if !ok {
+		t.Fatal("SmoothScrollToBlock did not unfold p3")
+	}
+	wantBlockScroll := min(max(0, p3Rc.Y-24), e2.outlineState.scrollMax)
+	assertNear32(t, "SmoothScrollToBlock settled Scroll.Y", e2.Scroll.Y(), wantBlockScroll, 4)
+}
+
+func TestSlotsHeightChangeAboveViewportKeepsContentSteady(t *testing.T) {
+	blocks := make([]*document.Block, 40)
+	for i := range blocks {
+		blocks[i] = document.NewBlock("paragraph", fmt.Sprintf("Paragraph %02d with steady visible content.", i))
+	}
+	doc := &document.Document{Blocks: blocks}
+	e, tt, _, _ := newChangesTester(doc, false, 860, 320, func(o *Options) {
+		o.Slots = []Slot{
+			{Key: "above-1", Before: blocks[2].ID, Height: 60},
+			{Key: "above-2", Before: blocks[5].ID, Height: 40},
+			{Key: "below-1", Before: blocks[28].ID, Height: 50},
+		}
+	})
+
+	// Scroll to show blocks around index 20 so above-1 and above-2 are strictly above viewport.
+	b20Rc, ok := e.BlockRect(blocks[20].ID)
+	if !ok {
+		t.Fatal("missing block 20 rect")
+	}
+	e.Scroll.SetY(b20Rc.Y - 40)
+	tt.Frame()
+
+	screenY := func(id string) float32 {
+		rc, ok := e.BlockRect(id)
+		if !ok {
+			t.Fatalf("missing rect for %s", id)
+		}
+		return rc.Y - e.Scroll.Y()
+	}
+	beforeScreenY := screenY(blocks[20].ID)
+	beforeScrollY := e.Scroll.Y()
+
+	// Grow above-viewport slots via height-only fast path.
+	changeOptions(e, func(o *Options) {
+		o.Slots = []Slot{
+			{Key: "above-1", Before: blocks[2].ID, Height: 210}, // +150
+			{Key: "above-2", Before: blocks[5].ID, Height: 90},  // +50
+			{Key: "below-1", Before: blocks[28].ID, Height: 50},
+		}
+	})
+	tt.Frame()
+	assertNear32(t, "screen Y after growing above-viewport slots", screenY(blocks[20].ID), beforeScreenY, 0.5)
+	assertNear32(t, "Scroll.Y compensated by +200", e.Scroll.Y(), beforeScrollY+200, 0.5)
+
+	// Shrink above-viewport slot.
+	changeOptions(e, func(o *Options) {
+		o.Slots = []Slot{
+			{Key: "above-1", Before: blocks[2].ID, Height: 30}, // -180
+			{Key: "above-2", Before: blocks[5].ID, Height: 90},
+			{Key: "below-1", Before: blocks[28].ID, Height: 50},
+		}
+	})
+	tt.Frame()
+	assertNear32(t, "screen Y after shrinking above-viewport slot", screenY(blocks[20].ID), beforeScreenY, 0.5)
+
+	// Grow below-viewport slot: Scroll.Y must not shift.
+	scrollBeforeBelow := e.Scroll.Y()
+	changeOptions(e, func(o *Options) {
+		o.Slots = []Slot{
+			{Key: "above-1", Before: blocks[2].ID, Height: 30},
+			{Key: "above-2", Before: blocks[5].ID, Height: 90},
+			{Key: "below-1", Before: blocks[28].ID, Height: 180},
+		}
+	})
+	tt.Frame()
+	assertNear32(t, "Scroll.Y unchanged when below-viewport slot grows", e.Scroll.Y(), scrollBeforeBelow, 0.5)
+	assertNear32(t, "screen Y unchanged when below-viewport slot grows", screenY(blocks[20].ID), beforeScreenY, 0.5)
+
+	// Insert a brand-new slot above viewport (structural change -> full relayout).
+	changeOptions(e, func(o *Options) {
+		o.Slots = []Slot{
+			{Key: "above-1", Before: blocks[2].ID, Height: 30},
+			{Key: "above-new", Before: blocks[4].ID, Height: 110},
+			{Key: "above-2", Before: blocks[5].ID, Height: 90},
+			{Key: "below-1", Before: blocks[28].ID, Height: 180},
+		}
+	})
+	tt.Frame()
+	assertNear32(t, "screen Y steady after inserting new slot above viewport", screenY(blocks[20].ID), beforeScreenY, 0.5)
+}
+
+func TestSlotsZoomWidthAndFullWidth(t *testing.T) {
+	p0 := document.NewBlock("paragraph", "First paragraph.")
+	p1 := document.NewBlock("paragraph", "Second paragraph.")
+	doc := &document.Document{Blocks: []*document.Block{p0, p1}}
+
+	e, tt, _, _ := newChangesTester(doc, false, 1100, 460, func(o *Options) {
+		o.Slots = []Slot{{Key: "s1", Before: p1.ID, Height: 80}}
+	})
+
+	for _, zoom := range []float32{0.5, 1.0, 2.0} {
+		changeOptions(e, func(o *Options) {
+			o.Zoom = zoom
+			o.FullWidth = false
+		})
+		tt.Frame()
+		rc, ok := e.SlotRect("s1")
+		if !ok {
+			t.Fatalf("missing s1 rect at zoom %.1f", zoom)
+		}
+		assertNear32(t, fmt.Sprintf("s1.H at zoom %.1f", zoom), rc.H, 80*zoom, 0.05)
+		assertNear32(t, fmt.Sprintf("s1.X at zoom %.1f", zoom), rc.X, e.Padding(), 0.05)
+		assertNear32(t, fmt.Sprintf("s1.W at zoom %.1f", zoom), rc.W, e.BodyWidth(), 0.05)
+		p1Rc, ok := e.BlockRect(p1.ID)
+		if !ok {
+			t.Fatalf("missing p1 rect at zoom %.1f", zoom)
+		}
+		assertNear32(t, fmt.Sprintf("p1 starts at s1 bottom at zoom %.1f", zoom), p1Rc.Y, rc.Y+rc.H, 0.05)
+	}
+
+	// Change window width and toggle FullWidth.
+	changeOptions(e, func(o *Options) {
+		o.Zoom = 1.0
+		o.FullWidth = false
+	})
+	tt.Resize(1400, 460)
+	tt.Frame()
+	rcNormal, ok := e.SlotRect("s1")
+	if !ok {
+		t.Fatal("missing s1 rect at 1400 normal")
+	}
+	assertNear32(t, "s1.W normal 1400", rcNormal.W, e.BodyWidth(), 0.05)
+
+	changeOptions(e, func(o *Options) {
+		o.FullWidth = true
+	})
+	tt.Frame()
+	rcFull, ok := e.SlotRect("s1")
+	if !ok {
+		t.Fatal("missing s1 rect at 1400 full-width")
+	}
+	assertNear32(t, "s1.W full-width 1400", rcFull.W, e.BodyWidth(), 0.05)
+	if rcFull.W <= rcNormal.W+100 {
+		t.Fatalf("FullWidth slot width %.1f did not expand beyond normal %.1f", rcFull.W, rcNormal.W)
+	}
+
+	tt.Resize(680, 460)
+	tt.Frame()
+	rcNarrow, ok := e.SlotRect("s1")
+	if !ok {
+		t.Fatal("missing s1 rect at 680 full-width")
+	}
+	assertNear32(t, "s1.W narrow 680", rcNarrow.W, e.BodyWidth(), 0.05)
+	if rcNarrow.W >= rcFull.W-100 {
+		t.Fatalf("narrow window slot width %.1f did not shrink below %.1f", rcNarrow.W, rcFull.W)
+	}
+}
+
+func TestSlotsLongDocumentVirtualizationMatchesFullLayout(t *testing.T) {
+	const numBlocks = 5000
+	const numSlots = 100
+	blocks := make([]*document.Block, numBlocks)
+	for i := range blocks {
+		if i%5 == 0 {
+			blocks[i] = document.NewBlock("paragraph", fmt.Sprintf("Long paragraph #%d with enough repeated prose to wrap cleanly across multiple lines inside the column.", i))
+		} else {
+			blocks[i] = document.NewBlock("paragraph", fmt.Sprintf("Short paragraph #%d.", i))
+		}
+	}
+	slots := make([]Slot, 0, numSlots)
+	for i := range numSlots - 1 {
+		target := blocks[i*(numBlocks/(numSlots-1))].ID
+		slots = append(slots, Slot{
+			Key:    fmt.Sprintf("slot-%03d", i),
+			Before: target,
+			Height: float32(48 + (i%4)*16),
+		})
+	}
+	slots = append(slots, Slot{Key: "slot-end", Before: "", Height: 72})
+
+	doc := &document.Document{Blocks: blocks}
+	e, tt, _, _ := newChangesTester(doc, false, 900, 500, func(o *Options) {
+		o.Slots = slots
+	})
+	if !e.shouldVirtualize() || !e.hasLazyY {
+		t.Fatalf("expected virtualized lazy layout for %d blocks (shouldVirtualize=%v hasLazyY=%v)", numBlocks, e.shouldVirtualize(), e.hasLazyY)
+	}
+
+	// Scroll to middle and tail, then materialize all remaining rows so we can
+	// verify Fenwick slot shifts match an exact fresh layout with every hint exact.
+	midSlot, ok := e.SlotRect("slot-050")
+	if !ok {
+		t.Fatal("missing slot-050")
+	}
+	e.Scroll.SetY(max(0, midSlot.Y-80))
+	tt.Frame()
+	tt.Frame()
+
+	// While scrolled at middle, grow an earlier slot via O(log N) relayoutSlots
+	// and verify the visible middle block stays rock-steady on screen.
+	midBlockID := blocks[2500].ID
+	midRcBefore, _ := e.BlockRect(midBlockID)
+	midScreenBefore := midRcBefore.Y - e.Scroll.Y()
+	updatedSlots := append([]Slot(nil), slots...)
+	updatedSlots[10].Height += 90
+	changeOptions(e, func(o *Options) { o.Slots = updatedSlots })
+	tt.Frame()
+	midRcAfter, _ := e.BlockRect(midBlockID)
+	assertNear32(t, "5000-block middle stays steady after earlier slot grows", midRcAfter.Y-e.Scroll.Y(), midScreenBefore, 0.5)
+
+	// Scroll to the end of the 5000-paragraph document.
+	e.Scroll.SetY(e.outlineState.scrollMax)
+	tt.Frame()
+	tt.Frame()
+
+	// Materialize all rows in the virtualized editor, then compare every slot
+	// and sampled block position against a fresh complete layout of the same doc.
+	allRows := make([]int, len(e.rows))
+	for i := range allRows {
+		allRows[i] = i
+	}
+	e.materializeRows(allRows, &e.cacheTheme)
+	gotSlots := make([]ui.Rect, len(updatedSlots))
+	for i, sl := range updatedSlots {
+		rc, ok := e.SlotRect(sl.Key)
+		if !ok {
+			t.Fatalf("missing materialized slot %s", sl.Key)
+		}
+		gotSlots[i] = rc
+	}
+	gotEnd := e.contentEnd
+	gotLastBlk, _ := e.BlockRect(blocks[numBlocks-1].ID)
+
+	// Build a reference layout with every exact height hint already populated.
+	e.ready = false
+	e.layout(e.mount.options)
+	allRef := make([]int, len(e.rows))
+	for i := range allRef {
+		allRef[i] = i
+	}
+	e.materializeRows(allRef, &e.cacheTheme)
+
+	assertNear32(t, "5000-block contentEnd matches full layout", gotEnd, e.contentEnd, 1.0)
+	wantLastBlk, _ := e.BlockRect(blocks[numBlocks-1].ID)
+	assertNear32(t, "5000-block last block Y matches full layout", gotLastBlk.Y, wantLastBlk.Y, 1.0)
+	for i, sl := range updatedSlots {
+		wantRc, ok := e.SlotRect(sl.Key)
+		if !ok {
+			t.Fatalf("missing ref slot %s", sl.Key)
+		}
+		assertNear32(t, fmt.Sprintf("slot %s Y", sl.Key), gotSlots[i].Y, wantRc.Y, 1.0)
+		assertNear32(t, fmt.Sprintf("slot %s H", sl.Key), gotSlots[i].H, wantRc.H, 0.01)
+	}
+}
+
+func TestSlotsIncrementalEditsMatchFullRelayout(t *testing.T) {
+	runCase := func(t *testing.T, count int) {
+		t.Helper()
+		blocks := make([]*document.Block, count)
+		for i := range blocks {
+			blocks[i] = document.NewBlock("paragraph", fmt.Sprintf("Paragraph %d initial line.", i))
+		}
+		mid := count / 2
+		slots := []Slot{
+			{Key: "s-head", Before: blocks[0].ID, Height: 44},
+			{Key: "s-mid", Before: blocks[mid].ID, Height: 68},
+			{Key: "s-tail", Before: "", Height: 52},
+		}
+		doc := &document.Document{Blocks: blocks}
+		e, tt, _, _ := newChangesTester(doc, false, 780, 420, func(o *Options) {
+			o.Slots = slots
+		})
+
+		// Edit a paragraph BEFORE s-mid so it wraps to multiple lines (incremental relayoutText).
+		beforeBlk := blocks[1]
+		leafBefore, ok := e.Engine.LeafByID(beforeBlk.ID)
+		if !ok {
+			t.Fatal("missing leafBefore")
+		}
+		e.SetSelection(leafBefore.End, leafBefore.End)
+		e.ReplaceText(nil, " "+strings.Repeat("wrapping incremental edit text ", 12))
+		tt.Frame()
+
+		// Also edit a paragraph AFTER s-mid.
+		afterBlk := blocks[mid]
+		leafAfter, ok := e.Engine.LeafByID(afterBlk.ID)
+		if !ok {
+			t.Fatal("missing leafAfter")
+		}
+		e.SetSelection(leafAfter.End, leafAfter.End)
+		e.ReplaceText(nil, " "+strings.Repeat("post-slot wrapping text ", 10))
+		tt.Frame()
+
+		// Snapshot incremental geometry.
+		incContentEnd := e.contentEnd
+		incHeight := e.height
+		incSlots := make(map[string]ui.Rect, len(slots))
+		for _, sl := range slots {
+			rc, ok := e.SlotRect(sl.Key)
+			if !ok {
+				t.Fatalf("missing incremental slot %s", sl.Key)
+			}
+			incSlots[sl.Key] = rc
+		}
+		checkIDs := []string{blocks[0].ID, blocks[1].ID, blocks[2].ID, blocks[mid].ID, blocks[count-1].ID}
+		incBlocks := make(map[string]ui.Rect, len(checkIDs))
+		for _, id := range checkIDs {
+			rc, ok := e.BlockRect(id)
+			if !ok {
+				t.Fatalf("missing incremental block %s", id)
+			}
+			incBlocks[id] = rc
+		}
+
+		// Force a full fresh layout and compare.
+		e.ready = false
+		e.layout(e.mount.options)
+		assertNear32(t, "contentEnd matches full relayout", incContentEnd, e.contentEnd, 0.5)
+		assertNear32(t, "height matches full relayout", incHeight, e.height, 0.5)
+		for _, sl := range slots {
+			want, ok := e.SlotRect(sl.Key)
+			if !ok {
+				t.Fatalf("missing full-layout slot %s", sl.Key)
+			}
+			assertNear32(t, "slot "+sl.Key+" Y", incSlots[sl.Key].Y, want.Y, 0.5)
+			assertNear32(t, "slot "+sl.Key+" H", incSlots[sl.Key].H, want.H, 0.01)
+		}
+		for _, id := range checkIDs {
+			want, ok := e.BlockRect(id)
+			if !ok {
+				t.Fatalf("missing full-layout block %s", id)
+			}
+			assertNear32(t, "block "+id+" Y", incBlocks[id].Y, want.Y, 0.5)
+		}
+	}
+
+	t.Run("eager", func(t *testing.T) { runCase(t, 12) })
+	t.Run("virtualized", func(t *testing.T) { runCase(t, 900) })
+}
+
+func TestSlotsExcludedFromPrintThumbnailAndDocument(t *testing.T) {
+	p0 := document.NewBlock("paragraph", "Alpha paragraph above slot.")
+	p1 := document.NewBlock("paragraph", "Beta paragraph below slot.")
+	p2 := document.NewBlock("paragraph", "Gamma paragraph at the end.")
+	doc := &document.Document{Blocks: []*document.Block{p0, p1, p2}}
+	slots := []Slot{
+		{Key: "slot-marker-xyz", Before: p1.ID, Height: 140},
+		{Key: "slot-tail-xyz", Before: "", Height: 120},
+	}
+
+	// 1. Pagination (Print / PDF): identical with or without slots.
+	pg, th := changesTestPageAndTheme(false)
+	eNoSlots := FromDocument(doc.Clone())
+	oNoSlots := Options{Theme: th, Page: pg, Width: 760}
+	pagesBase := eNoSlots.Paginate(oNoSlots, 220)
+	endBase := eNoSlots.contentEnd
+
+	eWithSlots := FromDocument(doc.Clone())
+	oWithSlots := Options{Theme: th, Page: pg, Width: 760, Slots: slots}
+	pagesSlotted := eWithSlots.Paginate(oWithSlots, 220)
+	if len(pagesSlotted) != len(pagesBase) {
+		t.Fatalf("Paginate page count with slots = %d, want %d", len(pagesSlotted), len(pagesBase))
+	}
+	for i := range pagesBase {
+		assertNear32(t, fmt.Sprintf("page %d top", i), pagesSlotted[i], pagesBase[i], 0.01)
+	}
+	assertNear32(t, "Paginate contentEnd ignores slots", eWithSlots.contentEnd, endBase, 0.01)
+	if len(eWithSlots.laidSlots) != 0 {
+		t.Fatalf("Paginate must not lay out slots, got %d", len(eWithSlots.laidSlots))
+	}
+
+	// 2. Thumbnail (StaticPreviewHeight > 0): identical layout and pixels.
+	eThumbBase, ttThumbBase, _, _ := newChangesTester(doc.Clone(), false, 720, 320, func(o *Options) {
+		o.StaticPreviewHeight = 320
+	})
+	eThumbSlot, ttThumbSlot, _, _ := newChangesTester(doc.Clone(), false, 720, 320, func(o *Options) {
+		o.StaticPreviewHeight = 320
+		o.Slots = slots
+	})
+	assertNear32(t, "thumbnail contentEnd ignores slots", eThumbSlot.contentEnd, eThumbBase.contentEnd, 0.01)
+	if len(eThumbSlot.laidSlots) != 0 {
+		t.Fatalf("thumbnail must not lay out slots, got %d", len(eThumbSlot.laidSlots))
+	}
+	if !bytes.Equal(ttThumbBase.Image().Pix, ttThumbSlot.Image().Pix) {
+		t.Fatal("thumbnail image with slots differs from baseline without slots")
+	}
+
+	// 3. Document content, find, select-all, copy, word count, undo, export, and cross-slot selection.
+	e, tt, _, _ := newChangesTester(doc.Clone(), false, 760, 460, func(o *Options) {
+		o.Slots = slots
+	})
+	if len(e.Doc.Blocks) != 3 {
+		t.Fatalf("Doc.Blocks mutated by slots: got %d", len(e.Doc.Blocks))
+	}
+	wantMD := ExportMarkdown(doc)
+	if gotMD := ExportMarkdown(e.Doc); gotMD != wantMD {
+		t.Fatalf("ExportMarkdown changed with slots:\ngot:  %q\nwant: %q", gotMD, wantMD)
+	}
+	if e.CanUndo() {
+		t.Fatal("adding slots must not create an undo entry")
+	}
+	wantWords := eNoSlots.wordCount()
+	if gotWords := e.wordCount(); gotWords != wantWords {
+		t.Fatalf("wordCount with slots = %d, want %d", gotWords, wantWords)
+	}
+	e.FindText("slot-marker-xyz")
+	tt.Frame()
+	if total := len(e.find.matches); total != 0 {
+		t.Fatalf("find matched slot key: total=%d", total)
+	}
+	e.closeFind()
+
+	// Two-stage selectAll: first selects the current block, second selects the whole document.
+	e.selectAll()
+	e.selectAll()
+	allText := e.SelectedText()
+	if strings.Contains(allText, "slot-marker-xyz") || !strings.Contains(allText, "Alpha") || !strings.Contains(allText, "Gamma") {
+		t.Fatalf("unexpected selectAll text: %q", allText)
+	}
+	var copied string
+	e.copySelection(func(s string) { copied = s })
+	if strings.Contains(copied, "slot-marker-xyz") || !strings.Contains(copied, "Beta") {
+		t.Fatalf("unexpected copied text: %q", copied)
+	}
+
+	// Selection can span cleanly across the slot between p0 and p1.
+	l0, _ := e.Engine.LeafByID(e.Doc.Blocks[0].ID)
+	l1, _ := e.Engine.LeafByID(e.Doc.Blocks[1].ID)
+	e.SetSelection(l0.Start+6, l1.Start+4)
+	tt.Frame()
+	if got := e.SelectedText(); !strings.Contains(got, "paragraph above slot.") || !strings.Contains(got, "Beta") {
+		t.Fatalf("cross-slot selection text = %q", got)
+	}
+
+	// 4. Empty Changes and empty Slots produce identical layout and pixels.
+	ePlain, ttPlain, _, _ := newChangesTester(doc.Clone(), false, 760, 360, nil)
+	eEmpty, ttEmpty, _, _ := newChangesTester(doc.Clone(), false, 760, 360, func(o *Options) {
+		o.Changes = Changes{}
+		o.Slots = nil
+	})
+	assertNear32(t, "empty contentEnd", eEmpty.contentEnd, ePlain.contentEnd, 0.001)
+	assertNear32(t, "empty height", eEmpty.height, ePlain.height, 0.001)
+	if !bytes.Equal(ttPlain.Image().Pix, ttEmpty.Image().Pix) {
+		t.Fatal("empty Changes and empty Slots altered rendered pixels")
 	}
 }

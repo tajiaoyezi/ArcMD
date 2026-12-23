@@ -743,7 +743,7 @@ func (e *Editor) paintChangeLeftBars(p *ui.Painter, bounds ui.Rect, rowSlack flo
 					docTop = r0.rect.Y
 				}
 			}
-			docBot := max(docTop, e.contentEnd-8*z)
+			docBot := max(docTop, e.handleBottom(len(e.handles)-1)-8*z)
 			fullH := (docBot - docTop) * progress
 			barEnd := docTop + fullH
 			visTop := max(docTop, top)
@@ -1080,5 +1080,445 @@ func (e *Editor) paintRowChangeSpansForeground(p *ui.Painter, bounds ui.Rect, r 
 				}
 			}
 		}
+	}
+}
+
+// Slot reserves vertical space between top-level blocks for a host-provided
+// native control. Slots are purely layout overlays: they never enter the
+// document model, undo history, find, copy, word count, Markdown export,
+// print/PDF output, or static thumbnails.
+type Slot struct {
+	Key    string  // stable identity: preserves focus, caret, and typed text
+	Before string  // ID of top-level block it stands before; "" appends at the end
+	Height float32 // height to reserve in unzoomed DIPs
+	Build  func()  // mounts the control inside the reserved area
+}
+
+type slotSpec struct {
+	key    string
+	before string
+	height float32
+}
+
+type laidSlot struct {
+	key          string
+	before       string
+	baseH        float32
+	y            float32
+	h            float32
+	beforeHandle int
+	afterHandle  int
+	rowStart     int
+	decStart     int
+	resStart     int
+	foldStart    int
+	outStart     int
+	yApplied     float64
+}
+
+type pendingTargetScroll struct {
+	blockID string
+	slotKey string
+}
+
+func sanitizeSlotHeight(h float32) float32 {
+	if h <= 0 || math.IsNaN(float64(h)) || math.IsInf(float64(h), 0) {
+		return 0
+	}
+	return h
+}
+
+func (e *Editor) setSlots(slots []Slot) {
+	if len(slots) == 0 {
+		e.slots = nil
+		return
+	}
+	seen := make(map[string]bool, len(slots))
+	clean := make([]Slot, 0, len(slots))
+	for _, sl := range slots {
+		if sl.Key == "" || seen[sl.Key] {
+			continue
+		}
+		seen[sl.Key] = true
+		sl.Height = sanitizeSlotHeight(sl.Height)
+		clean = append(clean, sl)
+	}
+	e.slots = clean
+}
+
+// slotsDisabled reports whether slots should be omitted from layout and
+// mounting (print, PDF/image export, and static preview thumbnails).
+func (e *Editor) slotsDisabled(o Options) bool {
+	return e.printing || o.StaticPreviewHeight > 0
+}
+
+// classifySlotChange compares the current normalized slots against the spec
+// from the last layout, distinguishing no-op, height-only updates, and
+// structural changes (added, removed, reordered, or retargeted slots).
+func (e *Editor) classifySlotChange(o Options) (same bool, heightsOnly bool) {
+	disabled := e.slotsDisabled(o)
+	if disabled != e.laidSlotsDisabled {
+		if len(e.slots) == 0 && len(e.laidSlotSpec) == 0 {
+			return true, false
+		}
+		return false, false
+	}
+	if disabled {
+		return true, false
+	}
+	if len(e.slots) != len(e.laidSlotSpec) {
+		return false, false
+	}
+	heightsMatch := true
+	for i, sl := range e.slots {
+		prev := e.laidSlotSpec[i]
+		if sl.Key != prev.key || sl.Before != prev.before {
+			return false, false
+		}
+		if sl.Height != prev.height {
+			heightsMatch = false
+		}
+	}
+	if heightsMatch {
+		return true, false
+	}
+	return false, true
+}
+
+func (e *Editor) buildSlotGroups(o Options) map[string][]Slot {
+	if e.slotsDisabled(o) || len(e.slots) == 0 {
+		return nil
+	}
+	groups := make(map[string][]Slot, len(e.slots))
+	for _, sl := range e.slots {
+		groups[sl.Before] = append(groups[sl.Before], sl)
+	}
+	return groups
+}
+
+func (e *Editor) emitSlotsBefore(groups map[string][]Slot, before string, y *float32, z float32) {
+	if len(groups) == 0 {
+		return
+	}
+	list := groups[before]
+	if len(list) == 0 {
+		return
+	}
+	for _, sl := range list {
+		h := sl.Height * z
+		e.laidSlots = append(e.laidSlots, laidSlot{
+			key:          sl.Key,
+			before:       before,
+			baseH:        sl.Height,
+			y:            *y,
+			h:            h,
+			beforeHandle: len(e.handles),
+			afterHandle:  len(e.handles) - 1,
+			rowStart:     len(e.rows),
+			decStart:     len(e.decorations),
+			resStart:     len(e.resizers),
+			foldStart:    len(e.foldButtons),
+			outStart:     len(e.outline),
+		})
+		*y += h
+	}
+}
+
+func (e *Editor) recordLaidSlotSpec(o Options) {
+	e.laidSlotsDisabled = e.slotsDisabled(o)
+	if e.laidSlotsDisabled || len(e.slots) == 0 {
+		e.laidSlotSpec = e.laidSlotSpec[:0]
+		return
+	}
+	if cap(e.laidSlotSpec) < len(e.slots) {
+		e.laidSlotSpec = make([]slotSpec, len(e.slots))
+	} else {
+		e.laidSlotSpec = e.laidSlotSpec[:len(e.slots)]
+	}
+	for i, sl := range e.slots {
+		e.laidSlotSpec[i] = slotSpec{key: sl.Key, before: sl.Before, height: sl.Height}
+	}
+}
+
+func (e *Editor) indexedSlot(i int) *laidSlot {
+	s := &e.laidSlots[i]
+	if e.hasLazyY {
+		if off := e.slotYOff.query64(i); off != s.yApplied {
+			s.y += float32(off - s.yApplied)
+			s.yApplied = off
+		}
+	}
+	return s
+}
+
+// firstBodyTop returns the top Y of the first top-level block or leading slot.
+func (e *Editor) firstBodyTop() float32 {
+	top := e.contentEnd
+	if len(e.handles) > 0 {
+		top = e.indexedHandle(0).top
+	}
+	if len(e.laidSlots) > 0 && e.laidSlots[0].beforeHandle == 0 {
+		if sy := e.indexedSlot(0).y; sy < top {
+			top = sy
+		}
+	}
+	return top
+}
+
+// handleBottom returns the vertical bottom of top-level handle hi in document
+// coordinates, stopping at the first slot that follows hi instead of absorbing
+// slot height into the preceding block.
+func (e *Editor) handleBottom(hi int) float32 {
+	if len(e.laidSlots) > 0 {
+		si := sort.Search(len(e.laidSlots), func(k int) bool {
+			return e.laidSlots[k].beforeHandle > hi
+		})
+		if si < len(e.laidSlots) && e.laidSlots[si].beforeHandle == hi+1 {
+			return e.indexedSlot(si).y
+		}
+	}
+	if hi+1 < len(e.handles) {
+		return e.indexedHandle(hi + 1).top
+	}
+	return e.contentEnd
+}
+
+// relayoutSlots updates laid-out geometry in place when only slot heights
+// changed, avoiding full text reshaping and keeping content steady when slots
+// above the viewport grow or shrink.
+func (e *Editor) relayoutSlots(o Options) bool {
+	if len(e.laidSlots) == 0 {
+		e.recordLaidSlotSpec(o)
+		return true
+	}
+	z := e.zoomFactor()
+	type slotDelta struct {
+		idx       int
+		newBaseH  float32
+		newH      float32
+		dy        float32
+		oldBottom float32
+	}
+	var deltas []slotDelta
+	for _, sl := range e.slots {
+		si, ok := e.slotIDs[sl.Key]
+		if !ok || si < 0 || si >= len(e.laidSlots) {
+			continue
+		}
+		s := e.indexedSlot(si)
+		newH := sl.Height * z
+		dy := newH - s.h
+		if dy == 0 {
+			s.baseH = sl.Height
+			continue
+		}
+		deltas = append(deltas, slotDelta{
+			idx:       si,
+			newBaseH:  sl.Height,
+			newH:      newH,
+			dy:        dy,
+			oldBottom: s.y + s.h,
+		})
+	}
+	if len(deltas) == 0 {
+		e.recordLaidSlotSpec(o)
+		return true
+	}
+	// Apply deltas in laid-out document order.
+	sort.Slice(deltas, func(a, b int) bool { return deltas[a].idx < deltas[b].idx })
+
+	origScrollY := e.Scroll.Y()
+	var scrollDelta float32
+	for _, d := range deltas {
+		s := e.indexedSlot(d.idx)
+		s.baseH = d.newBaseH
+		s.h = d.newH
+		dy := d.dy
+		if e.hasLazyY {
+			e.rowYOff.addRange(s.rowStart, dy)
+			e.rowSpace.shiftSuffix(s.rowStart, dy)
+			e.decYOff.addRange(s.decStart, dy)
+			e.decorationSpace.shiftSuffix(s.decStart, dy)
+			e.handleYOff.addRange(s.beforeHandle, dy)
+			e.foldYOff.addRange(s.foldStart, dy)
+			e.resizerYOff.addRange(s.resStart, dy)
+			e.outlineYOff.addRange(s.outStart, dy)
+			e.slotYOff.addRange(d.idx+1, dy)
+		} else {
+			for j := s.rowStart; j < len(e.rows); j++ {
+				r := e.indexedRow(j)
+				r.rect.Y += dy
+				r.y += dy
+				if f := r.picture; f != nil {
+					f.bounds.Y += dy
+					for k := range f.actions {
+						f.actions[k].bounds.Y += dy
+					}
+				}
+			}
+			e.rowSpace.refitSuffix(s.rowStart)
+			for j := s.decStart; j < len(e.decorations); j++ {
+				dc := e.indexedDecoration(j)
+				dc.rect.Y += dy
+				if dc.table.H > 0 {
+					dc.table.Y += dy
+				}
+				for k := range dc.rows {
+					dc.rows[k] += dy
+				}
+			}
+			e.decorationSpace.refitSuffix(s.decStart)
+			for j := s.beforeHandle; j < len(e.handles); j++ {
+				h := e.indexedHandle(j)
+				h.top += dy
+				h.rect.Y += dy
+			}
+			for j := s.resStart; j < len(e.resizers); j++ {
+				rs := e.indexedResizer(j)
+				rs.y += dy
+			}
+			for j := s.foldStart; j < len(e.foldButtons); j++ {
+				f := e.indexedFold(j)
+				f.rect.Y += dy
+			}
+			for j := s.outStart; j < len(e.outline); j++ {
+				item := e.indexedOutline(j)
+				item.y += dy
+			}
+			for k := d.idx + 1; k < len(e.laidSlots); k++ {
+				e.laidSlots[k].y += dy
+			}
+		}
+		e.height += dy
+		e.contentEnd += dy
+		for id, bs := range e.motion.blocks {
+			if mhi, ok := e.handleIDs[id]; ok && mhi >= s.beforeHandle {
+				bs.laidY += dy
+				e.motion.blocks[id] = bs
+			}
+		}
+		if origScrollY > 0 && d.oldBottom <= origScrollY+0.5 {
+			scrollDelta += dy
+		}
+	}
+	e.recordLaidSlotSpec(o)
+	e.slotLayoutRev++
+	if scrollDelta != 0 {
+		nextY := max(0, origScrollY+scrollDelta)
+		if e.viewport > 0 {
+			maxY := max(0, e.scrollContentHeight(o.Footer != nil)-e.viewport)
+			nextY = min(nextY, maxY)
+		}
+		e.reanchorScroll(nextY)
+	}
+	return true
+}
+
+// BlockRect returns the laid-out bounds of blockID in editor content
+// coordinates (the same coordinate space as Scroll.Y and BoundsForRange), or
+// false when blockID is not present or is currently hidden under a fold.
+func (e *Editor) BlockRect(blockID string) (ui.Rect, bool) {
+	if e == nil || blockID == "" {
+		return ui.Rect{}, false
+	}
+	if hi, ok := e.handleIDs[blockID]; ok {
+		top := e.indexedHandle(hi).top
+		bottom := e.handleBottom(hi)
+		bx, bw := e.padding, e.bodyWidth()
+		if d, hasTable := e.tableDecoration(blockID); hasTable {
+			bx = min(bx, d.rect.X)
+			bw = max(bw, d.rect.W)
+		}
+		return ui.Rect{X: bx, Y: top, W: bw, H: max(0, bottom-top)}, true
+	}
+	if di, ok := e.decorationIDs[blockID]; ok {
+		return e.indexedDecoration(di).rect, true
+	}
+	if ri, ok := e.rowIDs[blockID]; ok {
+		return e.indexedRow(ri).rect, true
+	}
+	return ui.Rect{}, false
+}
+
+// SlotRect returns the laid-out bounds of the slot with key in editor content
+// coordinates, or false when no laid-out slot has that key.
+func (e *Editor) SlotRect(key string) (ui.Rect, bool) {
+	if e == nil || key == "" {
+		return ui.Rect{}, false
+	}
+	si, ok := e.slotIDs[key]
+	if !ok || si < 0 || si >= len(e.laidSlots) {
+		return ui.Rect{}, false
+	}
+	s := e.indexedSlot(si)
+	return ui.Rect{X: e.padding, Y: s.y, W: e.bodyWidth(), H: s.h}, true
+}
+
+// SmoothScrollToBlock smoothly scrolls to bring blockID into view, unfolding
+// any folded ancestor first. It returns false when blockID is not in the document.
+func (e *Editor) SmoothScrollToBlock(blockID string) bool {
+	if e == nil || blockID == "" || e.blockByID(blockID) == nil {
+		return false
+	}
+	if e.Engine.Reveal(blockID) {
+		e.unfoldPending = true
+		e.sync()
+		e.ready = false
+	}
+	e.pendingScroll = pendingTargetScroll{blockID: blockID}
+	e.invalidate()
+	return true
+}
+
+// SmoothScrollToSlot smoothly scrolls to bring the slot with key into view,
+// unfolding its anchor block if needed. It returns false when no active slot
+// has that key.
+func (e *Editor) SmoothScrollToSlot(key string) bool {
+	if e == nil || key == "" || e.printing || e.staticPreview {
+		return false
+	}
+	found := false
+	before := ""
+	if si, ok := e.slotIDs[key]; ok && si >= 0 && si < len(e.laidSlots) {
+		found = true
+		before = e.laidSlots[si].before
+	} else {
+		for _, sl := range e.slots {
+			if sl.Key == key {
+				if sl.Before == "" || e.blockByID(sl.Before) != nil {
+					found = true
+					before = sl.Before
+				}
+				break
+			}
+		}
+	}
+	if !found {
+		return false
+	}
+	if before != "" && e.Engine.Reveal(before) {
+		e.unfoldPending = true
+		e.sync()
+		e.ready = false
+	}
+	e.pendingScroll = pendingTargetScroll{slotKey: key}
+	e.invalidate()
+	return true
+}
+
+func (e *Editor) runPendingScroll() {
+	p := e.pendingScroll
+	if p.blockID == "" && p.slotKey == "" {
+		return
+	}
+	e.pendingScroll = pendingTargetScroll{}
+	if p.blockID != "" {
+		if rc, ok := e.BlockRect(p.blockID); ok {
+			e.jumpTo(p.blockID, rc.Y)
+		}
+		return
+	}
+	if rc, ok := e.SlotRect(p.slotKey); ok {
+		e.jumpToSlot(p.slotKey, rc.Y)
 	}
 }

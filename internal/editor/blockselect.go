@@ -326,10 +326,7 @@ func (e *Editor) marqueeTo(y float32) {
 	from, to := -1, -1
 	for j := range e.handles {
 		h := *e.indexedHandle(j)
-		end := e.contentEnd
-		if j+1 < len(e.handles) {
-			end = e.indexedHandle(j + 1).top
-		}
+		end := e.handleBottom(j)
 		if end >= top && h.top <= bottom {
 			if from < 0 {
 				from = j
@@ -373,10 +370,7 @@ func (e *Editor) blockSelectionRect(bounds ui.Rect) (ui.Rect, bool) {
 	for i := first; i <= last; i++ {
 		h := e.indexedHandle(i)
 		hTop := h.top
-		hBottom := e.contentEnd
-		if i+1 < len(e.handles) {
-			hBottom = e.indexedHandle(i + 1).top
-		}
+		hBottom := e.handleBottom(i)
 		dy := e.ownerVisualDY(h.id)
 		top, bottom := hTop+dy, hBottom+dy
 		if i == first || top < visTop {
