@@ -14,6 +14,9 @@ func lucide(body string) *ui.SVG {
 var (
 	iconWindowBack       = lucide(`<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="m9 16 3-3 3 3"/>`)
 	iconSidebar          = lucide(`<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>`)
+	iconPanelRight       = lucide(`<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/>`)
+	iconPanelBottom      = lucide(`<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/>`)
+	iconLoader           = lucide(`<path d="M21 12a9 9 0 1 1-6.219-8.56"/>`)
 	iconBack             = lucide(`<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>`)
 	iconForward          = lucide(`<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>`)
 	iconFolder           = lucide(`<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>`)

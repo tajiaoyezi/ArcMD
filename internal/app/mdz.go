@@ -932,7 +932,7 @@ func (a *App) mdzView(d *document, width float32, focus bool) {
 			}
 			ui.Watch(func() mdzEditorConfig {
 				a.watchModel()
-				return mdzEditorConfig{accentFill(a.look), a.optionsRevision, ui.Current().Theme().Dark, a.dockSliding || a.qa.resizing || a.splitResizing || a.sidebarResize.dragging, m.writable}
+				return mdzEditorConfig{accentFill(a.look), a.optionsRevision, ui.Current().Theme().Dark, a.dockSliding || a.qa.resizing || a.side.resizing || a.splitResizing || a.sidebarResize.dragging, m.writable}
 			}, func(next, prev mdzEditorConfig) {
 				if next != prev {
 					ed.SetOptions(a.mdzEditorOptions(editorW, focus, showRail, d))

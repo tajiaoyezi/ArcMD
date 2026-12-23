@@ -15,7 +15,6 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/prefs"
 	"github.com/Ciao1019/ArcMD/internal/search"
 	"github.com/Ciao1019/ArcMD/internal/space"
-	"github.com/Ciao1019/ArcMD/internal/spacegit"
 	"github.com/Ciao1019/ArcMD/internal/uiscroll"
 	"github.com/Ciao1019/ArcMD/internal/uistate"
 	"github.com/Ciao1019/ArcMD/internal/update"
@@ -602,30 +601,23 @@ func (a *App) actions() []action {
 	}
 	cmd(i18n.T("插件…"), "", a.openPlugins)
 	cmd(i18n.T("同步变更与冲突…"), "", a.openGitChanges)
-	cmd(i18n.T("Git 版本控制"), a.keyLabel("git"), a.toggleGitPanel)
-	if sp := a.state.ActiveSpace(); sp != nil && !sp.IsExternal() {
-		isRepo := a.gitPanel.snap.IsRepo && a.gitPanel.spaceID == sp.ID
-		if a.gitPanel.spaceID != sp.ID && sp.Root != "" {
-			isRepo = spacegit.IsRepo(sp.Root)
+	if a.gitSpace() != nil {
+		open, place := i18n.T("Git：打开版本控制"), i18n.T("面板：移到下边")
+		if a.gitPanel.open {
+			open = i18n.T("Git：收起版本控制")
 		}
-		if isRepo {
-			cmd(i18n.T("Git：提交变更"), "", func() {
-				a.openGitPanel()
-			})
-			cmd(i18n.T("Git：拉取 (Pull)"), "", func() {
-				a.openGitPanel()
-				a.gitPull()
-			})
-			cmd(i18n.T("Git：推送 (Push)"), "", func() {
-				a.openGitPanel()
-				a.gitPush()
-			})
+		if a.sideBelow() {
+			place = i18n.T("面板：移到右边")
+		}
+		cmdKey(open, a.keyLabel("git"), "git 提交 历史 分支", a.toggleGitPanel)
+		if a.gitPanel.snap.IsRepo {
+			cmd(i18n.T("Git：提交改动…"), "", a.gitWriteMessage)
+			cmd(i18n.T("Git：拉取"), "", func() { a.gitCommand(a.gitPull) })
+			cmd(i18n.T("Git：推送"), "", func() { a.gitCommand(a.gitPush) })
 		} else {
-			cmd(i18n.T("Git：初始化仓库"), "", func() {
-				a.openGitPanel()
-				a.gitInitRepo()
-			})
+			cmd(i18n.T("Git：在这个空间开启 Git"), "", func() { a.gitCommand(a.gitInitRepo) })
 		}
+		cmdKey(place, a.keyLabel("panel-place"), "面板 位置 git 右边 下边", a.switchSidePlace)
 	}
 	cmd(i18n.T("设置…"), a.keyLabel("settings"), func() { a.openSettings(tabGeneral) })
 	cmd(i18n.T("键盘快捷键"), "", func() { a.openSettings(tabShortcuts) })

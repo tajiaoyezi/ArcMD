@@ -1038,9 +1038,7 @@ func (a *App) commitThreeWayMerge() {
 			a.notify(i18n.T("保存合并结果失败：%v"), err)
 			return
 		}
-		if a.gitPanel.snap.PendingMerge != nil {
-			a.gitPanel.snap.PendingMerge.Conflicts = remaining
-		}
+		a.gitDecided(mergedRel, remaining)
 		delete(a.pageTrees, sp.ID)
 		a.reloadOpenDocsForSpace(sp)
 		a.refreshTree()
@@ -1058,7 +1056,7 @@ func (a *App) commitThreeWayMerge() {
 			return
 		}
 		ms.open = false
-		a.finalizeGitMergeCommit(sp, mergedRel)
+		a.finalizeGitMergeCommit(sp)
 		return
 	}
 

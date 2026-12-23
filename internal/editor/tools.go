@@ -856,7 +856,7 @@ func (e *Editor) readingMinutes() int {
 // wordCornerBadge renders a quiet word-count pill at the bottom-right corner
 // of the document surface, keeping the goal progress bar and menu accessible
 // without cluttering the top toolbar.
-func (e *Editor) wordCornerBadge(rightOffset float32, addon func()) {
+func (e *Editor) wordCornerBadge(rightOffset float32) {
 	c := ui.Current()
 	words, goal := e.wordCount(), e.Doc.Goal
 	count := fmt.Sprintf(i18n.T("%d 字"), words)
@@ -868,88 +868,69 @@ func (e *Editor) wordCornerBadge(rightOffset float32, addon func()) {
 		count = fmt.Sprintf(i18n.T("已选 %d / %d 字"), countWords(text), words)
 	}
 	reached := goal > 0 && words >= goal
-
-	var b ui.Element
-	mountWordMenu := func(positioned bool) {
-		parts := ui.MenuBase(ui.NewSignal(false))
-		b = parts.Trigger
-		if positioned {
-			b.Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Right(14+rightOffset), mygostyle.Bottom(10))
-		}
-		b.Key("word-count").Style(mygostyle.Height(24), mygostyle.Padding(0, 8, 0, 8), mygostyle.Radius(6), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.Cursor(mygostyle.CursorPointer)).Label(count).
-			Tooltip(i18n.T("字数（中文按字、英文按词）· 点击设置字数目标")).KeepFocus()
-		b.Style(mygostyle.Hover(mygostyle.Background(mygostyle.Palette.Text.Alpha(.06))))
-		b.Children(func() {
-			ui.Column().Style(mygostyle.Gap(2), mygostyle.Align(mygostyle.Center)).Children(func() {
-				hover := hoverSignal(b)
-				color := func() mygostyle.Color {
-					if reached {
-						return mygostyle.Palette.Accent
-					}
-					if hover.Get() {
-						return mygostyle.Palette.TextMuted
-					}
-					return mygostyle.Palette.TextMuted.Alpha(.78)
+	parts := ui.MenuBase(ui.NewSignal(false))
+	b := parts.Trigger
+	b.Key("word-count").Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Right(14+rightOffset), mygostyle.Bottom(10), mygostyle.Height(24), mygostyle.Padding(0, 8, 0, 8), mygostyle.Radius(6), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.Cursor(mygostyle.CursorPointer)).Label(count).
+		Tooltip(i18n.T("字数（中文按字、英文按词）· 点击设置字数目标")).KeepFocus()
+	b.Style(mygostyle.Hover(mygostyle.Background(mygostyle.Palette.Text.Alpha(.06))))
+	b.Children(func() {
+		ui.Column().Style(mygostyle.Gap(2), mygostyle.Align(mygostyle.Center)).Children(func() {
+			hover := hoverSignal(b)
+			color := func() mygostyle.Color {
+				if reached {
+					return mygostyle.Palette.Accent
 				}
-				ui.Text(count).Style(mygostyle.FontSize(11.5), mygostyle.TextColor(color), mygostyle.NoWrap(true))
-				if goal > 0 {
-					// A thin bar under the count fills toward the goal.
-					const w = 44
-					done := float32(min(words, goal)) / float32(goal)
-					ui.Box().Style(mygostyle.Width(w), mygostyle.Height(2)).Style(mygostyle.Radius(1), mygostyle.Background(mygostyle.Palette.Text.Alpha(.1))).Children(func() {
-						ui.Box().Style(mygostyle.Width(w*done), mygostyle.Height(2)).Style(mygostyle.Radius(1), mygostyle.Background(mygostyle.Palette.Accent))
-					})
+				if hover.Get() {
+					return mygostyle.Palette.TextMuted
 				}
-			})
-		})
-		opts := GlassPopoverMenuButtonOptions(ui.Untrack(func() *ui.Theme { return c.Theme() }), e.page, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Side: ui.SideTop, Align: mygostyle.End}})
-		GlassPopupPage(parts, opts, func() Page { return e.page }, nil, nil, func(m *PopupMenu) {
-			e.sync()
-			GlassMenuItem(m, iconClock, fmt.Sprintf(i18n.T("约 %d 分钟读完"), e.readingMinutes())).Disabled(true)
+				return mygostyle.Palette.TextMuted.Alpha(.78)
+			}
+			ui.Text(count).Style(mygostyle.FontSize(11.5), mygostyle.TextColor(color), mygostyle.NoWrap(true))
 			if goal > 0 {
-				left := goal - words
-				if left > 0 {
-					GlassMenuItem(m, iconTarget, fmt.Sprintf(i18n.T("距离目标还差 %d 字"), left)).Disabled(true)
-				} else {
-					GlassMenuItem(m, iconCheck, i18n.T("已达成字数目标 🎉")).Disabled(true)
-				}
-			}
-			if e.ReadOnly {
-				return
-			}
-			m.Separator()
-			GlassSubmenuItem(m, iconTarget, i18n.T("字数目标"), func(sub *PopupMenu) {
-				for _, n := range goalPresets {
-					GlassCheckMenuItem(sub, nil, fmt.Sprintf(i18n.T("%d 字"), n), goal == n).OnClick(func() {
-						e.Engine.SetGoal(n)
-					})
-				}
-				sub.Separator()
-				GlassMenuItem(sub, iconPencil, i18n.T("自定义…")).OnClick(func() {
-					e.goalEditing, e.goalText = true, ""
-					e.invalidate()
-					if goal > 0 {
-						e.goalText = fmt.Sprint(goal)
-					}
+				// A thin bar under the count fills toward the goal.
+				const w = 44
+				done := float32(min(words, goal)) / float32(goal)
+				ui.Box().Style(mygostyle.Width(w), mygostyle.Height(2)).Style(mygostyle.Radius(1), mygostyle.Background(mygostyle.Palette.Text.Alpha(.1))).Children(func() {
+					ui.Box().Style(mygostyle.Width(w*done), mygostyle.Height(2)).Style(mygostyle.Radius(1), mygostyle.Background(mygostyle.Palette.Accent))
 				})
-				GlassMenuItem(sub, iconClose, i18n.T("移除目标")).Disabled(goal == 0).OnClick(func() {
-					e.Engine.SetGoal(0)
+			}
+		})
+	})
+	opts := GlassPopoverMenuButtonOptions(ui.Untrack(func() *ui.Theme { return c.Theme() }), e.page, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Side: ui.SideTop, Align: mygostyle.End}})
+	GlassPopupPage(parts, opts, func() Page { return e.page }, nil, nil, func(m *PopupMenu) {
+		e.sync()
+		GlassMenuItem(m, iconClock, fmt.Sprintf(i18n.T("约 %d 分钟读完"), e.readingMinutes())).Disabled(true)
+		if goal > 0 {
+			left := goal - words
+			if left > 0 {
+				GlassMenuItem(m, iconTarget, fmt.Sprintf(i18n.T("距离目标还差 %d 字"), left)).Disabled(true)
+			} else {
+				GlassMenuItem(m, iconCheck, i18n.T("已达成字数目标 🎉")).Disabled(true)
+			}
+		}
+		if e.ReadOnly {
+			return
+		}
+		m.Separator()
+		GlassSubmenuItem(m, iconTarget, i18n.T("字数目标"), func(sub *PopupMenu) {
+			for _, n := range goalPresets {
+				GlassCheckMenuItem(sub, nil, fmt.Sprintf(i18n.T("%d 字"), n), goal == n).OnClick(func() {
+					e.Engine.SetGoal(n)
 				})
+			}
+			sub.Separator()
+			GlassMenuItem(sub, iconPencil, i18n.T("自定义…")).OnClick(func() {
+				e.goalEditing, e.goalText = true, ""
+				e.invalidate()
+				if goal > 0 {
+					e.goalText = fmt.Sprint(goal)
+				}
+			})
+			GlassMenuItem(sub, iconClose, i18n.T("移除目标")).Disabled(goal == 0).OnClick(func() {
+				e.Engine.SetGoal(0)
 			})
 		})
-	}
-
-	if addon != nil {
-		ui.Row().Key("word-corner-row").Style(
-			mygostyle.Position(mygostyle.Absolute), mygostyle.Right(14+rightOffset), mygostyle.Bottom(8),
-			mygostyle.Gap(6), mygostyle.Align(mygostyle.Center),
-		).Children(func() {
-			addon()
-			mountWordMenu(false)
-		})
-	} else {
-		mountWordMenu(true)
-	}
+	})
 	ui.Show(func() bool { e.mount.revision.Get(); return e.goalEditing }, func() { e.goalPopover(b) })
 }
 

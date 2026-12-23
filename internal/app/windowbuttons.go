@@ -104,14 +104,14 @@ func (a *App) docCaptionBlocked(d *document) bool {
 func (a *App) mainWindowButtons() {
 	c := ui.Current()
 	type appearance struct {
-		win                                                           captionWindow
-		maximize, fullscreen, blocked, split, folded, qa, focus, dark bool
-		bar                                                           ui.TitleBar
+		win                                                              captionWindow
+		maximize, fullscreen, blocked, split, folded, panel, focus, dark bool
+		bar                                                              ui.TitleBar
 	}
 	ui.DynamicOn(func() appearance {
 		a.watchModel()
 		win := a.captionWindow()
-		return appearance{win, win != nil && win.IsMaximized(), win == nil || win.IsFullScreen(), a.captionBlocked(), a.splitViewActive(), a.folded(), a.qa.shown > .5, a.focus, a.paperDark, c.TitleBar().Get()}
+		return appearance{win, win != nil && win.IsMaximized(), win == nil || win.IsFullScreen(), a.captionBlocked(), a.splitViewActive(), a.folded(), a.rightPanelShown > .5, a.focus, a.paperDark, c.TitleBar().Get()}
 	}, func(k appearance) {
 		if !k.fullscreen {
 			a.mainCaption()
@@ -129,9 +129,9 @@ func (a *App) mainCaption() {
 	theme := c.Theme()
 	splitActive := a.splitViewActive()
 	switch {
-	case a.focus, splitActive && a.folded() && a.qa.shown <= 0.5:
+	case a.focus, splitActive && a.folded() && a.rightPanelShown <= 0.5:
 		top = (max(bar.Height, 36) - windowButtonSize) / 2
-	case splitActive && !a.folded() && a.qa.shown <= 0.5:
+	case splitActive && !a.folded() && a.rightPanelShown <= 0.5:
 		top = windowCaptionInset + (36-windowButtonSize)/2
 		right = windowCaptionInset + splitPaneBarInset
 		theme = a.documentTheme(a.paperDark)

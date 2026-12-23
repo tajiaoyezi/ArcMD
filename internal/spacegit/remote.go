@@ -26,6 +26,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/transport/client"
 	"github.com/go-git/go-git/v5/plumbing/transport/http"
 	gitssh "github.com/go-git/go-git/v5/plumbing/transport/ssh"
+	"github.com/go-git/go-git/v5/storage/memory"
 )
 
 var installProxyOnce sync.Once
@@ -234,6 +235,22 @@ func RemoteMoved(ctx context.Context, root string, cfg RemoteConfig) (bool, erro
 		}
 	}
 	return false, nil
+}
+
+// TestRemote asks the remote at cfg.URL for its branches, without saving
+// anything and without a repository on this machine.
+func TestRemote(ctx context.Context, cfg RemoteConfig) error {
+	auth, err := BuildAuth(cfg)
+	if err != nil {
+		return err
+	}
+	ensureHTTPProxyTransport()
+	remote := git.NewRemote(memory.NewStorage(), &config.RemoteConfig{Name: "origin", URLs: []string{strings.TrimSpace(cfg.URL)}})
+	_, err = remote.ListContext(ctx, &git.ListOptions{Auth: auth})
+	if errors.Is(err, transport.ErrEmptyRemoteRepository) {
+		return nil
+	}
+	return err
 }
 
 // trackedBranch returns the current branch and where the remote had it.

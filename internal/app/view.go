@@ -581,6 +581,7 @@ func (a *App) shortcuts() {
 		a.commandShortcut("history", func() { a.openVersions() })
 		a.commandShortcut("ask", func() { a.toggleQA() })
 		a.commandShortcut("git", func() { a.toggleGitPanel() })
+		a.commandShortcut("panel-place", a.switchSidePlace)
 		a.commandShortcut("export-pdf", func() { a.exportPDF() })
 		a.commandShortcut("reveal", a.revealCurrent)
 		ui.Shortcut(0, ui.KeyBack, func() {
@@ -729,10 +730,7 @@ func (a *App) mainWithDock(dock func() float32) {
 		return a.qaTargetWidth(c.Size().Get().Width, dock())
 	}
 	panel := func() float32 { return target() * progress.Get() }
-	ui.Watch(panel, func(w, _ float32) {
-		a.qa.shown = w
-		a.rightPanelShown = w
-	})
+	ui.Watch(panel, func(w, _ float32) { a.qa.shown = w })
 	ui.Watch(func() bool { a.watchModel(); return a.qa.dragging || !progress.Settled() }, func(resizing, _ bool) { a.qa.resizing = resizing })
 	left := func() float32 {
 		a.watchModel()
@@ -750,14 +748,19 @@ func (a *App) mainWithDock(dock func() float32) {
 		}
 		return 8
 	}
+	side := a.newSideFrame(right, left, func() float32 { return c.Size().Get().Width - dock() - panel() })
+	// beside is the room the side panel takes right of the document.
+	beside := func() float32 { r, _ := side.margins(); return max(0, r-right()) }
+	ui.Watch(func() float32 { return panel() + beside() }, func(w, _ float32) { a.rightPanelShown = w })
 	main.Children(func() {
-		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Padding(0, 0, 8, 0), style.PaddingStart(left), style.PaddingEnd(right)).Children(func() {
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.PaddingStart(left), style.PaddingEnd(func() float32 { return right() + beside() }),
+			style.PaddingBottom(func() float32 { _, bottom := side.margins(); return bottom })).Children(func() {
 			ui.DynamicOn(func() bool { a.watchModel(); return a.splitViewActive() }, func(split bool) {
 				if split {
 					a.splitView()
 					return
 				}
-				cardWidth := func() float32 { return c.Size().Get().Width - dock() - left() - right() - 2 - panel() }
+				cardWidth := func() float32 { return c.Size().Get().Width - dock() - left() - right() - 2 - panel() - beside() }
 				// Unmount the strip in the same frame that hands back the
 				// final row. Waiting for the next model revision flashes it.
 				showTabs := ui.NewMemo(func() bool {
@@ -770,12 +773,12 @@ func (a *App) mainWithDock(dock func() float32) {
 					if a.doc != nil {
 						rel = a.doc.rel
 					}
-					pw := panel()
+					pw := panel() + beside()
 					// A tab strip owns its scroll position and measured tabs.
 					// Neither the dock slide nor a pager tint changes its content.
 					if showTabs.Get() {
 						st := toolbarState{topTabs: true, doc: a.doc, rel: rel, news: a.updates.whatsNewOpen, qa: a.qa.open,
-							gitOpen: a.gitPanel.open, gitDirty: len(a.gitPanel.snap.Changes), gitConflicts: a.gitPanelConflictCount(),
+							git:   a.gitPanel.snap.IsRepo || a.gitPanel.open,
 							panel: int(pw + .5), caption: a.captionWidth(), bar: c.TitleBar().Get(),
 							dark:       a.paperLook.Dark,
 							topTreeRev: a.sidebarRevision}
@@ -794,7 +797,6 @@ func (a *App) mainWithDock(dock func() float32) {
 					return toolbarState{
 						rel: rel, presentation: a.pagePresentation(a.doc), doc: a.doc, library: a.library.open,
 						folded: a.folded(), news: a.updates.whatsNewOpen, zoom: a.pageZoom(), qa: a.qa.open,
-						gitOpen: a.gitPanel.open, gitDirty: len(a.gitPanel.snap.Changes), gitConflicts: a.gitPanelConflictCount(),
 						commentsOpen: commentsOpen, commentsCount: commentsCount,
 						width: int(cw), panel: int(pw + 0.5), caption: a.captionWidth(), bar: c.TitleBar().Get(),
 						dark: a.look.Dark, darkness: int(a.look.darkness*100 + 0.5),
@@ -838,10 +840,9 @@ func (a *App) mainWithDock(dock func() float32) {
 				a.tourMark("bookmarks", card)
 				card.Children(func() {
 					ui.DynamicOn(func() documentPresentation { return a.pagePresentation(a.doc) }, func(state documentPresentation) { a.documentContent(state.doc, ui.Untrack(cardWidth)) })
-					a.gitDeskSummonButton()
 				})
 			})
-			a.gitBottomDock()
+			a.sidePanel(side)
 		})
 		type rightDockState struct {
 			kind   uint8
@@ -925,9 +926,7 @@ type toolbarState struct {
 	library, folded, news bool
 	zoom                  float32
 	qa                    bool
-	gitOpen               bool
-	gitDirty              int
-	gitConflicts          int
+	git                   bool
 	commentsOpen          bool
 	commentsCount         int
 	width, panel          int

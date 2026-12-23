@@ -29,7 +29,7 @@ func (a *App) splitView() {
 	}
 	ui.DynamicOn(func() structure {
 		a.watchModel()
-		k := structure{group: a.split, folded: a.folded(), bar: c.TitleBar().Get(), caption: max(0, a.captionWidth()-a.qa.shown)}
+		k := structure{group: a.split, folded: a.folded(), bar: c.TitleBar().Get(), caption: max(0, a.captionWidth()-a.rightPanelShown)}
 		if a.split != nil {
 			copy(k.panes[:], a.split.panes)
 			k.vertical = a.split.vertical

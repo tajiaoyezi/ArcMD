@@ -48,12 +48,20 @@ const (
 	DefaultAssistantWidth float32 = 380
 )
 
-// Git bottom tool window height bounds and default in DIPs; 0 in prefs.json means DefaultGitPanelHeight.
+// Side panel bounds and defaults in DIPs: its height below the document and its
+// width beside it. 0 in prefs.json means the default.
 const (
 	MinGitPanelHeight     float32 = 210
 	MaxGitPanelHeight     float32 = 520
 	DefaultGitPanelHeight float32 = 310
+	MinGitPanelWidth      float32 = 320
+	MaxGitPanelWidth      float32 = 640
+	DefaultGitPanelWidth  float32 = 420
 )
+
+// PanelBottom in Prefs.PanelPlace puts the side panel below the document. It
+// is on the right by default.
+const PanelBottom = "bottom"
 
 // File sidebar width bounds and default in DIPs; 0 in prefs.json means
 // DefaultSidebarWidth, the Zen-aligned 230.
@@ -141,8 +149,11 @@ type Prefs struct {
 	OutlinePosition string  `json:"outlinePosition,omitempty"`
 	OutlineWidth    float32 `json:"outlineWidth,omitempty"`
 	AssistantWidth  float32 `json:"assistantWidth,omitempty"`
-	GitPanelHeight  float32 `json:"gitPanelHeight,omitempty"`
-	GitPanelWidth   float32 `json:"gitPanelWidth,omitempty"`
+	// The side panel sits right of the document, or below it with PanelPlace
+	// PanelBottom, and keeps a size for each place.
+	PanelPlace     string  `json:"panelPlace,omitempty"`
+	GitPanelHeight float32 `json:"gitPanelHeight,omitempty"`
+	GitPanelWidth  float32 `json:"gitPanelWidth,omitempty"`
 	// SidebarWidth is the docked file sidebar's width. 0 keeps the default 230.
 	SidebarWidth float32 `json:"sidebarWidth,omitempty"`
 	// SidebarClosed folds the file sidebar away across launches; false keeps
@@ -675,6 +686,23 @@ func (p *Prefs) EffectiveGitPanelHeight() float32 {
 	return NormalizeGitPanelHeight(p.GitPanelHeight)
 }
 
+// NormalizeGitPanelWidth clamps width to [MinGitPanelWidth, MaxGitPanelWidth]
+// rounded to whole DIPs, returning DefaultGitPanelWidth for invalid or non-positive values.
+func NormalizeGitPanelWidth(w float32) float32 {
+	if math.IsNaN(float64(w)) || math.IsInf(float64(w), 0) || w <= 0 {
+		return DefaultGitPanelWidth
+	}
+	return min(MaxGitPanelWidth, max(MinGitPanelWidth, float32(math.Round(float64(w)))))
+}
+
+// EffectiveGitPanelWidth returns the side panel's width in DIPs (420 when unset).
+func (p *Prefs) EffectiveGitPanelWidth() float32 {
+	if p == nil {
+		return DefaultGitPanelWidth
+	}
+	return NormalizeGitPanelWidth(p.GitPanelWidth)
+}
+
 // NormalizeSidebarWidth clamps width to [MinSidebarWidth, MaxSidebarWidth]
 // rounded to whole DIPs, returning DefaultSidebarWidth for invalid or non-positive values.
 func NormalizeSidebarWidth(w float32) float32 {
@@ -768,6 +796,17 @@ func (p *Prefs) normalize() {
 		} else {
 			p.GitPanelHeight = h
 		}
+	}
+	if p.GitPanelWidth != 0 {
+		w := NormalizeGitPanelWidth(p.GitPanelWidth)
+		if w == DefaultGitPanelWidth {
+			p.GitPanelWidth = 0
+		} else {
+			p.GitPanelWidth = w
+		}
+	}
+	if p.PanelPlace != PanelBottom {
+		p.PanelPlace = ""
 	}
 	if p.SidebarWidth != 0 {
 		w := NormalizeSidebarWidth(p.SidebarWidth)

@@ -203,7 +203,7 @@ func (a *App) topTabStrip(caption float32, cardWidth func() float32, bar ui.Titl
 			a.openPalette()
 		})
 		if a.gitPanel.snap.IsRepo || a.gitPanel.open {
-			a.topGitToolbarButton(sp)
+			a.topGitToolbarButton()
 		}
 		ask := a.navIconButton("ask", iconAsk, i18n.T("问答"), a.withKey(i18n.T("向当前空间提问"), "ask"), sp == nil)
 		if a.qa.open {

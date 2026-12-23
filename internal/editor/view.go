@@ -1080,7 +1080,6 @@ type Options struct {
 	HideHeader         bool
 	CompactMargins     bool
 	ShowWordBadge      bool
-	BottomRightAddon   func()
 	// Database Linked View embed integration callbacks.
 	LoadDatabase     func(target string) (*database.Store, dbview.Options, uint64, error)
 	OpenDatabase     func(target, viewID string, split bool)
@@ -2073,7 +2072,7 @@ func View(e *Editor, o Options) ui.Element {
 			return countBadge{true, rightReserve + minimapRoom, e.wordCount(), e.Doc.Goal, selStart, selEnd, selRev}
 		}, func(badge countBadge) {
 			if badge.enabled {
-				e.wordCornerBadge(badge.offset, o.BottomRightAddon)
+				e.wordCornerBadge(badge.offset)
 			}
 		})
 		mount.scrollbars = uiscroll.Attach(scroll, uiscroll.Options{

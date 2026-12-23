@@ -239,9 +239,12 @@ type App struct {
 	home     spaceHomeState
 	// qa is the panel of questions about the space (qa.go).
 	qa qaState
-	// gitPanel is the built-in Git right drawer (gitpanel.go, gitrail.go, gitanim.go).
+	// gitPanel is version control (gitpanel.go, gitview.go), and side the
+	// place of its panel right of the document or below it (sidedock.go).
 	gitPanel gitPanelState
-	// rightPanelShown is the animated width of whichever right-side dock (QA, comments, or Git) is visible.
+	side     sideDock
+	// rightPanelShown is the animated width of what is right of the document:
+	// the assistant, the comments or the side panel.
 	rightPanelShown float32
 	lastRightPanel  uint8
 	// pager is the strip of spaces the sidebar pages along (spaceswitch.go),

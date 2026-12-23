@@ -31,6 +31,9 @@ func (a *App) topFavoriteWidth(bar ui.TitleBar) float32 {
 	case rightPanelComments:
 		right = max(right, a.commentsPanelTargetWidth(a.windowWidth, 0))
 	}
+	if a.sideBesideDoc() {
+		right = max(right, a.savedSideWidth()+sideMargin+sideDocGap)
+	}
 	available := a.windowWidth - bar.Left - right
 	slots := min(len(a.state.Favorites), topFavoriteMax, max(1, int((available-360)/(2*topFavoriteStep))))
 	return max(0, float32(slots*topFavoriteStep-topFavoriteGap))

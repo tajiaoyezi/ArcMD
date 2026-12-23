@@ -568,7 +568,7 @@ func (a *App) documentEditor(d *document, width float32, focus bool) {
 			canComment:       a.canStartComment(d),
 			dark:             ui.Current().Theme().Dark,
 			readOnly:         d.ed.ReadOnly,
-			resizing:         a.dockSliding || a.qa.resizing || a.splitResizing || a.sidebarResize.dragging,
+			resizing:         a.dockSliding || a.qa.resizing || a.side.resizing || a.splitResizing || a.sidebarResize.dragging,
 		}
 	}, func(next, prev editorConfig) {
 		if next != prev {
@@ -650,7 +650,6 @@ func (a *App) editorOptionsFor(width float32, focus bool, d *document) editor.Op
 		DocTitle:           docTitle,
 		HideFrontmatter:    hasDB,
 		ShowWordBadge:      true,
-		BottomRightAddon:   a.gitEditorCornerAddonFor(d),
 		Column:             a.prefs.Column(),
 		FullWidth:          a.prefs.FullWidth(),
 		NoAutoPair:         a.prefs.NoAutoPair,
@@ -662,7 +661,7 @@ func (a *App) editorOptionsFor(width float32, focus bool, d *document) editor.Op
 		CodeMaxHeight:      a.prefs.CodeMaxHeight,
 		ImageMaxHeight:     a.prefs.ImageMaxHeight,
 		EmojiSuggest:       suggestEmoji,
-		Resizing:           a.splitResizing || a.qa.resizing || a.dockSliding || a.sidebarResize.dragging || a.gitPanel.dragging,
+		Resizing:           a.splitResizing || a.qa.resizing || a.dockSliding || a.sidebarResize.dragging || a.side.resizing,
 		Width:              width,
 		Theme:              a.documentTheme(dark),
 		Page:               a.pageStyleFor(d, dark),
