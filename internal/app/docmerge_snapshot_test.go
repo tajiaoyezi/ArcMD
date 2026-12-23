@@ -70,9 +70,6 @@ var mergeShots = []mergeShot{
 		return newDatabaseDemo(t, renameTasks(t, "本周任务"), renameTasks(t, "任务清单"))
 	}, func(d *gitDemo) {
 		d.a.gitResolve(docDemoTasks)
-		settleMerge(d.tt)
-		d.merge().choose(d.merge().places[0], chooseBoth)
-		settleMerge(d.tt)
 	}},
 	{"props", newRecordDemo, func(d *gitDemo) { d.a.gitResolve(taskRecord) }},
 	{"props2", newRecordDemo, func(d *gitDemo) {

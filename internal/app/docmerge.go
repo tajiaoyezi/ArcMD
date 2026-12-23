@@ -428,13 +428,18 @@ func (m *docMerge) texts() [3]string {
 			out[0], out[2] = d.diskText, d.diskNow
 		}
 	}
-	for i, text := range out {
-		out[i] = mergeSourceText(m.rel, text)
+	return mergeTexts(m.rel, out)
+}
+
+// mergeTexts are three versions of the file rel as they are merged.
+func mergeTexts(rel string, texts [3]string) [3]string {
+	for i, text := range texts {
+		texts[i] = mergeSourceText(rel, text)
 	}
-	if vault.IsDatabase(m.rel) {
-		out[0], out[1], out[2] = database.MergeTexts(out[0], out[1], out[2])
+	if vault.IsDatabase(rel) {
+		texts[0], texts[1], texts[2], _ = database.MergeTexts(texts[0], texts[1], texts[2])
 	}
-	return out
+	return texts
 }
 
 // mergeSourceText is the text of the file rel as it is merged: Markdown for a
@@ -467,7 +472,8 @@ func countPlaces(conflicts []spacegit.MergeConflict) map[string]int {
 		if !mergesText(cf.Path) {
 			blocks = nil
 		}
-		parts, _ := merge.Places(mergeSourceText(cf.Path, cf.BaseText), mergeSourceText(cf.Path, cf.LocalText), mergeSourceText(cf.Path, cf.RemoteText), blocks)
+		texts := mergeTexts(cf.Path, [3]string{cf.BaseText, cf.LocalText, cf.RemoteText})
+		parts, _ := merge.Places(texts[0], texts[1], texts[2], blocks)
 		n := 0
 		for _, part := range parts {
 			if part.Conflict {

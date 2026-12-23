@@ -501,28 +501,22 @@ func Pull(ctx context.Context, root string, cfg RemoteConfig) (PullResult, error
 			cf.Binary = cf.Binary || e.Mode == filemode.Symlink || isBinaryBytes(data)
 			texts[i] = string(data)
 		}
+		sides := texts
+		if vault.IsDatabase(rel) && !cf.Binary && cf.LocalExists && cf.RemoteExists {
+			var ok bool
+			texts[0], texts[1], texts[2], ok = database.MergeTexts(texts[0], texts[1], texts[2])
+			cf.Binary = !ok
+			tables = append(tables, rel)
+		}
 		// A document one side deleted has no text to merge with.
 		if !cf.Binary && cf.LocalExists && cf.RemoteExists {
-			table := vault.IsDatabase(rel)
-			if table {
-				// Two people who changed neighbouring records did not meet anywhere
-				// but in the table, which is no text of theirs.
-				texts[0], texts[1], texts[2] = database.MergeTexts(texts[0], texts[1], texts[2])
-				tables = append(tables, rel)
-			}
 			sess := merge.NewSession(texts[0], texts[1], texts[2])
 			sess.ApplyNonConflicting()
 			if sess.UnresolvedConflicts() == 0 {
 				var opens error
-				switch {
-				case table:
-					// A database that shows a view the other side deleted cannot be
-					// opened,
-					_, opens = database.DecodeDatabaseMarkdown(sess.ResultText())
-					cf.Binary = opens != nil
-				case strings.EqualFold(filepath.Ext(rel), ".arcmd"):
-					// nor an old .arcmd document with a block in it twice, which
-					// both moved.
+				if strings.EqualFold(filepath.Ext(rel), ".arcmd") {
+					// An old .arcmd document cannot be opened with a block in it
+					// twice, which both moved.
 					_, opens = document.Decode(sess.ResultText())
 				}
 				if opens == nil {
@@ -538,7 +532,7 @@ func Pull(ctx context.Context, root string, cfg RemoteConfig) (PullResult, error
 			conflicts = append(conflicts, cf)
 			continue
 		}
-		cf.BaseText, cf.LocalText, cf.RemoteText = texts[0], texts[1], texts[2]
+		cf.BaseText, cf.LocalText, cf.RemoteText = sides[0], sides[1], sides[2]
 		cf.Snippets = extractConflictSnippets(texts[0], texts[1], texts[2], 4)
 		conflicts = append(conflicts, cf)
 	}

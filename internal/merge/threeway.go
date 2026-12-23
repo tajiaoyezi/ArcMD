@@ -106,9 +106,11 @@ type passage struct {
 	keys  []string // what each line is compared by
 }
 
-// newPassage tells the fences of code apart by whether it begins or ends there.
+// newPassage tells the fences of code apart by whether it begins or ends there,
+// and the lines of a database by what they are about.
 func newPassage(lines []string, marks []mark) passage {
 	p := passage{lines: lines, keys: slices.Clone(lines)}
+	keySchema(lines, p.keys)
 	for _, m := range marks {
 		if m.open {
 			p.keys[m.line] += "\x00"

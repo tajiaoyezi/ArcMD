@@ -1252,8 +1252,8 @@ func (s *Store) EncodeMarkdown(now time.Time) (string, error) {
 	return EncodeDatabaseMarkdownRelative(dbDir, db, snap)
 }
 
-// RefreshSnapshot returns text, the database file dbRel, with its table
-// written anew from the records in the space.
+// RefreshSnapshot returns text, the database file dbRel, with its heading and
+// its table written anew from its schema and the records in the space.
 func RefreshSnapshot(spaceRoot, dbRel, text string, now time.Time) (string, error) {
 	db, err := DecodeDatabaseMarkdown(text)
 	if err != nil {
@@ -1267,7 +1267,7 @@ func RefreshSnapshot(spaceRoot, dbRel, text string, now time.Time) (string, erro
 	if err != nil {
 		return "", err
 	}
-	return withSnapshotOf(text, fresh), nil
+	return withHeading(withSnapshotOf(text, fresh), db.Title), nil
 }
 
 // --- Schema & View Mutations ---

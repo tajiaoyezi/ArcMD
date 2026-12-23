@@ -722,14 +722,13 @@ func TestMergeOfADatabaseWithOwnText(t *testing.T) {
 	d.a.gitResolve(docDemoTasks)
 	settleMerge(d.tt)
 	m := d.merge()
-	if len(m.places) != 2 {
-		t.Fatalf("expected the heading and the name in the schema, got %d places", len(m.places))
+	if len(m.places) != 1 {
+		t.Fatalf("expected only the name in the schema, got %d places", len(m.places))
 	}
-	d.has("第 1 行", "第 7 行")
-	m.choose(m.places[0], chooseLocal)
-	settleMerge(d.tt)
+	d.has("第 7 行")
+	d.lacks("两段都保留") // it has one name
 	d.tap("自己改")
-	ed := m.drafts[m.places[1]]
+	ed := m.drafts[m.places[0]]
 	before, _, ok := strings.Cut(ed.Text(), "本周任务")
 	if !ok {
 		t.Fatalf("the text to change is %q", ed.Text())
@@ -761,9 +760,41 @@ func TestMergeOfADatabaseWithOwnText(t *testing.T) {
 	if err := closed.save("# 任务\n"); err == nil || d.read(docDemoTasks) != was {
 		t.Fatalf("a text that is no database was saved: %v", err)
 	}
-	d.must(closed.save(strings.Replace(was, "| 未开始 |", "| 进行中 |", 1)))
+	d.must(closed.save(strings.Replace(strings.Replace(was, "| 未开始 |", "| 进行中 |", 1), "# 灰度任务", "# 本周任务", 1)))
 	if got := d.read(docDemoTasks); got != was {
-		t.Fatalf("expected the table of the records, got %q", got)
+		t.Fatalf("expected the heading and the table of the records, got %q", got)
+	}
+}
+
+// A view that one side deleted while the other one looked at it leaves nothing
+// to ask, and nothing that cannot be saved.
+func TestMergeOfADatabaseWithoutTheOpenView(t *testing.T) {
+	board := func(s *database.Store) error {
+		return s.AddView(database.ViewConfig{ID: "view_board", Name: "看板", Type: database.ViewBoard}, false)
+	}
+	root := t.TempDir()
+	writeTasks(t, root)
+	editTasks(t, root, board)
+	read := func() string {
+		b, err := os.ReadFile(filepath.Join(root, docDemoTasks))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	was := read()
+	editTasks(t, root, func(s *database.Store) error { return s.DeleteView("view_board") })
+	without := read()
+	writeGitTestDoc(t, root, docDemoTasks, was)
+	editTasks(t, root, func(s *database.Store) error { return s.SetActiveView("view_board") })
+	for _, sides := range [][3]string{{was, without, read()}, {was, read(), without}} {
+		d := newSyncDemo(t, docDemoTasks, sides, persistedConflict{})
+		d.tap("解决冲突")
+		d.noMerge()
+		db, err := database.DecodeDatabaseMarkdown(d.read(docDemoTasks))
+		if err != nil || len(db.Views) != 1 || db.ActiveView != "view_table" {
+			t.Fatalf("got %+v, %v", db, err)
+		}
 	}
 }
 

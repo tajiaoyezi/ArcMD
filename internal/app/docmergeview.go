@@ -14,6 +14,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/merge"
 	"github.com/Ciao1019/ArcMD/internal/uiscroll"
+	"github.com/Ciao1019/ArcMD/internal/vault"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -365,13 +366,13 @@ func textLink(key, label string) ui.Element {
 }
 
 // otherWays are what else the user can do than take a side. A property of the
-// page has one value.
+// page has one value, and so has what stands in the schema of a database.
 func (m *docMerge) otherWays(p *mergePlace) {
 	if p.page {
 		return
 	}
 	ui.Row().Style(s.Gap(2), s.Margin(-2, 0, 2)).Children(func() {
-		if !p.sides[0].gone() && !p.sides[1].gone() {
+		if !p.sides[0].gone() && !p.sides[1].gone() && !vault.IsDatabase(m.rel) {
 			quietButton("merge-both", i18n.T("两段都保留")).OnClick(func() { m.choose(p, chooseBoth) })
 		}
 		quietButton("merge-write", i18n.T("自己改")).OnClick(func() { m.writeOwn(p) })

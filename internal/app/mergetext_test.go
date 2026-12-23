@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Ciao1019/ArcMD/internal/database"
 	model "github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/merge"
@@ -817,5 +818,89 @@ func TestMergeTextRandomDocuments(t *testing.T) {
 				t.Fatalf("round %d, side %d\nbase:\n%s\nlocal:\n%s\nremote:\n%s\nthe page shows\n%s\nthe text has\n%s", round, side, base, local, remote, strip(shown), strip(want))
 			}
 		}
+	}
+}
+
+// Whatever the user decides about each place, a database is one afterwards,
+// with nothing in it twice, and all of one side is what that side has.
+func TestMergeTextOfDatabases(t *testing.T) {
+	rng := rand.New(rand.NewSource(5))
+	asked := 0
+	for round := range 600 {
+		base := database.NewDefault("任务", database.SourceConfig{Type: database.SourceInline})
+		base.Views = append(base.Views, database.ViewConfig{ID: "view_list", Name: "清单", Type: database.ViewList})
+		for i := range 1 + rng.Intn(4) {
+			row := &database.Record{ID: fmt.Sprint("r", i), Title: "写周报", Props: map[string]database.Value{"prop_status": database.TextValue("未开始"), "prop_owner": database.TextValue("林夏")}}
+			base.InlineRows = append(base.InlineRows, row)
+			base.Views[0].ManualOrder = append(base.Views[0].ManualOrder, row.ID)
+		}
+		edit := func(k int) *database.Database {
+			db := base.Clone()
+			for i := range 1 + rng.Intn(4) {
+				name := fmt.Sprint("改", k, i)
+				switch n, at := rng.Intn(8), rng.Intn(len(db.InlineRows)+1); {
+				case n == 0:
+					db.InlineRows = slices.Insert(db.InlineRows, at, &database.Record{ID: "n" + name, Title: "写周报", Props: map[string]database.Value{"prop_status": database.TextValue("未开始")}})
+					db.Views[0].ManualOrder = append(db.Views[0].ManualOrder, "n"+name)
+				case n == 1 && len(db.Views) > 1:
+					db.Views = db.Views[:1]
+				case n == 2 && len(db.Views) > 1:
+					db.Views[1].Name, db.ActiveView = name, "view_list"
+				case n == 3:
+					db.Title = name
+				case n == 4:
+					db.Properties[1+rng.Intn(3)].Name = name
+				case at == len(db.InlineRows):
+					slices.Reverse(db.Views[0].ManualOrder)
+				case n == 5:
+					db.InlineRows = slices.Delete(db.InlineRows, at, at+1)
+				case n == 6:
+					db.InlineRows[at].Title = name
+				default:
+					db.InlineRows[at].Props["prop_owner"] = database.TextValue(name)
+				}
+			}
+			if v, _ := db.ViewByID(db.ActiveView); v == nil {
+				db.ActiveView = "view_table"
+			}
+			return db
+		}
+		var texts [3]string
+		for k, db := range []*database.Database{base, edit(0), edit(1)} {
+			text, err := database.EncodeDatabaseMarkdown(db, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			texts[k] = text
+		}
+		merged := mergeTexts("任务.db.md", texts)
+		m := newMergeText(merged[0], merged[1], merged[2], "任务.db.md")
+		for try := range 6 {
+			for _, p := range m.places {
+				p.choice = chooseLocal + mergeChoice(rng.Intn(2))
+				if try < 2 {
+					p.choice = chooseLocal + mergeChoice(try)
+				}
+				asked++
+			}
+			text := m.text()
+			if try < 2 && text != merged[1+try] {
+				t.Fatalf("round %d: all of side %d is\n%s\nwant\n%s", round, try, text, merged[1+try])
+			}
+			db, err := database.DecodeDatabaseMarkdown(text)
+			if err != nil {
+				t.Fatalf("round %d: %v\n%s", round, err, text)
+			}
+			seen := map[string]bool{}
+			for _, r := range db.InlineRows {
+				if seen[r.ID] {
+					t.Fatalf("round %d: %s is there twice\n%s", round, r.ID, text)
+				}
+				seen[r.ID] = true
+			}
+		}
+	}
+	if asked == 0 {
+		t.Fatal("setup: no conflict came up")
 	}
 }

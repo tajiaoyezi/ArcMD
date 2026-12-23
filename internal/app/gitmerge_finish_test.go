@@ -662,9 +662,18 @@ func TestMergeSaveFailureKeepsDatabase(t *testing.T) {
 			t.Fatalf("%s: merge=%+v same view=%v load=%v save=%v read=%v disk=%q", why, m != nil, d.dbView == view, d.loadErr, d.saveErr, err, disk)
 		}
 	}
-	cloudConflict(t, a, d.rel, "# No database\n").finish()
+	m := cloudConflict(t, a, d.rel, "# No database\n")
+	m.chooseRest(1)
+	settleMerge(tt)
+	m.finish()
 	untouched("not a database")
-	m := cloudConflict(t, a, d.rel, merged)
+	cf := a.loadPersistedConflicts()[0]
+	cf.BaseText, cf.RemoteText = strings.Replace(old, `"name": "状态"`, `"name": "阶段"`, 1), merged
+	a.savePersistedConflicts([]persistedConflict{cf})
+	a.settleOn(d)
+	m = a.openMerge(d)
+	m.chooseRest(1)
+	settleMerge(tt)
 	restore := failWrites(t, a)
 	m.finish()
 	restore()
