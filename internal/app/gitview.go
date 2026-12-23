@@ -585,6 +585,9 @@ func (v *gitView) row(list *gitList, key string, indent func() float32) {
 			if !m.gone.IsZero() {
 				return 1 - sideEase(fx.part(m.gone, 0, gitLeave))
 			}
+			if m.grow == 0 {
+				return 1
+			}
 			return gitGrowEase(fx.part(m.born, 0, m.grow))
 		})
 		inside.Children(func() {

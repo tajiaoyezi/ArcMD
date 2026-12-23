@@ -282,7 +282,9 @@ func (l *gitList) update(fx *gitFX, rows []gitRow, cue gitCue) {
 			m := &r.m
 			m.born = now.Add(millis(come))
 			come += cue.gap
-			m.grow = in.grow
+			if m.grow = in.grow; l.older {
+				m.grow = 0 // the list scrolls by the room it takes
+			}
 			m.rise = gitRise{m.born, 0, in.rise, in.y, in.blur}
 			m.dotAt, m.dotDelay, m.dotTime, m.dotFrom = m.born, in.dot, in.dotTime, in.from
 			if in.sweep > 0 {
