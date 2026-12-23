@@ -13,21 +13,53 @@ type LineRange struct {
 	From, To int
 }
 
+// Origin identifies which side contributed an automatically merged change.
+type Origin uint8
+
+const (
+	OriginLocal Origin = iota
+	OriginRemote
+	OriginBoth
+)
+
+// MergedChange is one change that was applied without asking inside a
+// non-conflict Part. Replacing Part.Lines[From:To] with Base undoes it.
+type MergedChange struct {
+	From, To int // range in Part.Lines; From == To for a deletion
+	Origin   Origin
+	Base     []string // the lines it replaced; empty for an insertion
+}
+
 // Part is a stretch of the merged document: lines both sides agree on, or a
 // conflict expanded to whole top-level blocks where the user has to choose.
 type Part struct {
 	Conflict bool
-	Lines    []string // merged text when Conflict is false
-	Local    []string // whole blocks as this device has them, when Conflict is true
-	Remote   []string // whole blocks as the remote has them, when Conflict is true
+	Lines    []string       // merged text when Conflict is false
+	Merged   []MergedChange // auto-merged changes in Lines, when Conflict is false
+	Base     []string       // B* lines matching Local and Remote, when Conflict is true
+	Local    []string       // whole blocks as this device has them, when Conflict is true
+	Remote   []string       // whole blocks as the remote has them, when Conflict is true
 }
 
 // Places merges base, local, and remote and expands every conflict to whole
 // top-level blocks so no conflict boundary splits a block on either side.
 //
 // blocks returns the line ranges of every top-level block of text, in order
-// and without overlaps. When blocks is nil or returns no ranges, Places falls
-// back to the line-level conflict boundaries from Session.
+// and without overlaps. Block boundaries are determined solely from L* and R*
+// (never expanded for B*). When blocks is nil or returns no ranges, Places
+// falls back to the line-level conflict boundaries from Session.
+//
+// For each non-conflict Part, Merged records every auto-merged chunk that lies
+// wholly inside that Part, in order and without overlaps. Auto-merged chunks
+// that fall wholly or partially into a conflict are omitted because they cannot
+// be undone independently. A pure deletion sitting on the boundary between a
+// non-conflict Part and a conflict attaches to that adjacent non-conflict Part;
+// a pure deletion with no adjacent non-conflict Part (for example, between two
+// adjacent conflicts, or at the start or end of the document next to a
+// conflict) is omitted because there is no non-conflict Part to attach it to.
+// When all content is automatically deleted without conflicts, Places still
+// returns a single non-conflict Part with empty Lines and non-empty Merged so
+// the deletion can be undone.
 //
 // Lines are split with SplitLines and can be reassembled with JoinLines using
 // the returned trailingNewline, which follows the same rule as Session.
@@ -35,6 +67,26 @@ func Places(base, local, remote string, blocks func(text string) []LineRange) (p
 	s := NewSession(base, local, remote)
 	s.ApplyNonConflicting()
 	return placesFromSession(s, blocks), s.TrailingNewline
+}
+
+type autoChunk struct {
+	atomFrom int
+	atomTo   int
+	origin   Origin
+	base     []string
+}
+
+func chunkOrigin(kind ChunkKind) (Origin, bool) {
+	switch kind {
+	case ChunkLeftOnly:
+		return OriginLocal, true
+	case ChunkRightOnly:
+		return OriginRemote, true
+	case ChunkBothSame:
+		return OriginBoth, true
+	default:
+		return 0, false
+	}
 }
 
 // placesFromSession expands the unresolved conflicts of an already auto-merged
@@ -46,6 +98,7 @@ func placesFromSession(s *Session, blocks func(text string) []LineRange) []Part 
 	}
 
 	atomCount := 0
+	bCount := 0
 	lCount := 0
 	rCount := 0
 	hasConflict := false
@@ -54,59 +107,94 @@ func placesFromSession(s *Session, blocks func(text string) []LineRange) []Part 
 		if ch.Kind == ChunkConflict {
 			hasConflict = true
 			atomCount++
+			bCount += len(ch.BaseLines)
 			lCount += len(ch.LeftLines)
 			rCount += len(ch.RightLines)
 		} else {
 			n := len(ch.ResultLines)
 			atomCount += n
+			bCount += n
 			lCount += n
 			rCount += n
 		}
 	}
 
 	// Without conflicts, every chunk is already agreed and no block parsing is
-	// needed.
+	// needed. Keep a single non-conflict Part even when Lines is empty if any
+	// auto-merged deletion occurred, so callers can still undo it.
 	if !hasConflict {
-		if lCount == 0 {
+		var lines []string
+		if lCount > 0 {
+			lines = make([]string, 0, lCount)
+		}
+		var merged []MergedChange
+		for i := range s.Chunks {
+			ch := &s.Chunks[i]
+			from := len(lines)
+			lines = append(lines, ch.ResultLines...)
+			to := len(lines)
+			if origin, ok := chunkOrigin(ch.Kind); ok {
+				merged = append(merged, MergedChange{
+					From:   from,
+					To:     to,
+					Origin: origin,
+					Base:   cloneLines(ch.BaseLines),
+				})
+			}
+		}
+		if len(lines) == 0 && len(merged) == 0 {
 			return nil
 		}
-		lines := make([]string, 0, lCount)
-		for i := range s.Chunks {
-			lines = append(lines, s.Chunks[i].ResultLines...)
-		}
-		return []Part{{Lines: lines}}
+		return []Part{{Lines: lines, Merged: merged}}
 	}
 
-	// Build L* (auto-merged plus local conflicts) and R* (auto-merged plus remote
-	// conflicts) alongside a sequence of atoms. Each agreed line is one atom of
-	// length 1 on both sides, while each conflict chunk is one indivisible atom
-	// spanning LeftLines on L* and RightLines on R* (one side may be empty).
-	// Prefix sums atomL and atomR map each cut x in [0, atomCount] to its
-	// synchronized line positions on L* and R*.
+	// Build B* (auto-merged plus base conflicts), L* (auto-merged plus local
+	// conflicts), and R* (auto-merged plus remote conflicts) alongside a
+	// sequence of atoms. Each agreed line is one atom of length 1 on all three
+	// sides, while each conflict chunk is one indivisible atom spanning
+	// BaseLines on B*, LeftLines on L*, and RightLines on R*. Prefix sums
+	// atomB, atomL, and atomR map each cut x in [0, atomCount] to its
+	// synchronized line positions on B*, L*, and R*.
+	bLines := make([]string, 0, bCount)
 	lLines := make([]string, 0, lCount)
 	rLines := make([]string, 0, rCount)
+	atomB := make([]int, atomCount+1)
 	atomL := make([]int, atomCount+1)
 	atomR := make([]int, atomCount+1)
 	isConflict := make([]bool, atomCount)
+	var autoChunks []autoChunk
 
 	ai := 0
 	for i := range s.Chunks {
 		ch := &s.Chunks[i]
 		if ch.Kind == ChunkConflict {
 			isConflict[ai] = true
+			bLines = append(bLines, ch.BaseLines...)
 			lLines = append(lLines, ch.LeftLines...)
 			rLines = append(rLines, ch.RightLines...)
 			ai++
+			atomB[ai] = len(bLines)
 			atomL[ai] = len(lLines)
 			atomR[ai] = len(rLines)
 			continue
 		}
+		aFrom := ai
 		for _, line := range ch.ResultLines {
+			bLines = append(bLines, line)
 			lLines = append(lLines, line)
 			rLines = append(rLines, line)
 			ai++
+			atomB[ai] = len(bLines)
 			atomL[ai] = len(lLines)
 			atomR[ai] = len(rLines)
+		}
+		if origin, ok := chunkOrigin(ch.Kind); ok {
+			autoChunks = append(autoChunks, autoChunk{
+				atomFrom: aFrom,
+				atomTo:   ai,
+				origin:   origin,
+				base:     ch.BaseLines,
+			})
 		}
 	}
 
@@ -127,16 +215,46 @@ func placesFromSession(s *Session, blocks func(text string) []LineRange) []Part 
 	}
 
 	var parts []Part
-	agreedStartL := -1
-	agreedEndL := -1
+	agreedStart := -1
+	agreedEnd := -1
+	autoIdx := 0
 	flushAgreed := func() {
-		if agreedStartL >= 0 && agreedEndL > agreedStartL {
-			parts = append(parts, Part{
-				Lines: slices.Clone(lLines[agreedStartL:agreedEndL]),
-			})
+		if agreedStart < 0 || agreedEnd <= agreedStart {
+			agreedStart = -1
+			agreedEnd = -1
+			return
 		}
-		agreedStartL = -1
-		agreedEndL = -1
+		baseL := atomL[agreedStart]
+		endL := atomL[agreedEnd]
+
+		// Because autoChunks are ordered by atom position and consecutive
+		// non-conflict super-blocks are coalesced before flushing, an entry
+		// belongs to this Part iff [atomFrom, atomTo] lies within
+		// [agreedStart, agreedEnd]. This naturally excludes chunks partially or
+		// wholly inside a conflict, attaches boundary deletions to their
+		// adjacent non-conflict Part, and drops deletions with no adjacent
+		// non-conflict Part.
+		for autoIdx < len(autoChunks) && autoChunks[autoIdx].atomFrom < agreedStart {
+			autoIdx++
+		}
+		var merged []MergedChange
+		for autoIdx < len(autoChunks) && autoChunks[autoIdx].atomTo <= agreedEnd {
+			ac := autoChunks[autoIdx]
+			merged = append(merged, MergedChange{
+				From:   atomL[ac.atomFrom] - baseL,
+				To:     atomL[ac.atomTo] - baseL,
+				Origin: ac.origin,
+				Base:   cloneLines(ac.base),
+			})
+			autoIdx++
+		}
+
+		parts = append(parts, Part{
+			Lines:  slices.Clone(lLines[baseL:endL]),
+			Merged: merged,
+		})
+		agreedStart = -1
+		agreedEnd = -1
 	}
 
 	for start := 0; start < atomCount; {
@@ -153,14 +271,15 @@ func placesFromSession(s *Session, blocks func(text string) []LineRange) []Part 
 			flushAgreed()
 			parts = append(parts, Part{
 				Conflict: true,
+				Base:     cloneLineRange(bLines, atomB[start], atomB[end]),
 				Local:    cloneLineRange(lLines, atomL[start], atomL[end]),
 				Remote:   cloneLineRange(rLines, atomR[start], atomR[end]),
 			})
 		} else if atomL[end] > atomL[start] {
-			if agreedStartL < 0 {
-				agreedStartL = atomL[start]
+			if agreedStart < 0 {
+				agreedStart = start
 			}
-			agreedEndL = atomL[end]
+			agreedEnd = end
 		}
 		start = end
 	}
@@ -240,6 +359,13 @@ func normalizeBlocks(raw []LineRange, numLines int) []LineRange {
 		}
 	}
 	return merged
+}
+
+func cloneLines(lines []string) []string {
+	if len(lines) == 0 {
+		return nil
+	}
+	return slices.Clone(lines)
 }
 
 func cloneLineRange(lines []string, from, to int) []string {

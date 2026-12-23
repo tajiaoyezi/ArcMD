@@ -169,6 +169,37 @@ func assembleParts(parts []Part, trailingNL, chooseLocal bool) string {
 	return JoinLines(lines, trailingNL)
 }
 
+// assemblePartsBase joins parts by taking Base at every conflict.
+func assemblePartsBase(parts []Part, trailingNL bool) string {
+	var lines []string
+	for _, p := range parts {
+		if !p.Conflict {
+			lines = append(lines, p.Lines...)
+		} else {
+			lines = append(lines, p.Base...)
+		}
+	}
+	return JoinLines(lines, trailingNL)
+}
+
+// undoOneMerged replaces lines[m.From:m.To] with m.Base without mutating lines.
+func undoOneMerged(lines []string, m MergedChange) []string {
+	out := make([]string, 0, len(lines)-(m.To-m.From)+len(m.Base))
+	out = append(out, lines[:m.From]...)
+	out = append(out, m.Base...)
+	out = append(out, lines[m.To:]...)
+	return out
+}
+
+// undoAllMerged applies MergedChange undo operations from back to front.
+func undoAllMerged(lines []string, merged []MergedChange) []string {
+	cur := slices.Clone(lines)
+	for i := len(merged) - 1; i >= 0; i-- {
+		cur = undoOneMerged(cur, merged[i])
+	}
+	return cur
+}
+
 func countConflicts(parts []Part) int {
 	n := 0
 	for _, p := range parts {
@@ -179,12 +210,13 @@ func countConflicts(parts []Part) int {
 	return n
 }
 
-// checkPlacesInvariants verifies Rules 1 through 6 on the output of Places.
+// checkPlacesInvariants verifies all rules on the output of Places.
 func checkPlacesInvariants(t *testing.T, base, local, remote string, blocks func(string) []LineRange, parts []Part, trailingNL bool) {
 	t.Helper()
 
 	sAuto := NewSession(base, local, remote)
 	sAuto.ApplyNonConflicting()
+	bStar := sAuto.ResultText()
 
 	sLocal := NewSession(base, local, remote)
 	sLocal.ApplyNonConflicting()
@@ -200,36 +232,71 @@ func checkPlacesInvariants(t *testing.T, base, local, remote string, blocks func
 		t.Fatalf("trailingNewline = %v, want %v", trailingNL, sAuto.TrailingNewline)
 	}
 
-	// Basic part structure checks.
+	// Basic part structure and MergedChange shape checks.
 	for i, p := range parts {
 		if !p.Conflict {
-			if len(p.Lines) == 0 {
-				t.Fatalf("part[%d] is non-conflict with empty Lines", i)
+			if len(p.Lines) == 0 && len(p.Merged) == 0 {
+				t.Fatalf("part[%d] is non-conflict with both Lines and Merged empty", i)
 			}
-			if len(p.Local) != 0 || len(p.Remote) != 0 {
-				t.Fatalf("part[%d] is non-conflict with Local/Remote populated: %+v", i, p)
+			if len(p.Base) != 0 || len(p.Local) != 0 || len(p.Remote) != 0 {
+				t.Fatalf("part[%d] is non-conflict with Base/Local/Remote populated: %+v", i, p)
 			}
 			if i > 0 && !parts[i-1].Conflict {
 				t.Fatalf("parts[%d] and parts[%d] are adjacent non-conflict parts", i-1, i)
 			}
+			prevTo := 0
+			for j, m := range p.Merged {
+				if m.From < prevTo || m.From > m.To || m.To > len(p.Lines) {
+					t.Fatalf("part[%d].Merged[%d] out of order or bounds: %+v (prevTo=%d, len=%d)",
+						i, j, m, prevTo, len(p.Lines))
+				}
+				if m.From == m.To && len(m.Base) == 0 {
+					t.Fatalf("part[%d].Merged[%d] is an empty no-op change: %+v", i, j, m)
+				}
+				if m.Origin != OriginLocal && m.Origin != OriginRemote && m.Origin != OriginBoth {
+					t.Fatalf("part[%d].Merged[%d] has invalid Origin: %v", i, j, m.Origin)
+				}
+				// Undoing just this change leaves all lines outside [From, To) untouched.
+				undoneOne := undoOneMerged(p.Lines, m)
+				if !slices.Equal(undoneOne[:m.From], p.Lines[:m.From]) ||
+					!slices.Equal(undoneOne[m.From:m.From+len(m.Base)], m.Base) ||
+					!slices.Equal(undoneOne[m.From+len(m.Base):], p.Lines[m.To:]) {
+					t.Fatalf("part[%d].Merged[%d] single undo corrupted surrounding lines", i, j)
+				}
+				prevTo = m.To
+			}
 		} else {
-			if len(p.Lines) != 0 {
-				t.Fatalf("part[%d] is conflict with Lines populated: %+v", i, p)
+			if len(p.Lines) != 0 || len(p.Merged) != 0 {
+				t.Fatalf("part[%d] is conflict with Lines or Merged populated: %+v", i, p)
 			}
 		}
 	}
 
-	// Rule 1: without conflicts, reassembled text matches Session.ResultText() byte-for-byte.
+	// Rule 1 & no-conflict undo: without conflicts, reassembled text matches
+	// Session.ResultText() byte-for-byte, and undoing all Merged from back to
+	// front reproduces Session.BaseLines.
 	if sAuto.UnresolvedConflicts() == 0 {
 		if got := countConflicts(parts); got != 0 {
 			t.Fatalf("expected 0 conflicts, got %d: %+v", got, parts)
 		}
-		if got := assembleParts(parts, trailingNL, true); got != sAuto.ResultText() {
-			t.Fatalf("no-conflict text mismatch:\ngot:  %q\nwant: %q", got, sAuto.ResultText())
+		if got := assembleParts(parts, trailingNL, true); got != bStar {
+			t.Fatalf("no-conflict text mismatch:\ngot:  %q\nwant: %q", got, bStar)
+		}
+		var undone []string
+		if len(parts) == 1 {
+			undone = undoAllMerged(parts[0].Lines, parts[0].Merged)
+		} else if len(parts) > 1 {
+			t.Fatalf("expected at most 1 part when there are no conflicts, got %d", len(parts))
+		}
+		if !slices.Equal(undone, sAuto.BaseLines) {
+			t.Fatalf("undoing all Merged did not restore Session.BaseLines:\ngot:  %q\nwant: %q", undone, sAuto.BaseLines)
 		}
 	}
 
-	// Rule 2: choosing all Local equals L*, choosing all Remote equals R*.
+	// Rule 2 & Base check: choosing all Base == B*, all Local == L*, all Remote == R*.
+	if gotB := assemblePartsBase(parts, trailingNL); gotB != bStar {
+		t.Fatalf("all-base mismatch:\ngot:  %q\nwant: %q", gotB, bStar)
+	}
 	if gotL := assembleParts(parts, trailingNL, true); gotL != lStar {
 		t.Fatalf("all-local mismatch:\ngot:  %q\nwant: %q", gotL, lStar)
 	}
@@ -237,41 +304,48 @@ func checkPlacesInvariants(t *testing.T, base, local, remote string, blocks func
 		t.Fatalf("all-remote mismatch:\ngot:  %q\nwant: %q", gotR, rStar)
 	}
 
-	// Rule 3: auto-merged chunks appear verbatim at their exact positions in both
-	// Local and Remote (including when pulled into an expanded Conflict part).
+	// Rule 3: auto-merged chunks appear verbatim at their exact positions in
+	// Base, Local, and Remote (including when pulled into an expanded Conflict).
 	lPos, rPos := 0, 0
 	partLStart := make([]int, len(parts))
 	partLEnd := make([]int, len(parts))
 	partRStart := make([]int, len(parts))
 	partREnd := make([]int, len(parts))
-	var chosenLocalLines, chosenRemoteLines []string
+	var chosenBaseLines, chosenLocalLines, chosenRemoteLines []string
 	for i, p := range parts {
 		partLStart[i] = lPos
 		partRStart[i] = rPos
 		if !p.Conflict {
 			lPos += len(p.Lines)
 			rPos += len(p.Lines)
+			chosenBaseLines = append(chosenBaseLines, p.Lines...)
 			chosenLocalLines = append(chosenLocalLines, p.Lines...)
 			chosenRemoteLines = append(chosenRemoteLines, p.Lines...)
 		} else {
 			lPos += len(p.Local)
 			rPos += len(p.Remote)
+			chosenBaseLines = append(chosenBaseLines, p.Base...)
 			chosenLocalLines = append(chosenLocalLines, p.Local...)
 			chosenRemoteLines = append(chosenRemoteLines, p.Remote...)
 		}
 		partLEnd[i] = lPos
 		partREnd[i] = rPos
 	}
-	cl, cr := 0, 0
+	cb, cl, cr := 0, 0, 0
 	for ci := range sAuto.Chunks {
 		ch := &sAuto.Chunks[ci]
 		if ch.Kind == ChunkConflict {
+			cb += len(ch.BaseLines)
 			cl += len(ch.LeftLines)
 			cr += len(ch.RightLines)
 			continue
 		}
 		n := len(ch.ResultLines)
 		if ch.Kind != ChunkUnchanged && n > 0 {
+			if !slices.Equal(chosenBaseLines[cb:cb+n], ch.ResultLines) {
+				t.Fatalf("auto-merged chunk %d lost from Base at [%d:%d]: got %q, want %q",
+					ci, cb, cb+n, chosenBaseLines[cb:cb+n], ch.ResultLines)
+			}
 			if !slices.Equal(chosenLocalLines[cl:cl+n], ch.ResultLines) {
 				t.Fatalf("auto-merged chunk %d lost from Local at [%d:%d]: got %q, want %q",
 					ci, cl, cl+n, chosenLocalLines[cl:cl+n], ch.ResultLines)
@@ -281,6 +355,7 @@ func checkPlacesInvariants(t *testing.T, base, local, remote string, blocks func
 					ci, cr, cr+n, chosenRemoteLines[cr:cr+n], ch.ResultLines)
 			}
 		}
+		cb += n
 		cl += n
 		cr += n
 	}
@@ -332,23 +407,36 @@ func referencePlaces(base, local, remote string, blocks func(string) []LineRange
 	s.ApplyNonConflicting()
 
 	type origConflict struct {
+		chunkIdx   int
+		bFrom, bTo int
 		lFrom, lTo int
 		rFrom, rTo int
 	}
+	type refAuto struct {
+		chunkIdx   int
+		lFrom, lTo int
+		origin     Origin
+		base       []string
+	}
 
-	var lLines, rLines []string
-	var lToR, rToL []int
+	var bLines, lLines, rLines []string
+	var lToB, lToR, rToL []int
+	var lLineChunk []int
 	var lConfOwner, rConfOwner []int
 	var origs []origConflict
+	var autos []refAuto
 
 	for i := range s.Chunks {
 		ch := &s.Chunks[i]
 		if ch.Kind == ChunkConflict {
 			cid := len(origs)
-			l0, r0 := len(lLines), len(rLines)
+			b0, l0, r0 := len(bLines), len(lLines), len(rLines)
+			bLines = append(bLines, ch.BaseLines...)
 			for _, line := range ch.LeftLines {
 				lLines = append(lLines, line)
+				lToB = append(lToB, -1)
 				lToR = append(lToR, -1)
+				lLineChunk = append(lLineChunk, i)
 				lConfOwner = append(lConfOwner, cid)
 			}
 			for _, line := range ch.RightLines {
@@ -357,27 +445,51 @@ func referencePlaces(base, local, remote string, blocks func(string) []LineRange
 				rConfOwner = append(rConfOwner, cid)
 			}
 			origs = append(origs, origConflict{
+				chunkIdx: i,
+				bFrom:    b0, bTo: len(bLines),
 				lFrom: l0, lTo: len(lLines),
 				rFrom: r0, rTo: len(rLines),
 			})
 			continue
 		}
+		l0 := len(lLines)
 		for _, line := range ch.ResultLines {
-			li, ri := len(lLines), len(rLines)
+			bi, li, ri := len(bLines), len(lLines), len(rLines)
+			bLines = append(bLines, line)
 			lLines = append(lLines, line)
 			rLines = append(rLines, line)
+			lToB = append(lToB, bi)
 			lToR = append(lToR, ri)
 			rToL = append(rToL, li)
+			lLineChunk = append(lLineChunk, i)
 			lConfOwner = append(lConfOwner, -1)
 			rConfOwner = append(rConfOwner, -1)
+		}
+		if origin, ok := chunkOrigin(ch.Kind); ok {
+			autos = append(autos, refAuto{
+				chunkIdx: i,
+				lFrom:    l0,
+				lTo:      len(lLines),
+				origin:   origin,
+				base:     cloneLines(ch.BaseLines),
+			})
 		}
 	}
 
 	if len(origs) == 0 {
-		if len(lLines) == 0 {
+		var merged []MergedChange
+		for _, ac := range autos {
+			merged = append(merged, MergedChange{
+				From:   ac.lFrom,
+				To:     ac.lTo,
+				Origin: ac.origin,
+				Base:   cloneLines(ac.base),
+			})
+		}
+		if len(lLines) == 0 && len(merged) == 0 {
 			return nil, s.TrailingNewline
 		}
-		return []Part{{Lines: slices.Clone(lLines)}}, s.TrailingNewline
+		return []Part{{Lines: cloneLines(lLines), Merged: merged}}, s.TrailingNewline
 	}
 
 	var lBlocks, rBlocks []LineRange
@@ -391,6 +503,7 @@ func referencePlaces(base, local, remote string, blocks func(string) []LineRange
 	}
 
 	type region struct {
+		bFrom, bTo int
 		lFrom, lTo int
 		rFrom, rTo int
 		cFrom, cTo int // half-open range of original conflict indices covered
@@ -398,6 +511,7 @@ func referencePlaces(base, local, remote string, blocks func(string) []LineRange
 	regions := make([]region, len(origs))
 	for i, oc := range origs {
 		regions[i] = region{
+			bFrom: oc.bFrom, bTo: oc.bTo,
 			lFrom: oc.lFrom, lTo: oc.lTo,
 			rFrom: oc.rFrom, rTo: oc.rTo,
 			cFrom: i, cTo: i + 1,
@@ -419,6 +533,48 @@ func referencePlaces(base, local, remote string, blocks func(string) []LineRange
 		return from, to
 	}
 
+	absorbL := func(reg *region, li int) {
+		if ri := lToR[li]; ri >= 0 {
+			bi := lToB[li]
+			reg.bFrom = min(reg.bFrom, bi)
+			reg.bTo = max(reg.bTo, bi+1)
+			reg.rFrom = min(reg.rFrom, ri)
+			reg.rTo = max(reg.rTo, ri+1)
+			return
+		}
+		cid := lConfOwner[li]
+		oc := origs[cid]
+		reg.bFrom = min(reg.bFrom, oc.bFrom)
+		reg.bTo = max(reg.bTo, oc.bTo)
+		reg.lFrom = min(reg.lFrom, oc.lFrom)
+		reg.lTo = max(reg.lTo, oc.lTo)
+		reg.rFrom = min(reg.rFrom, oc.rFrom)
+		reg.rTo = max(reg.rTo, oc.rTo)
+		reg.cFrom = min(reg.cFrom, cid)
+		reg.cTo = max(reg.cTo, cid+1)
+	}
+
+	absorbR := func(reg *region, ri int) {
+		if li := rToL[ri]; li >= 0 {
+			bi := lToB[li]
+			reg.bFrom = min(reg.bFrom, bi)
+			reg.bTo = max(reg.bTo, bi+1)
+			reg.lFrom = min(reg.lFrom, li)
+			reg.lTo = max(reg.lTo, li+1)
+			return
+		}
+		cid := rConfOwner[ri]
+		oc := origs[cid]
+		reg.bFrom = min(reg.bFrom, oc.bFrom)
+		reg.bTo = max(reg.bTo, oc.bTo)
+		reg.lFrom = min(reg.lFrom, oc.lFrom)
+		reg.lTo = max(reg.lTo, oc.lTo)
+		reg.rFrom = min(reg.rFrom, oc.rFrom)
+		reg.rTo = max(reg.rTo, oc.rTo)
+		reg.cFrom = min(reg.cFrom, cid)
+		reg.cTo = max(reg.cTo, cid+1)
+	}
+
 	for {
 		changed := false
 
@@ -434,38 +590,16 @@ func referencePlaces(base, local, remote string, blocks func(string) []LineRange
 					reg.lFrom, reg.lTo = nlFrom, nlTo
 					stepChanged = true
 					for li := nlFrom; li < oldFrom; li++ {
-						if ri := lToR[li]; ri >= 0 {
-							reg.rFrom = min(reg.rFrom, ri)
-							reg.rTo = max(reg.rTo, ri+1)
-						} else {
-							cid := lConfOwner[li]
-							oc := origs[cid]
-							reg.lFrom = min(reg.lFrom, oc.lFrom)
-							reg.lTo = max(reg.lTo, oc.lTo)
-							reg.rFrom = min(reg.rFrom, oc.rFrom)
-							reg.rTo = max(reg.rTo, oc.rTo)
-							reg.cFrom = min(reg.cFrom, cid)
-							reg.cTo = max(reg.cTo, cid+1)
-						}
+						absorbL(reg, li)
 					}
 					for li := oldTo; li < nlTo; li++ {
-						if ri := lToR[li]; ri >= 0 {
-							reg.rFrom = min(reg.rFrom, ri)
-							reg.rTo = max(reg.rTo, ri+1)
-						} else {
-							cid := lConfOwner[li]
-							oc := origs[cid]
-							reg.lFrom = min(reg.lFrom, oc.lFrom)
-							reg.lTo = max(reg.lTo, oc.lTo)
-							reg.rFrom = min(reg.rFrom, oc.rFrom)
-							reg.rTo = max(reg.rTo, oc.rTo)
-							reg.cFrom = min(reg.cFrom, cid)
-							reg.cTo = max(reg.cTo, cid+1)
-						}
+						absorbL(reg, li)
 					}
 					// Absorb any zero-L-length original conflict strictly inside (lFrom, lTo).
 					for cid, oc := range origs {
 						if oc.lFrom == oc.lTo && reg.lFrom < oc.lFrom && oc.lFrom < reg.lTo {
+							reg.bFrom = min(reg.bFrom, oc.bFrom)
+							reg.bTo = max(reg.bTo, oc.bTo)
 							reg.rFrom = min(reg.rFrom, oc.rFrom)
 							reg.rTo = max(reg.rTo, oc.rTo)
 							reg.cFrom = min(reg.cFrom, cid)
@@ -480,38 +614,16 @@ func referencePlaces(base, local, remote string, blocks func(string) []LineRange
 					reg.rFrom, reg.rTo = nrFrom, nrTo
 					stepChanged = true
 					for ri := nrFrom; ri < oldFrom; ri++ {
-						if li := rToL[ri]; li >= 0 {
-							reg.lFrom = min(reg.lFrom, li)
-							reg.lTo = max(reg.lTo, li+1)
-						} else {
-							cid := rConfOwner[ri]
-							oc := origs[cid]
-							reg.lFrom = min(reg.lFrom, oc.lFrom)
-							reg.lTo = max(reg.lTo, oc.lTo)
-							reg.rFrom = min(reg.rFrom, oc.rFrom)
-							reg.rTo = max(reg.rTo, oc.rTo)
-							reg.cFrom = min(reg.cFrom, cid)
-							reg.cTo = max(reg.cTo, cid+1)
-						}
+						absorbR(reg, ri)
 					}
 					for ri := oldTo; ri < nrTo; ri++ {
-						if li := rToL[ri]; li >= 0 {
-							reg.lFrom = min(reg.lFrom, li)
-							reg.lTo = max(reg.lTo, li+1)
-						} else {
-							cid := rConfOwner[ri]
-							oc := origs[cid]
-							reg.lFrom = min(reg.lFrom, oc.lFrom)
-							reg.lTo = max(reg.lTo, oc.lTo)
-							reg.rFrom = min(reg.rFrom, oc.rFrom)
-							reg.rTo = max(reg.rTo, oc.rTo)
-							reg.cFrom = min(reg.cFrom, cid)
-							reg.cTo = max(reg.cTo, cid+1)
-						}
+						absorbR(reg, ri)
 					}
 					// Absorb any zero-R-length original conflict strictly inside (rFrom, rTo).
 					for cid, oc := range origs {
 						if oc.rFrom == oc.rTo && reg.rFrom < oc.rFrom && oc.rFrom < reg.rTo {
+							reg.bFrom = min(reg.bFrom, oc.bFrom)
+							reg.bTo = max(reg.bTo, oc.bTo)
 							reg.lFrom = min(reg.lFrom, oc.lFrom)
 							reg.lTo = max(reg.lTo, oc.lTo)
 							reg.cFrom = min(reg.cFrom, cid)
@@ -533,6 +645,8 @@ func referencePlaces(base, local, remote string, blocks func(string) []LineRange
 			if len(merged) > 0 {
 				prev := &merged[len(merged)-1]
 				if prev.lTo > reg.lFrom || prev.rTo > reg.rFrom || prev.cTo > reg.cFrom {
+					prev.bFrom = min(prev.bFrom, reg.bFrom)
+					prev.bTo = max(prev.bTo, reg.bTo)
 					prev.lFrom = min(prev.lFrom, reg.lFrom)
 					prev.lTo = max(prev.lTo, reg.lTo)
 					prev.rFrom = min(prev.rFrom, reg.rFrom)
@@ -552,21 +666,64 @@ func referencePlaces(base, local, remote string, blocks func(string) []LineRange
 		}
 	}
 
+	regionFirstChunk := func(reg region) int {
+		first := origs[reg.cFrom].chunkIdx
+		if reg.lFrom < reg.lTo {
+			first = min(first, lLineChunk[reg.lFrom])
+		}
+		return first
+	}
+	regionLastChunk := func(reg region) int {
+		last := origs[reg.cTo-1].chunkIdx
+		if reg.lFrom < reg.lTo {
+			last = max(last, lLineChunk[reg.lTo-1])
+		}
+		return last
+	}
+	agreedMerged := func(lLo, lHi, minChunk, maxChunk int) []MergedChange {
+		var out []MergedChange
+		for _, ac := range autos {
+			if ac.chunkIdx <= minChunk || ac.chunkIdx >= maxChunk {
+				continue
+			}
+			if ac.lFrom < lLo || ac.lTo > lHi {
+				continue
+			}
+			out = append(out, MergedChange{
+				From:   ac.lFrom - lLo,
+				To:     ac.lTo - lLo,
+				Origin: ac.origin,
+				Base:   cloneLines(ac.base),
+			})
+		}
+		return out
+	}
+
 	var parts []Part
 	lCur := 0
+	prevLastChunk := -1
 	for _, reg := range regions {
+		firstChunk := regionFirstChunk(reg)
 		if reg.lFrom > lCur {
-			parts = append(parts, Part{Lines: slices.Clone(lLines[lCur:reg.lFrom])})
+			parts = append(parts, Part{
+				Lines:  slices.Clone(lLines[lCur:reg.lFrom]),
+				Merged: agreedMerged(lCur, reg.lFrom, prevLastChunk, firstChunk),
+			})
 		}
 		parts = append(parts, Part{
 			Conflict: true,
+			Base:     cloneLineRange(bLines, reg.bFrom, reg.bTo),
 			Local:    cloneLineRange(lLines, reg.lFrom, reg.lTo),
 			Remote:   cloneLineRange(rLines, reg.rFrom, reg.rTo),
 		})
 		lCur = reg.lTo
+		prevLastChunk = regionLastChunk(reg)
 	}
 	if lCur < len(lLines) {
-		parts = append(parts, Part{Lines: slices.Clone(lLines[lCur:])})
+		parts = append(parts, Part{
+			Lines:  slices.Clone(lLines[lCur:]),
+			Merged: agreedMerged(lCur, len(lLines), prevLastChunk, len(s.Chunks)),
+		})
 	}
 	return parts, s.TrailingNewline
 }
@@ -612,6 +769,7 @@ func TestPlacesParagraphs(t *testing.T) {
 		{Lines: []string{"Intro line 1", "Intro line 2", ""}},
 		{
 			Conflict: true,
+			Base:     []string{"Body line 1", "Body line 2", "Body line 3"},
 			Local:    []string{"Body line 1", "Body line 2 local", "Body line 3"},
 			Remote:   []string{"Body line 1", "Body line 2 remote", "Body line 3"},
 		},
@@ -667,6 +825,7 @@ func TestPlacesTableDifferentRows(t *testing.T) {
 			{Lines: []string{"Before table.", ""}},
 			{
 				Conflict: true,
+				Base:     []string{"| Key | Val |", "|---|---|", "| a | 1 |", "| b | 2 |", "| c | 3 |"},
 				Local:    []string{"| Key | Val |", "|---|---|", "| a | 10 |", "| b | 2 |", "| c | 3 |"},
 				Remote:   []string{"| Key | Val |", "|---|---|", "| a | 1 |", "| b | 20 |", "| c | 3 |"},
 			},
@@ -773,6 +932,7 @@ func TestPlacesListItems(t *testing.T) {
 		{Lines: []string{"- First item"}},
 		{
 			Conflict: true,
+			Base:     []string{"- Second item line 1", "  second item line 2"},
 			Local:    []string{"- Second item line 1", "  second item line 2 local"},
 			Remote:   []string{"- Second item line 1", "  second item line 2 remote"},
 		},
@@ -821,6 +981,7 @@ func TestPlacesDeleteVsModify(t *testing.T) {
 			{Lines: []string{"Keep top", ""}},
 			{
 				Conflict: true,
+				Base:     []string{"line1", "middle", "line2"},
 				Local:    []string{"line1", "line2"},
 				Remote:   []string{"line1", "", "line2"},
 			},
@@ -857,6 +1018,7 @@ func TestPlacesDeleteVsModify(t *testing.T) {
 
 		want := []Part{{
 			Conflict: true,
+			Base:     []string{"line1", "line2"},
 			Local:    nil,
 			Remote:   []string{"line1", "line2R"},
 		}}
@@ -879,6 +1041,7 @@ func TestPlacesBothInsertSamePosition(t *testing.T) {
 			{Lines: []string{"Top", ""}},
 			{
 				Conflict: true,
+				Base:     []string{"p1", "p2"},
 				Local:    []string{"p1", "local ins", "p2"},
 				Remote:   []string{"p1", "remote ins", "p2"},
 			},
@@ -901,6 +1064,7 @@ func TestPlacesBothInsertSamePosition(t *testing.T) {
 			{Lines: []string{"Para 1", ""}},
 			{
 				Conflict: true,
+				Base:     nil,
 				Local:    []string{"Local para", ""},
 				Remote:   []string{"Remote para", ""},
 			},
@@ -924,6 +1088,7 @@ func TestPlacesStartAndEndOfFile(t *testing.T) {
 		want := []Part{
 			{
 				Conflict: true,
+				Base:     []string{"Head 1", "Head 2"},
 				Local:    []string{"Head 1 local", "Head 2"},
 				Remote:   []string{"Head 1 remote", "Head 2"},
 			},
@@ -946,6 +1111,7 @@ func TestPlacesStartAndEndOfFile(t *testing.T) {
 			{Lines: []string{"Body", ""}},
 			{
 				Conflict: true,
+				Base:     []string{"Tail 1", "Tail 2"},
 				Local:    []string{"Tail 1", "Tail 2 local"},
 				Remote:   []string{"Tail 1", "Tail 2 remote"},
 			},
@@ -966,12 +1132,14 @@ func TestPlacesStartAndEndOfFile(t *testing.T) {
 		want := []Part{
 			{
 				Conflict: true,
+				Base:     []string{"p1"},
 				Local:    []string{"insL", "p1"},
 				Remote:   []string{"insR", "p1"},
 			},
 			{Lines: []string{""}},
 			{
 				Conflict: true,
+				Base:     []string{"p2", "p3"},
 				Local:    []string{"p2"},
 				Remote:   []string{"p2", "p3R"},
 			},
@@ -1018,6 +1186,7 @@ func TestPlacesNoBase(t *testing.T) {
 			{Lines: []string{"# Notes", "", "Shared intro.", ""}},
 			{
 				Conflict: true,
+				Base:     []string{"|---|---|"},
 				Local:    []string{"| Col | Local |", "|---|---|", "| a | 1 |"},
 				Remote:   []string{"| Col | Remote |", "|---|---|", "| b | 2 |"},
 			},
@@ -1149,8 +1318,12 @@ func TestPlacesAutoMergedEditsInsideExpandedBlock(t *testing.T) {
 	if len(parts) != 3 || !parts[1].Conflict {
 		t.Fatalf("expected 3 parts with middle conflict, got %#v", parts)
 	}
+	wantBase := []string{"| K | V |", "|---|---|", "| a | 10 |", "| b | 2 |", "| c | 30 |", "| d | 4 |", "| e | 5 |"}
 	wantLocal := []string{"| K | V |", "|---|---|", "| a | 10 |", "| b | 2 |", "| c | 30 |", "| d | 4 |", "| e | 5L |"}
 	wantRemote := []string{"| K | V |", "|---|---|", "| a | 10 |", "| b | 2 |", "| c | 30 |", "| d | 4 |", "| e | 5R |"}
+	if !slices.Equal(parts[1].Base, wantBase) {
+		t.Fatalf("Base lost auto-merged edits:\ngot:  %#v\nwant: %#v", parts[1].Base, wantBase)
+	}
 	if !slices.Equal(parts[1].Local, wantLocal) {
 		t.Fatalf("Local lost auto-merged edits:\ngot:  %#v\nwant: %#v", parts[1].Local, wantLocal)
 	}
@@ -1199,12 +1372,14 @@ func TestPlacesTwoConflictsInSameBlockMerge(t *testing.T) {
 	want := []Part{
 		{
 			Conflict: true,
+			Base:     []string{"| A | B |", "|---|---|", "| 1 | x |", "| 2 | y |", "| 3 | z |"},
 			Local:    []string{"| A | B |", "|---|---|", "| 1 | xL |", "| 2 | y |", "| 3 | zL |"},
 			Remote:   []string{"| A | B |", "|---|---|", "| 1 | xR |", "| 2 | y |", "| 3 | zR |"},
 		},
 		{Lines: []string{""}},
 		{
 			Conflict: true,
+			Base:     []string{"Outside 1", "Outside 2"},
 			Local:    []string{"Outside 1", "Outside 2L"},
 			Remote:   []string{"Outside 1", "Outside 2R"},
 		},
@@ -1229,6 +1404,7 @@ func TestPlacesCascadeExpansionAcrossSides(t *testing.T) {
 			{Lines: []string{"Top", ""}},
 			{
 				Conflict: true,
+				Base:     []string{"a1", "a2", "b1", "b2"},
 				Local:    []string{"a1", "", "b1", "b2"},
 				Remote:   []string{"a1", "a2R", "b1", "b2"},
 			},
@@ -1283,6 +1459,7 @@ func TestPlacesCascadeExpansionAcrossSides(t *testing.T) {
 			{Lines: []string{"before", ""}},
 			{
 				Conflict: true,
+				Base:     []string{"x", "y", "", "```", "", "after"},
 				Local:    []string{"```go", "y", "", "```", "", "after"},
 				Remote:   []string{"xR", "y", "", "```", "", "after"},
 			},
@@ -1315,6 +1492,7 @@ func TestPlacesCascadeExpansionAcrossSides(t *testing.T) {
 			{Lines: []string{"k0"}},
 			{
 				Conflict: true,
+				Base:     []string{"a1", "a2", "mid", "b1", "b2", "b3"},
 				Local:    []string{"a1", "a2", "midL", "b1", "b2", "b3"},
 				Remote:   []string{"a1", "a2", "midR", "b1", "b2", "b3"},
 			},
@@ -1337,8 +1515,8 @@ func TestPlacesAdjacentBlocksStaySeparate(t *testing.T) {
 	checkPlacesInvariants(t, base, local, remote, testMarkdownBlocks, parts, nl)
 
 	want := []Part{
-		{Conflict: true, Local: []string{"# Title L"}, Remote: []string{"# Title R"}},
-		{Conflict: true, Local: []string{"para 1", "para 2 L"}, Remote: []string{"para 1", "para 2 R"}},
+		{Conflict: true, Base: []string{"# Title"}, Local: []string{"# Title L"}, Remote: []string{"# Title R"}},
+		{Conflict: true, Base: []string{"para 1", "para 2"}, Local: []string{"para 1", "para 2 L"}, Remote: []string{"para 1", "para 2 R"}},
 	}
 	if !reflect.DeepEqual(parts, want) {
 		t.Fatalf("got:\n%#v\nwant:\n%#v", parts, want)
@@ -1355,7 +1533,7 @@ func TestPlacesEmptyAndMalformedBlocks(t *testing.T) {
 		checkPlacesInvariants(t, base, local, remote, nil, parts, nl)
 		want := []Part{
 			{Lines: []string{"a"}},
-			{Conflict: true, Local: []string{"bL"}, Remote: []string{"bR"}},
+			{Conflict: true, Base: []string{"b"}, Local: []string{"bL"}, Remote: []string{"bR"}},
 			{Lines: []string{"c"}},
 		}
 		if !reflect.DeepEqual(parts, want) {
@@ -1407,7 +1585,427 @@ func TestPlacesEmptyAndMalformedBlocks(t *testing.T) {
 		}
 		want := []Part{
 			{Lines: []string{"a1", "a2"}},
-			{Conflict: true, Local: []string{"b1", "b2L"}, Remote: []string{"b1", "b2R"}},
+			{Conflict: true, Base: []string{"b1", "b2"}, Local: []string{"b1", "b2L"}, Remote: []string{"b1", "b2R"}},
+		}
+		if !reflect.DeepEqual(parts, want) {
+			t.Fatalf("got:\n%#v\nwant:\n%#v", parts, want)
+		}
+	})
+}
+
+func TestPlacesBaseDoesNotExpandBoundaries(t *testing.T) {
+	// In B*, lines 0..3 would form a single fenced code block (because base has
+	// the opening fence), whereas in both L* and R* line 0 is a heading and
+	// lines 2..3 are a separate paragraph. Block boundaries must follow only L*
+	// and R*, so lines 2..3 stay outside the conflict.
+	base := "```go\n\nkeep 1\nkeep 2\n"
+	local := "# Local heading\n\nkeep 1\nkeep 2\n"
+	remote := "# Remote heading\n\nkeep 1\nkeep 2\n"
+
+	parts, nl := Places(base, local, remote, testMarkdownBlocks)
+	checkPlacesInvariants(t, base, local, remote, testMarkdownBlocks, parts, nl)
+
+	want := []Part{
+		{
+			Conflict: true,
+			Base:     []string{"```go"},
+			Local:    []string{"# Local heading"},
+			Remote:   []string{"# Remote heading"},
+		},
+		{Lines: []string{"", "keep 1", "keep 2"}},
+	}
+	if !reflect.DeepEqual(parts, want) {
+		t.Fatalf("got:\n%#v\nwant:\n%#v", parts, want)
+	}
+}
+
+func TestPlacesMergedOriginsAndUndo(t *testing.T) {
+	base := strings.Join([]string{
+		"keep0",
+		"modify_local",
+		"keep1",
+		"delete_remote",
+		"keep2",
+		"keep3",
+		"both_same",
+		"keep4",
+	}, "\n") + "\n"
+
+	// Local: modifies line 1, inserts after keep2, makes same edit as remote on both_same.
+	local := strings.Join([]string{
+		"keep0",
+		"modify_local_v2",
+		"keep1",
+		"delete_remote",
+		"keep2",
+		"ins_local_a",
+		"ins_local_b",
+		"keep3",
+		"both_same_v2",
+		"keep4",
+	}, "\n") + "\n"
+
+	// Remote: deletes delete_remote, makes same edit as local on both_same.
+	remote := strings.Join([]string{
+		"keep0",
+		"modify_local",
+		"keep1",
+		"keep2",
+		"keep3",
+		"both_same_v2",
+		"keep4",
+	}, "\n") + "\n"
+
+	parts, nl := Places(base, local, remote, testMarkdownBlocks)
+	checkPlacesInvariants(t, base, local, remote, testMarkdownBlocks, parts, nl)
+
+	want := []Part{{
+		Lines: []string{
+			"keep0",
+			"modify_local_v2",
+			"keep1",
+			"keep2",
+			"ins_local_a",
+			"ins_local_b",
+			"keep3",
+			"both_same_v2",
+			"keep4",
+		},
+		Merged: []MergedChange{
+			{From: 1, To: 2, Origin: OriginLocal, Base: []string{"modify_local"}},
+			{From: 3, To: 3, Origin: OriginRemote, Base: []string{"delete_remote"}},
+			{From: 4, To: 6, Origin: OriginLocal, Base: nil},
+			{From: 7, To: 8, Origin: OriginBoth, Base: []string{"both_same"}},
+		},
+	}}
+	if !reflect.DeepEqual(parts, want) {
+		t.Fatalf("got:\n%#v\nwant:\n%#v", parts, want)
+	}
+
+	// Undoing only the remote deletion restores delete_remote while keeping every
+	// other auto-merged edit intact.
+	undoneDeletion := undoOneMerged(parts[0].Lines, parts[0].Merged[1])
+	wantAfterOneUndo := []string{
+		"keep0",
+		"modify_local_v2",
+		"keep1",
+		"delete_remote",
+		"keep2",
+		"ins_local_a",
+		"ins_local_b",
+		"keep3",
+		"both_same_v2",
+		"keep4",
+	}
+	if !slices.Equal(undoneDeletion, wantAfterOneUndo) {
+		t.Fatalf("undo single deletion:\ngot:  %#v\nwant: %#v", undoneDeletion, wantAfterOneUndo)
+	}
+
+	// Undoing only the local insertion drops both inserted lines and keeps all
+	// other edits intact.
+	undoneInsertion := undoOneMerged(parts[0].Lines, parts[0].Merged[2])
+	wantAfterInsertUndo := []string{
+		"keep0",
+		"modify_local_v2",
+		"keep1",
+		"keep2",
+		"keep3",
+		"both_same_v2",
+		"keep4",
+	}
+	if !slices.Equal(undoneInsertion, wantAfterInsertUndo) {
+		t.Fatalf("undo single insertion:\ngot:  %#v\nwant: %#v", undoneInsertion, wantAfterInsertUndo)
+	}
+}
+
+func TestPlacesMergedStartAndEnd(t *testing.T) {
+	t.Run("no conflicts with insert at start and delete at end", func(t *testing.T) {
+		base := "keep\nremoved_end\n"
+		local := "added_start\nkeep\nremoved_end\n"
+		remote := "keep\n"
+
+		parts, nl := Places(base, local, remote, testMarkdownBlocks)
+		checkPlacesInvariants(t, base, local, remote, testMarkdownBlocks, parts, nl)
+
+		want := []Part{{
+			Lines: []string{"added_start", "keep"},
+			Merged: []MergedChange{
+				{From: 0, To: 1, Origin: OriginLocal, Base: nil},
+				{From: 2, To: 2, Origin: OriginRemote, Base: []string{"removed_end"}},
+			},
+		}}
+		if !reflect.DeepEqual(parts, want) {
+			t.Fatalf("got:\n%#v\nwant:\n%#v", parts, want)
+		}
+	})
+
+	t.Run("delete at start and insert at end around a middle conflict", func(t *testing.T) {
+		base := "drop_start\nkeep_a\n\nmid\n\nkeep_b\n"
+		local := "keep_a\n\nmid_L\n\nkeep_b\n"
+		remote := "drop_start\nkeep_a\n\nmid_R\n\nkeep_b\nadd_end\n"
+
+		parts, nl := Places(base, local, remote, testMarkdownBlocks)
+		checkPlacesInvariants(t, base, local, remote, testMarkdownBlocks, parts, nl)
+
+		want := []Part{
+			{
+				Lines: []string{"keep_a", ""},
+				Merged: []MergedChange{
+					{From: 0, To: 0, Origin: OriginLocal, Base: []string{"drop_start"}},
+				},
+			},
+			{
+				Conflict: true,
+				Base:     []string{"mid"},
+				Local:    []string{"mid_L"},
+				Remote:   []string{"mid_R"},
+			},
+			{
+				Lines: []string{"", "keep_b", "add_end"},
+				Merged: []MergedChange{
+					{From: 2, To: 3, Origin: OriginRemote, Base: nil},
+				},
+			},
+		}
+		if !reflect.DeepEqual(parts, want) {
+			t.Fatalf("got:\n%#v\nwant:\n%#v", parts, want)
+		}
+	})
+}
+
+func TestPlacesMergedAllDeleted(t *testing.T) {
+	cases := []struct {
+		name             string
+		base, local, rem string
+		wantOrigin       Origin
+		wantBase         []string
+	}{
+		{"deleted by both", "a\nb\n", "", "", OriginBoth, []string{"a", "b"}},
+		{"deleted by local", "a\nb\n", "", "a\nb\n", OriginLocal, []string{"a", "b"}},
+		{"deleted by remote", "a\nb\n", "a\nb\n", "", OriginRemote, []string{"a", "b"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			parts, nl := Places(tc.base, tc.local, tc.rem, testMarkdownBlocks)
+			checkPlacesInvariants(t, tc.base, tc.local, tc.rem, testMarkdownBlocks, parts, nl)
+
+			want := []Part{{
+				Lines: nil,
+				Merged: []MergedChange{{
+					From:   0,
+					To:     0,
+					Origin: tc.wantOrigin,
+					Base:   tc.wantBase,
+				}},
+			}}
+			if !reflect.DeepEqual(parts, want) {
+				t.Fatalf("got:\n%#v\nwant:\n%#v", parts, want)
+			}
+			if got := assembleParts(parts, nl, true); got != "" {
+				t.Fatalf("assembled text = %q, want empty", got)
+			}
+		})
+	}
+}
+
+func TestPlacesMergedNoBase(t *testing.T) {
+	t.Run("one side extends the other without conflicts", func(t *testing.T) {
+		local := "# Title\n\nShared\n\nExtra local\n"
+		remote := "# Title\n\nShared\n"
+
+		parts, nl := Places("", local, remote, testMarkdownBlocks)
+		checkPlacesInvariants(t, "", local, remote, testMarkdownBlocks, parts, nl)
+
+		want := []Part{{
+			Lines: []string{"# Title", "", "Shared", "", "Extra local"},
+			Merged: []MergedChange{
+				{From: 3, To: 5, Origin: OriginLocal, Base: nil},
+			},
+		}}
+		if !reflect.DeepEqual(parts, want) {
+			t.Fatalf("got:\n%#v\nwant:\n%#v", parts, want)
+		}
+	})
+
+	t.Run("only remote created file", func(t *testing.T) {
+		parts, nl := Places("", "", "hello\nworld\n", testMarkdownBlocks)
+		checkPlacesInvariants(t, "", "", "hello\nworld\n", testMarkdownBlocks, parts, nl)
+
+		want := []Part{{
+			Lines: []string{"hello", "world"},
+			Merged: []MergedChange{
+				{From: 0, To: 2, Origin: OriginRemote, Base: nil},
+			},
+		}}
+		if !reflect.DeepEqual(parts, want) {
+			t.Fatalf("got:\n%#v\nwant:\n%#v", parts, want)
+		}
+	})
+}
+
+func TestPlacesMergedPartiallyInConflict(t *testing.T) {
+	// Chunk 1 (LeftOnly) replaces "old" with ["added_p1", "", "added_p2"].
+	// Block expansion pulls "added_p2" into the following conflict paragraph, so
+	// Chunk 1 partially overlaps the conflict and must NOT appear in Part[0].Merged,
+	// while "added_p2" must appear in Base, Local, and Remote of Part[1].
+	base := strings.Join([]string{
+		"para1 line1",
+		"old",
+		"para2 line1",
+		"para2 line2",
+	}, "\n") + "\n"
+
+	local := strings.Join([]string{
+		"para1 line1",
+		"added_p1",
+		"",
+		"added_p2",
+		"para2 line1",
+		"para2 line2 L",
+	}, "\n") + "\n"
+
+	remote := strings.Join([]string{
+		"para1 line1",
+		"old",
+		"para2 line1",
+		"para2 line2 R",
+	}, "\n") + "\n"
+
+	parts, nl := Places(base, local, remote, testMarkdownBlocks)
+	checkPlacesInvariants(t, base, local, remote, testMarkdownBlocks, parts, nl)
+
+	want := []Part{
+		{
+			Lines:  []string{"para1 line1", "added_p1", ""},
+			Merged: nil,
+		},
+		{
+			Conflict: true,
+			Base:     []string{"added_p2", "para2 line1", "para2 line2"},
+			Local:    []string{"added_p2", "para2 line1", "para2 line2 L"},
+			Remote:   []string{"added_p2", "para2 line1", "para2 line2 R"},
+		},
+	}
+	if !reflect.DeepEqual(parts, want) {
+		t.Fatalf("got:\n%#v\nwant:\n%#v", parts, want)
+	}
+}
+
+func TestPlacesMergedDeletionAtConflictBoundary(t *testing.T) {
+	t.Run("deletion between agreed part on left and conflict on right", func(t *testing.T) {
+		base := "# Keep\n\ndeleted_line\npara 1\npara 2\n"
+		local := "# Keep\n\npara 1\npara 2 L\n"
+		remote := "# Keep\n\ndeleted_line\npara 1\npara 2 R\n"
+
+		parts, nl := Places(base, local, remote, testMarkdownBlocks)
+		checkPlacesInvariants(t, base, local, remote, testMarkdownBlocks, parts, nl)
+
+		want := []Part{
+			{
+				Lines: []string{"# Keep", ""},
+				Merged: []MergedChange{
+					{From: 2, To: 2, Origin: OriginLocal, Base: []string{"deleted_line"}},
+				},
+			},
+			{
+				Conflict: true,
+				Base:     []string{"para 1", "para 2"},
+				Local:    []string{"para 1", "para 2 L"},
+				Remote:   []string{"para 1", "para 2 R"},
+			},
+		}
+		if !reflect.DeepEqual(parts, want) {
+			t.Fatalf("got:\n%#v\nwant:\n%#v", parts, want)
+		}
+	})
+
+	t.Run("deletion between conflict on left and agreed part on right", func(t *testing.T) {
+		base := "para 1\npara 2\ndeleted_line\n\n# Keep\n"
+		local := "para 1 L\npara 2\n\n# Keep\n"
+		remote := "para 1 R\npara 2\ndeleted_line\n\n# Keep\n"
+
+		parts, nl := Places(base, local, remote, testMarkdownBlocks)
+		checkPlacesInvariants(t, base, local, remote, testMarkdownBlocks, parts, nl)
+
+		want := []Part{
+			{
+				Conflict: true,
+				Base:     []string{"para 1", "para 2"},
+				Local:    []string{"para 1 L", "para 2"},
+				Remote:   []string{"para 1 R", "para 2"},
+			},
+			{
+				Lines: []string{"", "# Keep"},
+				Merged: []MergedChange{
+					{From: 0, To: 0, Origin: OriginLocal, Base: []string{"deleted_line"}},
+				},
+			},
+		}
+		if !reflect.DeepEqual(parts, want) {
+			t.Fatalf("got:\n%#v\nwant:\n%#v", parts, want)
+		}
+	})
+
+	t.Run("deletion at BOF next to conflict has no adjacent normal part", func(t *testing.T) {
+		base := "deleted_line\npara 1\npara 2\n"
+		local := "para 1\npara 2 L\n"
+		remote := "deleted_line\npara 1\npara 2 R\n"
+
+		parts, nl := Places(base, local, remote, testMarkdownBlocks)
+		checkPlacesInvariants(t, base, local, remote, testMarkdownBlocks, parts, nl)
+
+		want := []Part{{
+			Conflict: true,
+			Base:     []string{"para 1", "para 2"},
+			Local:    []string{"para 1", "para 2 L"},
+			Remote:   []string{"para 1", "para 2 R"},
+		}}
+		if !reflect.DeepEqual(parts, want) {
+			t.Fatalf("got:\n%#v\nwant:\n%#v", parts, want)
+		}
+	})
+
+	t.Run("deletion at EOF next to conflict has no adjacent normal part", func(t *testing.T) {
+		base := "para 1\npara 2\ndeleted_line\n"
+		local := "para 1 L\npara 2\n"
+		remote := "para 1 R\npara 2\ndeleted_line\n"
+
+		parts, nl := Places(base, local, remote, testMarkdownBlocks)
+		checkPlacesInvariants(t, base, local, remote, testMarkdownBlocks, parts, nl)
+
+		want := []Part{{
+			Conflict: true,
+			Base:     []string{"para 1", "para 2"},
+			Local:    []string{"para 1 L", "para 2"},
+			Remote:   []string{"para 1 R", "para 2"},
+		}}
+		if !reflect.DeepEqual(parts, want) {
+			t.Fatalf("got:\n%#v\nwant:\n%#v", parts, want)
+		}
+	})
+
+	t.Run("deletion pinched between two adjacent conflicts is omitted", func(t *testing.T) {
+		base := "```go\nx := 1\n```\ndeleted_line\npara 1\npara 2\n"
+		local := "```go\nx := 2\n```\npara 1\npara 2 L\n"
+		remote := "```go\nx := 3\n```\ndeleted_line\npara 1\npara 2 R\n"
+
+		parts, nl := Places(base, local, remote, testMarkdownBlocks)
+		checkPlacesInvariants(t, base, local, remote, testMarkdownBlocks, parts, nl)
+
+		want := []Part{
+			{
+				Conflict: true,
+				Base:     []string{"```go", "x := 1", "```"},
+				Local:    []string{"```go", "x := 2", "```"},
+				Remote:   []string{"```go", "x := 3", "```"},
+			},
+			{
+				Conflict: true,
+				Base:     []string{"para 1", "para 2"},
+				Local:    []string{"para 1", "para 2 L"},
+				Remote:   []string{"para 1", "para 2 R"},
+			},
 		}
 		if !reflect.DeepEqual(parts, want) {
 			t.Fatalf("got:\n%#v\nwant:\n%#v", parts, want)
@@ -1669,7 +2267,7 @@ func TestPlacesLargeInputLinearPerformance(t *testing.T) {
 					ResultLines: post,
 				})
 			} else {
-				same := make([]string, blockLines)
+				same := make([]string, blockLines-1)
 				for k := range same {
 					same[k] = fmt.Sprintf("b%d_same%d", b, k)
 				}
@@ -1680,6 +2278,14 @@ func TestPlacesLargeInputLinearPerformance(t *testing.T) {
 					LeftLines:   same,
 					RightLines:  same,
 					ResultLines: same,
+				})
+				chunks = append(chunks, Chunk{
+					Index:       len(chunks),
+					Kind:        ChunkLeftOnly,
+					BaseLines:   []string{fmt.Sprintf("b%d_old", b)},
+					LeftLines:   []string{fmt.Sprintf("b%d_auto", b)},
+					RightLines:  []string{fmt.Sprintf("b%d_old", b)},
+					ResultLines: []string{fmt.Sprintf("b%d_auto", b)},
 				})
 			}
 			lBlocks = append(lBlocks, LineRange{From: bStart, To: bStart + blockLines})
@@ -1714,6 +2320,15 @@ func TestPlacesLargeInputLinearPerformance(t *testing.T) {
 
 		if got := countConflicts(parts); got != numBlocks/2 {
 			t.Fatalf("conflicts = %d, want %d", got, numBlocks/2)
+		}
+		mergedTotal := 0
+		for _, p := range parts {
+			if !p.Conflict {
+				mergedTotal += len(p.Merged)
+			}
+		}
+		if mergedTotal != numBlocks/2 {
+			t.Fatalf("merged changes = %d, want %d", mergedTotal, numBlocks/2)
 		}
 		if elapsed > 2*time.Second {
 			t.Fatalf("20k lines with 1000 conflicts took %v, expected linear speed", elapsed)
@@ -1775,7 +2390,7 @@ func TestPlacesLargeInputLinearPerformance(t *testing.T) {
 		parts := placesFromSession(s, blocks)
 		elapsed := time.Since(start)
 
-		if len(parts) != 1 || !parts[0].Conflict || len(parts[0].Local) != totalLines || len(parts[0].Remote) != totalLines {
+		if len(parts) != 1 || !parts[0].Conflict || len(parts[0].Base) != totalLines || len(parts[0].Local) != totalLines || len(parts[0].Remote) != totalLines {
 			t.Fatalf("expected 1 full-document conflict, got len=%d", len(parts))
 		}
 		if elapsed > 2*time.Second {
@@ -1832,6 +2447,9 @@ func TestPlacesLargeInputLinearPerformance(t *testing.T) {
 		parts, nl := Places(base, local, remote, testMarkdownBlocks)
 		if got := countConflicts(parts); got != 200 {
 			t.Fatalf("conflicts = %d, want 200", got)
+		}
+		if gotB := assemblePartsBase(parts, nl); gotB != base {
+			t.Fatalf("all-base mismatch on 10k-line document")
 		}
 		if gotL := assembleParts(parts, nl, true); gotL != local {
 			t.Fatalf("all-local mismatch on 10k-line document")
