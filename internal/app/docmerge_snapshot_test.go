@@ -132,11 +132,7 @@ var mergeShots = []mergeShot{
 		d.tap("解决冲突")
 		d.a.toggleFocus()
 	}},
-	{"source", func(t *testing.T) *gitDemo {
-		d := newMergeDemo(t, gitDemoMinutes)
-		d.a.toggleSource()
-		return d
-	}, nil},
+	{"source", mergeOf(gitDemoMinutes), func(d *gitDemo) { d.a.toggleSource() }},
 }
 
 // newRecordDemo is about a record of which both devices changed the status and

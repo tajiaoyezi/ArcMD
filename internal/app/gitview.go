@@ -170,23 +170,27 @@ func unfolds(box, inside ui.Element, part func() float32) {
 	}))
 }
 
-// fadesEdge fades the edge of a list where more of it follows: its top when
-// the gradient goes down, at 180, and its bottom when it goes up, at 0.
-func fadesEdge(list ui.Element, angle float32, more func() bool) {
-	faded := false
+// fadesEdge fades the edge of a list where more of it follows, over no more
+// than what is hidden there: its top when the gradient goes down, at 180, and
+// its bottom when it goes up, at 0.
+func fadesEdge(list ui.Element, angle float32, hidden func() float32) {
+	size, set := list.Size(), [2]float32{}
 	ui.Effect(func() {
-		h := list.LayoutBounds().H
-		if !more() || h < 40 {
-			if faded {
-				faded = false
-				list.Mask()
-			}
+		h, over := size.Get().Height, min(20, hidden())
+		if h < 40 || over < 1 {
+			h, over = 0, 0
+		}
+		if set == [2]float32{h, over} {
 			return
 		}
-		faded = true
+		set = [2]float32{h, over}
+		if over == 0 {
+			list.Mask()
+			return
+		}
 		black := s.RGB(0, 0, 0)
 		list.Mask(ui.Mask{Image: ui.LinearGradient{Angle: angle, Stops: []ui.GradientStop{
-			{Color: black.Alpha(0)}, {Color: black, At: 20 / h}, {Color: black, At: 1},
+			{Color: black.Alpha(0)}, {Color: black, At: over / h}, {Color: black, At: 1},
 		}}})
 	})
 }
@@ -533,7 +537,7 @@ func (v *gitView) list(list *gitList) {
 	list.scroll.ScrollTo(0, math.MaxFloat32)
 	scroll := ui.ScrollView().Key("git-list").Style(s.MinHeight(0), s.Shrink(1)).TrackScroll(list.scroll).FollowEnd()
 	list.view = scroll
-	fadesEdge(scroll, 180, func() bool { list.scroll.MaxY(); return list.scroll.Y() > 3 })
+	fadesEdge(scroll, 180, list.scroll.Y)
 	scroll.Children(func() {
 		column := ui.Column().Key("git-rows").Role(ui.RoleList).Label(label).Style(
 			s.PaddingTop(func() float32 {
@@ -1282,7 +1286,12 @@ func (v *gitView) files(comes func(int) s.Attr) {
 				return 204
 			}), comes(1))
 			// Beside the document it is six whole rows high at most.
-			fadesEdge(list, 0, func() bool { return v.below() && at.Y() < at.MaxY()-3 })
+			fadesEdge(list, 0, func() float32 {
+				if !v.below() {
+					return 0
+				}
+				return at.MaxY() - at.Y()
+			})
 			list.Children(func() {
 				ui.Column().Children(func() {
 					ui.For(func() []string { a.watchModel(); return a.gitFewChanges() }, func(rel string) string { return rel }, func(rel string) {
@@ -1638,7 +1647,7 @@ func (v *gitView) conflicts(comes func(int) s.Attr) {
 	a, p := v.a, v.p
 	at := ui.NewScrollState()
 	list := ui.ScrollView().Key("git-conflicts").Label(i18n.T("需要你决定")).TrackScroll(at).Style(s.MinHeight(0), s.Grow(1), v.f.settles())
-	fadesEdge(list, 0, func() bool { return at.Y() < at.MaxY()-3 })
+	fadesEdge(list, 0, func() float32 { return at.MaxY() - at.Y() })
 	list.Children(func() {
 		ui.Column().Children(func() {
 			ui.Show(func() bool { a.watchModel(); return len(a.gitConflicts()) > 0 }, func() {

@@ -462,6 +462,45 @@ func TestGitHistoryShowsAVersion(t *testing.T) {
 	})
 }
 
+// The top of the list fades over what is hidden above it, and no further.
+func TestGitVersionsFadeWhereTheyGoOn(t *testing.T) {
+	d := newGitDemo(t)
+	d.tt.Resize(1360, 460)
+	d.show()
+	list := d.a.gitPanel.commits
+	// line is how much the line between the versions stands out, y below the
+	// top of the list.
+	line := func(y float32) int {
+		b, img, most := list.view.LayoutBounds(), d.tt.Image(), 0
+		at := func(x float32) color.RGBA { return img.RGBAAt(int(b.X+x), int(b.Y+y)) }
+		for x := range 40 {
+			p, paper := at(float32(x)), at(0)
+			most = max(most, max(int(p.R), int(paper.R))-min(int(p.R), int(paper.R)))
+		}
+		return most
+	}
+	to := func(y float32) {
+		t.Helper()
+		list.scroll.ScrollTo(0, y)
+		d.settle()
+		if list.scroll.Y() != y {
+			t.Fatalf("scrolled to %v, not %v", list.scroll.Y(), y)
+		}
+	}
+	for _, dark := range []bool{false, true} { // which makes the list anew, at its end
+		to(list.scroll.MaxY())
+		d.tt.SetDark(dark)
+		d.settle()
+		if top, below := line(1), line(27); top*3 > below {
+			t.Errorf("dark %v: the line at the top is %d, further down %d", dark, top, below)
+		}
+		to(5)
+		if first, below := line(12), line(27); first != below {
+			t.Errorf("dark %v: with little hidden the first version is %d, the line below it %d", dark, first, below)
+		}
+	}
+}
+
 func TestGitActivity(t *testing.T) {
 	bothPlaces(t, func(t *testing.T, d *gitDemo) {
 		d.changes(1)
