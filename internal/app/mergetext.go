@@ -37,10 +37,11 @@ const (
 // mergePlace is where both sides changed the same.
 type mergePlace struct {
 	part   int
-	key    string // the same for the same texts, so that a choice outlives them being read again
-	name   string // the heading it stands under
-	page   bool   // it is about the page itself, in the YAML at the top
-	old    mergeVersion
+	key    string          // the same for the same texts, so that a choice outlives them being read again
+	name   string          // the heading it stands under
+	page   bool            // it is about the page itself, in the YAML at the top
+	before mergeVersion    // what stood there before both changed it
+	old    mergeVersion    // before, with what only one side changed about it
 	sides  [2]mergeVersion // this device's and the other one
 	choice mergeChoice
 	own    mergeVersion // what the user wrote instead
@@ -321,6 +322,10 @@ func (m *mergeText) readPlaces() {
 				before = p.sides[1-k].blocks
 			}
 			p.sides[k].marks = editor.AddedTo(before, p.sides[k].blocks)
+		}
+		p.before = p.old
+		if was := m.parts[p.part].Before; was != nil {
+			p.before = mergeVersion{lines: was, blocks: editor.ImportMarkdown(strings.Join(was, "\n")).Blocks}
 		}
 	}
 }

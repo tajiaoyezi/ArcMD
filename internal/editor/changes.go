@@ -385,12 +385,10 @@ func (e *Editor) rowWholeChangeBlock(r row) (ChangeBlock, bool) {
 		if cb, ok := e.changeIdx.wholeBlocks[b.ID]; ok {
 			return cb, true
 		}
-		if e.changeIdx.tablesTouched[r.leaf.Owner] || len(e.changeIdx.wholeBlocks) > 0 {
-			if _, rowIdx, colIdx, ok := e.Engine.CellAt(b.ID); ok {
+		if len(e.changeIdx.tablesTouched)+len(e.changeIdx.wholeBlocks) > 0 {
+			if table, rowIdx, colIdx, ok := e.Engine.CellAt(b.ID); ok {
 				colSpan, rowSpan := document.Span(b)
-				if cb, found := e.cellChangeBlock(r.leaf.Owner, b.ID, rowIdx, colIdx, rowSpan, colSpan); found {
-					return cb, true
-				}
+				return e.cellChangeBlock(table.ID, b.ID, rowIdx, colIdx, rowSpan, colSpan)
 			}
 		}
 		return ChangeBlock{}, false
@@ -401,6 +399,27 @@ func (e *Editor) rowWholeChangeBlock(r row) (ChangeBlock, bool) {
 	if r.leaf.Owner != "" && r.leaf.Owner != b.ID {
 		if cb, ok := e.changeIdx.wholeBlocks[r.leaf.Owner]; ok {
 			return cb, true
+		}
+		if owner := e.blockByID(r.leaf.Owner); owner != nil && len(e.changeIdx.wholeBlocks) > 0 {
+			cb, _ := e.markAround(owner, b)
+			return cb, cb.BlockID != ""
+		}
+	}
+	return ChangeBlock{}, false
+}
+
+// markAround finds b inside parent and returns the mark of the block it stands
+// in, which may be deeper than a top-level one: a quote in a column.
+func (e *Editor) markAround(parent, b *document.Block) (mark ChangeBlock, found bool) {
+	for _, child := range parent.Children {
+		if child == b {
+			return ChangeBlock{}, true
+		}
+		if mark, found := e.markAround(child, b); found {
+			if mark.BlockID == "" {
+				mark = e.changeIdx.wholeBlocks[child.ID]
+			}
+			return mark, true
 		}
 	}
 	return ChangeBlock{}, false

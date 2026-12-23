@@ -201,7 +201,7 @@ func folds(open func() bool, build func()) {
 
 func (m *docMerge) oldText(p *mergePlace) {
 	row := ui.RichText(func() {
-		none := blankLines(p.old.lines)
+		none := blankLines(p.before.lines)
 		if none && m.source == mergeCloud && m.from[0] == "" {
 			ui.Text(i18n.T("两边第一次同步，没有上次的版本可以对照，只标出不一样的字。"))
 			return
@@ -211,7 +211,7 @@ func (m *docMerge) oldText(p *mergePlace) {
 			ui.Text(i18n.T("没有这一段"))
 			return
 		}
-		ui.Text(plainText(p.old))
+		ui.Text(plainText(p.before))
 	})
 	row.Style(s.PaddingBottom(8), s.FontSize(13), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted))
 }

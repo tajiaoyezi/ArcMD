@@ -501,6 +501,49 @@ func TestCompareContainers(t *testing.T) {
 	}
 }
 
+// A quote or callout of one paragraph is that paragraph, and one of several
+// has them inside. Those are still two versions of one block.
+func TestCompareQuotesOfSeveralParagraphs(t *testing.T) {
+	two := "> 先覆盖 5% 的用户。\n>\n> 出现严重问题时立即停止。\n"
+	wantCompared(t, compareMarkdown(two, strings.Replace(two, "5%", "10%", 1)),
+		"blockquote",
+		"  paragraph 先覆盖 [-5-][+10+]% 的用户。",
+		"  paragraph 出现严重问题时立即停止。",
+	)
+	wantCompared(t, compareMarkdown("> 先覆盖 5% 的用户。\n", two),
+		"blockquote",
+		"  paragraph 先覆盖 5% 的用户。",
+		"  + paragraph 出现严重问题时立即停止。",
+	)
+	wantCompared(t, compareMarkdown(two, "> 先覆盖 5% 的用户。\n"),
+		"blockquote",
+		"  paragraph 先覆盖 5% 的用户。",
+		"  - paragraph 出现严重问题时立即停止。",
+	)
+	note := "> [!NOTE]\n> 先覆盖 5% 的用户。\n>\n> - 每天看一次崩溃率\n"
+	wantCompared(t, compareMarkdown(note, strings.Replace(note, "NOTE", "WARNING", 1)),
+		"callout",
+		"  paragraph 先覆盖 5% 的用户。",
+		"  bullet 每天看一次崩溃率",
+		"note 高亮块颜色",
+	)
+	c := compareMarkdown("> [!NOTE]\n> 先覆盖 5% 的用户。\n", note)
+	wantCompared(t, c,
+		"callout",
+		"  paragraph 先覆盖 5% 的用户。",
+		"  + bullet 每天看一次崩溃率",
+	)
+	if len(c.Places) != 1 {
+		t.Fatalf("places %v", c.Places)
+	}
+	wantCompared(t, compareMarkdown(two, "> [!NOTE]\n"+two),
+		"callout",
+		"  paragraph 先覆盖 5% 的用户。",
+		"  paragraph 出现严重问题时立即停止。",
+		"note 引用 → 高亮块",
+	)
+}
+
 func TestCompareNestedItemsKeepTheirParents(t *testing.T) {
 	old := "- 桌面端\n  - 编辑器\n  - 资料库\n  - 命令栏\n  - 白板\n- 移动端\n"
 	new := strings.Replace(old, "白板", "白板和数据库", 1)
@@ -554,6 +597,23 @@ func TestCompareRandomDocuments(t *testing.T) {
 		}
 		return b
 	}
+	// Some quotes and callouts have several paragraphs.
+	single := block
+	group := func() *document.Block {
+		b := &document.Block{ID: document.NewID(), Kind: []string{"blockquote", "callout"}[rng.Intn(2)]}
+		for range 1 + rng.Intn(3) {
+			child := single()
+			child.Kind = []string{"paragraph", "bullet"}[rng.Intn(2)]
+			b.Children = append(b.Children, child)
+		}
+		return b
+	}
+	block = func() *document.Block {
+		if rng.Intn(5) == 0 {
+			return group()
+		}
+		return single()
+	}
 	for round := range 400 {
 		old := document.New()
 		old.Blocks = nil
@@ -570,6 +630,22 @@ func TestCompareRandomDocuments(t *testing.T) {
 				new.Blocks = slices.Delete(new.Blocks, at, at+1)
 			default:
 				b := new.Blocks[at]
+				if n := len(b.Children); n > 0 {
+					switch i := rng.Intn(n); {
+					case rng.Intn(3) == 0:
+						b.Children = slices.Insert(b.Children, i, group().Children[0])
+						continue
+					case rng.Intn(3) == 0 && n > 1:
+						b.Children = slices.Delete(b.Children, i, i+1)
+						if n == 2 {
+							b.Kind = map[string]string{"blockquote": "quote", "callout": "callout"}[b.Kind]
+							b.Runs, b.Children = b.Children[0].Runs, nil
+						}
+						continue
+					default:
+						b = b.Children[i]
+					}
+				}
 				b.Runs = append(b.Runs, document.Run{Text: words[rng.Intn(len(words))]})
 			}
 		}
@@ -602,8 +678,19 @@ func checkSide(t *testing.T, round int, c *Comparison, doc *document.Document, _
 			gone[b.BlockID] = true
 		}
 	}
+	var flat func(blocks []*document.Block) []*document.Block
+	flat = func(blocks []*document.Block) (out []*document.Block) {
+		for _, b := range blocks {
+			if len(b.Children) > 0 && !gone[b.ID] {
+				out = append(out, flat(b.Children)...)
+			} else {
+				out = append(out, b)
+			}
+		}
+		return out
+	}
 	var got []string
-	for _, b := range c.Doc.Blocks {
+	for _, b := range flat(c.Doc.Blocks) {
 		if gone[b.ID] {
 			continue
 		}
@@ -640,7 +727,8 @@ func checkSide(t *testing.T, round int, c *Comparison, doc *document.Document, _
 	for _, s := range got {
 		a.WriteString(clean(s))
 	}
-	for _, block := range doc.Blocks {
+	gone = nil
+	for _, block := range flat(doc.Blocks) {
 		b.WriteString(clean(block.Text()))
 	}
 	if a.String() != b.String() {

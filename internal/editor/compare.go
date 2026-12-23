@@ -357,7 +357,7 @@ func (c *comparer) nestedChanged(old, new *document.Block, id string) (blocks []
 		b := new.Clone()
 		b.ID, b.Folded, b.Comments = id, false, nil
 		b.Children = c.children(old.Children, new.Children, id)
-		return []*document.Block{b}, ""
+		return []*document.Block{b}, strings.Join(blockNotes(old, new), i18n.T("、"))
 	case "text", "raw", "image":
 		b, _ := c.text(old, new, id)
 		return []*document.Block{b}, ""
@@ -723,8 +723,33 @@ func emptyParagraph(b *document.Block) bool {
 	return b != nil && b.Kind == "paragraph" && len(b.Children) == 0 && strings.TrimSpace(b.Text()) == ""
 }
 
+// alike returns two versions of a block with the text in the same place: a
+// quote or callout of one paragraph is its text, and one of several has them
+// inside.
+func alike(old, new *document.Block) (*document.Block, *document.Block) {
+	if old.IsQuoteContainer() == new.IsQuoteContainer() {
+		return old, new
+	}
+	open := func(b *document.Block) *document.Block {
+		if b.IsQuoteContainer() || b.Kind != "quote" && b.Kind != "callout" {
+			return b
+		}
+		text, out := b.Clone(), b.Clone()
+		text.Kind, text.Color, text.Emoji, text.Indent, text.Align, text.Background = "paragraph", "", "", 0, "", ""
+		out.Runs, out.Comments, out.Children = nil, nil, []*document.Block{text}
+		if out.Kind == "quote" {
+			out.Kind = "blockquote"
+		}
+		return out
+	}
+	return open(old), open(new)
+}
+
 // comparedFamily names the blocks that one block can stand for both versions of.
 func comparedFamily(b *document.Block) string {
+	if b.IsQuoteContainer() {
+		return "blockquote"
+	}
 	switch b.Kind {
 	case "code":
 		if isMermaidBlock(b) {
@@ -736,7 +761,7 @@ func comparedFamily(b *document.Block) string {
 			return "embed"
 		}
 		return "image"
-	case "table", "math", "columns", "blockquote", "rule", "raw":
+	case "table", "math", "columns", "rule", "raw":
 		return b.Kind
 	}
 	return "text"
@@ -797,7 +822,8 @@ func matchChanged(old, new []*document.Block, i0, i1, j0, j1 int) []comparedUnit
 		return blockLikeness(old[i0+a], new[j0+b])
 	}) {
 		rest(i0+p[0], j0+p[1])
-		out = append(out, comparedUnit{kind: unitChanged, old: old[i], new: new[j], oi: i, ni: j})
+		before, after := alike(old[i], new[j])
+		out = append(out, comparedUnit{kind: unitChanged, old: before, new: after, oi: i, ni: j})
 		i, j = i+1, j+1
 	}
 	rest(i1, j1)
@@ -845,6 +871,7 @@ func bestPairs(n, m int, likeness func(i, j int) float32) [][2]int {
 // blockLikeness is how much of two blocks is the same, 0 when they are not two
 // versions of one block.
 func blockLikeness(a, b *document.Block) float32 {
+	a, b = alike(a, b)
 	family := comparedFamily(a)
 	if family != comparedFamily(b) {
 		return 0

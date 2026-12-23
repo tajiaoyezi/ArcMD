@@ -39,6 +39,7 @@ type Part struct {
 	Base     []string       // B* lines matching Local and Remote, when Conflict is true
 	Local    []string       // whole blocks as this device has them, when Conflict is true
 	Remote   []string       // whole blocks as the remote has them, when Conflict is true
+	Before   []string       // Base without what was merged into it; nil when that is nothing
 }
 
 // Places merges base, local, and remote and expands every conflict to whole
@@ -163,12 +164,17 @@ func placesFromSession(s *Session, blocks func(text string) []LineRange) []Part 
 	atomR := make([]int, atomCount+1)
 	isConflict := make([]bool, atomCount)
 	var autoChunks []autoChunk
+	// What stood in the place of each atom before either side changed it, and
+	// what was deleted without a trace at a cut.
+	was := make([][]string, atomCount)
+	deleted := make(map[int][]string)
 
 	ai := 0
 	for i := range s.Chunks {
 		ch := &s.Chunks[i]
 		if ch.Kind == ChunkConflict {
 			isConflict[ai] = true
+			was[ai] = ch.BaseLines
 			bLines = append(bLines, ch.BaseLines...)
 			lLines = append(lLines, ch.LeftLines...)
 			rLines = append(rLines, ch.RightLines...)
@@ -179,7 +185,11 @@ func placesFromSession(s *Session, blocks func(text string) []LineRange) []Part 
 			continue
 		}
 		aFrom := ai
-		for _, line := range ch.ResultLines {
+		if len(ch.ResultLines) == 0 {
+			deleted[ai] = append(deleted[ai], ch.BaseLines...)
+		}
+		for k, line := range ch.ResultLines {
+			was[ai] = replacedBy(ch, k)
 			bLines = append(bLines, line)
 			lLines = append(lLines, line)
 			rLines = append(rLines, line)
@@ -269,12 +279,27 @@ func placesFromSession(s *Session, blocks func(text string) []LineRange) []Part 
 
 		if regionConflict {
 			flushAgreed()
-			parts = append(parts, Part{
+			part := Part{
 				Conflict: true,
 				Base:     cloneLineRange(bLines, atomB[start], atomB[end]),
 				Local:    cloneLineRange(lLines, atomL[start], atomL[end]),
 				Remote:   cloneLineRange(rLines, atomR[start], atomR[end]),
-			})
+			}
+			before := []string{}
+			for x := start; x < end; x++ {
+				// A deletion on the boundary is of the non-conflict Part there.
+				if x > start || len(parts) == 0 || parts[len(parts)-1].Conflict {
+					before = append(before, deleted[x]...)
+				}
+				before = append(before, was[x]...)
+			}
+			if end == atomCount {
+				before = append(before, deleted[end]...)
+			}
+			if !slices.Equal(before, part.Base) {
+				part.Before = before
+			}
+			parts = append(parts, part)
 		} else if atomL[end] > atomL[start] {
 			if agreedStart < 0 {
 				agreedStart = start
@@ -285,6 +310,18 @@ func placesFromSession(s *Session, blocks func(text string) []LineRange) []Part 
 	}
 	flushAgreed()
 	return parts
+}
+
+// replacedBy is what line k of an agreed chunk replaced. The lines are taken
+// one for one, and the last stands for all that are left.
+func replacedBy(ch *Chunk, k int) []string {
+	switch {
+	case k >= len(ch.BaseLines):
+		return nil
+	case k == len(ch.ResultLines)-1:
+		return ch.BaseLines[k:]
+	}
+	return ch.BaseLines[k : k+1]
 }
 
 // markForbiddenCuts marks every cut x whose monotonically non-decreasing line

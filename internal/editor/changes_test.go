@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -565,6 +566,58 @@ func TestChangeBlocksWholeAndContinuousDocumentBar(t *testing.T) {
 	// Whole-document deletion should not fill paragraph background red.
 	if n := countChangedPixels(baseImg, delDocImg, bgProbe, nil); n != 0 {
 		t.Fatalf("whole-document deletion unexpectedly painted block fill (%d pixels)", n)
+	}
+}
+
+// Text is struck through with the block it stands in, however deep that is.
+func TestChangeMarksReachTextInColumns(t *testing.T) {
+	doc := ImportMarkdown(`<div class="arcmd-columns">
+<div class="arcmd-column">
+
+A paragraph that stays.
+
+> [!TIP]
+> The first paragraph of a callout.
+>
+> > A quote in the callout.
+> >
+> > Its second paragraph.
+>
+> - An item in it.
+
+</div>
+<div class="arcmd-column">
+
+> A quote that stays.
+>
+> With its second paragraph.
+
+| Task | Status |
+| --- | --- |
+| Tests | Done |
+| Release | Open |
+
+</div>
+</div>
+`)
+	left, right := doc.Blocks[0].Children[0], doc.Blocks[0].Children[1]
+	e, tt, _, _ := newChangesTester(doc, false, 900, 560, nil)
+	changeOptions(e, func(o *Options) {
+		o.Changes = Changes{Blocks: []ChangeBlock{
+			{BlockID: left.Children[1].ID, Kind: ChangeRemoved},
+			{BlockID: right.Children[1].ID, Target: ChangeTableRow, Row: 1, Kind: ChangeRemoved},
+		}}
+	})
+	tt.Frame()
+	var got []string
+	for _, r := range e.rows {
+		if e.isWholeRowRemoved(r) {
+			got = append(got, r.leaf.Block.Text())
+		}
+	}
+	want := []string{"The first paragraph of a callout.", "A quote in the callout.", "Its second paragraph.", "An item in it.", "Tests", "Done"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("struck through %q, want %q", got, want)
 	}
 }
 

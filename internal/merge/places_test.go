@@ -379,9 +379,15 @@ func checkPlacesInvariants(t *testing.T, base, local, remote string, blocks func
 		}
 	}
 
+	checkBefore(t, sAuto, parts)
+
 	// Rule 5: compare against an independent iterative ping-pong reference implementation.
 	refParts, refNL := referencePlaces(base, local, remote, blocks)
-	if refNL != trailingNL || !reflect.DeepEqual(parts, refParts) {
+	bare := slices.Clone(parts)
+	for i := range bare {
+		bare[i].Before = nil // the reference does not know it
+	}
+	if refNL != trailingNL || !reflect.DeepEqual(bare, refParts) {
 		t.Fatalf("differs from iterative reference:\ngot:  %#v (nl=%v)\nwant: %#v (nl=%v)", parts, trailingNL, refParts, refNL)
 	}
 
@@ -389,6 +395,50 @@ func checkPlacesInvariants(t *testing.T, base, local, remote string, blocks func
 	parts2, nl2 := Places(base, local, remote, blocks)
 	if nl2 != trailingNL || !reflect.DeepEqual(parts, parts2) {
 		t.Fatalf("non-deterministic output:\n1: %#v (nl=%v)\n2: %#v (nl=%v)", parts, trailingNL, parts2, nl2)
+	}
+}
+
+// checkBefore checks that the conflicts, as they were, and all other parts with
+// everything undone are the base. When a change is only partly in a conflict,
+// the rest of what it replaced is missing.
+func checkBefore(t *testing.T, s *Session, parts []Part) {
+	t.Helper()
+	var was []string
+	cuts := map[int]bool{}
+	at := 0
+	for i, p := range parts {
+		switch {
+		case !p.Conflict:
+			was = append(was, undoAllMerged(p.Lines, p.Merged)...)
+			at += len(p.Lines)
+		case p.Before != nil:
+			if slices.Equal(p.Before, p.Base) {
+				t.Fatalf("part[%d] repeats Base as Before: %q", i, p.Before)
+			}
+			was = append(was, p.Before...)
+			at += len(p.Local)
+		default:
+			was = append(was, p.Base...)
+			at += len(p.Local)
+		}
+		cuts[at] = true
+	}
+	at = 0
+	for _, ch := range s.Chunks {
+		n := len(ch.ResultLines)
+		if ch.Kind == ChunkConflict {
+			n = len(ch.LeftLines)
+		} else if ch.Kind != ChunkUnchanged {
+			for x := at + 1; x < at+n; x++ {
+				if cuts[x] {
+					return
+				}
+			}
+		}
+		at += n
+	}
+	if !slices.Equal(was, s.BaseLines) {
+		t.Fatalf("the text before both changes:\ngot:  %q\nwant: %q\nparts: %#v", was, s.BaseLines, parts)
 	}
 }
 
@@ -1313,6 +1363,10 @@ func TestPlacesAutoMergedEditsInsideExpandedBlock(t *testing.T) {
 	wantBase := []string{"| K | V |", "|---|---|", "| a | 10 |", "| b | 2 |", "| c | 30 |", "| d | 4 |", "| e | 5 |"}
 	wantLocal := []string{"| K | V |", "|---|---|", "| a | 10 |", "| b | 2 |", "| c | 30 |", "| d | 4 |", "| e | 5L |"}
 	wantRemote := []string{"| K | V |", "|---|---|", "| a | 10 |", "| b | 2 |", "| c | 30 |", "| d | 4 |", "| e | 5R |"}
+	wantBefore := []string{"| K | V |", "|---|---|", "| a | 1 |", "| b | 2 |", "| c | 3 |", "| d | 4 |", "| e | 5 |"}
+	if !slices.Equal(parts[1].Before, wantBefore) {
+		t.Fatalf("Before is not what the base has:\ngot:  %#v\nwant: %#v", parts[1].Before, wantBefore)
+	}
 	if !slices.Equal(parts[1].Base, wantBase) {
 		t.Fatalf("Base lost auto-merged edits:\ngot:  %#v\nwant: %#v", parts[1].Base, wantBase)
 	}
@@ -1454,6 +1508,7 @@ func TestPlacesCascadeExpansionAcrossSides(t *testing.T) {
 				Base:     []string{"x", "y", "", "```", "", "after"},
 				Local:    []string{"```go", "y", "", "```", "", "after"},
 				Remote:   []string{"xR", "y", "", "```", "", "after"},
+				Before:   []string{"x", "y", "", "z", "", "after"},
 			},
 		}
 		if !reflect.DeepEqual(parts, want) {
@@ -1877,6 +1932,7 @@ func TestPlacesMergedPartiallyInConflict(t *testing.T) {
 			Base:     []string{"added_p2", "para2 line1", "para2 line2"},
 			Local:    []string{"added_p2", "para2 line1", "para2 line2 L"},
 			Remote:   []string{"added_p2", "para2 line1", "para2 line2 R"},
+			Before:   []string{"para2 line1", "para2 line2"},
 		},
 	}
 	if !reflect.DeepEqual(parts, want) {
@@ -1952,6 +2008,7 @@ func TestPlacesMergedDeletionAtConflictBoundary(t *testing.T) {
 			Base:     []string{"para 1", "para 2"},
 			Local:    []string{"para 1", "para 2 L"},
 			Remote:   []string{"para 1", "para 2 R"},
+			Before:   []string{"deleted_line", "para 1", "para 2"},
 		}}
 		if !reflect.DeepEqual(parts, want) {
 			t.Fatalf("got:\n%#v\nwant:\n%#v", parts, want)
@@ -1971,6 +2028,7 @@ func TestPlacesMergedDeletionAtConflictBoundary(t *testing.T) {
 			Base:     []string{"para 1", "para 2"},
 			Local:    []string{"para 1 L", "para 2"},
 			Remote:   []string{"para 1 R", "para 2"},
+			Before:   []string{"para 1", "para 2", "deleted_line"},
 		}}
 		if !reflect.DeepEqual(parts, want) {
 			t.Fatalf("got:\n%#v\nwant:\n%#v", parts, want)
@@ -1997,6 +2055,7 @@ func TestPlacesMergedDeletionAtConflictBoundary(t *testing.T) {
 				Base:     []string{"para 1", "para 2"},
 				Local:    []string{"para 1", "para 2 L"},
 				Remote:   []string{"para 1", "para 2 R"},
+				Before:   []string{"deleted_line", "para 1", "para 2"},
 			},
 		}
 		if !reflect.DeepEqual(parts, want) {

@@ -27,6 +27,12 @@ func TestAddedToMarksOnlyWhatIsNew(t *testing.T) {
 		{"quote", "> 启动快了很多。\n", "> 启动快了很多，希望能一键重试。\n", []string{"quote 启动快了很多[+，希望能一键重试+]。"}},
 		{"a list in a quote", "> - 启动快了很多。\n> - 同步失败时看不到原因。\n", "> - 启动快了很多。\n> - 同步失败时看不到原因，也不能重试。\n",
 			[]string{"blockquote", "  bullet 启动快了很多。", "  bullet 同步失败时看不到原因[+，也不能重试+]。"}},
+		{"a second paragraph in a callout", "> [!NOTE]\n> 启动快了很多。\n", "> [!NOTE]\n> 启动快了很多。\n>\n> 同步失败时看不到原因。\n",
+			[]string{"callout", "  paragraph 启动快了很多。", "  + paragraph 同步失败时看不到原因。"}},
+		{"one paragraph left in a callout", "> [!NOTE]\n> 启动快了很多。\n>\n> 同步失败时看不到原因。\n", "> [!NOTE]\n> 启动快了很多，希望能一键重试。\n",
+			[]string{"callout 启动快了很多[+，希望能一键重试+]。"}},
+		{"another color of a callout", "> [!NOTE]\n> 启动快了很多。\n>\n> 同步失败时看不到原因。\n", "> [!TIP]\n> **启动**快了很多。\n>\n> 同步失败时看不到原因。\n",
+			[]string{"callout", "  paragraph [~启动~]快了很多。 (高亮块颜色、加粗)", "  paragraph 同步失败时看不到原因。"}},
 		{"nothing to compare with", "", "第一段。\n", []string{"+ paragraph 第一段。"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {

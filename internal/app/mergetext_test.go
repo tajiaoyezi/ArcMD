@@ -79,7 +79,7 @@ func mergePageLines(m *mergeText) []string {
 			line = "(" + line + ")"
 		} else {
 			line += sl.place.name
-			for _, v := range [...]mergeVersion{sl.place.old, sl.place.sides[0], sl.place.sides[1]} {
+			for _, v := range [...]mergeVersion{sl.place.before, sl.place.sides[0], sl.place.sides[1]} {
 				line += " | " + blockTexts(v.blocks)
 			}
 			if b := m.chosen(sl.place); sl.place.choice != chooseNone {
@@ -106,6 +106,9 @@ func blockTexts(blocks []*model.Block) string {
 				rows = append(rows, blockTexts(row.Children))
 			}
 			text = strings.Join(rows, " / ")
+		}
+		if b.IsQuoteContainer() {
+			text = "[" + blockTexts(b.Children) + "]"
 		}
 		if b.Kind == "numbered" {
 			text = fmt.Sprintf("%d. %s", b.Start, text)
@@ -472,6 +475,28 @@ func TestMergeTextNumbersLines(t *testing.T) {
 	}
 }
 
+// What only one side changed about a block is in every version of it, but was
+// not there before.
+func TestMergeTextKnowsWhatWasThereBefore(t *testing.T) {
+	const base = "> [!NOTE]\n> 先覆盖 5% 的用户。\n>\n> 出现严重问题时立即停止。\n>\n> - 每周五汇总一次反馈\n"
+	m := newMergeText(base,
+		strings.Replace(base, "5%", "10%", 1)+"> - 每天看一次崩溃率\n",
+		strings.NewReplacer("5%", "20%", "停止", "停止，先回退").Replace(base), "")
+	if len(m.places) != 1 {
+		t.Fatalf("%d places", len(m.places))
+	}
+	p := m.places[0]
+	if got, want := plainText(p.before), "先覆盖 5% 的用户。\n出现严重问题时立即停止。\n每周五汇总一次反馈"; got != want {
+		t.Fatalf("before:\n%s\nwant:\n%s", got, want)
+	}
+	if got, want := plainText(p.sides[0]), "先覆盖 10% 的用户。\n出现严重问题时立即停止，先回退。\n每周五汇总一次反馈\n每天看一次崩溃率"; got != want {
+		t.Fatalf("this device:\n%s\nwant:\n%s", got, want)
+	}
+	if n := len(p.sides[0].marks.Spans) + len(p.sides[0].marks.Blocks); n != 1 {
+		t.Fatalf("%d marks on this device's version, want one on 10", n)
+	}
+}
+
 func TestMergeTextCarriesDecisionsOver(t *testing.T) {
 	m := newMergeText(mergeMinutesBase, mergeMinutesLocal, mergeMinutesRemote, "")
 	m.places[0].choice = chooseRemote
@@ -499,6 +524,7 @@ func TestMergeTextRandomDocuments(t *testing.T) {
 		func(s string) string { return "- " + s },
 		func(s string) string { return "1. " + s },
 		func(s string) string { return "> " + s },
+		func(s string) string { return "> [!NOTE]\n> " + s + "\n>\n> - 第二条 " + s },
 		func(s string) string { return "```\n" + s + "\n第二行 " + s + "\n```" },
 		func(s string) string { return "| 甲 | 乙 |\n| --- | --- |\n| " + s + " | 1 |" },
 	}

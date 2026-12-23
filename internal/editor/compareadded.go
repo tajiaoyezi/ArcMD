@@ -44,6 +44,13 @@ func (c *comparer) addedIn(old, new *document.Block) {
 		}
 	case "blockquote":
 		c.added(old.Children, new.Children)
+		if notes := blockNotes(old, new); len(notes) > 0 {
+			first := firstBookmarkBlock(new).ID
+			if note := c.out.Changes.Notes[first]; note != "" {
+				notes = append(notes, note)
+			}
+			c.note(first, strings.Join(notes, i18n.T("、")))
+		}
 	case "math", "diagram":
 		c.markWhole(new, ChangeAdded)
 	case "image":
