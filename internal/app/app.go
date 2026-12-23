@@ -974,6 +974,15 @@ func (a *App) closeMain(w mainWindow, goos string) bool {
 	if !a.quitting && a.closeToTrayFor(goos) {
 		return a.hideMain(w)
 	}
+	quitting := a.quitting
+	again := func() { a.retryCloseMain(w, goos, quitting) }
+	if a.waitForGit(again) {
+		a.notify("Git 还在改写文件，做完以后会自动关闭。")
+		if w != nil {
+			a.showMain(w)
+		}
+		return false
+	}
 	if a.autosaveEnabled() {
 		if !a.flush() {
 			if w != nil {
@@ -982,8 +991,7 @@ func (a *App) closeMain(w mainWindow, goos string) bool {
 			return false
 		}
 	} else {
-		quitting := a.quitting
-		if !a.confirmLeaveDocs(a.residentDocuments(), func() { a.retryCloseMain(w, goos, quitting) }) {
+		if !a.confirmLeaveDocs(a.residentDocuments(), again) {
 			if w != nil {
 				a.showMain(w)
 			}
@@ -1393,15 +1401,7 @@ func (a *App) syncTree() {
 	a.treeFor = sp.ID
 	a.tree, a.treeErr = readTree(sp)
 	if a.treeErr == nil {
-		// Pins of what is gone go with it.
-		kept := pinnedNodes(sp, a.tree)
-		if len(kept) != len(sp.Pins) {
-			sp.Pins = sp.Pins[:0]
-			for _, n := range kept {
-				sp.Pins = append(sp.Pins, n.Path)
-			}
-			a.saveState()
-		}
+		a.dropMissingPins(sp, a.tree)
 	}
 	a.docs = a.docs[:0]
 	var walk func([]*vault.Node)
@@ -1517,7 +1517,11 @@ func (a *App) showIn(sp *space.Space, rel string, shown ...func(*document)) bool
 		if a.noteMissingExternal(sp, rel, err) {
 			return false
 		}
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, os.ErrNotExist) && a.awayFiles(sp, rel)[rel] {
+			if !restoring {
+				a.notify("「%s」不在现在这个版本里。", docName(vault.Title(rel)))
+			}
+		} else if errors.Is(err, os.ErrNotExist) {
 			a.forgetCopied(sp.ID, rel)
 			a.state.Forget(sp.ID, rel)
 			a.forgetReadingPositions(sp.ID, rel)
@@ -2693,6 +2697,9 @@ func (a *App) applyLanguage() {
 		if sp := a.state.Get(space.ExternalID); sp != nil {
 			sp.Name = i18n.T("外部空间")
 		}
+	}
+	if p := &a.gitPanel; p.commits != nil && p.commits.filled {
+		a.gitRows(gitCue{quiet: true})
 	}
 	locale := mygoLocaleTag(a.prefs.Language, a.systemLanguages, i18n.Language())
 	if a.setLocale != nil {

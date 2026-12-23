@@ -711,7 +711,8 @@ func TestGitOlderVersions(t *testing.T) {
 func TestGitDeleteBranchSaysWhatIsLost(t *testing.T) {
 	bothPlaces(t, func(t *testing.T, d *gitDemo) {
 		d.must(spacegit.CreateBranch(d.root, "同一个版本"))
-		d.must(spacegit.SwitchBranch(d.root, "main"))
+		_, err := spacegit.SwitchBranch(d.root, "main")
+		d.must(err)
 		d.show()
 		ask := func(name, text string) {
 			t.Helper()
@@ -740,12 +741,21 @@ func TestGitDeleteBranchSaysWhatIsLost(t *testing.T) {
 func TestGitPush(t *testing.T) {
 	bothPlaces(t, func(t *testing.T, d *gitDemo) {
 		d.show()
+		var work func() func()
+		d.a.gitPanel.background = func(w func() func()) { work = w }
 		d.must(d.tt.Click("推送"))
 		d.tt.Frame()
 		d.has("正在推送 2 个提交…", "正在推送…", "取消")
 		if got := d.a.gitBadge(); got.kind != gitBadgeBusy {
 			t.Fatalf("expected the toolbar to tell, got %+v", got)
 		}
+		// Once everything is at the remote there is nothing to cancel. It still
+		// tells what it did for as long as that takes to read.
+		d.a.gitPanel.background = nil
+		work()()
+		d.tt.Frame()
+		d.has("正在推送 2 个提交…")
+		d.lacks("取消")
 		settleGit(d.tt)
 		if got := d.remoteHead("main"); got != d.a.gitPanel.snap.HeadHash {
 			t.Fatalf("expected everything pushed, the remote is at %q", got)

@@ -1,0 +1,249 @@
+package spacegit
+
+import (
+	"context"
+	"errors"
+	"io"
+	"maps"
+	"net"
+	stdhttp "net/http"
+	"net/url"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/Ciao1019/ArcMD/internal/sysproxy"
+	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/transport"
+	"github.com/go-git/go-git/v5/plumbing/transport/client"
+	"github.com/go-git/go-git/v5/plumbing/transport/http"
+	"github.com/go-git/go-git/v5/storage/filesystem"
+	"github.com/go-git/go-git/v5/storage/memory"
+	"golang.org/x/net/proxy"
+)
+
+// linkSilence is how long a remote may say nothing before it counts as gone.
+// How long a push or a pull takes in all is not limited: the first one can
+// have a lot to carry.
+var linkSilence = time.Minute
+
+// link knows when something last came of the work with a remote.
+type link struct {
+	start time.Time
+	last  atomic.Int64 // since start
+}
+
+func (l *link) alive() { l.last.Store(int64(time.Since(l.start))) }
+
+type linkKey struct{}
+
+// overLink runs work, which talks to a remote, until it is done, ctx ends or
+// the remote has been silent for linkSilence.
+func overLink(ctx context.Context, work func(ctx context.Context, l *link) error) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	l := &link{start: time.Now()}
+	go func() {
+		for left := linkSilence; left > 0; left = linkSilence - time.Since(l.start) + time.Duration(l.last.Load()) {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(left):
+			}
+		}
+		cancel(context.DeadlineExceeded)
+	}()
+	err := work(context.WithValue(ctx, linkKey{}, l), l)
+	if cause := context.Cause(ctx); err != nil && cause != nil {
+		return cause
+	}
+	return err
+}
+
+// linkTransport is HTTP that tells the link of a request what it sends and
+// receives.
+type linkTransport struct{ stdhttp.RoundTripper }
+
+func (t linkTransport) RoundTrip(req *stdhttp.Request) (*stdhttp.Response, error) {
+	l, _ := req.Context().Value(linkKey{}).(*link)
+	if l == nil {
+		return t.RoundTripper.RoundTrip(req)
+	}
+	l.alive()
+	if req.Body != nil {
+		req = req.Clone(req.Context())
+		req.Body = linkBody{req.Body, l}
+	}
+	res, err := t.RoundTripper.RoundTrip(req)
+	if err == nil {
+		l.alive()
+		res.Body = linkBody{res.Body, l}
+	}
+	return res, err
+}
+
+type linkBody struct {
+	io.ReadCloser
+	link *link
+}
+
+func (b linkBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.link.alive()
+	return n, err
+}
+
+// linkConn is a connection over SSH. It ends with the context of its link.
+type linkConn struct {
+	net.Conn
+	link *link
+	stop func() bool
+}
+
+func (c *linkConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	c.link.alive()
+	return n, err
+}
+
+func (c *linkConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	c.link.alive()
+	return n, err
+}
+
+func (c *linkConn) Close() error {
+	c.stop()
+	return c.Conn.Close()
+}
+
+// linkDialer connects over SSH for the time of a context.
+type linkDialer struct{ ctx context.Context }
+
+func (d linkDialer) Dial(network, addr string) (net.Conn, error) {
+	return d.DialContext(d.ctx, network, addr)
+}
+
+func (d linkDialer) DialContext(_ context.Context, network, addr string) (net.Conn, error) {
+	conn, err := proxy.Dial(d.ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	l := d.ctx.Value(linkKey{}).(*link)
+	l.alive()
+	return &linkConn{conn, l, context.AfterFunc(d.ctx, func() { conn.Close() })}, nil
+}
+
+const linkScheme = "arcmd-link"
+
+var (
+	installLinks sync.Once
+	sshLinks     sync.Map // contexts by the number in the address of their proxy
+	sshLinkCount atomic.Uint64
+)
+
+func installTransports() {
+	installLinks.Do(func() {
+		tr := &stdhttp.Transport{}
+		if base, ok := stdhttp.DefaultTransport.(*stdhttp.Transport); ok && base != nil {
+			tr = base.Clone()
+		}
+		tr.Proxy = sysproxy.Proxy
+		overHTTP := http.NewClient(&stdhttp.Client{Transport: linkTransport{tr}})
+		client.InstallProtocol("http", overHTTP)
+		client.InstallProtocol("https", overHTTP)
+		proxy.RegisterDialerType(linkScheme, func(u *url.URL, _ proxy.Dialer) (proxy.Dialer, error) {
+			ctx, ok := sshLinks.Load(u.Host)
+			if !ok {
+				return nil, errors.New("the link is over")
+			}
+			return linkDialer{ctx.(context.Context)}, nil
+		})
+	})
+}
+
+// overSSH has a connection to address end with ctx if it is one over SSH.
+// go-git gives those no context, only the address of a proxy, so this makes
+// one that stands for the context.
+func overSSH(ctx context.Context, address string) (via transport.ProxyOptions, done func()) {
+	ep, err := transport.NewEndpoint(address)
+	if err != nil || ep.Protocol != "ssh" {
+		return via, func() {}
+	}
+	id := strconv.FormatUint(sshLinkCount.Add(1), 10)
+	sshLinks.Store(id, ctx)
+	return transport.ProxyOptions{URL: linkScheme + "://" + id}, func() { sshLinks.Delete(id) }
+}
+
+// linkStorer is a repository for the time a push or a fetch takes. The refs
+// are a copy, so nobody else has to wait meanwhile.
+type linkStorer struct {
+	*filesystem.Storage
+	memory.ReferenceStorage
+	link *link
+}
+
+// EncodedObject is called all the time while a pack is made, when the remote
+// has nothing to say.
+func (s *linkStorer) EncodedObject(t plumbing.ObjectType, h plumbing.Hash) (plumbing.EncodedObject, error) {
+	s.link.alive()
+	return s.Storage.EncodedObject(t, h)
+}
+
+func (s *linkStorer) DeltaObject(t plumbing.ObjectType, h plumbing.Hash) (plumbing.EncodedObject, error) {
+	s.link.alive()
+	return s.Storage.DeltaObject(t, h)
+}
+
+// exchange runs work with the remote called name. What it does to refs goes
+// into the repository afterwards, except where somebody else has heard from
+// the remote in between.
+func exchange(ctx context.Context, root, name string, work func(ctx context.Context, remote *git.Remote, refs memory.ReferenceStorage) error) error {
+	installTransports()
+	unlock := lockRepo(root)
+	repo, err := openRepo(root)
+	var remote *git.Remote
+	if err == nil {
+		remote, err = repo.Remote(name)
+	}
+	before := memory.ReferenceStorage{}
+	if err == nil {
+		err = copyRefs(repo, before)
+	}
+	unlock()
+	if err != nil {
+		return err
+	}
+	refs := maps.Clone(before)
+	if err := overLink(ctx, func(ctx context.Context, l *link) error {
+		storer := &linkStorer{repo.Storer.(*filesystem.Storage), refs, l}
+		return work(ctx, git.NewRemote(storer, remote.Config()), refs)
+	}); err != nil {
+		return err
+	}
+	defer lockRepo(root)()
+	for name, ref := range refs {
+		was, known := before[name]
+		if known && *was == *ref {
+			continue
+		}
+		now, err := repo.Storer.Reference(name)
+		if known != (err == nil) || known && *was != *now {
+			continue
+		}
+		if err := repo.Storer.SetReference(ref); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func copyRefs(repo *git.Repository, to memory.ReferenceStorage) error {
+	refs, err := repo.Storer.IterReferences()
+	if err != nil {
+		return err
+	}
+	return refs.ForEach(to.SetReference)
+}

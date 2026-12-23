@@ -383,6 +383,10 @@ func (a *App) installUpdate() {
 		a.downloadUpdate()
 		return
 	}
+	if a.waitForGit(a.installUpdate) {
+		a.notify("Git 还在改写文件，做完以后会自动重新启动。")
+		return
+	}
 	if !a.confirmLeaveDocs(a.residentDocuments(), a.installUpdate) {
 		return
 	}

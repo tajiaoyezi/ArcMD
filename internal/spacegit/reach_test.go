@@ -134,7 +134,7 @@ func TestTimelineOfABranchTheRemoteDoesNotHave(t *testing.T) {
 	}
 	// Pushed under this name, main on the remote still lacks it.
 	push(t, a)
-	must(t, SwitchBranch(a, "main"))
+	switchTo(t, a, "main")
 	repo, err := openRepo(a)
 	must(t, err)
 	idea, err := repo.Reference(plumbing.NewBranchReferenceName("idea"), true)
@@ -199,6 +199,26 @@ func TestTimelineLimitKeepsTheNewestCommits(t *testing.T) {
 	}
 }
 
+// Going back far leaves many newer commits on another branch.
+func TestTimelineAlwaysHasTheOpenVersion(t *testing.T) {
+	t.Parallel()
+	a, _ := remotePair(t)
+	first := headOf(t, a)
+	for i := range 5 {
+		commitFile(t, a, "doc.md", fmt.Sprint(i, "\n"), fmt.Sprint(i))
+	}
+	_, _, err := RewindToCommit(a, first)
+	must(t, err)
+	tl := timeline(t, a, 3)
+	if n := tl.Nodes[0]; n.Hash != first || !n.IsHead || len(tl.Nodes) != 6 {
+		t.Fatalf("%d commits, the oldest is %q", len(tl.Nodes), n.Title)
+	}
+	switchTo(t, a, "main")
+	if tl := timeline(t, a, 3); len(tl.Nodes) != 3 || !tl.Nodes[2].IsHead {
+		t.Fatalf("%d commits of the newest three", len(tl.Nodes))
+	}
+}
+
 func TestSideBranchesStartedFromEachOther(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -209,7 +229,7 @@ func TestSideBranchesStartedFromEachOther(t *testing.T) {
 	must(t, CreateBranch(dir, "second"))
 	commitFile(t, dir, "doc.md", "s1\n", "S1")
 	commitFile(t, dir, "doc.md", "s2\n", "S2")
-	must(t, SwitchBranch(dir, "main"))
+	switchTo(t, dir, "main")
 	tl := timeline(t, dir, 20)
 	got := ""
 	for _, side := range tl.Sides {
@@ -230,7 +250,7 @@ func TestBranchOnlyCommitsAndCommitsAfter(t *testing.T) {
 	must(t, CreateBranch(a, "idea"))
 	commitFile(t, a, "a.md", "a1\n", "A1")
 	tip := commitFile(t, a, "a.md", "a1\na2\n", "A2")
-	must(t, SwitchBranch(a, "main"))
+	switchTo(t, a, "main")
 
 	if n, err := BranchOnlyCommits(a, "idea"); err != nil || n != 2 {
 		t.Fatalf("want 2 commits only idea has, got %d, %v", n, err)
@@ -242,13 +262,13 @@ func TestBranchOnlyCommitsAndCommitsAfter(t *testing.T) {
 		t.Fatalf("an older version has nothing the newer one lacks, got %d, %v", n, err)
 	}
 	// main has everything main has: deleting it loses nothing while idea stays.
-	must(t, SwitchBranch(a, "idea"))
+	switchTo(t, a, "idea")
 	if n, err := BranchOnlyCommits(a, "main"); err != nil || n != 0 {
 		t.Fatalf("idea still leads to main's commits, got %d, %v", n, err)
 	}
 	// The copy on the remote keeps the commits too.
 	push(t, a)
-	must(t, SwitchBranch(a, "main"))
+	switchTo(t, a, "main")
 	if n, err := BranchOnlyCommits(a, "idea"); err != nil || n != 0 {
 		t.Fatalf("the remote keeps idea's commits, got %d, %v", n, err)
 	}

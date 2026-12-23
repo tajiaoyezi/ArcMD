@@ -2,6 +2,7 @@ package app
 
 import (
 	"math"
+	"slices"
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/i18n"
@@ -43,6 +44,9 @@ const (
 	// sideTightWidth is the panel's width beside a document that is too
 	// narrow, where it only is when asked to.
 	sideTightWidth = float32(308)
+	// sideMinList is the least the timeline takes below the document. With
+	// less it does not show, and the files have all the room.
+	sideMinList = float32(240)
 
 	sideOpenTime = 260 * time.Millisecond
 	sideMoveTime = 320 * time.Millisecond
@@ -140,11 +144,11 @@ func (a *App) sideHeight(win ui.Size) float32 {
 }
 
 // resizeSide gives the panel a size at its place, within what the window has
-// room for.
+// room for. On a scaled screen that is not a whole number.
 func (a *App) resizeSide(size float32, win ui.Size) {
 	below := a.sideBelow()
 	lo, hi := a.sideBounds(below, win)
-	size = float32(math.Round(float64(min(hi, max(lo, size)))))
+	size = min(float32(math.Floor(float64(hi))), max(lo, float32(math.Round(float64(size)))))
 	if below {
 		a.side.height = size
 	} else {
@@ -170,6 +174,25 @@ func (a *App) saveSideSize() {
 	}
 }
 
+// endSideDrag lets go of the edge of the panel where it is.
+func (a *App) endSideDrag() {
+	if a.side.dragging {
+		a.side.dragging = false
+		a.saveSideSize()
+	}
+}
+
+// showSide opens the side panel where it does not show.
+func (a *App) showSide() {
+	switch {
+	case a.sideOpen():
+	case a.focus || a.library.open:
+		a.toggleGitPanel()
+	case !a.gitPanel.open:
+		a.openGitPanel()
+	}
+}
+
 // switchSidePlace moves the panel from beside the document to below it, or
 // back, and opens it there. While the document is too narrow for the panel,
 // the choice holds until it is not.
@@ -190,9 +213,7 @@ func (a *App) switchSidePlace() {
 			a.savePrefs()
 		}
 	}
-	if !a.sideOpen() {
-		a.openGitPanel()
-	}
+	a.showSide()
 	a.makeRoomBeside()
 	a.modelChanged()
 }
@@ -209,10 +230,22 @@ func (a *App) makeRoomBeside() {
 	}
 }
 
+// sideFree is the width the document has left with the panel beside it. It is
+// 0 while neither shows.
+func (a *App) sideFree(win ui.Size) float32 {
+	if a.focus || a.library.open {
+		return 0
+	}
+	return max(1, win.Width-a.sidebarRoom()-a.savedSideWidth()-sideMargin-sideDocGap)
+}
+
 // fitSide moves the panel below the document when free, the width it would
 // leave the document beside it, is too little, and back once it is enough.
 func (a *App) fitSide(free float32) {
 	tight := a.side.tight
+	if free == 0 {
+		return
+	}
 	if free < sideMinDoc {
 		tight = true
 	} else if free >= sideEnoughDoc {
@@ -240,7 +273,10 @@ type sideFrame struct {
 
 	open, fade  *ui.Animated
 	clock, rise *ui.Animated
-	was         bool // it was below before it moved
+	// below is where the panel is, or goes to; was is where it was before,
+	// and from what the document left at its right and below it then.
+	below, was bool
+	from       ui.Size
 
 	// grow is how far the panel is from old, the width and the height it
 	// had, to the ones a key or a double click gave it.
@@ -250,25 +286,27 @@ type sideFrame struct {
 
 func (a *App) newSideFrame(base, left, area func() float32) *sideFrame {
 	c := ui.Current()
-	f := &sideFrame{a: a, c: c, base: base, left: left, area: area}
+	f := &sideFrame{a: a, c: c, base: base, left: left, area: area, below: a.sideBelow()}
 	shown := func() float32 { a.watchModel(); return b2f(a.sideOpen()) }
 	f.open = ui.AnimateTo(shown, ui.Animation{Duration: sideOpenTime, Ease: sideEase})
 	f.fade = ui.AnimateTo(shown, ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut, NonMotion: true})
 	f.clock = ui.NewAnimated(1, ui.Animation{Duration: sideClockTime, Ease: ui.Linear})
 	f.rise = ui.NewAnimated(1, ui.Animation{Duration: sideRiseTime, Ease: ui.Linear})
 	f.grow = ui.NewAnimated(1, ui.Animation{Duration: sideOpenTime, Ease: sideEase})
-	ui.Watch(func() float32 {
-		a.watchModel()
-		return c.Size().Get().Width - a.sidebarRoom() - a.savedSideWidth() - sideMargin - sideDocGap
-	}, func(free, _ float32) { a.fitSide(free) })
-	a.fitSide(ui.Untrack(func() float32 {
-		return c.Size().Get().Width - a.sidebarRoom() - a.savedSideWidth() - sideMargin - sideDocGap
-	}))
-	ui.Watch(func() bool { a.watchModel(); return a.sideBelow() }, func(below, was bool) {
-		if below == was || f.open.Peek() == 0 {
+	ui.Watch(func() float32 { a.watchModel(); return a.sideFree(c.Size().Get()) }, func(free, _ float32) { a.fitSide(free) })
+	a.fitSide(ui.Untrack(func() float32 { return a.sideFree(c.Size().Get()) }))
+	ui.Watch(func() bool { a.watchModel(); return a.sideBelow() }, func(below, _ bool) {
+		if below == f.below {
 			return
 		}
-		f.was = was
+		a.endSideDrag()
+		if f.open.Peek() == 0 {
+			f.below = below
+			return
+		}
+		// It may turn round on its way.
+		f.from.Width, f.from.Height = f.margins()
+		f.below, f.was = below, f.below
 		if a.side.layout != nil {
 			a.side.layout.depart()
 		}
@@ -277,29 +315,46 @@ func (a *App) newSideFrame(base, left, area func() float32) *sideFrame {
 		a.makeRoomBeside()
 	})
 	ui.Watch(func() bool { a.watchModel(); return a.sideOpen() }, func(open, _ bool) {
-		if open {
-			f.rise.Jump(0)
-			f.rise.Set(1)
+		if !open {
+			a.endSideDrag()
+			return
 		}
+		f.rise.Jump(0)
+		f.rise.Set(1)
 	})
 	// The assistant and the comments take the room beside the document from
-	// the panel when they are asked for.
+	// the panel when they are asked for, also from the focus mode, where the
+	// panel does not show. Those of a document opened now were asked for
+	// before.
 	type asked struct {
 		qa, comments bool
 		doc          *document
 	}
+	made := false
 	ui.Watch(func() asked {
 		a.watchModel()
 		return asked{a.qa.open, a.doc != nil && a.doc.commentsOpen, a.doc}
 	}, func(now, was asked) {
-		if a.sideBesideDoc() && (now.qa && !was.qa || now.comments && !was.comments && now.doc == was.doc) {
+		if !made {
+			made, was.doc = true, now.doc
+		}
+		switch {
+		case !a.sideBesideDoc():
+		case now.qa && !was.qa, now.comments && !was.comments && now.doc == was.doc:
 			a.closeGitPanel()
+		case now.comments && now.doc != was.doc:
+			a.makeRoomBeside()
+			a.modelChanged()
 		}
 	})
 	ui.Watch(func() bool {
 		a.watchModel()
 		return a.side.dragging || !f.open.Settled() || !f.clock.Settled() || !f.grow.Settled()
 	}, func(on, _ bool) { a.side.resizing = on; a.modelChanged() })
+	ui.OnCleanup(func() {
+		a.endSideDrag()
+		a.side.resizing = false
+	})
 	// Toasts show above the panel below the document, not over it.
 	ui.ToastViewport(func(v ui.Element) {
 		v.Style(s.AlignSelf(s.Center), s.MarginTop(s.AutoMargin), s.MarginBottom(func() float32 {
@@ -340,22 +395,27 @@ func sideCurve(t, a, b float32) float32 { return sideEase(seg(t, a, b)) }
 func (f *sideFrame) margins() (right, bottom float32) {
 	a := f.a
 	a.watchModel()
-	win := f.c.Size().Get()
-	base, size := f.base(), f.size(win)
-	at := func(below bool) (float32, float32) {
-		if below {
-			return base, size.Height
-		}
-		return size.Width + sideMargin + sideDocGap, sideMargin
-	}
-	below := a.sideBelow()
-	right, bottom = at(below)
-	if q := f.travel(); q < 1 {
-		r, b := at(f.was)
-		right, bottom = lerp(r, right, q), lerp(b, bottom, q)
+	base, size := f.base(), f.size(f.c.Size().Get())
+	right, bottom = size.Width+sideMargin+sideDocGap, sideMargin
+	if f.below {
+		right, bottom = base, size.Height
 	}
 	p := f.open.Get()
-	return lerp(base, right, p), lerp(sideMargin, bottom, p)
+	right, bottom = lerp(base, right, p), lerp(sideMargin, bottom, p)
+	if q := f.travel(); q < 1 {
+		right, bottom = lerp(f.from.Width, right, q), lerp(f.from.Height, bottom, q)
+	}
+	return right, bottom
+}
+
+// width is the room of the cards below the document.
+func (f *sideFrame) width() float32 { return f.area() - f.left() - f.base() }
+
+// narrow reports whether the panel below the document has no room for its
+// timeline.
+func (f *sideFrame) narrow() bool {
+	first, _ := sideColumns(f.width())
+	return f.titleBelow() && first == 0
 }
 
 // titleBelow reports whether the title row is laid out for the place below
@@ -512,13 +572,11 @@ func (l *sideLayout) need(part int, w, most float32) float32 {
 	return sl.h
 }
 
+// moving reports whether a card is on its way to another height. One that has
+// no place any more is not measured again.
 func (l *sideLayout) moving() bool {
-	for i := range l.slots {
-		if l.slots[i].time > 0 {
-			return true
-		}
-	}
-	return false
+	now := l.f.c.Now()
+	return slices.ContainsFunc(l.slots[:], func(sl sideSlot) bool { return now.Sub(sl.start) < sl.time })
 }
 
 func (l *sideLayout) blank() bool { return !l.f.a.gitPanel.snap.IsRepo }
@@ -544,6 +602,19 @@ func (l *sideLayout) beside(w, h float32) (at [sideParts]ui.Rect) {
 	return at
 }
 
+// sideColumns shares the width below the document between the timeline and
+// the other cards.
+func sideColumns(width float32) (first, second float32) {
+	second = min(600, max(360, width*.52))
+	if width <= sideWide {
+		second = min(600, max(330, width*.48))
+	}
+	if first = width - second - sideMargin; first < sideMinList {
+		return 0, width
+	}
+	return first, second
+}
+
 // under lays the cards out below the document: the timeline at the left, the
 // files, the message and the last line at the right.
 func (l *sideLayout) under(w, h float32) (at [sideParts]ui.Rect) {
@@ -553,20 +624,44 @@ func (l *sideLayout) under(w, h float32) (at [sideParts]ui.Rect) {
 		at[sideBlank] = ui.Rect{X: x, Y: y, W: width, H: end - y}
 		return at
 	}
-	second := min(600, max(360, width*.52))
-	if width <= sideWide {
-		second = min(600, max(330, width*.48))
+	first, second := sideColumns(width)
+	if first > 0 {
+		at[sideTimeline] = ui.Rect{X: x, Y: y, W: first, H: end - y}
+		x += first + sideMargin
 	}
-	first := max(0, width-second-sideMargin)
-	at[sideTimeline] = ui.Rect{X: x, Y: y, W: first, H: end - y}
-	x += first + sideMargin
 	branch := l.need(sideBranch, second, h)
 	at[sideBranch] = ui.Rect{X: x, Y: y, W: second, H: branch}
 	y += branch + min(sideMargin, branch)
-	foot := l.need(sideFoot, second, h)
+	foot, rest := l.need(sideFoot, second, h), end-y
 	at[sideFoot] = ui.Rect{X: x, Y: end - foot, W: second, H: foot}
-	at[sideChanges] = ui.Rect{X: x, Y: y, W: second, H: max(0, end-foot-sideMargin-y)}
+	at[sideChanges] = ui.Rect{X: x, Y: y, W: second, H: max(0, rest-foot-sideMargin)}
+	// A low panel has no room for both while something is written in it. What
+	// is left out lies below the window.
+	out := h + 2*sideMargin
+	if least := l.f.a.sideFilesRoom(); at[sideChanges].H < least {
+		if rest >= least {
+			at[sideChanges].H, at[sideFoot].Y = rest, out
+		} else {
+			at[sideChanges].Y = out
+			if rest < foot {
+				at[sideFoot].Y = out
+			}
+		}
+	}
 	return at
+}
+
+// sideFilesRoom is the least height at which the card with the files below
+// the document is of use.
+func (a *App) sideFilesRoom() float32 {
+	switch p := &a.gitPanel; {
+	case len(p.snap.Changes) == 0:
+		return 42
+	case p.noteOpen:
+		return 142
+	default:
+		return 98
+	}
 }
 
 // Place puts every part where it belongs, or on its way there.
@@ -707,8 +802,7 @@ func (a *App) sideGrip(f *sideFrame) ui.Element {
 			a.side.dragging = false
 			a.resizeSide(a.side.dragSize, c.Size().Peek())
 		case ev.Kind == ui.PointerRelease:
-			a.side.dragging = false
-			a.saveSideSize()
+			a.endSideDrag()
 			a.modelChanged()
 		}
 	})

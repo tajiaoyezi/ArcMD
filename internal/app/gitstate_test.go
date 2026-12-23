@@ -1,0 +1,971 @@
+package app
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Ciao1019/ArcMD/internal/comments"
+	"github.com/Ciao1019/ArcMD/internal/i18n"
+	"github.com/Ciao1019/ArcMD/internal/space"
+	"github.com/Ciao1019/ArcMD/internal/spacegit"
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
+)
+
+// held keeps what the panel does in the background from running until release.
+func (d *gitDemo) held() (release func()) {
+	var works []func() func()
+	d.a.gitPanel.background = func(w func() func()) { works = append(works, w) }
+	return func() {
+		d.a.gitPanel.background = nil
+		for _, work := range works {
+			work()()
+		}
+		works = nil
+		settleGit(d.tt)
+	}
+}
+
+// another adds a space with a repository of its own and one change in it.
+func (d *gitDemo) another(name string) *space.Space {
+	d.t.Helper()
+	sp := d.a.state.Add(name, d.t.TempDir())
+	writeGitTestDoc(d.t, sp.Root, name+" 的文档.md", gitLines(name, 4))
+	d.must(spacegit.Init(sp.Root))
+	writeGitTestDoc(d.t, sp.Root, name+" 的草稿.md", gitLines("草稿", 3))
+	return sp
+}
+
+// soon waits up to a second for a text that shows for a while only.
+func (d *gitDemo) soon(text string) bool {
+	for range 60 {
+		if d.tt.HasText(text) {
+			return true
+		}
+		d.tt.Frame()
+	}
+	return false
+}
+
+// visit makes sp the current space as another program does.
+func (d *gitDemo) visit(sp *space.Space) {
+	d.t.Helper()
+	d.must(d.a.state.SetActive(sp.ID))
+	d.a.modelChanged()
+	d.settle()
+	settleGit(d.tt)
+}
+
+// detach opens a version without its branch, as other Git programs can.
+func (d *gitDemo) detach(hash string) {
+	d.t.Helper()
+	repo, err := git.PlainOpen(d.root)
+	d.must(err)
+	wt, err := repo.Worktree()
+	d.must(err)
+	d.must(wt.Checkout(&git.CheckoutOptions{Hash: plumbing.NewHash(hash)}))
+}
+
+// offers reports whether something with exactly this name can be used.
+func (d *gitDemo) offers(name string) bool {
+	n, ok := d.tt.AccessNamed(name)
+	return ok && !n.Disabled
+}
+
+func (d *gitDemo) titles() []string {
+	var titles []string
+	for _, k := range d.a.gitPanel.commits.shown {
+		titles = append(titles, d.a.gitPanel.commits.rows[k].title)
+	}
+	return titles
+}
+
+// Not only the user goes to another space. Whatever did, the panel shows and
+// changes the one that is open.
+func TestGitPanelFollowsTheSpace(t *testing.T) {
+	d := newGitDemo(t)
+	d.changes(3)
+	d.show()
+	first := d.a.state.ActiveSpace()
+	d.a.gitToast("已经做完", "", "撤销", func() {})
+	work := d.another("工作")
+	d.visit(work)
+	d.has("工作 的草稿")
+	d.lacks("整理上线安排", "发布清单", "已经做完")
+	d.fill("提交说明", "写了草稿")
+	d.press("提交")
+	if tl, err := spacegit.BuildTimeline(work.Root, 5); err != nil || tl.Nodes[len(tl.Nodes)-1].Title != "写了草稿" {
+		t.Fatalf("expected the commit in the space that is open, got %+v %v", tl.Nodes, err)
+	}
+	if snap, err := spacegit.Status(first.Root); err != nil || len(snap.Changes) != 3 {
+		t.Fatalf("expected the changes of the other space left alone, got %+v %v", snap.Changes, err)
+	}
+	d.a.removeSpace(work.ID)
+	d.settle()
+	settleGit(d.tt)
+	d.has("整理上线安排", "发布清单")
+}
+
+// What is not a document opens in the program for it.
+func TestGitOpensOtherFiles(t *testing.T) {
+	d := newGitDemo(t)
+	var opened []string
+	d.a.openPath = func(p string) { opened = append(opened, p) }
+	d.write("tool.py", "print(1)\n")
+	d.show()
+	doc := d.a.doc
+	d.menu("tool.py")
+	d.press("打开")
+	if want := filepath.Join(d.root, "tool.py"); !slices.Equal(opened, []string{want}) || d.a.doc != doc {
+		t.Fatalf("expected %q opened outside, got %q and the document %q", want, opened, d.a.doc.rel)
+	}
+}
+
+// Other Git programs can open a version without a branch. Commits made there
+// are kept when the user leaves it.
+func TestGitWithoutABranch(t *testing.T) {
+	d := newGitDemo(t)
+	head, err := spacegit.Status(d.root)
+	d.must(err)
+	d.detach(head.HeadHash)
+	d.changes(3)
+	d.show()
+	d.has("不在分支上", "现在不在任何分支上", "新建一个分支，就可以推送和拉取了")
+	d.fill("提交说明", "没有分支时写的")
+	d.press("提交")
+	stray := d.at("没有分支时写的")
+
+	// It has nowhere to push to: the panel offers a branch.
+	before := d.remoteHead("main")
+	d.a.gitPush()
+	d.settle()
+	d.has("新建一个分支，就可以推送和拉取了", "创建并切换")
+	d.press("取消")
+	if got := d.remoteHead("main"); got != before {
+		t.Fatal("pushed without a branch")
+	}
+
+	d.a.gitRewind(d.at("更新灰度范围"), ui.Element{})
+	settleGit(d.tt)
+	branches, err := spacegit.ListBranches(d.root)
+	d.must(err)
+	i := slices.IndexFunc(branches, func(b spacegit.BranchInfo) bool { return b.Hash == stray })
+	if i < 0 {
+		t.Fatalf("no branch has the commit any more: %+v", branches)
+	}
+	d.press("切回 " + branches[i].Name)
+	settleGit(d.tt)
+	if !d.exists(gitDemoCheck) || d.a.gitPanel.snap.Branch != branches[i].Name {
+		t.Fatalf("expected to be back at the commit, on %q", d.a.gitPanel.snap.Branch)
+	}
+}
+
+// Leaving such a version for a branch says where its commits went.
+func TestGitSwitchFromNoBranchTellsWhereCommitsWent(t *testing.T) {
+	d := newGitDemo(t)
+	head, err := spacegit.Status(d.root)
+	d.must(err)
+	d.detach(head.HeadHash)
+	d.write("临时.md", gitLines("临时", 3))
+	stray := d.commit("没有分支时写的", "", "林夏", d.now)
+	d.show()
+	d.a.gitSwitchBranch("main")
+	d.tt.Advance(50 * time.Millisecond)
+	d.tt.Frame()
+	d.has("已切换到 main")
+	branches, err := spacegit.ListBranches(d.root)
+	d.must(err)
+	i := slices.IndexFunc(branches, func(b spacegit.BranchInfo) bool { return b.Hash == stray })
+	if i < 0 {
+		t.Fatalf("no branch has the commit any more: %+v", branches)
+	}
+	d.has("刚才的提交不在任何分支上，已经放进新分支 " + branches[i].Name)
+}
+
+// The panel says what keeps it from a repository instead of offering to begin
+// one.
+func TestGitRepositoryThatCannotBeRead(t *testing.T) {
+	d := newGitDemo(t)
+	config := filepath.Join(d.root, ".git", "config")
+	good, err := os.ReadFile(config)
+	d.must(err)
+	d.must(os.WriteFile(config, []byte("[core\nnonsense"), 0o644))
+	d.show()
+	d.has("读不出这个空间的 Git 仓库", "文档不受影响，仍然可以打开和编辑。")
+	d.lacks("开启 Git")
+	d.must(os.WriteFile(config, good, 0o644))
+	d.press("重新读取")
+	d.has("整理上线安排")
+
+	// Once read, what was read stays.
+	d.must(os.WriteFile(config, []byte("[core\nnonsense"), 0o644))
+	d.press("版本控制的更多操作")
+	d.press("重新读取")
+	d.has("整理上线安排", "读取失败", "上面可能不是最新的")
+	d.must(os.WriteFile(config, good, 0o644))
+	d.press("重新读取")
+	d.lacks("读取失败")
+}
+
+func TestGitExternalSpace(t *testing.T) {
+	d := newGitDemo(t)
+	d.show()
+	d.visit(d.a.state.EnsureExternal("外部空间", t.TempDir()))
+	d.has("这个空间不能开启 Git")
+	d.lacks("先设置远端…", "整理上线安排")
+	if d.offers("开启 Git") {
+		t.Fatal("offers what it says is not possible")
+	}
+}
+
+// A repository that is made anew has nothing of the one before.
+func TestGitEnabledAgainShowsNothingOld(t *testing.T) {
+	d := newGitDemo(t)
+	d.show()
+	d.must(os.RemoveAll(filepath.Join(d.root, ".git")))
+	d.press("版本控制的更多操作")
+	d.press("重新读取")
+	d.press("开启 Git")
+	settleGit(d.tt)
+	d.has("初始提交")
+	d.lacks("整理上线安排")
+}
+
+// What asks first asks where it can be seen.
+func TestGitQuestionOpensThePanel(t *testing.T) {
+	for name, hide := range map[string]func(d *gitDemo){
+		"closed":  func(d *gitDemo) { d.a.closeGitPanel() },
+		"focus":   func(d *gitDemo) { d.a.toggleFocus() },
+		"library": func(d *gitDemo) { d.a.toggleLibrary() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newGitDemo(t)
+			d.changes(3)
+			d.show()
+			hide(d)
+			d.settle()
+			d.a.gitPull()
+			d.settle()
+			d.has("先提交现在的 3 个改动？")
+			if !d.tt.Focused("提交并拉取") {
+				t.Fatal("expected the answer to take the keys")
+			}
+		})
+	}
+}
+
+// A double click does the first thing only.
+func TestGitDoubleClicks(t *testing.T) {
+	twice := func(d *gitDemo, name string) {
+		d.t.Helper()
+		at := d.spot(name)
+		d.tt.ClickAt(at)
+		d.tt.Frame()
+		d.tt.ClickAt(at)
+		d.settle()
+		settleGit(d.tt)
+	}
+	t.Run("push", func(t *testing.T) {
+		d := newGitDemo(t)
+		d.show()
+		release := d.held()
+		twice(d, "推送")
+		d.has("正在推送 2 个提交…", "取消")
+		release()
+		if d.remoteHead("main") != d.a.gitPanel.snap.HeadHash {
+			t.Fatal("the second click canceled the push")
+		}
+	})
+	t.Run("go back", func(t *testing.T) {
+		d := newGitDemo(t)
+		d.show()
+		d.must(d.tt.Hover("更新灰度范围"))
+		d.settle()
+		twice(d, "回到这个版本")
+		d.has("从这里继续")
+		if d.a.gitPanel.expanded != "" {
+			t.Fatal("the second click opened what lay below the button")
+		}
+	})
+	t.Run("question", func(t *testing.T) {
+		d := newGitDemo(t)
+		d.changes(2)
+		d.push()
+		d.theirs()
+		d.show()
+		twice(d, "拉取")
+		d.has("先提交现在的 2 个改动？")
+	})
+}
+
+// The buttons that would do nothing during an operation show that, unless it
+// is over before anybody can tell.
+func TestGitButtonsWaitForAnOperation(t *testing.T) {
+	d := newGitDemo(t)
+	d.changes(3)
+	d.show()
+	release := d.held()
+	d.must(d.tt.Click("提交"))
+	d.tt.Frame()
+	off := func() bool { n, _ := d.tt.AccessNamed("推送"); return n.Disabled }
+	if off() {
+		t.Fatal("the button flickers for a short operation")
+	}
+	d.tt.Advance(gitSoon + 20*time.Millisecond)
+	d.tt.Frame()
+	if !off() {
+		t.Fatal("the button looks as if it could be used")
+	}
+	release()
+	if off() {
+		t.Fatal("the button can be used again")
+	}
+}
+
+// A cancelled push tells so until it has ended, and what it did then.
+func TestGitCancelTellsHowItEnded(t *testing.T) {
+	d := newGitDemo(t)
+	d.show()
+	release := d.held()
+	d.must(d.tt.Click("推送"))
+	d.settle()
+	d.press("取消")
+	d.has("正在取消…")
+	d.lacks("正在推送")
+	if d.offers("取消") {
+		t.Fatal("offers to cancel once more")
+	}
+	d.a.gitPull() // waits for its turn
+	if d.a.gitPanel.busy != gitPushing {
+		t.Fatal("something else began before the push had ended")
+	}
+	release()
+	d.lacks("正在取消…", "推送失败")
+	d.has("2 个提交还没推送")
+}
+
+// The last thing that was done has the panel at rest.
+func TestGitPanelRests(t *testing.T) {
+	for name, move := range map[string]func(d *gitDemo){
+		"below":  func(d *gitDemo) { d.a.switchSidePlace() },
+		"narrow": func(d *gitDemo) { d.tt.Resize(1000, 820) },
+		"stays":  func(d *gitDemo) {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newGitDemo(t)
+			d.tt.Resize(1360, 820)
+			d.changes(3)
+			d.show()
+			d.must(d.tt.Click("提交"))
+			d.tt.Frame()
+			move(d)
+			d.tt.MoveTo(ui.Point{X: 600, Y: 300})
+			d.tt.Advance(time.Minute)
+			d.tt.Frame()
+			d.tt.Frame()
+			if d.tt.FrameRequested() {
+				t.Fatal("the window is still drawn again and again")
+			}
+		})
+	}
+}
+
+// Only a merge with the remote is called one.
+func TestGitMergeTitles(t *testing.T) {
+	for title, want := range map[string]string{
+		"Merge branch '草稿' into main":                             "",
+		"Merge pull request #12 from zhou/fix-title":              "",
+		"Merge branch 'main' of https://example.com/linxia/notes": "合并远端的 1 个提交",
+		"Merge remote-tracking branch 'origin/main'":              "合并远端的 1 个提交",
+		"合并 origin/main":                                          "合并远端的 1 个提交",
+		"Merge origin/main into main":                             "合并远端的 1 个提交",
+	} {
+		d := newGitDemo(t)
+		repo, err := git.PlainOpen(d.root)
+		d.must(err)
+		base, err := repo.Head()
+		d.must(err)
+		d.must(spacegit.CreateBranch(d.root, "草稿"))
+		d.write("草稿.md", gitLines("草稿", 3))
+		side := d.commit("写草稿", "", "周远", d.now)
+		_, err = spacegit.SwitchBranch(d.root, "main")
+		d.must(err)
+		d.must(spacegit.DeleteBranch(d.root, "草稿"))
+		wt, err := repo.Worktree()
+		d.must(err)
+		d.write("草稿.md", gitLines("草稿", 3))
+		_, err = wt.Add("草稿.md")
+		d.must(err)
+		_, err = wt.Commit(title, &git.CommitOptions{Parents: []plumbing.Hash{base.Hash(), plumbing.NewHash(side)}})
+		d.must(err)
+		d.show()
+		if want == "" {
+			want = title
+		}
+		if got := d.titles(); !slices.Contains(got, want) {
+			t.Errorf("%q: expected the row %q, got %q", title, want, got)
+		}
+	}
+}
+
+// With many lanes the titles keep their room.
+func TestGitManyLanesLeaveRoomForTitles(t *testing.T) {
+	d := newGitDemo(t)
+	base, err := spacegit.Status(d.root)
+	d.must(err)
+	repo, err := git.PlainOpen(d.root)
+	d.must(err)
+	for i := range 12 {
+		name := "分支" + string(rune('A'+i))
+		d.must(repo.Storer.SetReference(plumbing.NewHashReference(plumbing.NewBranchReferenceName(name), plumbing.NewHash(base.HeadHash))))
+		_, err := spacegit.SwitchBranch(d.root, name)
+		d.must(err)
+		d.write(name+".md", gitLines(name, 3))
+		d.commit("在"+name+"上写的", "", "林夏", d.now.Add(time.Duration(i)*time.Minute))
+	}
+	d.tt.Resize(1360, 820)
+	d.show()
+	for i := range 11 {
+		d.a.gitPanel.sides["分支"+string(rune('A'+i))] = gitSideOpen
+	}
+	d.a.gitRows(gitCue{})
+	d.settle()
+	l := d.a.gitPanel.commits
+	if l.lanes() < 10 {
+		t.Fatalf("expected many lanes, got %d", l.lanes())
+	}
+	for _, n := range d.tt.AccessAll() {
+		if strings.HasPrefix(n.Name, "在分支") && n.Role == ui.RoleText && n.Bounds.W > 0 && n.Bounds.W < 60 {
+			t.Fatalf("%q has only %.0f to show in", n.Name, n.Bounds.W)
+		}
+	}
+}
+
+// The list stays where the user scrolled it while the paper changes.
+func TestGitListStaysWithAnotherPaper(t *testing.T) {
+	d := newGitDemo(t)
+	for i := range 30 {
+		d.write("多.md", gitLines("多", 3+i))
+		d.commit("第 "+string(rune('一'+i))+" 版", "", "林夏", d.now.Add(time.Duration(i)*time.Minute))
+	}
+	d.show()
+	l := d.a.gitPanel.commits
+	if l.scroll.Y() < 100 {
+		t.Fatalf("expected the newest version in view, the list is at %.0f", l.scroll.Y())
+	}
+	l.scroll.ScrollTo(0, 40)
+	d.settle()
+	d.tt.SetDark(true)
+	d.settle()
+	if got := d.a.gitPanel.commits.scroll.Y(); got != 40 {
+		t.Fatalf("the list went to %.0f", got)
+	}
+}
+
+func TestGitPanelFollowsTheLanguage(t *testing.T) {
+	d := newGitDemo(t)
+	d.push()
+	d.theirs()
+	d.show()
+	d.press("拉取")
+	settleGit(d.tt)
+	t.Cleanup(func() { i18n.SetLanguage("zh-Hans") })
+	d.a.prefs.Language = "en"
+	d.a.applyLanguage()
+	d.a.modelChanged()
+	d.settle()
+	for _, k := range d.a.gitPanel.commits.shown {
+		if tag := d.a.gitPanel.commits.rows[k]; tag.kind == gitFoldRow || tag.kind == gitOlderRow {
+			continue
+		}
+	}
+	d.has("Yesterday 18:05", "In sync with the remote")
+	d.lacks("昨天 18:05", "和远端一致")
+}
+
+// Going back tells what is in the way in plain words.
+func TestGitSaysWhyInPlainWords(t *testing.T) {
+	held := &os.PathError{Op: "open", Path: filepath.Join("C:", "x", "周会纪要.md"), Err: os.ErrPermission}
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{&spacegit.InTheWayError{Path: "新.md"}, "文件夹里已经有「新.md」"},
+		{&spacegit.NameError{Path: "a:b.md"}, "那个版本里有一个文件叫「a:b.md」"},
+		{&spacegit.BranchTakenError{Name: "草稿"}, "已经有分支「草稿」"},
+		{spacegit.ErrUnfinished, "另一个 Git 程序在这个文件夹里还有没做完的操作"},
+		{spacegit.ErrMergeHeadMoved, "合并开始以后，另一个 Git 程序换了版本"},
+		{spacegit.ErrShallow, "这个文件夹里只有最近的提交"},
+		{spacegit.ErrDetached, "现在不在任何分支上"},
+		{errors.Join(errors.New("restore"), held), "不能改写「周会纪要.md」"},
+		{errors.New("something else"), "something else"},
+	} {
+		if got := gitWhy(c.err); !strings.HasPrefix(got, c.want) {
+			t.Errorf("%v: got %q, want %q", c.err, got, c.want)
+		}
+	}
+}
+
+// closing has the app begin to quit, and returns how to tell that it did.
+func (d *gitDemo) closing() (closed func() bool) {
+	d.t.Helper()
+	d.must(d.a.startAgentIPC())
+	d.t.Cleanup(d.a.stopAgentIPC)
+	d.a.quitting = true
+	return func() bool { return d.a.agentIPC == nil }
+}
+
+// Closing while Git changes files waits for it, and closes then by itself.
+func TestGitClosingWaitsForIt(t *testing.T) {
+	d := newGitDemo(t)
+	d.push()
+	d.someone("Welcome.md", "他们加的一行。\n", "他们的提交")
+	d.show()
+	release := d.held()
+	d.a.gitPull()
+	d.tt.Frame()
+	closed := d.closing()
+	if d.a.closeMain(&fakeMainWindow{}, "windows") || closed() {
+		t.Fatal("closed while a pull writes files")
+	}
+	if n := d.a.notices; len(n) == 0 || !strings.Contains(n[len(n)-1], "Git 还在改写文件") {
+		t.Fatalf("expected a word about it, got %q", n)
+	}
+	release()
+	if !closed() {
+		t.Fatal("expected it closed afterwards")
+	}
+}
+
+// It does not wait for ever for something that does not end.
+func TestGitClosingGivesUpWaiting(t *testing.T) {
+	d := newGitDemo(t)
+	d.show()
+	d.stuck()
+	d.a.gitPush()
+	d.tt.Frame()
+	closed := d.closing()
+	if d.a.closeMain(&fakeMainWindow{}, "windows") {
+		t.Fatal("closed at once")
+	}
+	d.tt.Advance(gitPatience - time.Second)
+	d.tt.Frame()
+	if closed() {
+		t.Fatal("closed too early")
+	}
+	d.tt.Advance(2 * time.Second)
+	d.tt.Frame()
+	if !closed() {
+		t.Fatalf("expected it closed after %v", gitPatience)
+	}
+}
+
+func TestGitRestartingWaitsForIt(t *testing.T) {
+	d := newGitDemo(t)
+	d.show()
+	relaunched, _ := withUpdates(d.a, &fakeUpdates{release: &fakeRelease{version: "0.2.0"}})
+	d.a.updates.ready = "0.2.0"
+	release := d.held()
+	d.a.gitPush()
+	d.tt.Frame()
+	d.a.installUpdate()
+	if *relaunched != 0 {
+		t.Fatal("restarted during a push")
+	}
+	release()
+	if *relaunched != 1 {
+		t.Fatalf("expected one restart afterwards, got %d", *relaunched)
+	}
+}
+
+// With the keyboard, the focus stays in the panel when what had it goes.
+func TestGitKeepsTheFocus(t *testing.T) {
+	in := func(d *gitDemo, name string) {
+		d.t.Helper()
+		if !d.tt.Focused(name) {
+			d.t.Fatalf("expected the focus at %q", name)
+		}
+	}
+	press := func(d *gitDemo, name string) {
+		d.t.Helper()
+		d.must(d.tt.Focus(name))
+		d.tt.Key(0, ui.KeyEnter)
+		d.settle()
+		settleGit(d.tt)
+	}
+	d := newGitDemo(t)
+	d.changes(4)
+	d.show()
+	press(d, "提交")
+	in(d, "推送") // nothing is left to write a message for
+	press(d, "推送")
+	in(d, "拉取") // the same button, with what is to do next
+}
+
+func TestGitActivityScrollsWithKeys(t *testing.T) {
+	d := newGitDemo(t)
+	for i := range 20 {
+		d.write("多.md", gitLines("多", 3+i))
+		d.commit("第 "+string(rune('一'+i))+" 版", "", "林夏", d.now.Add(time.Duration(i)*time.Minute))
+	}
+	d.show()
+	d.click("动态")
+	l := d.a.gitPanel.events
+	bottom := l.scroll.Y()
+	if bottom <= 0 {
+		t.Fatalf("expected a long list at its end, it is at %.0f", bottom)
+	}
+	d.must(d.tt.Focus("动态"))
+	for range 4 {
+		d.tt.Key(0, ui.KeyTab)
+		d.tt.Key(0, ui.KeyPageUp)
+		d.settle()
+		if l.scroll.Y() < bottom {
+			return
+		}
+	}
+	t.Fatal("the keys do not scroll the list")
+}
+
+// Whatever changes the current version shows it.
+func TestGitRevealsTheCurrentVersion(t *testing.T) {
+	for _, still := range []bool{false, true} {
+		d := newGitDemo(t)
+		for i := range 30 {
+			d.write("多.md", gitLines("多", 3+i))
+			d.commit("第 "+string(rune('一'+i))+" 版", "", "林夏", d.now.Add(time.Duration(i)*time.Minute))
+		}
+		d.tt.SetReduceMotion(still)
+		d.show()
+		d.a.gitSwitchBranch("checkpoint-2")
+		settleGit(d.tt)
+		for range 3 {
+			d.settle()
+		}
+		l := d.a.gitPanel.commits
+		row := l.at[gitCommitKey(d.a.gitPanel.snap.HeadHash)]
+		if !row.Valid() {
+			t.Fatalf("still %v: the current version has no row", still)
+		}
+		if r, view := row.Bounds(), l.view.Bounds(); r.H <= 0 || r.Y < view.Y || r.Y+r.H > view.Y+view.H {
+			t.Fatalf("still %v: the current version is at %+v, outside of %+v", still, r, view)
+		}
+	}
+}
+
+// What the panel tells with colours, signs and places is told in words too.
+func TestGitTellsScreenReaders(t *testing.T) {
+	d := newGitDemo(t)
+	d.changes(3)
+	d.write("归档/周会纪要.md", gitLines("归档的", 2))
+	d.must(os.Remove(filepath.Join(d.root, gitDemoOld)))
+	d.show()
+	d.a.gitPanel.allFiles = true
+	d.a.modelChanged()
+	d.settle()
+	told := map[string]string{}
+	for _, n := range d.tt.AccessAll() {
+		if n.Description != "" {
+			told[n.Name+"|"+n.Description] = n.Description
+		}
+	}
+	for _, want := range []string{"周会纪要|Journal", "周会纪要|归档", "旧版路线图草稿|"} {
+		name, part, _ := strings.Cut(want, "|")
+		found := false
+		for k, desc := range told {
+			found = found || strings.HasPrefix(k, name+"|") && strings.Contains(desc, part)
+		}
+		if !found {
+			t.Errorf("%q is not told apart by %q: %v", name, part, told)
+		}
+	}
+}
+
+func TestGitBranchNames(t *testing.T) {
+	for name, want := range map[string]string{
+		"checkpoint-2": "已经有分支「checkpoint-2」",
+		"a~b":          "分支名里不能有",
+	} {
+		d := newGitDemo(t)
+		d.show()
+		d.a.openBranchCard()
+		d.settle()
+		d.fill("分支名", name)
+		d.must(d.tt.Click("创建并切换"))
+		if !d.soon(want) {
+			t.Errorf("%q: got %q", name, d.tt.Alerts())
+		}
+		if !d.a.gitPanel.branchOpen || d.a.gitPanel.branchName != name {
+			t.Errorf("%q: the card is gone", name)
+		}
+	}
+}
+
+func TestGitBranchCardClosesWithEsc(t *testing.T) {
+	d := newGitDemo(t)
+	d.show()
+	for tabs := range 3 {
+		d.a.openBranchCard()
+		d.settle()
+		for range tabs {
+			d.tt.Key(0, ui.KeyTab)
+		}
+		d.tt.Key(0, ui.KeyEscape)
+		d.settle()
+		if d.a.gitPanel.branchOpen || !d.a.gitPanel.open {
+			t.Fatalf("after %d Tab: card %v, panel %v", tabs, d.a.gitPanel.branchOpen, d.a.gitPanel.open)
+		}
+	}
+}
+
+// A remote without anything, or without this branch, is no failure.
+func TestGitPullFindsNothing(t *testing.T) {
+	told := func(d *gitDemo, want ...string) {
+		d.t.Helper()
+		d.a.gitPull()
+		if !d.soon(want[0]) {
+			d.t.Fatalf("expected %q, got %q, foot %+v", want[0], d.tt.Alerts(), d.a.gitPanel.failed)
+		}
+		d.has(want...)
+		d.lacks("拉取失败")
+	}
+	t.Run("empty", func(t *testing.T) {
+		d := newGitDemo(t)
+		empty := t.TempDir()
+		_, err := git.PlainInit(empty, true)
+		d.must(err)
+		d.must(spacegit.SetRemote(d.root, "origin", empty))
+		d.show()
+		told(d, "远端还没有内容", "推送")
+	})
+	t.Run("other branches", func(t *testing.T) {
+		d := newGitDemo(t)
+		d.must(spacegit.CreateBranch(d.root, "草稿"))
+		d.show()
+		told(d, "远端还没有 草稿 分支", "那里有：main")
+	})
+}
+
+// The line of a version gone back to does not open: it has no files.
+func TestGitStartRowDoesNotOpen(t *testing.T) {
+	d := newGitDemo(t)
+	d.show()
+	d.a.gitRewind(d.at("更新灰度范围"), ui.Element{})
+	settleGit(d.tt)
+	at := d.spot("从这里继续")
+	d.tt.MoveTo(at)
+	d.settle()
+	if c := d.tt.Cursor(); c == style.CursorPointer {
+		t.Fatal("it looks as if it could be opened")
+	}
+	d.tt.ClickAt(at)
+	d.settle()
+	if got := d.a.gitPanel.expanded; got != "" {
+		t.Fatalf("a click opened %q", got)
+	}
+}
+
+// Another program can commit while the conflicts are decided. The merge goes
+// on top of that. Only when the version it began with was left can it not be
+// finished: then it can be given up, and what was decided is kept.
+func TestGitMergeAfterAnotherProgram(t *testing.T) {
+	for _, left := range []bool{false, true} {
+		d := newGitDemo(t)
+		older := ""
+		d.conflict()
+		older = d.at("更新灰度范围")
+		d.a.gitResolveBinaryConflict(gitDemoPicture, true)
+		d.settle()
+		if !left {
+			d.write("别处.md", gitLines("别处", 2))
+			d.commit("别的程序提交的", "", "周远", d.now)
+		}
+		d.a.gitResolve(gitDemoMinutes)
+		d.tt.Frame()
+		d.a.mergeUI.session.AcceptAllRight()
+		if left {
+			repo, err := git.PlainOpen(d.root)
+			d.must(err)
+			d.must(repo.Storer.SetReference(plumbing.NewHashReference("refs/heads/main", plumbing.NewHash(older))))
+		}
+		d.a.commitThreeWayMerge()
+		settleGit(d.tt)
+		if !left {
+			if d.a.gitPanel.snap.PendingMerge != nil || !d.exists("别处.md") || len(d.a.gitPanel.snap.Changes) != 0 {
+				t.Fatalf("expected the merge on top of the other commit, got %+v", d.a.gitPanel.snap)
+			}
+			continue
+		}
+		d.has("合并还没有提交", "合并开始以后，另一个 Git 程序换了版本", "现在的内容会先存进「最近删除」")
+		if d.offers("重试") {
+			t.Fatal("offers to try again what cannot work")
+		}
+		d.press("放弃合并")
+		settleGit(d.tt)
+		var kept []string
+		for _, it := range d.deleted() {
+			kept = append(kept, it.Path)
+		}
+		if d.a.gitPanel.snap.PendingMerge != nil || !slices.Contains(kept, gitDemoMinutes) {
+			t.Fatalf("expected the merge given up and the decision kept, got %q", kept)
+		}
+	}
+}
+
+// A document that an older version does not have is there again on the way
+// back, with what the user put on it.
+func TestGitBackAndForthKeepsWhatIsOnDocuments(t *testing.T) {
+	for _, away := range []string{"初始提交", "checkpoint-2"} {
+		t.Run(away, func(t *testing.T) {
+			d := newGitDemo(t)
+			events := &fakeWatches{changed: map[string]func([]mygo.FileEvent){}}
+			d.a.watchFiles = func(root string, changed func([]mygo.FileEvent)) func() {
+				events.changed[root] = changed
+				return func() { delete(events.changed, root) }
+			}
+			const pinned, favorite = "访谈提纲.md", "采购清单.md"
+			d.write(pinned, gitLines("访谈提纲", 5))
+			d.write(favorite, gitLines("采购清单", 5))
+			d.commit("两篇新文档", "", "林夏", d.now)
+			d.show()
+			sp := d.a.state.ActiveSpace()
+			sp.Pin(pinned, 0)
+			d.a.state.ToggleFavorite(sp.ID, favorite)
+			sp.SetReadOnly(favorite, true)
+			d.a.open(pinned)
+			d.settle()
+			b := d.a.doc.committedForRead().Blocks[1]
+			d.a.state.AddBookmark(space.Bookmark{Space: sp.ID, Path: pinned, Block: b.ID, Excerpt: "第 1 条内容。", Created: d.now})
+			_, err := comments.Update(sp.Root, pinned, 0, func(dc *comments.DocumentComments) error {
+				dc.Threads = append(dc.Threads, comments.Thread{ID: comments.NewID(), Status: comments.StatusOpen, CreatedAt: d.now, UpdatedAt: d.now,
+					Anchor:  comments.CommentAnchor{BlockID: b.ID, Line: 2, BlockExcerpt: "第 1 条内容。", End: 3, Quote: "第 1", Status: comments.AnchorAttached},
+					Replies: []comments.Reply{{ID: comments.NewID(), Author: "周远", Body: "这个问题要改一下", CreatedAt: d.now, UpdatedAt: d.now}}})
+				return nil
+			})
+			d.must(err)
+			d.a.reloadDocCommentsFromDisk(d.a.doc)
+			d.settle()
+			check := func(when string) {
+				t.Helper()
+				threads := 0
+				if dc, err := comments.Load(sp.Root, pinned); err == nil && dc != nil {
+					threads = len(dc.Threads)
+				}
+				if marks := len(d.a.state.BookmarksIn(sp.ID, pinned)); threads != 1 || marks != 1 || !sp.IsPinned(pinned) || !d.a.state.IsFavorite(sp.ID, favorite) || !sp.IsReadOnly(favorite) {
+					t.Fatalf("%s: comments %d, bookmarks %d, pinned %v, favorite %v, locked %v", when, threads, marks,
+						sp.IsPinned(pinned), d.a.state.IsFavorite(sp.ID, favorite), sp.IsReadOnly(favorite))
+				}
+			}
+			tell := func(op mygo.FileOp) {
+				if changed := events.changed[d.root]; changed != nil {
+					changed([]mygo.FileEvent{{Op: op, Path: pinned}, {Op: op, Path: favorite}})
+				}
+				d.settle()
+			}
+			check("before")
+			if away == "checkpoint-2" {
+				d.a.gitSwitchBranch(away)
+			} else {
+				d.a.gitRewind(d.at(away), ui.Element{})
+			}
+			settleGit(d.tt)
+			tell(mygo.FileRemove)
+			if d.exists(pinned) || d.exists(favorite) {
+				t.Fatal("the other version has them too")
+			}
+			check("in the other version")
+			d.a.gitSwitchBranch("main")
+			settleGit(d.tt)
+			tell(mygo.FileCreate)
+			d.a.open(pinned)
+			d.settle()
+			check("back")
+
+			// Without Git, a document that is gone takes them along.
+			d.must(os.Remove(filepath.Join(d.root, favorite)))
+			d.commit("去掉采购清单", "", "林夏", d.now)
+			d.must(os.RemoveAll(filepath.Join(d.root, ".git")))
+			tell(mygo.FileRemove)
+			if sp.IsReadOnly(favorite) {
+				t.Fatal("a later document of this name would be locked")
+			}
+		})
+	}
+}
+
+// What is written after 放弃修改, while that waits for its turn, stays.
+func TestGitWritingWhileADiscardWaits(t *testing.T) {
+	d := newGitDemo(t)
+	d.changes(2)
+	d.show()
+	release := d.held()
+	d.a.gitDiscardFile(gitDemoMinutes)
+	d.tt.Frame()
+	end := d.a.doc.ed.Len()
+	d.a.doc.ed.SetSelection(end, end)
+	d.a.doc.ed.ReplaceText(nil, "点了放弃以后又写的话。")
+	d.tt.Advance(2 * time.Second)
+	d.tt.Frame()
+	release()
+	d.settle()
+	if on := d.read(gitDemoMinutes); !strings.Contains(on, "又写的话") || !strings.Contains(d.a.doc.text(), "又写的话") {
+		t.Fatalf("lost what was written: the file is %q", on)
+	}
+}
+
+func TestGitRemoteSettingsGoToTheirSpace(t *testing.T) {
+	d := newGitDemo(t)
+	d.show()
+	first := d.a.state.ActiveSpace()
+	d.a.openGitRemoteModal()
+	d.settle()
+	other := d.another("工作")
+	d.visit(other)
+	d.a.gitPanel.remote.url = d.bare
+	d.a.submitGitRemote()
+	d.settle()
+	if snap, err := spacegit.Status(other.Root); err != nil || snap.RemoteURL != "" {
+		t.Fatalf("the address went to the other space: %q %v", snap.RemoteURL, err)
+	}
+	if snap, err := spacegit.Status(first.Root); err != nil || snap.RemoteURL != d.bare {
+		t.Fatalf("expected it at its own space, got %q %v", snap.RemoteURL, err)
+	}
+}
+
+// A name nobody chose is not written into the repository.
+func TestGitRemoteSettingsLeaveTheAuthorAlone(t *testing.T) {
+	d := newGitSpace(t)
+	d.must(spacegit.Init(d.root))
+	d.show()
+	d.a.openGitRemoteModal()
+	d.settle()
+	d.press("保存")
+	b, err := os.ReadFile(filepath.Join(d.root, ".git", "config"))
+	d.must(err)
+	if strings.Contains(string(b), "[user]") {
+		t.Fatalf("an author nobody chose was written: %s", b)
+	}
+}
+
+// Settings that could not be kept say so instead of closing.
+func TestGitRemoteSettingsThatCannotBeKept(t *testing.T) {
+	d := newGitDemo(t)
+	d.show()
+	d.a.openGitRemoteModal()
+	d.settle()
+	dir := filepath.Join(filepath.Dir(d.a.bin.Dir), "credentials")
+	d.must(os.RemoveAll(dir))
+	d.must(os.WriteFile(dir, []byte("in the way"), 0o644))
+	d.press("保存")
+	if rm := &d.a.gitPanel.remote; !rm.open || rm.testOK || rm.testMsg == "" {
+		t.Fatalf("expected it to say what went wrong, got open %v, %q", rm.open, rm.testMsg)
+	}
+}

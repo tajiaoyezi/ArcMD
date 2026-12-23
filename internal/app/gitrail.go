@@ -174,6 +174,8 @@ type gitList struct {
 	column ui.Element
 	filled bool
 
+	// placed says that the list is at its end, or where the user scrolled it.
+	placed bool
 	// held is where the list stays scrolled until heldUntil, while a row
 	// that is not the last one shows more.
 	held      float32
@@ -207,11 +209,26 @@ func (l *gitList) keyOf(key string) string {
 	return key
 }
 
-func (l *gitList) laneX(lane int) float32 {
+// gitMaxIndent is how far lanes push what the rows tell to the right at most.
+// More of them stand closer together.
+const gitMaxIndent = float32(48)
+
+// indent is how far n lanes push what the rows tell to the right. The activity
+// has room for three without that.
+func (l *gitList) indent(n int) float32 {
 	if l.events {
-		return 20 + 13*float32(lane)
+		return min(gitMaxIndent, 13*float32(max(0, n-3)))
 	}
-	return 22 + 16*float32(lane)
+	return min(gitMaxIndent, 16*float32(n-1))
+}
+
+// laneX is the middle of one of n lanes.
+func (l *gitList) laneX(lane, n int) float32 {
+	left, gap, room := float32(22), float32(16), l.indent(n)
+	if l.events {
+		left, gap, room = 20, 13, room+26
+	}
+	return left + min(gap, room/float32(max(1, n-1)))*float32(lane)
 }
 
 // quiet says that a row tells about others: no line leads to it.
@@ -379,13 +396,13 @@ func (l *gitList) link(fx *gitFX, rows map[string]*gitRow, order []string, entri
 	fresh := float32(0)
 	for _, k := range order {
 		r := rows[k]
-		for _, p := range r.parents {
+		for n, p := range r.parents {
 			from := rows[p]
 			if from == nil {
 				continue
 			}
 			id := [2]string{p, k}
-			e := &gitEdge{from: p, to: k, merge: len(r.parents) > 1 && from.lane != r.lane,
+			e := &gitEdge{from: p, to: k, merge: n > 0 && from.lane != r.lane,
 				off: from.dot == gitDotOff || r.dot == gitDotOff, warn: r.dot == gitDotWarn}
 			was := old[id]
 			delete(old, id)
@@ -571,83 +588,84 @@ func (l *gitList) arrive(fx *gitFX) {
 }
 
 // gitLanes gives every row a lane. The line to a row runs down the row's
-// lane, except that what a merge brings in stays in its own until it arrives.
-// Rows keep the lane they had, so that the picture does not jump. Any other
-// takes the lane of the row it came from when that is free all the way, and
-// the first free one when it is not.
+// lane, except that what a merge brings in stays in its own until it arrives:
+// a row needs its lane from below its first parent to above the last merge
+// that takes it in. Rows keep the lane they had where nothing else needs it,
+// so that the picture does not jump. Any other takes the lane of the row it
+// came from when that is free all the way, and the first free one when it is
+// not.
 func gitLanes(rows []gitRow, was map[string]int) []int {
 	at := make(map[string]int, len(rows))
+	parent, end := make([]int, len(rows)), make([]int, len(rows))
 	for i, r := range rows {
-		at[r.key] = i
+		at[r.key], parent[i], end[i] = i, -1, i
 	}
-	type span struct{ lane, from, to int }
-	var taken []span
-	free := func(lane, from, to int) bool {
-		return !slices.ContainsFunc(taken, func(t span) bool { return t.lane == lane && t.from <= to && from <= t.to })
+	for i, r := range rows {
+		for n, p := range r.parents {
+			switch from, ok := at[p]; {
+			case !ok || from >= i:
+			case n == 0:
+				parent[i] = from
+			default:
+				end[from] = max(end[from], i-1)
+			}
+		}
 	}
-	lanes := make([]int, len(rows))
-	placed := make([]bool, len(rows))
+	begin := func(i int) int {
+		if parent[i] < 0 {
+			return i
+		}
+		return parent[i] + 1
+	}
+	taken := map[int][]int{}
+	free := func(i, lane int) bool {
+		return !slices.ContainsFunc(taken[lane], func(k int) bool {
+			a, b := min(i, k), max(i, k)
+			// Two lines may only begin together, at the row both come from.
+			return begin(b) <= a || end[a] >= b || end[a] >= begin(b) && parent[b] != a
+		})
+	}
+	lanes, placed := make([]int, len(rows)), make([]bool, len(rows))
 	put := func(i, lane int) {
 		lanes[i], placed[i] = lane, true
-		taken = append(taken, span{lane, i, i})
-		for n, p := range rows[i].parents {
-			from, ok := at[p]
-			if !ok || from+1 > i-1 {
-				continue
-			}
-			if n == 0 {
-				taken = append(taken, span{lane, from + 1, i - 1})
-			} else if placed[from] {
-				taken = append(taken, span{lanes[from], from + 1, i - 1})
-			}
+		taken[lane] = append(taken[lane], i)
+	}
+	keep := func(i int) {
+		if lane, ok := was[rows[i].key]; ok && free(i, lane) {
+			put(i, lane)
 		}
 	}
 	place := func(i int) {
-		if placed[i] || rows[i].kind.quiet() {
+		if from := parent[i]; from >= 0 && placed[from] && free(i, lanes[from]) {
+			put(i, lanes[from])
 			return
 		}
-		start := i
-		if len(rows[i].parents) > 0 {
-			if from, ok := at[rows[i].parents[0]]; ok {
-				start = min(i, from+1)
-				if placed[from] && free(lanes[from], start, i) {
-					put(i, lanes[from])
-					return
-				}
-			}
-		}
 		lane := 0
-		for !free(lane, start, i) {
+		for !free(i, lane) {
 			lane++
 		}
 		put(i, lane)
 	}
-	for i := range rows {
-		if lane, ok := was[rows[i].key]; ok && !rows[i].kind.quiet() {
-			put(i, lane)
-		}
-	}
 	// The way to the current version comes first, so that it is straight.
-	var way []int
+	order := make([]int, 0, 2*len(rows))
 	for i := len(rows) - 1; i >= 0; i-- {
-		if rows[i].dot != gitDotCurrent {
-			continue
-		}
-		for ok := true; ok; {
-			way = append(way, i)
-			if len(rows[i].parents) == 0 {
-				break
+		if rows[i].dot == gitDotCurrent {
+			for ; i >= 0; i = parent[i] {
+				order = append(order, i)
 			}
-			from, above := at[rows[i].parents[0]]
-			i, ok = from, above && from < i
+			slices.Reverse(order)
+			break
 		}
-		break
-	}
-	for _, i := range slices.Backward(way) {
-		place(i)
 	}
 	for i := range rows {
-		place(i)
+		order = append(order, i)
+	}
+	for _, put := range []func(int){keep, place} {
+		for _, i := range order {
+			if !placed[i] && !rows[i].kind.quiet() {
+				put(i)
+			}
+		}
 	}
 	return lanes
 }
@@ -751,8 +769,8 @@ func (g gitLine) glow(p *ui.Painter, from, to float32, c s.Color, opacity float3
 	}
 }
 
-// paint draws the lines and the dots over the rows.
-func (l *gitList) paint(p *ui.Painter, r ui.Rect, fx *gitFX, pal gitPalette) {
+// paint draws the lines and the dots of n lanes over the rows.
+func (l *gitList) paint(p *ui.Painter, r ui.Rect, fx *gitFX, pal gitPalette, n int) {
 	now := p.Now()
 	if now.Before(fx.end) {
 		p.AnimationFrame()
@@ -765,7 +783,7 @@ func (l *gitList) paint(p *ui.Painter, r ui.Rect, fx *gitFX, pal gitPalette) {
 	at := map[string]ui.Point{}
 	for _, k := range l.shown {
 		if b := l.at[k].LayoutBounds(); b.W > 0 {
-			at[k] = ui.Point{X: r.X + l.laneX(l.rows[k].lane), Y: r.Y + b.Y - origin.Y + half}
+			at[k] = ui.Point{X: r.X + l.laneX(l.rows[k].lane, n), Y: r.Y + b.Y - origin.Y + half}
 		}
 	}
 	width, turn := float32(2), float32(22)

@@ -112,12 +112,12 @@ func TestRewindBranchesAndTimelineSides(t *testing.T) {
 
 	// Dirty worktree blocks rewind.
 	writeTestFile(t, dir, "doc.md", "dirty\n")
-	if _, err := RewindToCommit(dir, c1); !errors.Is(err, ErrDirtyWorktree) {
+	if _, _, err := RewindToCommit(dir, c1); !errors.Is(err, ErrDirtyWorktree) {
 		t.Fatalf("expected ErrDirtyWorktree, got %v", err)
 	}
 	writeTestFile(t, dir, "doc.md", "v3\n")
 
-	branch, err := RewindToCommit(dir, c1)
+	branch, _, err := RewindToCommit(dir, c1)
 	if err != nil {
 		t.Fatalf("RewindToCommit: %v", err)
 	}
@@ -396,7 +396,7 @@ func TestDiscardBranchOpsAndPathSecurity(t *testing.T) {
 	if err := DeleteBranch(dir, "feature/test"); err == nil {
 		t.Fatal("expected deleting active branch to fail")
 	}
-	if err := SwitchBranch(dir, "main"); err != nil {
+	if _, err := SwitchBranch(dir, "main"); err != nil {
 		t.Fatalf("SwitchBranch main: %v", err)
 	}
 	if err := DeleteBranch(dir, "feature/test"); err != nil {

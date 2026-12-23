@@ -40,23 +40,27 @@ func gitStartKey(begun *spacegit.Activity) string { return fmt.Sprintf("v:%d", b
 
 func gitActivityKey(act spacegit.Activity) string { return fmt.Sprintf("a:%d", act.When.UnixNano()) }
 
-// gitBrought tells which merge brought each node in from the remote: its
-// index, the number of nodes for the merge that is not finished, or -1.
-func gitBrought(nodes []spacegit.CommitNode) []int {
+// gitBrought tells which merge brought each node in: its index, the number of
+// nodes for the merge that is not finished, or -1. more holds the merges that
+// brought commits which are not among the nodes.
+func gitBrought(nodes []spacegit.CommitNode) (by []int, more map[int]bool) {
 	at := make(map[string]int, len(nodes))
-	by := make([]int, len(nodes))
+	by, more = make([]int, len(nodes)), map[int]bool{}
 	for i, n := range nodes {
 		at[n.Hash], by[i] = i, -1
 	}
-	walk := func(hash string, visit func(int) bool) {
+	walk := func(hash string, visit func(int) bool) (whole bool) {
 		stack := []string{hash}
+		whole = true
 		for len(stack) > 0 {
 			i, ok := at[stack[len(stack)-1]]
 			stack = stack[:len(stack)-1]
+			whole = whole && ok
 			if ok && visit(i) {
 				stack = append(stack, nodes[i].Parents...)
 			}
 		}
+		return whole
 	}
 	for m, n := range nodes {
 		if len(n.Parents) < 2 {
@@ -68,7 +72,7 @@ func gitBrought(nodes []spacegit.CommitNode) []int {
 			had[i] = true
 			return !seen
 		})
-		walk(n.Parents[1], func(i int) bool {
+		more[m] = !walk(n.Parents[1], func(i int) bool {
 			if had[i] || by[i] >= 0 {
 				return false
 			}
@@ -81,7 +85,7 @@ func gitBrought(nodes []spacegit.CommitNode) []int {
 			by[i] = len(nodes)
 		}
 	}
-	return by
+	return by, more
 }
 
 func gitCount(by []int, merge int) int {
@@ -94,13 +98,24 @@ func gitCount(by []int, merge int) int {
 	return n
 }
 
-// gitMergeTitle is what a merge is called: its own message says less than
-// how much it brought, unless someone wrote it.
-func gitMergeTitle(n spacegit.CommitNode, brought int) string {
-	if brought > 0 && slices.ContainsFunc([]string{"Merge ", "合并 ", "合併 "}, func(p string) bool { return strings.HasPrefix(n.Title, p) }) {
-		return gitPlural("合并远端的 %d 个提交", brought)
+// gitPulled is the title Git gives a merge that a pull makes.
+var gitPulled = regexp.MustCompile(`^Merge branch '.+' of .+`)
+
+// gitMergesRemote reports whether a merge has the title that ArcMD and Git
+// give one with what the remote had. Any other merge keeps its title.
+func gitMergesRemote(title, remote string) bool {
+	return slices.ContainsFunc([]string{"Merge ", "合并 ", "合併 ", "Merge remote-tracking branch '"}, func(p string) bool {
+		return strings.HasPrefix(title, p+remote+"/")
+	}) || gitPulled.MatchString(title)
+}
+
+// gitMerged tells how much a merge with the remote brought, with one of two
+// texts: for a number, and for when not all of it was read.
+func gitMerged(n int, more bool, count, some string) string {
+	if more || n == 0 {
+		return i18n.T(some)
 	}
-	return n.Title
+	return gitPlural(count, n)
 }
 
 // gitBegun returns the going back that started the current branch while the
@@ -128,7 +143,7 @@ func (a *App) gitCommitRows() []gitRow {
 	p := &a.gitPanel
 	tl := &p.timeline
 	key := func(hash string) string { return p.commits.keyOf(gitCommitKey(hash)) }
-	by := gitBrought(tl.Nodes)
+	by, more := gitBrought(tl.Nodes)
 	side := make([]int, len(tl.Nodes))
 	for i, sd := range tl.Sides {
 		for _, n := range sd.Rows {
@@ -162,7 +177,10 @@ func (a *App) gitCommitRows() []gitRow {
 			r.dot, r.stop, r.to, r.can = gitDotOff, i == sd.Rows[len(sd.Rows)-1], sd.Name, true
 		}
 		if n.IsMerge {
-			r.icon, r.title = iconGitMerge, gitMergeTitle(*n, gitCount(by, i))
+			r.icon = iconGitMerge
+			if gitMergesRemote(n.Title, p.origin) {
+				r.title = gitMerged(gitCount(by, i), more[i], "合并远端的 %d 个提交", "合并远端的提交")
+			}
 		}
 		for _, h := range n.Parents {
 			r.parents = append(r.parents, key(h))
@@ -395,14 +413,14 @@ func gitActivityRow(act spacegit.Activity, now time.Time) gitRow {
 }
 
 // gitEventRows are what happened, oldest first: everything done on this
-// machine on one line, and what came from the remote on another that joins it
-// where it was merged.
+// machine on one line, and what came from the remote or another branch on a
+// line that joins it where it was merged.
 func (a *App) gitEventRows() []gitRow {
 	p := &a.gitPanel
 	nodes := p.timeline.Nodes
 	now := a.gitNow()
 	key := func(hash string) string { return p.events.keyOf(gitCommitKey(hash)) }
-	by := gitBrought(nodes)
+	by, more := gitBrought(nodes)
 	at := make(map[string]int, len(nodes))
 	for i, n := range nodes {
 		at[n.Hash] = i
@@ -492,8 +510,10 @@ func (a *App) gitEventRows() []gitRow {
 		until(n.When, n.Hash)
 		if _, ok := started[n.Hash]; ok {
 			r.says = gitSay(i18n.T("开启了 Git，提交了 {}"), gitWord{kind: gitWordChip, text: gitPlural("%d 个文件", n.FileCount)})
-		} else if c := gitCount(by, i); n.IsMerge && c > 0 {
-			r.says = gitSay(gitPlural("合并了远端的 %d 个提交", c))
+		} else if n.IsMerge {
+			if gitMergesRemote(n.Title, p.origin) {
+				r.says = gitSay(gitMerged(gitCount(by, i), more[i], "合并了远端的 %d 个提交", "合并了远端的提交"))
+			}
 			r.parents = []string{key(n.Parents[1])}
 			if r.key != gitCommitKey(n.Hash) { // it had conflicts a moment ago
 				r.badge, r.tone = i18n.T("已完成"), gitToneOK

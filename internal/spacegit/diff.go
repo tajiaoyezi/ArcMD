@@ -34,8 +34,8 @@ func WorkingFileDiff(root, rel string) (oldText, newText string, diff merge.File
 			}
 		}
 	}
-	if data, err := os.ReadFile(dst); err == nil {
-		newText = string(data)
+	if f, err := readDisk(dst); err == nil {
+		newText = string(f.data)
 	}
 	return oldText, newText, merge.UnifiedDiff(oldText, newText, 3), nil
 }

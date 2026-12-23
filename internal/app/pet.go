@@ -444,6 +444,9 @@ func (a *App) petBasePos(winW, winH float32) (x, y float32) {
 		y = minY + a.prefs.PetPosY*(maxY-minY)
 		return min(max(x, minX), maxX), min(max(y, minY), maxY)
 	}
+	if a.focus { // no panel shows
+		return maxX, maxY
+	}
 	x = maxX - a.rightPanelShown
 	if x < minX {
 		x = minX

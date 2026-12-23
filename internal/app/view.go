@@ -112,6 +112,17 @@ func (a *App) View() {
 		}
 		a.maintainWindow(c)
 	})
+	// Not only the user leaves a space: it may be removed, or another program
+	// may ask for a document of another one.
+	ui.Watch(func() string { a.watchModel(); return a.state.Active }, func(string, string) {
+		id := ""
+		if sp := a.gitSpace(); sp != nil {
+			id = sp.ID
+		}
+		if a.gitPanel.commits != nil && a.gitPanel.spaceID != id {
+			a.syncGitSpace()
+		}
+	})
 	ui.DynamicOn(func() string {
 		c.Locale()
 		a.watchModel()
