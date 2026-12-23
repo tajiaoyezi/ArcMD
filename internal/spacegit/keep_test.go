@@ -48,6 +48,6 @@ func TestIgnoredFilesStay(t *testing.T) {
 		t.Fatalf("pull: %+v", res)
 	}
 	check(b, "a pull with conflicts")
-	must(t, AbortMerge(b))
+	must(t, AbortMerge(b, nil))
 	check(b, "aborting a merge")
 }

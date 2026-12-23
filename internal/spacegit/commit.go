@@ -3,14 +3,14 @@ package spacegit
 import (
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
-	"github.com/Ciao1019/ArcMD/internal/fsutil"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
@@ -251,10 +251,11 @@ func markConflictResolvedUnlocked(root, rel string) ([]MergeConflict, error) {
 	return append([]MergeConflict(nil), filtered...), nil
 }
 
-// ResolveBinaryConflict resolves a binary (or whole-file) conflict by writing
-// either the local commit tree version or remote commit tree version to disk
-// and marking the conflict resolved.
-func ResolveBinaryConflict(root, rel string, chooseRemote bool) ([]MergeConflict, error) {
+// ResolveBinaryConflict takes one side of a file whose sides cannot be merged
+// and marks the conflict resolved. The local side is what the file holds by
+// now. What was changed in it since the last commit goes to keep before the
+// remote side replaces it.
+func ResolveBinaryConflict(root, rel string, chooseRemote bool, keep func(rel string) error) ([]MergeConflict, error) {
 	if root == "" {
 		return nil, errors.New("empty repository root")
 	}
@@ -268,48 +269,32 @@ func ResolveBinaryConflict(root, rel string, chooseRemote bool) ([]MergeConflict
 	if pm == nil {
 		return nil, nil
 	}
-	dst, err := resolveRepoPath(root, rel)
-	if err != nil {
-		return nil, err
-	}
-	repo, err := openRepo(root)
-	if err != nil {
-		return nil, err
-	}
-	targetHash := plumbing.NewHash(pm.LocalHash)
 	if chooseRemote {
-		targetHash = plumbing.NewHash(pm.RemoteHash)
-	}
-	commit, err := repo.CommitObject(targetHash)
-	if err != nil {
-		return nil, err
-	}
-	tr, err := commit.Tree()
-	if err != nil {
-		return nil, err
-	}
-	data, exists, err := readTreeFile(tr, rel)
-	if err != nil {
-		return nil, err
-	}
-	if !exists {
-		if err := os.Remove(dst); err != nil && !errors.Is(err, os.ErrNotExist) {
+		repo, err := openRepo(root)
+		if err != nil {
 			return nil, err
 		}
-	} else {
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		local, err := commitFiles(repo, plumbing.NewHash(pm.LocalHash))
+		if err != nil {
 			return nil, err
 		}
-		if err := fsutil.WriteFileAtomic(dst, data, 0o644); err != nil {
+		remote, err := commitFiles(repo, plumbing.NewHash(pm.RemoteHash))
+		if err != nil {
+			return nil, err
+		}
+		rel := filepath.ToSlash(rel)
+		committed := func(now plumbing.Hash) bool { return now == local[rel].Hash }
+		if _, err := replaceKept(root, repo, rel, remote[rel], committed, keep); err != nil {
 			return nil, err
 		}
 	}
 	return markConflictResolvedUnlocked(root, rel)
 }
 
-// AbortMerge rolls back any files written during Pull back to PendingMerge.LocalHash
-// and clears .git/arcmd-merge.json so the working tree returns to a clean pre-merge state.
-func AbortMerge(root string) error {
+// AbortMerge takes the documents back to the last commit, which is what they
+// were before the pull, and forgets the merge. What was written into them since
+// goes to keep first. New documents stay.
+func AbortMerge(root string, keep func(rel string) error) error {
 	if root == "" {
 		return errors.New("empty repository root")
 	}
@@ -323,33 +308,57 @@ func AbortMerge(root string) error {
 	if pm == nil {
 		return nil
 	}
-	if repo, rerr := openRepo(root); rerr == nil {
-		localHash := plumbing.NewHash(pm.LocalHash)
-		var localTree *object.Tree
-		if lc, cerr := repo.CommitObject(localHash); cerr == nil {
-			localTree, _ = lc.Tree()
+	repo, err := openRepo(root)
+	if err != nil {
+		return err
+	}
+	wt, err := repo.Worktree()
+	if err != nil {
+		return err
+	}
+	head, err := repo.Head()
+	if err != nil {
+		return err
+	}
+	before, err := commitFiles(repo, head.Hash())
+	if err != nil {
+		return err
+	}
+	st, err := wt.Status()
+	if err != nil {
+		return err
+	}
+	var changes []fileChange
+	for rel, s := range st {
+		rel = filepath.ToSlash(rel)
+		to, had := before[rel]
+		switch {
+		case s.Worktree == git.Unmodified && s.Staging == git.Unmodified, isIgnoredPath(rel), to.Mode == filemode.Submodule:
+			continue
+		case !had && !slices.Contains(pm.WrittenPaths, rel):
+			continue
 		}
-		// Remove any newly introduced remote-only paths that were not in LocalHash.
-		for _, rel := range pm.WrittenPaths {
-			_, existedInLocal, _ := readTreeFile(localTree, rel)
-			if !existedInLocal {
-				if dst, perr := resolveRepoPath(root, rel); perr == nil {
-					_ = os.Remove(dst)
-				}
-			}
+		merged := func(now plumbing.Hash) bool { return now.String() == pm.Written[rel] }
+		ch, err := replaceKept(root, repo, rel, to, merged, keep)
+		if err != nil {
+			return err
 		}
-		if wt, werr := repo.Worktree(); werr == nil && !localHash.IsZero() {
-			if err := resetTracked(repo, wt, localHash); err != nil {
-				return err
-			}
-		}
+		changes = append(changes, ch)
+	}
+	if err := wt.Reset(&git.ResetOptions{Commit: head.Hash(), Mode: git.MixedReset}); err != nil {
+		return err
+	}
+	if err := indexChanges(repo, changes); err != nil {
+		return err
 	}
 	return savePendingMerge(root, nil)
 }
 
 // DiscardFile reverts rel in the working tree (and index) back to HEAD, or
-// deletes rel if it is untracked / newly added since HEAD.
-func DiscardFile(root, rel string) error {
+// deletes rel if it is untracked / newly added since HEAD. was is what the
+// caller has a copy of, nil for no file: a file that holds something else by
+// now is left alone, and the answer is ErrDirtyWorktree.
+func DiscardFile(root, rel string, was []byte) error {
 	if root == "" {
 		return errors.New("empty repository root")
 	}
@@ -364,34 +373,20 @@ func DiscardFile(root, rel string) error {
 	if err != nil {
 		return err
 	}
-	wt, err := repo.Worktree()
-	if err != nil {
-		return err
-	}
-	rel = filepath.ToSlash(rel)
-	var headTree *object.Tree
-	if head, herr := repo.Head(); herr == nil && head != nil {
-		if c, cerr := repo.CommitObject(head.Hash()); cerr == nil {
-			headTree, _ = c.Tree()
+	head := map[string]object.TreeEntry{}
+	if ref, err := repo.Head(); err == nil {
+		if head, err = commitFiles(repo, ref.Hash()); err != nil {
+			return err
 		}
 	}
-	data, inHead, err := readTreeFile(headTree, rel)
-	if err != nil {
+	ch := fileChange{rel: filepath.ToSlash(rel), dst: dst}
+	ch.to = head[ch.rel]
+	ch.from.Mode = ch.to.Mode
+	if was != nil {
+		ch.from.Hash = plumbing.ComputeHash(plumbing.BlobObject, was)
+	}
+	if err := ch.apply(root, repo); err != nil {
 		return err
 	}
-	if !inHead {
-		_, _ = wt.Remove(rel)
-		if rerr := os.Remove(dst); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
-			return rerr
-		}
-		return nil
-	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
-	}
-	if err := fsutil.WriteFileAtomic(dst, data, 0o644); err != nil {
-		return err
-	}
-	_, _ = wt.Add(rel)
-	return nil
+	return indexChanges(repo, []fileChange{ch})
 }

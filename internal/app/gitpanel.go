@@ -683,6 +683,9 @@ func (a *App) clearGitDraft() {
 
 // gitReason says in plain words why the remote could not be used.
 func gitReason(err error, cfg spacegit.RemoteConfig) (why string, remote bool) {
+	if way := new(spacegit.InTheWayError); errors.As(err, &way) {
+		return gitInTheWay(way), false
+	}
 	switch spacegit.ProblemOf(err) {
 	case spacegit.ProblemLogin:
 		switch cfg.AuthType {
@@ -706,6 +709,19 @@ func gitReason(err error, cfg spacegit.RemoteConfig) (why string, remote bool) {
 		return i18n.T("远端有这台电脑还没有的提交，先拉取，再推送。"), false
 	}
 	return err.Error(), true
+}
+
+func gitInTheWay(way *spacegit.InTheWayError) string {
+	return fmt.Sprintf(i18n.T("文件夹里已经有「%s」，而且它不在任何提交里。请先给它改名或移走，免得被覆盖。"), way.Path)
+}
+
+// gitMoveFailed tells why the documents could not change to another version.
+func (a *App) gitMoveFailed(format string, err error) {
+	if way := new(spacegit.InTheWayError); errors.As(err, &way) {
+		a.notify(format, gitInTheWay(way))
+		return
+	}
+	a.notify(format, err)
 }
 
 func (a *App) gitInitRepo() {
@@ -1028,39 +1044,37 @@ func (a *App) gitAbortMerge() {
 	if sp == nil || p.snap.PendingMerge == nil || !a.flush() {
 		return
 	}
-	bin, id, name := a.bin, sp.ID, sp.Name
-	type result struct {
-		kept int
-		err  error
-	}
-	gitRun(a, gitWorking, func(_ context.Context, root string) result {
-		edited, err := spacegit.EditedDuringMerge(root)
-		if err != nil {
-			return result{0, err}
-		}
-		kept := 0
-		for _, rel := range edited {
-			if _, err := bin.AddFile(id, name, root, rel, time.Now()); err == nil {
-				kept++
-			} else if !errors.Is(err, os.ErrNotExist) {
-				return result{kept, fmt.Errorf("%s: %w", rel, err)}
-			}
-		}
-		return result{kept, spacegit.AbortMerge(root)}
-	}, func(r result, d gitData) {
+	kept, keep := a.gitKeeps(sp)
+	gitRun(a, gitWorking, func(_ context.Context, root string) error {
+		return spacegit.AbortMerge(root, keep)
+	}, func(err error, d gitData) {
 		a.reloadOpenDocsForSpace(sp)
 		a.refreshTree()
 		a.gitEnd(d, gitCue{drop: 45})
-		if r.err != nil {
-			a.notify("放弃合并失败。%v", r.err)
+		if err != nil {
+			a.notify("放弃合并失败。%v", err)
 			return
 		}
 		sub := i18n.T("文档回到了拉取之前的样子")
-		if r.kept > 0 {
-			sub = gitPlural("文档回到了拉取之前的样子，合并时改过的 %d 篇在「最近删除」里", r.kept)
+		if len(kept) > 0 {
+			sub = gitPlural("文档回到了拉取之前的样子，合并时改过的 %d 篇在「最近删除」里", len(kept))
 		}
 		a.gitToast(i18n.T("已放弃合并"), sub, "", nil)
 	})
+}
+
+// gitKeeps returns what copies a file of sp to 最近删除 before Git replaces it,
+// and the files it copied.
+func (a *App) gitKeeps(sp *space.Space) (kept map[string]bool, keep func(rel string) error) {
+	bin, id, name, root := a.bin, sp.ID, sp.Name, sp.Root
+	kept = map[string]bool{}
+	return kept, func(rel string) error {
+		if _, err := bin.AddFile(id, name, root, rel, time.Now()); err != nil {
+			return fmt.Errorf("%s: %w", rel, err)
+		}
+		kept[rel] = true
+		return nil
+	}
 }
 
 // gitDecided takes a conflict off the merge once its file is written.
@@ -1086,15 +1100,16 @@ func (a *App) gitDecided(rel string, left []spacegit.MergeConflict) {
 // together.
 func (a *App) gitResolveBinaryConflict(rel string, chooseRemote bool) {
 	sp := a.gitReady()
-	if sp == nil {
+	if sp == nil || !a.flush() {
 		return
 	}
 	type result struct {
 		left []spacegit.MergeConflict
 		err  error
 	}
+	kept, keep := a.gitKeeps(sp)
 	gitRun(a, gitWorking, func(_ context.Context, root string) result {
-		left, err := spacegit.ResolveBinaryConflict(root, rel, chooseRemote)
+		left, err := spacegit.ResolveBinaryConflict(root, rel, chooseRemote, keep)
 		return result{left, err}
 	}, func(r result, d gitData) {
 		a.reloadOpenDocsForSpace(sp)
@@ -1103,6 +1118,9 @@ func (a *App) gitResolveBinaryConflict(rel string, chooseRemote bool) {
 		if r.err != nil {
 			a.notify("保存合并结果失败。%v", r.err)
 			return
+		}
+		if len(kept) > 0 {
+			a.notify("「%s」后来改过的内容在「最近删除」里。", gitFileName(rel))
 		}
 		if len(r.left) == 0 {
 			a.gitFinishMerge()
@@ -1182,7 +1200,7 @@ func (a *App) gitDiscardFile(rel string) {
 		err   error
 	}
 	gitRun(a, gitWorking, func(_ context.Context, root string) result {
-		if err := spacegit.DiscardFile(root, rel); err != nil {
+		if err := spacegit.DiscardFile(root, rel, was); err != nil {
 			return result{err: err}
 		}
 		clean, _ := os.ReadFile(full)
@@ -1190,6 +1208,10 @@ func (a *App) gitDiscardFile(rel string) {
 	}, func(r result, d gitData) {
 		a.gitFileChanged(sp, rel)
 		a.gitEnd(d, gitCue{})
+		if errors.Is(r.err, spacegit.ErrDirtyWorktree) {
+			a.notify("「%s」刚刚又改过，没有放弃它的改动。", gitFileName(rel))
+			return
+		}
 		if r.err != nil {
 			a.notify("放弃「%s」的改动失败。%v", gitFileName(rel), r.err)
 			return
@@ -1217,11 +1239,18 @@ func (a *App) gitDiscardFile(rel string) {
 					return
 				}
 			default:
-				if now, err := os.ReadFile(full); err != nil || !bytes.Equal(now, r.clean) {
+				done := fsutil.Exclusive()
+				now, err := os.ReadFile(full)
+				clean := err == nil && bytes.Equal(now, r.clean)
+				if clean {
+					err = fsutil.WriteFileAtomic(full, was, 0o644)
+				}
+				done()
+				if !clean {
 					a.notify("「%s」又改过了，没有撤销。放弃的内容在「最近删除」里。", gitFileName(rel))
 					return
 				}
-				if err := fsutil.WriteFileAtomic(full, was, 0o644); err != nil {
+				if err != nil {
 					a.notify("撤销失败。%v", err)
 					return
 				}
@@ -1348,7 +1377,7 @@ func (a *App) gitRewind(hash string, from ui.Element) {
 		a.refreshTree()
 		if r.err != nil {
 			a.gitEnd(d, gitCue{})
-			a.notify("回到旧版本失败。%v", r.err)
+			a.gitMoveFailed("回到旧版本失败。%v", r.err)
 			return
 		}
 		a.gitTab(false)
@@ -1407,7 +1436,7 @@ func (a *App) gitSwitchBranch(name string) {
 			a.refreshTree()
 			if err != nil {
 				a.gitEnd(d, gitCue{})
-				a.notify("切换分支失败。%v", err)
+				a.gitMoveFailed("切换分支失败。%v", err)
 				return
 			}
 			p.expanded = ""

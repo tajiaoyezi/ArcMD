@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Ciao1019/ArcMD/internal/fsutil"
 	"github.com/Ciao1019/ArcMD/internal/merge"
 	"github.com/Ciao1019/ArcMD/internal/sysproxy"
 	"github.com/go-git/go-git/v5"
@@ -388,6 +387,13 @@ func Pull(ctx context.Context, root string, cfg RemoteConfig) (PullResult, error
 	if err != nil {
 		return PullResult{}, err
 	}
+	// The fetch may have taken a while, and documents can be edited meanwhile.
+	if dirty, err = isWorktreeDirty(root, wt); err != nil {
+		return PullResult{}, err
+	}
+	if dirty {
+		return PullResult{}, ErrDirtyWorktree
+	}
 	head, err := repo.Head()
 	if err != nil {
 		return PullResult{}, err
@@ -429,10 +435,7 @@ func Pull(ctx context.Context, root string, cfg RemoteConfig) (PullResult, error
 		}
 		if baseCommit.Hash == localHash {
 			// Fast-forward: move branch ref and checkout cleanly.
-			if err := repo.Storer.SetReference(plumbing.NewHashReference(head.Name(), remoteHash)); err != nil {
-				return PullResult{}, err
-			}
-			if err := resetTracked(repo, wt, remoteHash); err != nil {
+			if err := moveTo(root, repo, wt, head.Name(), remoteHash); err != nil {
 				return PullResult{}, err
 			}
 			return PullResult{FastForwarded: true, CommitHash: remoteHash.String()}, nil
@@ -440,177 +443,120 @@ func Pull(ctx context.Context, root string, cfg RemoteConfig) (PullResult, error
 	}
 
 	// Diverged histories: perform 3-way merge per file.
-	var baseTree *object.Tree
+	var base map[string]object.TreeEntry
 	if baseCommit != nil {
-		baseTree, _ = baseCommit.Tree()
+		if base, err = commitFiles(repo, baseCommit.Hash); err != nil {
+			return PullResult{}, err
+		}
 	}
-	localTree, err := localCommit.Tree()
+	local, err := commitFiles(repo, localHash)
 	if err != nil {
 		return PullResult{}, err
 	}
-	remoteTree, err := remoteCommit.Tree()
+	remote, err := commitFiles(repo, remoteHash)
 	if err != nil {
 		return PullResult{}, err
 	}
-
-	type fileAction struct {
-		rel    string
-		dst    string
-		remove bool
-		data   []byte
-	}
-	allPaths := collectTreePaths(baseTree, localTree, remoteTree)
-	var actions []fileAction
+	var changes []fileChange
 	var conflicts []MergeConflict
-	for _, rel := range allPaths {
-		if isIgnoredPath(rel) {
+	for _, rel := range allPaths(base, local, remote) {
+		b, l, r := base[rel], local[rel], remote[rel]
+		// Only local changed relative to base, or both the same way: keep local.
+		if l == r || r == b || isIgnoredPath(rel) || l.Mode == filemode.Submodule || r.Mode == filemode.Submodule {
 			continue
 		}
 		dst, err := resolveRepoPath(root, rel)
 		if err != nil {
 			return PullResult{}, fmt.Errorf("unsafe remote path %q: %w", rel, err)
 		}
-		baseBytes, baseOK, _ := readTreeFile(baseTree, rel)
-		localBytes, localOK, _ := readTreeFile(localTree, rel)
-		remoteBytes, remoteOK, _ := readTreeFile(remoteTree, rel)
-
-		// Equal on both sides: nothing to change.
-		if localOK == remoteOK && string(localBytes) == string(remoteBytes) {
-			continue
-		}
+		ch := fileChange{rel: rel, dst: dst, from: l, to: r}
 		// Only remote changed relative to base.
-		if localOK == baseOK && string(localBytes) == string(baseBytes) {
-			actions = append(actions, fileAction{
-				rel:    rel,
-				dst:    dst,
-				remove: !remoteOK,
-				data:   remoteBytes,
-			})
+		if l == b {
+			changes = append(changes, ch)
 			continue
 		}
-		// Only local changed relative to base: keep local.
-		if remoteOK == baseOK && string(remoteBytes) == string(baseBytes) {
+		if l.Mode != b.Mode {
+			ch.to.Mode = l.Mode
+		}
+		if l.Hash == r.Hash {
+			if ch.to != l {
+				changes = append(changes, ch)
+			}
 			continue
 		}
 
 		// Both sides changed: handle binary conflict without destroying binary bytes, or 3-way text merge.
-		if (baseOK && isBinaryBytes(baseBytes)) || (localOK && isBinaryBytes(localBytes)) || (remoteOK && isBinaryBytes(remoteBytes)) {
-			conflicts = append(conflicts, MergeConflict{
-				Path:         rel,
-				Binary:       true,
-				LocalExists:  localOK,
-				RemoteExists: remoteOK,
-			})
-			continue
-		}
-
-		sess := merge.NewSession(string(baseBytes), string(localBytes), string(remoteBytes))
-		sess.ApplyNonConflicting()
-		if sess.UnresolvedConflicts() == 0 {
-			actions = append(actions, fileAction{
-				rel:  rel,
-				dst:  dst,
-				data: []byte(sess.ResultText()),
-			})
-			continue
-		}
-
-		snippets := extractConflictSnippets(string(baseBytes), string(localBytes), string(remoteBytes), 4)
-		conflicts = append(conflicts, MergeConflict{
-			Path:         rel,
-			LocalExists:  localOK,
-			RemoteExists: remoteOK,
-			BaseText:     string(baseBytes),
-			LocalText:    string(localBytes),
-			RemoteText:   string(remoteBytes),
-			Snippets:     snippets,
-		})
-	}
-
-	// Apply validated non-conflicting file updates atomically with rollback on I/O failure.
-	var writtenPaths []string
-	written := map[string]string{}
-	rollback := func() {
-		for _, rel := range writtenPaths {
-			_, existedInLocal, _ := readTreeFile(localTree, rel)
-			if !existedInLocal {
-				if dst, perr := resolveRepoPath(root, rel); perr == nil {
-					_ = os.Remove(dst)
-				}
-			}
-		}
-		_ = resetTracked(repo, wt, localHash)
-	}
-	for _, act := range actions {
-		writtenPaths = append(writtenPaths, act.rel)
-		if act.remove {
-			if err := os.Remove(act.dst); err != nil && !errors.Is(err, os.ErrNotExist) {
-				rollback()
+		cf := MergeConflict{Path: rel, LocalExists: !l.Hash.IsZero(), RemoteExists: !r.Hash.IsZero()}
+		var texts [3]string
+		for i, e := range []object.TreeEntry{b, l, r} {
+			data, err := readBlob(repo, e.Hash)
+			if err != nil {
 				return PullResult{}, err
 			}
+			cf.Binary = cf.Binary || e.Mode == filemode.Symlink || isBinaryBytes(data)
+			texts[i] = string(data)
+		}
+		if cf.Binary {
+			conflicts = append(conflicts, cf)
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(act.dst), 0o755); err != nil {
-			rollback()
-			return PullResult{}, err
+		// A document one side deleted has no text to merge with.
+		if cf.LocalExists && cf.RemoteExists {
+			sess := merge.NewSession(texts[0], texts[1], texts[2])
+			sess.ApplyNonConflicting()
+			if sess.UnresolvedConflicts() == 0 {
+				if ch.to.Hash, err = writeBlob(repo, []byte(sess.ResultText())); err != nil {
+					return PullResult{}, err
+				}
+				changes = append(changes, ch)
+				continue
+			}
 		}
-		if err := fsutil.WriteFileAtomic(act.dst, act.data, 0o644); err != nil {
-			rollback()
-			return PullResult{}, err
-		}
-		written[act.rel] = contentHash(act.data)
+		cf.BaseText, cf.LocalText, cf.RemoteText = texts[0], texts[1], texts[2]
+		cf.Snippets = extractConflictSnippets(texts[0], texts[1], texts[2], 4)
+		conflicts = append(conflicts, cf)
 	}
 
+	undo, err := applyChanges(root, repo, wt, changes)
+	if err != nil {
+		return PullResult{}, err
+	}
 	if len(conflicts) > 0 {
 		pm := &PendingMerge{
 			LocalHash:    localHash.String(),
 			RemoteHash:   remoteHash.String(),
 			RemoteBranch: cfg.Name + "/" + branch,
 			RemoteAuthor: remoteCommit.Author.Name,
-			WrittenPaths: writtenPaths,
-			Written:      written,
+			Written:      map[string]string{},
 			Conflicts:    conflicts,
 		}
+		for _, ch := range changes {
+			pm.WrittenPaths = append(pm.WrittenPaths, ch.rel)
+			if !ch.to.Hash.IsZero() {
+				pm.Written[ch.rel] = ch.to.Hash.String()
+			}
+		}
 		if err := savePendingMerge(root, pm); err != nil {
-			rollback()
+			undo()
 			return PullResult{}, err
 		}
 		return PullResult{Conflicts: conflicts}, nil
 	}
 
 	// All files merged cleanly: stage and create a two-parent merge commit.
-	if err := stageAllFiles(root, wt); err != nil {
-		rollback()
-		return PullResult{}, err
+	var mergeHash plumbing.Hash
+	if err = indexChanges(repo, changes); err == nil {
+		name, email := authorFromRepo(repo)
+		sig := &object.Signature{Name: name, Email: email, When: time.Now()}
+		msg := fmt.Sprintf("Merge %s/%s into %s", cfg.Name, branch, branch)
+		mergeHash, err = writeCommitWithParents(repo, msg, sig, []plumbing.Hash{localHash, remoteHash})
 	}
-	name, email := authorFromRepo(repo)
-	sig := &object.Signature{Name: name, Email: email, When: time.Now()}
-	msg := fmt.Sprintf("Merge %s/%s into %s", cfg.Name, branch, branch)
-	mergeHash, err := writeCommitWithParents(repo, msg, sig, []plumbing.Hash{localHash, remoteHash})
 	if err != nil {
-		rollback()
+		_ = wt.Reset(&git.ResetOptions{Commit: localHash, Mode: git.MixedReset})
+		undo()
 		return PullResult{}, err
 	}
 	return PullResult{AutoMerged: true, CommitHash: mergeHash.String()}, nil
-}
-
-func collectTreePaths(trees ...*object.Tree) []string {
-	set := make(map[string]bool)
-	for _, tr := range trees {
-		if tr == nil {
-			continue
-		}
-		_ = tr.Files().ForEach(func(f *object.File) error {
-			set[filepath.ToSlash(f.Name)] = true
-			return nil
-		})
-	}
-	out := make([]string, 0, len(set))
-	for p := range set {
-		out = append(out, p)
-	}
-	sort.Strings(out)
-	return out
 }
 
 // buildTreeFromIndex recursively builds Git tree objects from flat index entries.
