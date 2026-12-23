@@ -94,6 +94,7 @@ type petParticle struct {
 type beaverPet struct {
 	viewCtx           *ui.Context
 	wakeCanvas        func()
+	follow            func() // goes along with the corner of the document
 	lastActivityAt    time.Time
 	lastWriteAt       time.Time
 	lastPaintNow      time.Time
@@ -450,7 +451,7 @@ func (a *App) petBasePos(winW, winH float32) (x, y float32) {
 	if x > maxX {
 		x = maxX
 	}
-	return x, maxY
+	return x, max(minY, maxY-a.lowerPanelShown)
 }
 
 func (a *App) petSpawnHearts(now time.Time) {
@@ -795,8 +796,12 @@ func (a *App) petView() {
 
 		winActive := c.WindowActive()
 		winHidden := c.WindowHidden()
+		corner := ui.NewSignal(0)
+		p.follow = func() { corner.Set(corner.Peek() + 1) }
+		ui.OnCleanup(func() { p.follow = nil })
 		ui.Effect(func() {
 			a.watchModel()
+			corner.Get()
 			paused := !winActive.Get() || winHidden.Get()
 			size := c.Size().Get()
 			winW, winH = size.Width, size.Height

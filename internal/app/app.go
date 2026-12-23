@@ -244,9 +244,10 @@ type App struct {
 	gitPanel gitPanelState
 	side     sideDock
 	// rightPanelShown is the animated width of what is right of the document:
-	// the assistant, the comments or the side panel.
-	rightPanelShown float32
-	lastRightPanel  uint8
+	// the assistant, the comments or the side panel. lowerPanelShown is the
+	// height of what is below it.
+	rightPanelShown, lowerPanelShown float32
+	lastRightPanel                   uint8
 	// pager is the strip of spaces the sidebar pages along (spaceswitch.go),
 	// and pageTrees the folders of the spaces it shows beside the active
 	// one; now and reduceMotion are this frame's clock and the system's

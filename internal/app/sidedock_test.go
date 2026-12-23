@@ -305,6 +305,36 @@ func TestSidePanelAndAssistant(t *testing.T) {
 	}
 }
 
+// The beaver stands in the document's corner, not on a button of the panel, and
+// goes there with the panel.
+func TestSidePanelLeavesTheBeaverAtTheDocument(t *testing.T) {
+	d := newSideDemo(t)
+	d.a.prefs.PetHidden = false
+	d.show()
+	stands := func(place string) {
+		t.Helper()
+		n, ok := d.tt.AccessNamed("小海狸伙伴")
+		if !ok {
+			t.Fatal("the beaver does not show")
+		}
+		pet, doc := n.Bounds, d.paper()
+		pet.X, pet.W = pet.X+petHitPadX, petDisplaySize
+		// It walks a few steps from the corner.
+		if pet.Y < doc.Y || pet.Y+pet.H > doc.Y+doc.H || pet.X < doc.X || pet.X+pet.W > doc.X+doc.W+16 {
+			t.Fatalf("%s: the beaver is at %+v, the document at %+v", place, pet, doc)
+		}
+	}
+	stands("right")
+	d.a.switchSidePlace()
+	d.tt.Advance(sideClockTime / 2)
+	stands("on the way down")
+	d.settle()
+	stands("below")
+	d.a.closeGitPanel()
+	d.settle()
+	stands("closed")
+}
+
 func TestSidePanelInANarrowWindow(t *testing.T) {
 	d := newSideDemo(t)
 	d.show()

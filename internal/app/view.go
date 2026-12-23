@@ -751,7 +751,15 @@ func (a *App) mainWithDock(dock func() float32) {
 	side := a.newSideFrame(right, left, func() float32 { return c.Size().Get().Width - dock() - panel() })
 	// beside is the room the side panel takes right of the document.
 	beside := func() float32 { r, _ := side.margins(); return max(0, r-right()) }
-	ui.Watch(func() float32 { return panel() + beside() }, func(w, _ float32) { a.rightPanelShown = w })
+	ui.Watch(func() ui.Size {
+		_, bottom := side.margins()
+		return ui.Size{Width: panel() + beside(), Height: bottom - sideMargin}
+	}, func(taken, _ ui.Size) {
+		a.rightPanelShown, a.lowerPanelShown = taken.Width, taken.Height
+		if a.pet.follow != nil {
+			a.pet.follow()
+		}
+	})
 	main.Children(func() {
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.PaddingStart(left), style.PaddingEnd(func() float32 { return right() + beside() }),
 			style.PaddingBottom(func() float32 { _, bottom := side.margins(); return bottom })).Children(func() {
