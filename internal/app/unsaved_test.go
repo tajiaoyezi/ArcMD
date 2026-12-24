@@ -277,3 +277,110 @@ func TestOpeningAnotherDocumentInASpaceLeftWithEdits(t *testing.T) {
 		}
 	}
 }
+
+// Several documents that are closed at once are asked about once. One of them
+// gets its name from its title when it is saved.
+func TestClosingPickedDocumentsWithEdits(t *testing.T) {
+	for _, answer := range []string{"取消", "保存", "不保存"} {
+		t.Run(answer, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			sp := a.state.ActiveSpace()
+			a.newDoc("")
+			settle(tt)
+			fresh := a.doc.rel
+			picked := []string{fresh, "Journal/Ideas.md", "Welcome.md"}
+			a.prefs.NoAutosave = true
+			for _, rel := range picked {
+				a.togglePin(sp, rel)
+				a.open(rel)
+				settle(tt)
+				if rel != "Journal/Ideas.md" {
+					caretAtEnd(a, tt)
+					tt.Type("unsaved text")
+					settle(tt)
+				}
+			}
+			a.picksSpace, a.picks = sp.ID, map[string]bool{}
+			for _, rel := range picked {
+				a.picks[rel] = true
+			}
+			if n := len(a.residentDocuments()); n != 3 {
+				t.Fatalf("setup: %d documents are open", n)
+			}
+
+			a.closePicked(sp, picked)
+			settle(tt)
+			if !a.unsaved.open || len(a.residentDocuments()) != 3 {
+				t.Fatal("nothing is asked about the texts")
+			}
+			if err := tt.Click(answer); err != nil {
+				t.Fatal(err)
+			}
+			settle(tt)
+			if a.unsaved.open {
+				t.Fatal("asked again")
+			}
+			if answer == "取消" {
+				if len(a.residentDocuments()) != 3 || len(a.picks) != 3 {
+					t.Fatalf("%d are open, %d picked", len(a.residentDocuments()), len(a.picks))
+				}
+				return
+			}
+			if n := len(a.residentDocuments()); n != 0 || len(a.picks) != 0 {
+				t.Fatalf("%d are open, %d picked", n, len(a.picks))
+			}
+			for _, rel := range []string{"unsaved text.md", "Welcome.md"} {
+				text, err := os.ReadFile(filepath.Join(sp.Root, rel))
+				if saved := err == nil && strings.Contains(string(text), "unsaved text"); saved != (answer == "保存") {
+					t.Fatalf("%s: saved %v, %v", rel, saved, err)
+				}
+			}
+		})
+	}
+}
+
+// A document with a window of its own that is to show in the main one does so
+// when the user has answered.
+func TestWindowBackToMainWithEdits(t *testing.T) {
+	for _, answer := range []string{"取消", "保存", "不保存"} {
+		t.Run(answer, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			sp := a.state.ActiveSpace()
+			a.newWindow = func(title string, view func(), close func() bool) windowHandle {
+				return &fakeWindow{title: title, view: view, close: close}
+			}
+			a.open("Journal/Ideas.md")
+			settle(tt)
+			a.prefs.NoAutosave = true
+			caretAtEnd(a, tt)
+			tt.Type(" unsaved text")
+			a.openInWindow(sp, "Journal/Ideas.md")
+			settle(tt)
+			a.open("Welcome.md")
+			settle(tt)
+
+			a.backToMain(a.windows[0])
+			settle(tt)
+			if !a.unsaved.open || a.doc.rel != "Welcome.md" || a.windows[0].win.(*fakeWindow).focused == 0 {
+				t.Fatalf("asked %v, %s shows, focused %d", a.unsaved.open, a.doc.rel, a.windows[0].win.(*fakeWindow).focused)
+			}
+			if err := tt.Click(answer); err != nil {
+				t.Fatal(err)
+			}
+			settle(tt)
+			if answer == "取消" {
+				if len(a.windows) != 1 || a.doc.rel != "Welcome.md" {
+					t.Fatalf("%d windows, %s shows", len(a.windows), a.doc.rel)
+				}
+				return
+			}
+			if len(a.windows) != 0 || a.doc.rel != "Journal/Ideas.md" || a.doc.hasUnsavedChanges() {
+				t.Fatalf("%d windows, %s shows, unsaved %v", len(a.windows), a.doc.rel, a.doc.hasUnsavedChanges())
+			}
+			text, err := os.ReadFile(filepath.Join(sp.Root, "Journal", "Ideas.md"))
+			if saved := strings.Contains(string(text), "unsaved text"); err != nil || saved != (answer == "保存") {
+				t.Fatalf("saved %v, %v", saved, err)
+			}
+		})
+	}
+}

@@ -211,8 +211,13 @@ func (a *App) closeWindow(w *docWindow) bool {
 	return true
 }
 
-// backToMain closes the window and shows its document in the main window.
-func (a *App) backToMain(w *docWindow) {
+// backToMain closes the window and shows its document in the main window. shown,
+// when given, runs on it there.
+func (a *App) backToMain(w *docWindow, shown ...func(*document)) {
+	if w.doc != nil && !a.autosaveEnabled() && !a.confirmLeaveDocs([]*document{w.doc}, func() { a.backToMain(w, shown...) }) {
+		w.win.Focus()
+		return
+	}
 	d := w.doc
 	if d == nil || !a.closeWindow(w) {
 		return
@@ -222,7 +227,7 @@ func (a *App) backToMain(w *docWindow) {
 	if sp != a.state.ActiveSpace() && !a.state.IsFavorite(sp.ID, d.rel) {
 		a.switchSpace(sp.ID)
 	}
-	a.openIn(sp, d.rel)
+	a.openIn(sp, d.rel, shown...)
 }
 
 // windowView is a document's window: a bar to drag it by, with its name,
