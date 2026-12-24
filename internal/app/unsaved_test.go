@@ -5,9 +5,80 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/space"
 	"github.com/egoist/mygo/ui"
 )
+
+// Without autosave a document that is closed for good asks what to do with what
+// was written in it.
+func TestClosingADocumentWithEdits(t *testing.T) {
+	for how, end := range map[string]func(a *App, sp *space.Space){
+		"a pinned one in a pane": func(a *App, sp *space.Space) { a.closeOpen(sp, "Journal/Ideas.md") },
+		"to the trash":           func(a *App, sp *space.Space) { a.trash("Journal/Ideas.md") },
+		"with its folder":        func(a *App, sp *space.Space) { a.trash("Journal") },
+	} {
+		for _, answer := range []string{"取消", "保存", "不保存"} {
+			t.Run(how+" "+answer, func(t *testing.T) {
+				a, tt := newTestApp(t)
+				a.trashFile = os.RemoveAll
+				sp := a.state.ActiveSpace()
+				at := filepath.Join(sp.Root, "Journal", "Ideas.md")
+				a.open("Journal/Ideas.md")
+				pane := how == "a pinned one in a pane"
+				if pane {
+					a.togglePin(sp, "Journal/Ideas.md")
+					a.openSplit(sp, "Welcome.md", false, false)
+				}
+				settle(tt)
+				draft := a.residentDocument(sp.ID, "Journal/Ideas.md")
+				a.activateDocument(draft)
+				a.prefs.NoAutosave = true
+				caretAtEnd(a, tt)
+				tt.Type(" unsaved text")
+				settle(tt)
+
+				end(a, sp)
+				settle(tt)
+				if !a.unsaved.open || a.residentDocument(sp.ID, "Journal/Ideas.md") != draft {
+					t.Fatal("nothing is asked about the text")
+				}
+				if err := tt.Click(answer); err != nil {
+					t.Fatal(err)
+				}
+				settle(tt)
+				open := a.residentDocument(sp.ID, "Journal/Ideas.md")
+				if answer == "取消" {
+					if open != draft || !draft.hasUnsavedChanges() {
+						t.Fatal("the text is gone")
+					}
+					return
+				}
+				if open != nil {
+					t.Fatal("the document is still open")
+				}
+				if !pane {
+					items, err := a.bin.List(time.Now())
+					if err != nil || len(items) != 1 {
+						t.Fatalf("%d copies are kept, %v", len(items), err)
+					}
+					at = filepath.Join(a.bin.Dir, items[0].ID, "item")
+					if how == "with its folder" {
+						at = filepath.Join(at, "Ideas.md")
+					}
+				}
+				text, err := os.ReadFile(at)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if saved := strings.Contains(string(text), "unsaved text"); saved != (answer == "保存") {
+					t.Fatalf("saved %v: %q", saved, text)
+				}
+			})
+		}
+	}
+}
 
 // Without autosave a document keeps what was written in it while another space
 // shows. Going back to another document of its space asks about that first.
