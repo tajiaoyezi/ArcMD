@@ -281,7 +281,7 @@ func TestOpeningAnotherDocumentInASpaceLeftWithEdits(t *testing.T) {
 // Several documents that are closed at once are asked about once. One of them
 // gets its name from its title when it is saved.
 func TestClosingPickedDocumentsWithEdits(t *testing.T) {
-	for _, answer := range []string{"取消", "保存", "不保存"} {
+	for _, answer := range []string{"取消", "保存", "不保存", ""} {
 		t.Run(answer, func(t *testing.T) {
 			a, tt := newTestApp(t)
 			sp := a.state.ActiveSpace()
@@ -308,15 +308,21 @@ func TestClosingPickedDocumentsWithEdits(t *testing.T) {
 				t.Fatalf("setup: %d documents are open", n)
 			}
 
+			if answer == "" { // with autosave
+				a.open(fresh)
+				a.prefs.NoAutosave = false
+			}
 			a.closePicked(sp, picked)
 			settle(tt)
-			if !a.unsaved.open || len(a.residentDocuments()) != 3 {
-				t.Fatal("nothing is asked about the texts")
+			if answer != "" {
+				if !a.unsaved.open || len(a.residentDocuments()) != 3 {
+					t.Fatal("nothing is asked about the texts")
+				}
+				if err := tt.Click(answer); err != nil {
+					t.Fatal(err)
+				}
+				settle(tt)
 			}
-			if err := tt.Click(answer); err != nil {
-				t.Fatal(err)
-			}
-			settle(tt)
 			if a.unsaved.open {
 				t.Fatal("asked again")
 			}
@@ -331,7 +337,7 @@ func TestClosingPickedDocumentsWithEdits(t *testing.T) {
 			}
 			for _, rel := range []string{"unsaved text.md", "Welcome.md"} {
 				text, err := os.ReadFile(filepath.Join(sp.Root, rel))
-				if saved := err == nil && strings.Contains(string(text), "unsaved text"); saved != (answer == "保存") {
+				if saved := err == nil && strings.Contains(string(text), "unsaved text"); saved != (answer != "不保存") {
 					t.Fatalf("%s: saved %v, %v", rel, saved, err)
 				}
 			}
