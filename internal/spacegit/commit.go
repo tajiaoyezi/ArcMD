@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
@@ -323,6 +324,11 @@ func AbortMerge(root string, keep func(rel string) error) error {
 	for rel, hash := range pm.Written {
 		known[rel] = plumbing.NewHash(hash)
 	}
+	// touched tells whether giving the merge up is about the file rel.
+	touched := func(rel string) bool {
+		_, had := before[rel]
+		return slices.Contains(pm.WrittenPaths, rel) || !isIgnoredPath(rel) && (had || slices.Contains(pm.Resolved, rel))
+	}
 	var changes []fileChange
 	var undo func()
 	for tries := 1; ; tries++ {
@@ -332,12 +338,8 @@ func AbortMerge(root string, keep func(rel string) error) error {
 		}
 		changes = nil
 		for rel, s := range st {
-			to, had := before[rel]
-			ofMerge := slices.Contains(pm.WrittenPaths, rel)
-			switch {
-			case s.Worktree == git.Unmodified && s.Staging == git.Unmodified, to.Mode == filemode.Submodule:
-				continue
-			case !ofMerge && (isIgnoredPath(rel) || !had && !slices.Contains(pm.Resolved, rel)):
+			to := before[rel]
+			if s.Worktree == git.Unmodified && s.Staging == git.Unmodified || to.Mode == filemode.Submodule || !touched(rel) {
 				continue
 			}
 			ch, err := changeOf(rel, object.TreeEntry{Mode: modes[rel], Hash: known[rel]}, to)
@@ -345,8 +347,18 @@ func AbortMerge(root string, keep func(rel string) error) error {
 			case modes[rel] == filemode.Submodule:
 			case s.Worktree == git.Deleted, s.Worktree == git.Unmodified && s.Staging == git.Deleted:
 				// The name may still lead to a file, one whose name differs in
-				// case. That one is a change of its own.
+				// case. That one is a change of its own, also when it has that
+				// name from the user.
 				ch.from = object.TreeEntry{}
+				if now := vault.Spelling(root, rel); now != rel && !touched(now) {
+					var old fileChange
+					old, err = keptChange(root, repo, now, object.TreeEntry{}, cmp.Or(known[now], known[rel], to.Hash), keep)
+					known[now] = old.from.Hash
+					changes = append(changes, old)
+				}
+				if err == nil && to.Hash.IsZero() {
+					continue // it is gone already
+				}
 			case !isIgnoredPath(rel):
 				ch, err = keptChange(root, repo, rel, to, known[rel], keep)
 				known[rel] = ch.from.Hash
@@ -364,7 +376,11 @@ func AbortMerge(root string, keep func(rel string) error) error {
 			return err
 		}
 	}
-	err = wt.Reset(&git.ResetOptions{Mode: git.MixedReset})
+	// Only the index is reset. go-git would write the branch as well, over a
+	// commit that another program makes at the same time.
+	if head, err = repo.Head(); err == nil {
+		err = indexVersion(repo, head.Hash())
+	}
 	if err == nil {
 		err = indexChanges(repo, changes)
 	}

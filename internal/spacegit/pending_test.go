@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -189,6 +191,77 @@ func TestAbortedMergeTakesNamesBack(t *testing.T) {
 	must(t, AbortMerge(b, func(rel string) error { t.Errorf("a copy of %s", rel); return nil }))
 	if got := readAll(t, b); !maps.Equal(got, before) {
 		t.Fatalf("files are %v, want %v", got, before)
+	}
+	if st, err := Status(b); err != nil || len(st.Changes) != 0 {
+		t.Fatalf("status: %+v, %v", st.Changes, err)
+	}
+}
+
+// On many disks a document that the user renames only in case, while the merge
+// waits, is still the one that the merge brought or changed.
+func TestAbortedMergeAfterARenameInCase(t *testing.T) {
+	t.Parallel()
+	for from, to := range map[string]string{
+		"new.md": "New.md", "changed.md": "Changed.md", "other.md": "Other.md", "doc.md": "Doc.md", "notes/a.md": "Notes/a.md",
+		"back.md": "Back.md", // which the remote had just taken away from it
+	} {
+		for _, edited := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, edited %v", to, edited), func(t *testing.T) {
+				t.Parallel()
+				_, b := remotePair(t)
+				if _, err := os.Stat(filepath.Join(b, "Doc.md")); err != nil {
+					t.Skip("this disk has both")
+				}
+				onRemote(t, b, map[string]*object.TreeEntry{
+					"changed.md": text("old\n"), "other.md": text("other\n"), "Back.md": text("back\n"), "notes/a.md": text("a\n"), "notes/b.md": text("b\n"),
+				})
+				pull(t, b)
+				onRemote(t, b, map[string]*object.TreeEntry{
+					"doc.md": text("one\nremote\nthree\nfour\nfive\n"), "changed.md": text("new\n"), "new.md": text("new\n"), "notes/a.md": text("remote\n"),
+					"Back.md": nil, "back.md": text("back\n"),
+				})
+				commitFile(t, b, "doc.md", "one\nlocal\nthree\nfour\nfive\n", "Local")
+				before := readAll(t, b)
+				if res := pull(t, b); len(res.Conflicts) != 1 {
+					t.Fatalf("conflicts: %+v", res.Conflicts)
+				}
+				first, _, _ := strings.Cut(from, "/")
+				now, _, _ := strings.Cut(to, "/")
+				must(t, os.Rename(filepath.Join(b, first), filepath.Join(b, now)))
+				var want, kept []string
+				if edited {
+					writeTestFile(t, b, to, "mine\n")
+					want = []string{to + ": mine\n"}
+				}
+				must(t, AbortMerge(b, func(rel string) error {
+					kept = append(kept, rel+": "+readTestFile(t, b, rel))
+					return nil
+				}))
+				if got := readAll(t, b); !maps.Equal(got, before) || !slices.Equal(kept, want) {
+					t.Fatalf("files are %q, want %q; kept %q, want %q", got, before, kept, want)
+				}
+				if st, err := Status(b); err != nil || len(st.Changes) != 0 || st.PendingMerge != nil {
+					t.Fatalf("status: %+v, %v", st, err)
+				}
+			})
+		}
+	}
+}
+
+// Another program may commit on the branch while a merge is given up.
+func TestAbortedMergeLeavesTheBranchAlone(t *testing.T) {
+	t.Parallel()
+	_, b := remotePair(t)
+	onRemote(t, b, map[string]*object.TreeEntry{"doc.md": text("one\nremote\nthree\nfour\nfive\n"), "new.md": text("new\n")})
+	commitFile(t, b, "doc.md", "one\nlocal\nthree\nfour\nfive\n", "Local")
+	if res := pull(t, b); len(res.Conflicts) != 1 {
+		t.Fatalf("conflicts: %+v", res.Conflicts)
+	}
+	branch, old := filepath.Join(b, ".git", "refs", "heads", "main"), time.Now().Add(-time.Hour).Truncate(time.Second)
+	must(t, os.Chtimes(branch, old, old))
+	must(t, AbortMerge(b, nil))
+	if info, err := os.Stat(branch); err != nil || !info.ModTime().Equal(old) {
+		t.Fatalf("the branch is written: %v", err)
 	}
 	if st, err := Status(b); err != nil || len(st.Changes) != 0 {
 		t.Fatalf("status: %+v, %v", st.Changes, err)

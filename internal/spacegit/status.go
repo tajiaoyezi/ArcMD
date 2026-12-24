@@ -285,10 +285,11 @@ func asCommitted(root string, head *object.Tree, rel string, fs *git.FileStatus,
 	return err == nil && f.info != nil && f.is(was, modes)
 }
 
-// entryOf is the file rel of a commit, one of zero hash when it has none.
+// entryOf is the file rel of a commit, one of zero hash when it has none or
+// something else of that name.
 func entryOf(tree *object.Tree, rel string) object.TreeEntry {
 	if tree != nil {
-		if e, err := tree.FindEntry(rel); err == nil {
+		if e, err := tree.FindEntry(rel); err == nil && e.Mode.IsFile() {
 			return *e
 		}
 	}
