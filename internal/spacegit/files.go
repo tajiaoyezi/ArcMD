@@ -539,6 +539,30 @@ func indexChanges(repo *git.Repository, changes []fileChange) error {
 	return repo.Storer.SetIndex(idx)
 }
 
+// indexVersion has the index list the files of a commit and nothing else.
+func indexVersion(repo *git.Repository, commit plumbing.Hash) error {
+	files, err := commitFiles(repo, commit)
+	if err != nil {
+		return err
+	}
+	idx, err := repo.Storer.Index()
+	if err != nil {
+		return err
+	}
+	idx.Entries = slices.DeleteFunc(idx.Entries, func(e *index.Entry) bool {
+		is, ok := files[e.Name]
+		if !ok || e.Stage != index.Merged || e.Hash != is.Hash || e.Mode != is.Mode {
+			return true
+		}
+		delete(files, e.Name)
+		return false
+	})
+	for rel, e := range files {
+		idx.Entries = append(idx.Entries, &index.Entry{Name: rel, Hash: e.Hash, Mode: e.Mode})
+	}
+	return repo.Storer.SetIndex(idx)
+}
+
 // lastTree is what the last commit holds, nil before the first one.
 func lastTree(repo *git.Repository) (*object.Tree, error) {
 	head, err := repo.Head()
