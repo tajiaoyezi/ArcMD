@@ -182,7 +182,7 @@ func (a *App) restoreVersion() {
 		a.doc.board.ReplaceScene(v.boardScene.Clone(), true)
 		a.doc.board.Focus()
 		v.open = false
-		_ = a.doc.write(true)
+		_ = a.doc.write(false)
 		a.notify("已恢复到 %s 的版本，可用 ⌘Z 撤销。", versionTime(at, time.Now()))
 		return
 	}
@@ -192,11 +192,20 @@ func (a *App) restoreVersion() {
 			a.notify("恢复版本失败。%v", reloaded.loadErr)
 			return
 		}
+		// Nothing undoes this, so what the database is by now stays a version.
+		now := a.doc.diskText
+		if a.doc.hasUnsavedChanges() {
+			now = a.doc.text()
+		}
+		if err := history.Retain(a.historyRoot(a.doc.space), a.doc.rel, now, time.Now().Add(-time.Second)); err != nil {
+			a.notify("恢复版本失败。%v", err)
+			return
+		}
 		a.doc.dbView = reloaded.dbView
 		a.doc.dbView.Focus()
 		a.doc.dbDirtySnapshot = true
 		v.open = false
-		_ = a.doc.write(true)
+		_ = a.doc.write(false)
 		a.invalidatePageDBCache(a.doc.space.ID)
 		a.notify("已恢复到 %s 的版本。", versionTime(at, time.Now()))
 		return

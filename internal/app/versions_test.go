@@ -3,11 +3,13 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/history"
+	"github.com/Ciao1019/ArcMD/internal/whiteboard"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -115,31 +117,106 @@ func TestDatabaseVersions(t *testing.T) {
 	a, tt := newTestApp(t)
 	a.newDatabaseNamed("", "Tasks")
 	settle(tt)
-	for i, title := range []string{"First plan", "Second plan"} {
+	setTitle := func(title string) {
+		t.Helper()
 		if err := a.doc.dbView.Store.SetTitle(title); err != nil {
 			t.Fatal(err)
 		}
-		at := time.Now().Add(time.Duration(i-2) * time.Hour)
-		if err := history.Record(root(a), a.doc.rel, a.doc.text(), at, false); err != nil {
+	}
+	holds := func(text string) bool {
+		t.Helper()
+		versions, err := history.List(root(a), a.doc.rel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(versions, func(v history.Version) bool {
+			was, err := history.Read(root(a), a.doc.rel, v)
+			return err == nil && strings.Contains(was, text)
+		})
+	}
+	restore := func() {
+		t.Helper()
+		a.openVersions()
+		settle(tt)
+		a.selectVersion(len(a.versions.versions) - 1)
+		tt.Frame()
+		if !tt.HasText("First plan") || !tt.HasText("Second plan") && !tt.HasText("Mine") {
+			t.Fatalf("no difference shows: %q", tt.Texts())
+		}
+		if err := tt.Click("恢复此版本"); err != nil {
+			t.Fatal(err)
+		}
+		settle(tt)
+		if got := a.doc.dbView.Store.Database().Title; got != "First plan" || a.versions.open {
+			t.Fatalf("the title is %q, still open %v", got, a.versions.open)
+		}
+	}
+	setTitle("First plan")
+	if err := history.Record(root(a), a.doc.rel, a.doc.text(), time.Now().Add(-2*time.Hour), false); err != nil {
+		t.Fatal(err)
+	}
+	setTitle("Second plan")
+	restore()
+	if !holds("Second plan") {
+		t.Fatal("what the database was before is in no version")
+	}
+
+	// What another program wrote meanwhile is not replaced without a question.
+	setTitle("Mine")
+	at := filepath.Join(root(a), a.doc.rel)
+	theirs := strings.ReplaceAll(a.doc.text(), "Mine", "Theirs")
+	if err := os.WriteFile(at, []byte(theirs), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a.checkDisk()
+	settle(tt)
+	restore()
+	if text, err := os.ReadFile(at); err != nil || string(text) != theirs || !tt.HasText("保留我的修改") {
+		t.Fatalf("the file holds %q, %v; asks %v", text, err, tt.HasText("保留我的修改"))
+	}
+	if !holds("Mine") {
+		t.Fatal("what was not saved is in no version")
+	}
+}
+
+// TestBoardVersionInAConflict does not replace what another program wrote.
+func TestBoardVersionInAConflict(t *testing.T) {
+	a, tt := newTestApp(t)
+	const rel = "Board.excalidraw.svg"
+	at := filepath.Join(root(a), rel)
+	board := func(x float32) string {
+		scene := whiteboard.NewScene()
+		scene.Elements = append(scene.Elements, whiteboard.NewElement(whiteboard.KindRectangle, x, 20, 120, 60))
+		text, err := encodeWhiteboardFile(rel, scene)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+	for i, x := range []float32{10, 20} {
+		text := board(x)
+		if err := history.Record(root(a), rel, text, time.Now().Add(time.Duration(i-2)*time.Hour), false); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(at, []byte(text), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
+	a.open(rel)
+	settle(tt)
 	a.openVersions()
 	settle(tt)
-	for i, v := range a.versions.versions {
-		if text, err := history.Read(root(a), a.doc.rel, v); err == nil && strings.Contains(text, "First plan") {
-			a.selectVersion(i)
-		}
-	}
+	a.selectVersion(len(a.versions.versions) - 1)
 	tt.Frame()
-	if !tt.HasText("First plan") || !tt.HasText("Second plan") {
-		t.Fatalf("no difference shows: %q", tt.Texts())
+	theirs := board(30)
+	if err := os.WriteFile(at, []byte(theirs), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	if err := tt.Click("恢复此版本"); err != nil {
 		t.Fatal(err)
 	}
 	settle(tt)
-	if got := a.doc.dbView.Store.Database().Title; got != "First plan" || a.versions.open {
-		t.Fatalf("the title is %q, still open %v", got, a.versions.open)
+	if text, err := os.ReadFile(at); err != nil || string(text) != theirs || !tt.HasText("保留我的修改") {
+		t.Fatalf("the other program's board is there %v, %v; asks %v", string(text) == theirs, err, tt.HasText("保留我的修改"))
 	}
 }

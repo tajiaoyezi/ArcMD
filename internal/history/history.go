@@ -250,6 +250,29 @@ func Record(root, rel, content string, now time.Time, keep bool) error {
 	return nil
 }
 
+// Retain records content, which is about to be replaced, as a version that
+// stays. When the last version holds it already, that one stays, also when
+// another follows within Gap.
+func Retain(root, rel, content string, now time.Time) error {
+	versions, err := List(root, rel)
+	if err != nil {
+		return err
+	}
+	if len(versions) == 0 || versions[0].Kept {
+		return Record(root, rel, content, now, true)
+	}
+	last := versions[0].File
+	if old, err := Read(root, rel, versions[0]); err != nil || old != content {
+		return Record(root, rel, content, now, true)
+	}
+	dir, err := folder(root, rel)
+	if err != nil {
+		return err
+	}
+	base, _ := snapshotStem(last)
+	return os.Rename(filepath.Join(dir, last), filepath.Join(dir, base+"~"+strings.TrimPrefix(last, base)))
+}
+
 // SetLabel names an existing version as a milestone (or clears its label when
 // label is empty) inside labels.json.
 func SetLabel(root, rel, file, label string) error {

@@ -54,6 +54,46 @@ func TestRecordCoalescesAndKeeps(t *testing.T) {
 	}
 }
 
+// TestRetain keeps what is about to be replaced, once.
+func TestRetain(t *testing.T) {
+	root, rel := t.TempDir(), "Tasks.db.md"
+	t0 := time.Date(2026, 11, 8, 9, 0, 0, 0, time.Local)
+	for i, step := range []struct {
+		content string
+		retain  bool
+		want    []string
+	}{
+		{"v1", true, []string{"v1"}},
+		{"v2", false, []string{"v2", "v1"}},
+		{"v2", true, []string{"v2", "v1"}},
+		{"v2", true, []string{"v2", "v1"}},
+		{"v3", false, []string{"v3", "v2", "v1"}},
+		{"unsaved", true, []string{"unsaved", "v3", "v2", "v1"}},
+		{"v4", false, []string{"v4", "unsaved", "v3", "v2", "v1"}},
+	} {
+		at, err := t0.Add(time.Duration(i)*time.Second), error(nil)
+		if step.retain {
+			err = Retain(root, rel, step.content, at)
+		} else {
+			err = Record(root, rel, step.content, at, false)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		versions, err := List(root, rel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, v := range versions {
+			got = append(got, ReadOrEmpty(t, root, rel, v))
+		}
+		if !slices.Equal(got, step.want) {
+			t.Fatalf("step %d: versions %q, want %q", i, got, step.want)
+		}
+	}
+}
+
 func TestKeepLimit(t *testing.T) {
 	root := t.TempDir()
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.Local)
