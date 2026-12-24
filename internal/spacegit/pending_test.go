@@ -287,6 +287,37 @@ func TestAbortedMergeNamesAFolderAgain(t *testing.T) {
 	}
 }
 
+// When a merge cannot be given up, nothing changes, nor does the name that the
+// user gave a folder since.
+func TestFailedAbortLeavesFoldersAlone(t *testing.T) {
+	t.Parallel()
+	for _, now := range []string{"notes", "NOTES"} {
+		t.Run(now, func(t *testing.T) {
+			t.Parallel()
+			_, b := remotePair(t)
+			onRemote(t, b, map[string]*object.TreeEntry{"notes/a.md": text("a\n"), "old.md": text("old\n")})
+			pull(t, b)
+			onRemote(t, b, map[string]*object.TreeEntry{
+				"doc.md": text("one\nremote\nthree\nfour\nfive\n"), "notes/a.md": nil, "Notes/a.md": text("a\n"), "old.md": nil,
+			})
+			commitFile(t, b, "doc.md", "one\nlocal\nthree\nfour\nfive\n", "Local")
+			if res := pull(t, b); len(res.Conflicts) != 1 {
+				t.Fatalf("conflicts: %+v", res.Conflicts)
+			}
+			must(t, os.Rename(filepath.Join(b, "Notes"), filepath.Join(b, now)))
+			writeTestFile(t, b, "old.md/mine.md", "mine\n")
+			before := readAll(t, b)
+			var in *InTheWayError
+			if err := AbortMerge(b, nil); !errors.As(err, &in) || in.Path != "old.md" {
+				t.Fatalf("given up: %v", err)
+			}
+			if got := readAll(t, b); !maps.Equal(got, before) {
+				t.Fatalf("files are %q, want %q", got, before)
+			}
+		})
+	}
+}
+
 // Another program may commit on the branch while a merge is given up.
 func TestAbortedMergeLeavesTheBranchAlone(t *testing.T) {
 	t.Parallel()
