@@ -1733,7 +1733,9 @@ func TestCloudCountsWhatIsTyped(t *testing.T) {
 	d.a.prefs.NoAutosave = false
 	d.a.onCloudFilesChanged(d.here())
 	d.settle()
-	places := func() int { return d.a.cloud.spaces[d.here()].places[conflictID{mergeDisk, place{d.here(), gitDemoIdeas}}] }
+	places := func() int {
+		return d.a.cloud.spaces[d.here()].places[conflictID{mergeDisk, place{d.here(), gitDemoIdeas}}]
+	}
 	if n := places(); n != 1 {
 		t.Fatalf("setup: %d places", n)
 	}
@@ -1783,6 +1785,47 @@ func TestCloudChangesOverAnotherHome(t *testing.T) {
 	d.settle()
 	d.lacks("已经在本机删除，下次同步时云端也会删除")
 	d.noReview()
+}
+
+// TestCloudChangesCloseAfterTheSync syncs while the page of a changed file
+// shows. Nothing is changed about it any more, also where the sync keeps no
+// text of what it took.
+func TestCloudChangesCloseAfterTheSync(t *testing.T) {
+	arcmd := func(text string) string {
+		out, err := editor.ImportMarkdown(text).EncodeFile()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	db := apartDatabases(t)
+	for rel, versions := range map[string][2]string{
+		"旧格式.arcmd":    {arcmd("# 旧格式\n\n第一段。\n"), arcmd("# 旧格式\n\n第一段改过。\n")},
+		"任务.db.md":     {db[0], db[1]},
+		gitDemoPicture: {string(encodePNG(t, 8, 8)), string(encodePNG(t, 9, 8))},
+		gitDemoIdeas:   {"# Ideas\n\n一。\n", "# Ideas\n\n一。\n\n二。\n"},
+	} {
+		t.Run(rel, func(t *testing.T) {
+			d := newCloudDemo(t)
+			d.write(rel, versions[0])
+			d.a.checkDisk()
+			d.sync()
+			d.write(rel, versions[1])
+			d.a.checkDisk()
+			d.a.refreshTree()
+			d.a.cloudReview(d.here(), rel)
+			d.settle()
+			if r := d.a.reviewFor(d.a.doc); r == nil || r.rel != rel || r.strip().text != "和上次同步时相比" {
+				t.Fatal("setup: its changes do not show")
+			}
+			d.sync()
+			d.settle()
+			if got := d.cloudHas(d.a.state.ActiveSpace(), rel); got != versions[1] {
+				t.Fatalf("setup: the cloud has %d bytes", len(got))
+			}
+			d.noReview()
+		})
+	}
 }
 
 // ---- reading

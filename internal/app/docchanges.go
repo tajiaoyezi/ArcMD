@@ -171,6 +171,9 @@ func (r *cloudRoot) fileVersions(rel string, open map[string]bool) *fileVersions
 		if text, ok := r.unsaved[rel]; ok {
 			v.after = text
 		}
+		if v.lost && textSum(string(v.after)) == last.Files[rel].LocalSHA256 {
+			v.before, v.lost = v.after, false // it is what the sync took
+		}
 	}
 	v.pair(r.Space, rel, true, open)
 	if v.lost {
