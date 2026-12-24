@@ -51,6 +51,7 @@ func (e *InTheWayError) Error() string {
 type fileChange struct {
 	rel      string
 	from, to object.TreeEntry
+	gone     bool        // there is no file, and there is to be none
 	made     bool        // the file did not hold to before apply
 	written  os.FileInfo // the file when it held to
 }
@@ -69,7 +70,7 @@ func changeOf(rel string, from, to object.TreeEntry) (fileChange, error) {
 // then is ErrDirtyWorktree.
 func (ch *fileChange) apply(root string, repo *git.Repository) error {
 	from, to := ch.from, ch.to
-	if !systemHolds(ch.rel) {
+	if ch.gone || !systemHolds(ch.rel) {
 		return nil // it is to go, and is not there
 	}
 	dst, err := treePath(root, ch.rel)
