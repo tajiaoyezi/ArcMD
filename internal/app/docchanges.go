@@ -294,6 +294,9 @@ func (r *docReview) cover(d *document, came bool) {
 		came = true
 	}
 	r.show(d, came)
+	if r.nth <= r.a.reviewsOld {
+		r.a.refreshReviews() // this one was still being read then
+	}
 }
 
 // read reads the versions in the background and gives them to done, with the
@@ -681,6 +684,7 @@ func (a *App) reviews() []*docReview {
 // refreshReviews reads the files whose changes since the last commit show
 // again, as after a save or a commit. A file without changes shows as itself.
 func (a *App) refreshReviews() {
+	a.reviewsOld = a.reviewReads
 	sp := a.gitSpace()
 	for _, r := range a.reviews() {
 		if r.hash != "" || r.space != sp {
