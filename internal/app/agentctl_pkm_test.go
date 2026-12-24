@@ -584,6 +584,14 @@ func TestAgentCtlHistoryAndRestore(t *testing.T) {
 	if !strings.Contains(after, "Version one line.") || strings.Contains(after, "Version two line.") {
 		t.Fatalf("expected restored v1 content on disk, got:\n%s", after)
 	}
+	// What the document was before is still a version.
+	kept, err := history.List(spRoot, "Draft.md")
+	if err != nil || !slices.ContainsFunc(kept, func(v history.Version) bool {
+		was, err := history.Read(spRoot, "Draft.md", v)
+		return err == nil && strings.Contains(was, "Version two line.")
+	}) {
+		t.Fatalf("version two is gone: %+v, %v", kept, err)
+	}
 }
 
 func TestAgentCtlExportHeadlessPDFMDZMD(t *testing.T) {
