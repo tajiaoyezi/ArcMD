@@ -349,15 +349,12 @@ func AbortMerge(root string, keep func(rel string) error) error {
 				// The name may still lead to a file, one whose name differs in
 				// case. That one is a change of its own, also when it has that
 				// name from the user.
-				ch.from = object.TreeEntry{}
+				ch.from, ch.gone = object.TreeEntry{}, to.Hash.IsZero()
 				if now := vault.Spelling(root, rel); now != rel && !touched(now) {
 					var old fileChange
 					old, err = keptChange(root, repo, now, object.TreeEntry{}, cmp.Or(known[now], known[rel], to.Hash), keep)
 					known[now] = old.from.Hash
 					changes = append(changes, old)
-				}
-				if err == nil && to.Hash.IsZero() {
-					continue // it is gone already
 				}
 			case !isIgnoredPath(rel):
 				ch, err = keptChange(root, repo, rel, to, known[rel], keep)

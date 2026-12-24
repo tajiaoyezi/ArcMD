@@ -248,6 +248,45 @@ func TestAbortedMergeAfterARenameInCase(t *testing.T) {
 	}
 }
 
+// A folder that the merge gave another case gets its name back, also when the
+// user deleted a document of the merge in it.
+func TestAbortedMergeNamesAFolderAgain(t *testing.T) {
+	t.Parallel()
+	for _, deleted := range []string{"", "Notes/a.md", "Notes/new.md"} {
+		t.Run("deleted "+deleted, func(t *testing.T) {
+			t.Parallel()
+			_, b := remotePair(t)
+			onRemote(t, b, map[string]*object.TreeEntry{"notes/a.md": text("a\n"), "notes/b.md": text("b\n")})
+			pull(t, b)
+			onRemote(t, b, map[string]*object.TreeEntry{
+				"doc.md": text("one\nremote\nthree\nfour\nfive\n"), "notes/a.md": nil, "notes/b.md": nil,
+				"Notes/a.md": text("remote\n"), "Notes/b.md": text("b\n"), "Notes/new.md": text("new\n"),
+			})
+			commitFile(t, b, "doc.md", "one\nlocal\nthree\nfour\nfive\n", "Local")
+			want := readAll(t, b)
+			if res := pull(t, b); len(res.Conflicts) != 1 {
+				t.Fatalf("conflicts: %+v", res.Conflicts)
+			}
+			writeTestFile(t, b, "Notes/mine.md", "mine\n")
+			if deleted != "" {
+				must(t, os.Remove(filepath.Join(b, filepath.FromSlash(deleted))))
+			}
+			must(t, AbortMerge(b, func(rel string) error { t.Errorf("a copy of %s", rel); return nil }))
+			got := readAll(t, b)
+			mine := "Notes/mine.md"
+			if _, err := os.Stat(filepath.Join(b, "DOC.md")); err == nil { // the disk ignores case
+				mine = "notes/mine.md"
+			}
+			if want[mine] = "mine\n"; !maps.Equal(got, want) {
+				t.Fatalf("files are %q, want %q", got, want)
+			}
+			if st, err := Status(b); err != nil || len(st.Changes) != 1 || st.Changes[0].Path != mine {
+				t.Fatalf("status: %+v, %v", st.Changes, err)
+			}
+		})
+	}
+}
+
 // Another program may commit on the branch while a merge is given up.
 func TestAbortedMergeLeavesTheBranchAlone(t *testing.T) {
 	t.Parallel()
