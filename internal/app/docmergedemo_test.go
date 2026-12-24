@@ -164,25 +164,28 @@ func mergeDemoText(t *testing.T, rel string) [3]string {
 // here too, with the first of them open.
 func newMergeDemo(t *testing.T, files ...string) *gitDemo {
 	t.Helper()
-	d := newGitDemo(t)
+	d := newGitSpace(t)
 	d.now = time.Date(2026, 10, 15, 14, 35, 0, 0, time.Local)
 	put := func(dir string, side int) {
 		for _, rel := range files {
 			writeGitTestDoc(t, dir, rel, mergeDemoText(t, rel)[side])
 		}
 	}
-	put(d.root, 0)
-	d.commit("准备十月的文档", "", "林夏", time.Date(2026, 10, 14, 19, 0, 0, 0, time.Local))
-	d.push()
-	other := t.TempDir()
-	_, err := git.PlainClone(other, false, &git.CloneOptions{URL: d.bare})
-	d.must(err)
-	put(other, 2)
-	gitCommitAt(t, other, "调整灰度时间", "", "周远", time.Date(2026, 10, 15, 13, 47, 0, 0, time.Local))
-	_, err = spacegit.Push(context.Background(), other, spacegit.RemoteConfig{Name: "origin"})
-	d.must(err)
-	put(d.root, 1)
-	d.commit("补充灰度安排", "", "林夏", time.Date(2026, 10, 15, 14, 25, 0, 0, time.Local))
+	d.start("both changed "+strings.Join(files, ", "), func() {
+		d.makeHistory()
+		put(d.root, 0)
+		d.commit("准备十月的文档", "", "林夏", time.Date(2026, 10, 14, 19, 0, 0, 0, time.Local))
+		d.push()
+		other := t.TempDir()
+		_, err := git.PlainClone(other, false, &git.CloneOptions{URL: d.bare})
+		d.must(err)
+		put(other, 2)
+		gitCommitAt(t, other, "调整灰度时间", "", "周远", time.Date(2026, 10, 15, 13, 47, 0, 0, time.Local))
+		_, err = spacegit.Push(context.Background(), other, spacegit.RemoteConfig{Name: "origin"})
+		d.must(err)
+		put(d.root, 1)
+		d.commit("补充灰度安排", "", "林夏", time.Date(2026, 10, 15, 14, 25, 0, 0, time.Local))
+	})
 	d.show()
 	if files[0] != gitDemoPicture {
 		d.a.open(files[0])
