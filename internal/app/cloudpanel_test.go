@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/md5"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -613,6 +614,183 @@ func (d *gitDemo) keeps(content string) bool {
 		data, err := os.ReadFile(filepath.Join(d.a.bin.Dir, it.ID, "item"))
 		return err == nil && string(data) == content
 	})
+}
+
+// apartDatabases are three versions of a database. On both devices a column
+// with a Chinese name was added since. The two got the same key, and there is
+// no database with both of them.
+func apartDatabases(t *testing.T) (out [3]string) {
+	t.Helper()
+	for i, column := range []string{"", "负责人", "截止日期"} {
+		db := database.NewDefault("任务", database.SourceConfig{Type: database.SourceInline})
+		db.ID = "db"
+		for _, name := range []string{"回归测试", "灰度名单", "官网文案"} {
+			db.InlineRows = append(db.InlineRows, &database.Record{ID: name, Title: name, Props: map[string]database.Value{"prop_status": database.TextValue("未开始")}})
+		}
+		if column != "" {
+			id := "column-" + column
+			db.Properties = append(db.Properties, database.Property{ID: id, Key: "field", Name: column, Type: database.PropText})
+			db.Views[0].Properties = append(db.Views[0].Properties, database.ViewProperty{PropertyID: id, Visible: true})
+			db.InlineRows[0].Props[id] = database.TextValue(column + "一")
+		}
+		text, err := database.EncodeDatabaseMarkdown(db, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[i] = text
+	}
+	return out
+}
+
+// syncNotes has a sync find that both sides changed the file rel, and only note
+// what is in the cloud, as the first versions of the plugin do.
+func (d *cloudDemo) syncNotes(rel string, sides [3]string) {
+	d.t.Helper()
+	sp, sum := d.a.state.ActiveSpace(), md5.Sum([]byte(sides[2]))
+	d.cloudGets(sp, rel, sides[2])
+	d.a.savePersistedConflicts([]persistedConflict{{
+		SpaceID: sp.ID, SpaceName: sp.Name, Path: rel, BaseText: sides[0], LocalText: sides[1], RemoteText: sides[2],
+		RemoteETag: hex.EncodeToString(sum[:]), RemoteSize: int64(len(sides[2])),
+	}})
+	d.a.refreshTree()
+}
+
+// columns names the columns of the database in the file text.
+func columns(t *testing.T, text string) string {
+	t.Helper()
+	db, err := database.DecodeDatabaseMarkdown(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, p := range db.Properties {
+		names = append(names, p.Name)
+	}
+	return strings.Join(names, " ")
+}
+
+// TestCloudDatabasesThatDoNotFit has the user take one of two databases that
+// cannot be put together, whether the sync made a copy of the other device's or
+// only noted what was in it. The one not taken is kept.
+func TestCloudDatabasesThatDoNotFit(t *testing.T) {
+	const copied = "任务 (冲突副本 2026-10-15 1001).db.md"
+	sides := apartDatabases(t)
+	for _, noted := range []bool{true, false} {
+		for side, take := range []string{"采用本机", "采用云端"} {
+			d := newCloudDemo(t)
+			d.a.trashFile = os.Remove
+			if noted {
+				d.write(docDemoTasks, sides[0])
+				d.sync()
+				d.write(docDemoTasks, sides[1])
+				d.syncNotes(docDemoTasks, sides)
+			} else {
+				d.write(docDemoTasks, sides[1])
+				d.write(copied, sides[2])
+				d.a.refreshTree()
+			}
+			if side == 0 {
+				d.show()
+				d.has("两边都换过这个文件")
+				d.click("解决「任务」的冲突")
+			} else if noted { // the panel stays closed, and was not read
+				d.a.open(docDemoTasks)
+				settleMerge(d.tt)
+				d.tap("解决冲突")
+			} else {
+				d.a.open(copied)
+				settleMerge(d.tt)
+				d.tap("合并到原文档")
+			}
+			settleMerge(d.tt)
+			m := d.merge()
+			if m.whole == nil {
+				t.Fatalf("noted %v: the page asks about lines: %q", noted, mergePageLines(m.mergeText))
+			}
+			d.has("两边都换过「任务」")
+			d.click(take)
+			settleMerge(d.tt)
+
+			want, other := columns(t, sides[1+side]), sides[2-side]
+			if got := columns(t, d.read(docDemoTasks)); got != want {
+				t.Fatalf("noted %v, %s: the columns are %q, want %q", noted, take, got, want)
+			}
+			if d.a.doc.dbView == nil || columns(t, d.a.doc.text()) != want {
+				t.Fatalf("noted %v, %s: the open database is another one", noted, take)
+			}
+			if inTrash, inHistory := d.keeps(other), d.kept(docDemoTasks, other) > 0; inTrash == inHistory || inHistory != (noted && side == 0) {
+				t.Fatalf("noted %v, %s: in the trash %v, in the history %v", noted, take, inTrash, inHistory)
+			}
+			if len(d.a.syncedConflicts()) > 0 || len(d.a.merges) > 0 || d.exists(copied) {
+				t.Fatalf("noted %v, %s: something is left to decide: %+v", noted, take, d.a.syncedConflicts())
+			}
+			d.sync()
+			settleGit(d.tt)
+			if got := columns(t, d.cloudHas(d.a.state.ActiveSpace(), docDemoTasks)); got != want || len(d.a.syncedConflicts()) > 0 {
+				t.Fatalf("noted %v, %s: the cloud has %q, want %q; conflicts %+v", noted, take, got, want, d.a.syncedConflicts())
+			}
+		}
+	}
+}
+
+// TestCloudDatabaseStopsFitting changes one of two databases while the user
+// settles what is different about them, so that they do not fit any more.
+func TestCloudDatabaseStopsFitting(t *testing.T) {
+	const copied = "任务 (冲突副本 2026-10-15 1001).db.md"
+	sides := apartDatabases(t)
+	other := func(from, to string) string { return strings.ReplaceAll(sides[1], from, to) }
+	for _, told := range []bool{true, false} {
+		d := newCloudDemo(t)
+		d.write(docDemoTasks, sides[1])
+		d.write(copied, other("负责人一", "周远"))
+		d.a.refreshTree()
+		d.show()
+		d.click("解决「任务」的冲突")
+		settleMerge(d.tt)
+		m := d.merge()
+		if m.whole != nil || len(m.left()) != 1 {
+			t.Fatalf("setup: whole %v, %d places", m.whole != nil, len(m.left()))
+		}
+		d.tap("采用本机")
+		d.write(copied, sides[2])
+		if told {
+			d.a.filesChanged(d.here(), []mygo.FileEvent{written(copied), written(docDemoTasks)})
+		} else {
+			d.tap("完成合并") // nothing told of the change
+		}
+		settleMerge(d.tt)
+		if d.a.openMerge(d.a.doc) != nil || d.read(docDemoTasks) != sides[1] || !d.exists(copied) {
+			t.Fatalf("told %v: the page goes on with what is no question any more", told)
+		}
+		d.tap("解决冲突")
+		settleMerge(d.tt)
+		if d.merge().whole == nil {
+			t.Fatalf("told %v: the page asks about lines", told)
+		}
+	}
+}
+
+// TestCloudDatabasePageFollows has the cloud get another version of a database
+// while the page about it is open. The page is about one side to take whole, or
+// about what is different, as it was asked for last.
+func TestCloudDatabasePageFollows(t *testing.T) {
+	d := newCloudDemo(t)
+	sides := apartDatabases(t)
+	d.write(docDemoTasks, sides[1])
+	for i, theirs := range []string{sides[2], strings.ReplaceAll(sides[1], "负责人一", "周远"), sides[2]} {
+		d.syncNotes(docDemoTasks, [3]string{sides[0], sides[1], theirs})
+		if i == 0 {
+			d.show()
+		}
+		d.a.refreshCloud(cloudAll)
+		d.settle()
+		d.click("解决「任务」的冲突")
+		settleMerge(d.tt)
+		_, asks := d.tt.Find("自己改")
+		if whole := theirs == sides[2]; (d.merge().whole != nil) != whole || d.tt.HasText(" KB") != whole || asks == whole {
+			t.Fatalf("version %d: whole %v, but the page has %q", i, whole, d.tt.Texts())
+		}
+	}
 }
 
 // TestCloudConflictInAPicture has a sync make a copy of a picture both sides

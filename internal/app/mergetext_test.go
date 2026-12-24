@@ -386,7 +386,7 @@ func TestMergeTextFirstSync(t *testing.T) {
 func TestMergeTextOfAByteOrderMark(t *testing.T) {
 	const page = "---\nicon: 🌲\nowner: 林夏\n---\n\n"
 	for _, base := range []string{"", "\ufeff" + page + mergeMinutesBase} {
-		texts := mergeTexts("周会纪要.md", [3]string{base, page + mergeMinutesLocal, "\ufeff" + page + mergeMinutesRemote})
+		texts, _ := mergeTexts("周会纪要.md", [3]string{base, page + mergeMinutesLocal, "\ufeff" + page + mergeMinutesRemote})
 		m := newMergeText(texts[0], texts[1], texts[2], "")
 		for _, p := range m.places {
 			p.choice = chooseRemote
@@ -946,7 +946,10 @@ func TestMergeTextOfDatabases(t *testing.T) {
 		if round%3 == 0 {
 			texts[0] = ""
 		}
-		merged := mergeTexts("任务.db.md", texts)
+		merged, ok := mergeTexts("任务.db.md", texts)
+		if !ok {
+			t.Fatalf("round %d: the versions do not fit", round)
+		}
 		m := newMergeText(merged[0], merged[1], merged[2], "任务.db.md")
 		if texts[0] == "" {
 			// Nothing is taken from a side without a question, and there is
@@ -1039,7 +1042,7 @@ func TestMergePlacesOfADatabase(t *testing.T) {
 			db.InlineRows = append(db.InlineRows, &database.Record{ID: "r" + name, Title: name})
 		}
 	})
-	texts := mergeTexts("任务.db.md", [3]string{"", local, remote})
+	texts, _ := mergeTexts("任务.db.md", [3]string{"", local, remote})
 	m := newMergeText(texts[0], texts[1], texts[2], "任务.db.md")
 	var names []string
 	for _, p := range m.places {

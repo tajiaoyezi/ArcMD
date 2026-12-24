@@ -28,29 +28,35 @@ func (m *docMerge) view(width float32) {
 		page.Style(newGitFX(a, func(time.Time) {}).comes(0, 150, 8, 0))
 	}
 	page.Children(func() {
-		if m.whole != nil {
-			m.halves()
-			return
-		}
-		c := ui.Current()
-		dark := ui.Untrack(func() bool { return c.Theme().Dark })
-		editor.View(m.ed, m.options(width, dark))
-		type config struct {
-			accent                 s.Color
-			options                uint64
-			gen                    int
-			begun, ended, resizing bool
-		}
-		ui.Watch(func() config {
-			a.watchModel()
-			return config{accentFill(a.look), a.optionsRevision, m.gen, m.begun, m.ended, a.pageResizing()}
-		}, func(next, prev config) {
-			if next != prev {
-				m.ed.SetOptions(m.options(width, dark))
+		ui.DynamicOn(func() *mergeWhole { a.watchModel(); return m.whole }, func(whole *mergeWhole) {
+			if whole != nil {
+				m.halves(whole)
+			} else {
+				m.textView(width)
 			}
 		})
-		a.watchStores(m.files, m.ed)
 	})
+}
+
+func (m *docMerge) textView(width float32) {
+	a, c := m.a, ui.Current()
+	dark := ui.Untrack(func() bool { return c.Theme().Dark })
+	editor.View(m.ed, m.options(width, dark))
+	type config struct {
+		accent                 s.Color
+		options                uint64
+		gen                    int
+		begun, ended, resizing bool
+	}
+	ui.Watch(func() config {
+		a.watchModel()
+		return config{accentFill(a.look), a.optionsRevision, m.gen, m.begun, m.ended, a.pageResizing()}
+	}, func(next, prev config) {
+		if next != prev {
+			m.ed.SetOptions(m.options(width, dark))
+		}
+	})
+	a.watchStores(m.files, m.ed)
 }
 
 func (m *docMerge) options(width float32, dark bool) editor.Options {
@@ -844,15 +850,15 @@ func (m *docMerge) autoRow(auto *mergeAuto) {
 
 // halves shows both sides of a file next to each other, for the user to take
 // one.
-func (m *docMerge) halves() {
+func (m *docMerge) halves(whole *mergeWhole) {
 	uiscroll.Wrap("merge-files", uiscroll.Options{NoGutter: true}, []s.Attr{s.Grow(1), s.MinHeight(0)}, nil, func() {
 		row := ui.Row().Style(s.Padding(22, 24), s.Gap(pairGap), s.Align(s.Start))
 		size := row.Size()
 		row.Children(func() {
 			ui.DynamicOn(func() int { return int(size.Get().Width) }, func(w int) {
 				if w > 0 {
-					for k := range m.whole.sides {
-						m.half(k, (float32(w)-48-pairGap)/2-24)
+					for k := range whole.sides {
+						m.half(whole, k, (float32(w)-48-pairGap)/2-24)
 					}
 				}
 			})
@@ -860,10 +866,10 @@ func (m *docMerge) halves() {
 	})
 }
 
-func (m *docMerge) half(k int, room float32) {
-	a, side, w := m.a, m.whole.sides[k], m.words()[k]
+func (m *docMerge) half(whole *mergeWhole, k int, room float32) {
+	a, side, w := m.a, whole.sides[k], m.words()[k]
 	ok := func() s.Color { return stripColors(ui.Current().Theme().Dark).ok }
-	chosen := func() int { a.watchModel(); return m.whole.chosen - 1 }
+	chosen := func() int { a.watchModel(); return whole.chosen - 1 }
 	card := ui.Column().Key("merge-half-"+strconv.Itoa(k)).Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Radius(10), s.Padding(12), s.Background(s.Palette.Surface),
 		ui.Animate(&ui.Transition{Opacity: true, Pose: true, Shadow: true, Animation: ui.Animation{Duration: 250 * time.Millisecond}}))
 	over := hoverState(card)

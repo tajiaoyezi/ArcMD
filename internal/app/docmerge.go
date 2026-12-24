@@ -129,7 +129,7 @@ func (a *App) conflictOf(d *document) (conflict, bool) {
 		}
 	}
 	if cf, ok := a.cloudConflictOf(d); ok {
-		return conflict{source: mergeCloud, space: d.space, rel: cf.Path, copy: cf.ConflictCopyPath != "" && cf.ConflictCopyPath == d.rel, whole: cf.whole(), cloud: cf}, true
+		return conflict{source: mergeCloud, space: d.space, rel: cf.Path, copy: cf.ConflictCopyPath != "" && cf.ConflictCopyPath == d.rel, whole: a.cloudTakenWhole(cf), cloud: cf}, true
 	}
 	return conflict{}, false
 }
@@ -457,15 +457,14 @@ func (a *App) settle(c conflict, d *document, came bool) {
 	}
 	m.cloud, m.failed, m.onto, m.came = c.cloud, "", placeOfDoc(d), came
 	m.changed = m.by()
-	if c.whole {
+	if !c.whole && own && d.source {
+		a.withDocument(d, a.toggleSource)
+	}
+	if c.whole || !m.read() {
 		m.readWhole(m.show)
 		return
 	}
 	m.whole = nil
-	if own && d.source {
-		a.withDocument(d, a.toggleSource)
-	}
-	m.read()
 	if len(m.places) == 0 && (c.source == mergeGit || len(m.autos) == 0) && m.ready() {
 		m.finish()
 		return
@@ -501,8 +500,8 @@ func (m *docMerge) show() {
 }
 
 // texts are the three versions as Markdown: what both sides started from, this
-// one's and the other's.
-func (m *docMerge) texts() [3]string {
+// one's and the other's. Without ok they cannot be put together.
+func (m *docMerge) texts() (_ [3]string, ok bool) {
 	a := m.a
 	var out [3]string
 	out[1], _ = a.currentDocumentText(m.space, m.rel)
@@ -530,15 +529,16 @@ func (m *docMerge) texts() [3]string {
 	return mergeTexts(m.rel, out)
 }
 
-// mergeTexts are three versions of the file rel as they are merged.
-func mergeTexts(rel string, texts [3]string) [3]string {
+// mergeTexts are three versions of the file rel as they are merged. Without ok
+// one of them has to be taken whole.
+func mergeTexts(rel string, texts [3]string) (_ [3]string, ok bool) {
 	for i, text := range texts {
 		texts[i] = mergeSourceText(rel, text)
 	}
-	if vault.IsDatabase(rel) {
-		texts[0], texts[1], texts[2], _ = database.MergeTexts(texts[0], texts[1], texts[2])
+	if ok = true; vault.IsDatabase(rel) {
+		texts[0], texts[1], texts[2], ok = database.MergeTexts(texts[0], texts[1], texts[2])
 	}
-	return texts
+	return texts, ok
 }
 
 // mergeSourceText is the text of the file rel as it is merged: Markdown for a
@@ -572,17 +572,21 @@ func countPlaces(conflicts []spacegit.MergeConflict) map[string]int {
 }
 
 // placesIn counts where the user has to decide in the file rel, by the version
-// both sides started from, this device's and the other one's.
+// both sides started from, this device's and the other one's. It is -1 when
+// they cannot be put together.
 func placesIn(rel string, texts [3]string) int {
 	key := sha256.Sum256([]byte(rel + "\x00" + strings.Join(texts[:], "\x00")))
 	if n, ok := placeCounts.Load(key); ok {
 		return n.(int)
 	}
-	parts, _ := mergeParts(fileName(rel), mergeTexts(rel, texts))
-	n := 0
-	for _, part := range parts {
-		if part.Conflict {
-			n++
+	n := -1
+	if texts, ok := mergeTexts(rel, texts); ok {
+		n = 0
+		parts, _ := mergeParts(fileName(rel), texts)
+		for _, part := range parts {
+			if part.Conflict {
+				n++
+			}
 		}
 	}
 	placeCounts.Store(key, n)
@@ -590,11 +594,12 @@ func placesIn(rel string, texts [3]string) int {
 }
 
 // read puts the versions together, unless they are as they were. What the user
-// decided stays. Where it is about something else by now, they are told.
-func (m *docMerge) read() {
-	texts := m.texts()
-	if m.mergeText != nil && texts == m.from {
-		return
+// decided stays. Where it is about something else by now, they are told. It
+// reports false, and changes nothing, when that is not possible.
+func (m *docMerge) read() bool {
+	texts, ok := m.texts()
+	if !ok || m.mergeText != nil && texts == m.from {
+		return ok
 	}
 	var next mergeAgain
 	if m.mergeText != nil {
@@ -617,6 +622,7 @@ func (m *docMerge) read() {
 	if typing && m.writing != nil {
 		m.writing.draft.Focus()
 	}
+	return true
 }
 
 // tellLost says that the file was changed under what the user decided, and
@@ -1211,7 +1217,8 @@ func (m *docMerge) finish() {
 		a.modelChanged()
 		return
 	}
-	m.failed, m.from = "", m.texts() // what it wrote itself is no change to it
+	m.failed = ""
+	m.from, _ = m.texts() // what it wrote itself is no change to it
 	switch m.source {
 	case mergeGit:
 		m.tellGit(func(root string) ([]spacegit.MergeConflict, error) { return spacegit.MarkConflictResolved(root, m.rel) }, nil)
@@ -1261,7 +1268,12 @@ func (m *docMerge) outdated() bool {
 		a.modelChanged()
 		return true // the strip of the document tells what happened
 	}
-	if m.read(); m.lost <= reads && (m.reads == reads || m.open && len(m.left()) == 0) {
+	if !m.read() {
+		m.open = false // one side is to be taken whole by now, as the strip offers
+		a.modelChanged()
+		return true
+	}
+	if m.lost <= reads && (m.reads == reads || m.open && len(m.left()) == 0) {
 		return false
 	}
 	m.show()
@@ -1281,7 +1293,7 @@ func (m *docMerge) save(text string) error {
 		return err
 	}
 	defer fsutil.Exclusive()()
-	if m.texts() != m.from {
+	if texts, _ := m.texts(); texts != m.from {
 		return errConflict
 	}
 	return vault.Write(m.space.Root, m.rel, text)
@@ -1306,6 +1318,8 @@ func saveProblem(err error) string {
 	var move *os.LinkError
 	var code syscall.Errno
 	switch {
+	case errors.Is(err, errNoDatabase):
+		return i18n.T("云端的数据库文件已损坏，或来自更新版本的 ArcMD")
 	case errors.Is(err, syscall.ENOSPC), runtime.GOOS == "windows" && errors.As(err, &code) && (code == 39 || code == 112):
 		return i18n.T("磁盘空间不足")
 	case errors.Is(err, fs.ErrPermission):
@@ -1462,10 +1476,6 @@ func (a *App) refreshMerges() {
 		if !m.open || m.ended || m.whole != nil || m.mergeText == nil || m.writing != nil || !m.known() {
 			continue
 		}
-		if m.source == mergeGit && !inSpace(m.space, m.rel) {
-			m.open = false // what is left to decide is another question by now
-			continue
-		}
 		if m.source == mergeCloud {
 			for _, cf := range a.loadPersistedConflicts() {
 				if m.about(cf) {
@@ -1473,7 +1483,9 @@ func (a *App) refreshMerges() {
 				}
 			}
 		}
-		m.read()
+		if m.source == mergeGit && !inSpace(m.space, m.rel) || !m.read() {
+			m.open = false // what is left to decide is another question by now
+		}
 	}
 }
 
@@ -1503,10 +1515,10 @@ func (w *mergeWhole) text(m *docMerge) string {
 }
 
 // readWhole reads both sides: this device's as the file is by now, and the
-// other one's from its commit, or from the copy the sync made of it.
+// other one's from its commit, or as the sync kept it.
 func (m *docMerge) readWhole(done func()) {
-	a := m.a
-	root, rel, copy, hash := m.space.Root, m.rel, m.cloud.ConflictCopyPath, ""
+	a, cloud := m.a, m.cloud
+	root, rel, copy, hash := m.space.Root, m.rel, cloud.ConflictCopyPath, ""
 	if m.source == mergeGit {
 		pm := a.gitPanel.snap.PendingMerge
 		if pm == nil {
@@ -1529,13 +1541,17 @@ func (m *docMerge) readWhole(done func()) {
 	a.inBackground(func() func() {
 		w := &mergeWhole{}
 		err := w.sides[0].read(root, rel)
-		if err == nil && hash == "" {
-			err = w.sides[1].read(root, copy)
-		} else if err == nil {
+		switch {
+		case err != nil:
+		case hash != "":
 			var v *spacegit.Versions
 			if v, err = spacegit.OpenVersions(root, hash); err == nil {
 				w.sides[1].data, w.sides[1].exists, err = v.New(theirs)
 			}
+		case copy != "":
+			err = w.sides[1].read(root, copy)
+		default:
+			w.sides[1].data, w.sides[1].exists = []byte(cloud.RemoteText), true
 		}
 		for i := range w.sides {
 			if side := &w.sides[i]; side.exists && (vault.IsWhiteboard(rel) || isDisplayImageExt(rel)) {
@@ -1600,12 +1616,14 @@ func (m *docMerge) take(side int) {
 	})
 }
 
-// takeCopy leaves this device's file as it is, or has it hold what the copy
-// does. 最近删除 gets the side that is not taken.
+// takeCopy leaves this device's file as it is, or has it hold what the cloud
+// has. 最近删除 gets the side that is not taken, or the versions of the file
+// when it is a text the sync kept.
 func (m *docMerge) takeCopy(side int) {
-	a, sp, root, rel, copy := m.a, m.space, m.space.Root, m.rel, m.cloud.ConflictCopyPath
+	a, sp, root, rel, cloud := m.a, m.space, m.space.Root, m.rel, m.cloud
+	copy, versions, whole := cloud.ConflictCopyPath, a.historyRoot(sp), m.whole
 	undecided := func() {
-		m.whole.chosen = 0
+		whole.chosen = 0
 		a.modelChanged()
 	}
 	if !a.flushDocs([]*document{a.residentDocument(sp.ID, rel), a.residentDocument(sp.ID, copy)}) {
@@ -1616,19 +1634,25 @@ func (m *docMerge) takeCopy(side int) {
 	a.inBackground(func() func() {
 		var err error
 		if side == 1 {
-			err = replaceBy(root, rel, copy, keep)
+			err = replaceBy(root, rel, cloud, keep)
+		} else if copy == "" {
+			err = history.Record(versions, rel, cloud.RemoteText, time.Now(), true)
 		}
 		return func() {
 			if err != nil {
-				a.notify("保存合并结果失败。%v", saveProblem(err))
+				m.failed = saveProblem(err)
+				a.notify("保存合并结果失败。%v", m.failed)
 				undecided()
 				return
 			}
 			a.reloadOpenDocsForSpace(sp)
 			m.ended = true
 			kept, says := m.tellCloud(), ""
-			if kept || side == 1 {
+			switch {
+			case kept || side == 1:
 				says = i18n.T("没有采用的那份在「最近删除」里")
+			case copy == "":
+				says = i18n.T("没有采用的那份在版本历史里")
 			}
 			m.settled(a.conflictsLeft(mergeCloud))
 			a.gitToast(fmt.Sprintf(i18n.T("「%s」已合并并保存"), gitFileName(rel)), says, "", nil)
@@ -1638,11 +1662,21 @@ func (m *docMerge) takeCopy(side int) {
 	})
 }
 
-// replaceBy has the file rel of the folder root hold what the file from does.
-// keep copies what it held first.
-func replaceBy(root, rel, from string, keep func(rel string) error) error {
+var errNoDatabase = errors.New("no database that this ArcMD reads")
+
+// replaceBy has the file rel of the folder root hold what the cloud has. keep
+// copies what it held first.
+func replaceBy(root, rel string, cloud persistedConflict, keep func(rel string) error) (err error) {
 	defer fsutil.Exclusive()()
-	text, err := vault.Read(root, from)
+	text := cloud.RemoteText
+	if copy := cloud.ConflictCopyPath; copy != "" {
+		text, err = vault.Read(root, copy)
+	}
+	if err == nil && vault.IsDatabase(rel) {
+		if _, bad := database.DecodeDatabaseMarkdown(text); bad != nil {
+			err = errNoDatabase
+		}
+	}
 	if err == nil {
 		err = keep(rel)
 	}

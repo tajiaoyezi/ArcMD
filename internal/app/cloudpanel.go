@@ -828,10 +828,17 @@ func (a *App) cloudConflicts() []conflict {
 		}
 	}
 	for _, cf := range a.syncedConflicts() {
-		add(conflict{source: mergeCloud, space: a.state.Get(cf.SpaceID), rel: cf.Path, whole: cf.whole(), cloud: cf})
+		add(conflict{source: mergeCloud, space: a.state.Get(cf.SpaceID), rel: cf.Path, whole: a.cloudTakenWhole(cf), cloud: cf})
 	}
 	slices.SortFunc(out, func(x, y conflict) int { return a.compareConflicts(x.id(), y.id()) })
 	return out
+}
+
+// cloudTakenWhole reports whether the user takes one side of cf whole: its file
+// is no text, or as far as it was read its sides cannot be put together.
+func (a *App) cloudTakenWhole(cf persistedConflict) bool {
+	n, counted := a.cloud.spaces[cf.SpaceID].places[conflictID{mergeCloud, place{cf.SpaceID, cf.Path}}]
+	return cf.whole() || counted && n < 0
 }
 
 func (a *App) compareConflicts(x, y conflictID) int {
@@ -921,7 +928,7 @@ func (a *App) cloudMerged(id conflictID) {
 func (a *App) cloudUploadsAfter(n int) bool {
 	waits, begun := a.syncedConflicts(), false
 	for _, cf := range waits {
-		if !cf.remoteKnown() || !a.cloudSyncs(cf.SpaceID) {
+		if !cf.remoteKnown() || !a.cloudSyncs(cf.SpaceID) || a.cloudTakenWhole(cf) {
 			return false // only the next sync takes it, or none
 		}
 		m := a.mergeAt(conflict{source: mergeCloud, space: a.state.Get(cf.SpaceID), rel: cf.Path, cloud: cf})

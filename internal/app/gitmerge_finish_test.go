@@ -663,10 +663,13 @@ func TestMergeSaveFailureKeepsDatabase(t *testing.T) {
 		}
 	}
 	m := cloudConflict(t, a, d.rel, "# No database\n")
-	m.chooseRest(1)
 	settleMerge(tt)
-	m.finish()
+	m.take(1)
+	settleMerge(tt)
 	untouched("not a database")
+	if m.whole.chosen != 0 {
+		t.Fatal("the side counts as taken")
+	}
 	cf := a.loadPersistedConflicts()[0]
 	cf.BaseText, cf.RemoteText = strings.Replace(old, `"name": "状态"`, `"name": "阶段"`, 1), merged
 	a.savePersistedConflicts([]persistedConflict{cf})

@@ -812,7 +812,7 @@ func TestMergeOfADatabaseWithOwnText(t *testing.T) {
 		t.Fatal("setup: the database is still open")
 	}
 	closed := &docMerge{a: d.a, source: mergeCloud, space: d.a.doc.space, rel: docDemoTasks}
-	closed.from = closed.texts()
+	closed.from, _ = closed.texts()
 	was := d.read(docDemoTasks)
 	if err := closed.save("# 任务\n"); err == nil || d.read(docDemoTasks) != was {
 		t.Fatalf("a text that is no database was saved: %v", err)
