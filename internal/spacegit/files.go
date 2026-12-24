@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/Ciao1019/ArcMD/internal/fsutil"
+	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
@@ -495,7 +496,7 @@ func renameFolders(root string, repo *git.Repository, changes []fileChange) (und
 	// A folder comes before those in it.
 	for _, dir := range slices.Sorted(maps.Keys(renamed)) {
 		old := renamed[dir]
-		if path.Base(old) == path.Base(dir) || slices.ContainsFunc(listed.Entries, func(e *index.Entry) bool {
+		if slices.ContainsFunc(listed.Entries, func(e *index.Entry) bool {
 			return strings.HasPrefix(e.Name, old+"/") && !goes[e.Name]
 		}) {
 			continue
@@ -504,11 +505,10 @@ func renameFolders(root string, repo *git.Repository, changes []fileChange) (und
 		if err != nil {
 			continue
 		}
-		from := filepath.Join(filepath.Dir(in), path.Base(old))
-		// On a disk that tells them apart, both may be there.
-		a, err := os.Lstat(from)
-		b, berr := os.Lstat(in)
-		if err == nil && berr == nil && os.SameFile(a, b) && os.Rename(from, in) == nil {
+		// The user may have given it another name, also this one.
+		now := path.Base(vault.Spelling(root, dir))
+		from := filepath.Join(filepath.Dir(in), now)
+		if now != path.Base(dir) && os.Rename(from, in) == nil {
 			undo = append(undo, func() { _ = os.Rename(in, from) })
 		}
 	}
