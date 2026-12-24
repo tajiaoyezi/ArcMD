@@ -16,6 +16,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/database"
 	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
+	"github.com/Ciao1019/ArcMD/internal/spacegit"
 	"github.com/Ciao1019/ArcMD/internal/whiteboard"
 	"github.com/egoist/mygo/ui"
 )
@@ -459,6 +460,35 @@ func TestMergeOfAPicture(t *testing.T) {
 		if m := d.merge(); m.rel != gitDemoMinutes || !m.own() {
 			t.Fatalf("expected the minutes next, got %q", m.rel)
 		}
+	}
+}
+
+// A name that only this device wrote in another way is no other picture.
+func TestMergeOfAPictureUnderAnotherName(t *testing.T) {
+	sides := mergeDemoText(t, gitDemoPicture)
+	d := newGitDemo(t)
+	d.write("Photo.png", sides[0])
+	d.commit("一张照片", "", "林夏", d.now)
+	d.push()
+	other := t.TempDir()
+	d.must(cloneInto(d.bare, other))
+	writeGitTestDoc(t, other, "Photo.png", sides[2])
+	gitCommitAt(t, other, "换一张照片", "", "周远", d.now)
+	d.must(pushFrom(other))
+	d.must(os.Remove(filepath.Join(d.root, "Photo.png")))
+	d.write("photo.png", sides[1])
+	_, err := spacegit.CommitAll(d.root, "改名并换一张", "", "林夏", "lin@example.com")
+	d.must(err)
+	d.show()
+	d.a.gitPull()
+	settleGit(d.tt)
+	d.a.gitResolve("photo.png")
+	settleMerge(d.tt)
+	d.has("两边都换过「photo.png」")
+	d.tap("采用远端")
+	settleGit(d.tt)
+	if got := d.read("photo.png"); got != sides[2] {
+		t.Fatalf("the file has %d bytes, want %d", len(got), len(sides[2]))
 	}
 }
 

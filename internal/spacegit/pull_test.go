@@ -1,9 +1,12 @@
 package spacegit
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -15,6 +18,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/go-git/go-git/v5/plumbing/protocol/packp"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/go-git/go-git/v5/plumbing/transport/client"
 	"github.com/go-git/go-git/v5/plumbing/transport/file"
@@ -197,6 +201,13 @@ func TestPullIntoAShallowClone(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(b, "gone.md")); err == nil {
 		t.Fatal("gone.md is still there")
+	}
+	// Both go on from a commit that is here.
+	commitFile(t, a, "there.md", "there\n", "There")
+	push(t, a)
+	commitFile(t, b, "here.md", "here\n", "Here")
+	if res := pull(t, b); !res.AutoMerged || readTestFile(t, b, "there.md") != "there\n" || readTestFile(t, b, "here.md") != "here\n" {
+		t.Fatalf("pull: %+v", res)
 	}
 	// Two histories without a commit in common that is still here.
 	first := timeline(t, a, 0).Nodes[0].Hash
@@ -382,4 +393,80 @@ func TestCanceledPullChangesNothing(t *testing.T) {
 		}
 	}
 	client.InstallProtocol("canceling", nil)
+}
+
+// cutOff is a remote at a folder that stops in the middle of what it sends.
+type cutOff struct{ whileFetching }
+
+func (c cutOff) NewUploadPackSession(at *transport.Endpoint, auth transport.AuthMethod) (transport.UploadPackSession, error) {
+	s, err := c.whileFetching.NewUploadPackSession(at, auth)
+	return stopping{s}, err
+}
+
+type stopping struct{ transport.UploadPackSession }
+
+func (s stopping) UploadPack(ctx context.Context, req *packp.UploadPackRequest) (*packp.UploadPackResponse, error) {
+	res, err := s.UploadPackSession.UploadPack(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	// Whoever sends a pack waits until all of it is read.
+	pack, err := io.ReadAll(res)
+	if err != nil {
+		return nil, err
+	}
+	return packp.NewUploadPackResponseWithPackfile(req, struct {
+		io.Reader
+		io.Closer
+	}{bytes.NewReader(pack[:len(pack)/2]), res}), nil
+}
+
+// What came of a pack that ended too soon is of no use, and could be large.
+func TestBrokenPullLeavesNoFiles(t *testing.T) {
+	a, b := remotePair(t)
+	st, err := Status(b)
+	must(t, err)
+	noise := make([]byte, 100_000)
+	_, _ = rand.Read(noise)
+	commitFile(t, a, "photo.png", string(noise), "Photo")
+	push(t, a)
+	client.InstallProtocol("stopping", cutOff{whileFetching{file.DefaultClient, st.RemoteURL, func() {}}})
+	defer client.InstallProtocol("stopping", nil)
+	must(t, SetRemote(b, "origin", "stopping://remote/notes"))
+	packs := func() []string {
+		files, err := filepath.Glob(filepath.Join(b, ".git", "objects", "pack", "*"))
+		must(t, err)
+		return files
+	}
+	before := packs()
+	if res, err := Pull(t.Context(), b, RemoteConfig{}); err == nil {
+		t.Fatalf("pull: %+v", res)
+	}
+	if got := packs(); !slices.Equal(got, before) {
+		t.Fatalf("left: %v, before: %v", got, before)
+	}
+	must(t, SetRemote(b, "origin", st.RemoteURL))
+	if res := pull(t, b); !res.FastForwarded || readTestFile(t, b, "photo.png") != string(noise) {
+		t.Fatalf("pull: %+v", res)
+	}
+}
+
+// One side has a file where the other has a folder. Neither goes away for it.
+func TestPullOfAFolderForAFile(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		mine, theirs string
+		is           InTheWay
+	}{{"plan", "plan/a.md", IsNoFolder}, {"plan/a.md", "plan", IsFolder}} {
+		_, b := remotePair(t)
+		commitFile(t, b, c.mine, "mine\n", "Mine")
+		onRemote(t, b, map[string]*object.TreeEntry{c.theirs: text("theirs\n"), "new.md": text("new\n")})
+		before, way := readAll(t, b), new(InTheWayError)
+		if res, err := Pull(t.Context(), b, RemoteConfig{}); !errors.As(err, &way) || *way != (InTheWayError{"plan", c.is}) {
+			t.Fatalf("%s here, %s there: %+v, %v", c.mine, c.theirs, res, err)
+		}
+		if got := readAll(t, b); !maps.Equal(got, before) {
+			t.Fatalf("%s here, %s there: files are %v, want %v", c.mine, c.theirs, got, before)
+		}
+	}
 }

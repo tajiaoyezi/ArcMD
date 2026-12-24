@@ -1,12 +1,16 @@
 package spacegit
 
 import (
+	"bytes"
+	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
 // reachSet is every commit some branches lead to. It always holds the
@@ -14,6 +18,7 @@ import (
 type reachSet struct {
 	tips map[plumbing.Hash]bool
 	all  map[plumbing.Hash]bool
+	cut  []plumbing.Hash // where a shallow clone ended
 }
 
 var (
@@ -60,7 +65,11 @@ func reachable(repo *git.Repository, key string, tips []plumbing.Hash) map[plumb
 	for _, h := range tips {
 		now[h] = true
 	}
+	cut, _ := repo.Storer.Shallow()
 	set := reachCache[key]
+	if set != nil && !slices.Equal(set.cut, cut) {
+		set = nil
+	}
 	if set != nil {
 		var fresh []plumbing.Hash
 		met := walkCommits(repo, tips, set.all, func(h plumbing.Hash) { fresh = append(fresh, h) })
@@ -80,9 +89,32 @@ func reachable(repo *git.Repository, key string, tips []plumbing.Hash) map[plumb
 		set = &reachSet{all: map[plumbing.Hash]bool{}}
 		walkCommits(repo, tips, nil, func(h plumbing.Hash) { set.all[h] = true })
 	}
-	set.tips = now
+	set.tips, set.cut = now, cut
 	reachCache[key] = set
 	return set.all
+}
+
+// mergeBase returns the last commit that the history of local has in common
+// with theirs, or nil. go-git's own search fails in a shallow clone, also when
+// that commit is there.
+func mergeBase(repo *git.Repository, local plumbing.Hash, theirs map[plumbing.Hash]bool) *object.Commit {
+	both := walkCommits(repo, []plumbing.Hash{local}, theirs, func(plumbing.Hash) {})
+	var found []*object.Commit
+	var before []plumbing.Hash
+	for h := range both {
+		if c, err := repo.CommitObject(h); err == nil {
+			found = append(found, c)
+			before = append(before, c.ParentHashes...)
+		}
+	}
+	walkCommits(repo, before, nil, func(h plumbing.Hash) { delete(both, h) })
+	var last *object.Commit
+	for _, c := range found {
+		if both[c.Hash] && (last == nil || cmp.Or(c.Committer.When.Compare(last.Committer.When), bytes.Compare(c.Hash[:], last.Hash[:])) > 0) {
+			last = c
+		}
+	}
+	return last
 }
 
 // countBeyond returns how many commits tip leads to that known does not have.

@@ -19,6 +19,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/go-git/go-billy/v5/osfs"
 	"github.com/go-git/go-git/v5/plumbing/format/pktline"
 	"github.com/go-git/go-git/v5/plumbing/protocol/packp"
 	"github.com/go-git/go-git/v5/plumbing/transport"
@@ -90,6 +91,7 @@ func overHTTP(t *testing.T, root string, hold func(r *stdhttp.Request)) {
 }
 
 func TestOnlySilenceEndsALink(t *testing.T) {
+	dir := t.TempDir()
 	synctest.Test(t, func(t *testing.T) {
 		// Each piece comes late, but it comes.
 		began := time.Now()
@@ -105,6 +107,19 @@ func TestOnlySilenceEndsALink(t *testing.T) {
 		if took := time.Since(began); took < 5*linkSilence {
 			t.Fatalf("it was over after %s", took)
 		}
+		// Of a remote in a folder only what is written shows.
+		must(t, overLink(t.Context(), func(ctx context.Context, l *link) error {
+			files := &linkFiles{Filesystem: osfs.New(dir), link: l}
+			defer files.clean()
+			f, err := files.TempFile("", "tmp_pack_")
+			must(t, err)
+			for range 10 {
+				time.Sleep(linkSilence * 9 / 10)
+				_, err := f.Write([]byte{1})
+				must(t, err)
+			}
+			return ctx.Err()
+		}))
 		began = time.Now()
 		err := overLink(t.Context(), func(ctx context.Context, _ *link) error {
 			<-ctx.Done()

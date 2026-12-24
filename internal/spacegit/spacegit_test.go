@@ -450,20 +450,20 @@ func TestDiscardBranchOpsAndPathSecurity(t *testing.T) {
 	}
 
 	// Path traversal blocked.
-	if err := DiscardFile(dir, "../escape.md", nil); err == nil {
+	if _, err := DiscardFile(dir, "../escape.md", nil); err == nil {
 		t.Fatal("expected path traversal blocked in DiscardFile")
 	}
 
 	// Modify tracked file and add untracked file, then discard both.
 	writeTestFile(t, dir, "a.md", "modified\n")
 	writeTestFile(t, dir, "scratch.md", "temp\n")
-	if err := DiscardFile(dir, "a.md", []byte("modified\n")); err != nil {
+	if _, err := DiscardFile(dir, "a.md", []byte("modified\n")); err != nil {
 		t.Fatalf("DiscardFile tracked: %v", err)
 	}
 	if got := readTestFile(t, dir, "a.md"); got != "original\n" {
 		t.Fatalf("expected original content restored, got %q", got)
 	}
-	if err := DiscardFile(dir, "scratch.md", []byte("temp\n")); err != nil {
+	if _, err := DiscardFile(dir, "scratch.md", []byte("temp\n")); err != nil {
 		t.Fatalf("DiscardFile untracked: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "scratch.md")); !errors.Is(err, os.ErrNotExist) {

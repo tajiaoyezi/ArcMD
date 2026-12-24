@@ -190,6 +190,12 @@ func TestIgnoreListsOutsideTheSpace(t *testing.T) {
 	if got := changed(); got != "#x.md" {
 		t.Fatalf("changed: %s", got)
 	}
+	// The space itself has the last word.
+	writeTestFile(t, root, ".gitignore", ".arcmd/\n!b.md\n")
+	if got := changed(); got != "#x.md .gitignore b.md" {
+		t.Fatalf("changed: %s", got)
+	}
+	writeTestFile(t, root, ".gitignore", strings.Join(defaultGitignoreEntries, "\n")+"\n")
 	c, err := CommitAll(root, "More", "", "", "")
 	must(t, err)
 	if got := filesAt(t, root, c.Hash); len(got) != 3 || got["#x.md"] != "b\n" {
@@ -251,6 +257,31 @@ func TestLineEndingsOfWindows(t *testing.T) {
 	}
 	if got := readTestFile(t, b, "win.md"); got != "one\r\n2\r\n3\r\nfour\r\n" {
 		t.Fatalf("merged: %q", got)
+	}
+	// Older texts are not in UTF-8: 会议\n记录\n in GBK.
+	commitFile(t, b, "gbk.txt", "\xbb\xe1\xd2\xe9\n\xbc\xc7\xc2\xbc\n", "In GBK")
+	c = commitFile(t, b, "gbk.txt", "\xbb\xe1\xd2\xe9\r\n\xbc\xc7\xc2\xbc\r\n2026\r\n", "One more line")
+	if got := filesAt(t, b, c)["gbk.txt"]; got != "\xbb\xe1\xd2\xe9\n\xbc\xc7\xc2\xbc\n2026\n" {
+		t.Fatalf("committed %q", got)
+	}
+}
+
+// While ArcMD writes a document, the new text is in a file next to it.
+func TestFileBeingWrittenIsNotCommitted(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	must(t, Init(root))
+	writeTestFile(t, root, "doc.md", "old\n")
+	writeTestFile(t, root, ".doc.md.2718281828.tmp", "ne")
+	st, err := Status(root)
+	must(t, err)
+	if len(st.Changes) != 1 || st.Changes[0].Path != "doc.md" {
+		t.Fatalf("changes: %+v", st.Changes)
+	}
+	c, err := CommitAll(root, "Doc", "", "", "")
+	must(t, err)
+	if got := filesAt(t, root, c.Hash); len(got) != 2 || got["doc.md"] != "old\n" {
+		t.Fatalf("committed %q", got)
 	}
 }
 

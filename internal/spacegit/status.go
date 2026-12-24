@@ -60,7 +60,9 @@ type ConflictSnippet struct {
 
 // MergeConflict stores one unresolved three-way merge conflict produced by Pull.
 type MergeConflict struct {
-	Path         string            `json:"path"`
+	Path string `json:"path"`
+	// RemotePath is what the remote calls the file, if that differs in case.
+	RemotePath   string            `json:"remotePath,omitempty"`
 	Binary       bool              `json:"binary,omitempty"`
 	LocalExists  bool              `json:"localExists,omitempty"`
 	RemoteExists bool              `json:"remoteExists,omitempty"`

@@ -33,6 +33,7 @@ type gitRemoteModalState struct {
 	testOK      bool
 	cancelTest  context.CancelFunc
 	tests       uint64 // numbers them, so that an old answer is not taken for a new one
+	saving      bool
 }
 
 func (rm *gitRemoteModalState) stopTest() {
@@ -193,41 +194,67 @@ func (a *App) testGitRemote() {
 	n := rm.tests
 	rm.testing, rm.cancelTest, rm.testMsg = true, cancel, ""
 	a.modelChanged()
-	gitDo(a, func() error {
+	a.gitBackground(func() func() {
 		defer cancel()
-		return spacegit.TestRemote(ctx, cfg)
-	}, func(err error) {
-		if !rm.open || !rm.testing || rm.tests != n {
-			return
-		}
-		rm.testing, rm.cancelTest = false, nil
-		rm.testOK, rm.testMsg = true, i18n.T("连接成功")
-		if err != nil {
-			rm.testOK = false
-			rm.testMsg, _ = gitReason(err, cfg)
+		err := spacegit.TestRemote(ctx, cfg)
+		return func() {
+			if !rm.open || !rm.testing || rm.tests != n {
+				return
+			}
+			rm.testing, rm.cancelTest = false, nil
+			rm.testOK, rm.testMsg = true, i18n.T("连接成功")
+			if err != nil {
+				rm.testOK = false
+				rm.testMsg, _ = gitReason(err, cfg)
+			}
+			a.modelChanged()
 		}
 	})
 }
 
+// submitGitRemote saves what the dialog holds. That waits for what is under
+// way in the repository, the window does not.
 func (a *App) submitGitRemote() {
 	p := &a.gitPanel
-	sp := a.state.Get(p.remote.spaceID)
-	if sp == nil {
+	rm := &p.remote
+	sp := a.state.Get(rm.spaceID)
+	if sp == nil || rm.saving {
 		return
 	}
-	if err := a.saveGitRemoteConfig(sp, &p.remote); err != nil {
-		p.remote.stopTest()
-		p.remote.testOK, p.remote.testMsg = false, gitWhy(err)
-		a.modelChanged()
-		return
-	}
-	a.closeGitRemoteModal()
-	if p.busy == gitIdle {
-		p.failed = nil
-	}
-	p.look = true
-	delete(p.checked, sp.ID)
-	a.refreshGitPanel()
+	rm.stopTest()
+	rm.tests++
+	rm.saving, rm.testMsg = true, ""
+	with, at := *rm, &space.Space{ID: sp.ID, Root: sp.Root}
+	a.modelChanged()
+	a.gitBackground(func() func() {
+		err := a.saveGitRemoteConfig(at, &with)
+		return func() {
+			defer a.modelChanged()
+			here := rm.open && rm.saving && rm.tests == with.tests
+			if here {
+				rm.saving = false
+			}
+			switch {
+			case err != nil && here:
+				rm.testOK, rm.testMsg = false, gitWhy(err)
+				return
+			case err != nil:
+				a.notify("远端设置没有保存。%v", gitWhy(err))
+				return
+			case here:
+				a.closeGitRemoteModal()
+			}
+			delete(p.checked, at.ID)
+			if cur := a.gitSpace(); cur == nil || cur.ID != at.ID {
+				return
+			}
+			if p.busy == gitIdle {
+				p.failed = nil
+			}
+			p.look = true
+			a.refreshGitPanel()
+		}
+	})
 }
 
 func (a *App) gitRemoteModalView() {
@@ -326,13 +353,15 @@ func (a *App) gitRemoteModalView() {
 				})
 			}
 			type result struct {
-				testing, ok bool
-				text        string
+				saving, testing, ok bool
+				text                string
 			}
 			ui.Row().Style(s.MinHeight(20), s.MarginBottom(10), s.Align(s.Center)).Children(func() {
-				ui.DynamicOn(func() result { a.watchModel(); return result{rm.testing, rm.testOK, rm.testMsg} }, func(r result) {
+				ui.DynamicOn(func() result { a.watchModel(); return result{rm.saving, rm.testing, rm.testOK, rm.testMsg} }, func(r result) {
 					icon, ink, text := iconAlert, pal.err, r.text
 					switch {
+					case r.saving:
+						icon, ink, text = iconLoader, pal.dim, i18n.T("正在保存…")
 					case r.testing:
 						icon, ink, text = iconLoader, pal.dim, i18n.T("正在测试连接…")
 					case text == "":
@@ -354,12 +383,14 @@ func (a *App) gitRemoteModalView() {
 				})
 			})
 			ui.Row().Style(s.Gap(8)).Children(func() {
-				ui.DynamicOn(func() [2]bool { a.watchModel(); return [2]bool{rm.testing, strings.TrimSpace(rm.url) == ""} }, func(st [2]bool) {
-					a.button("git-rem-test", i18n.T("测试连接"), sbtnSecondary, st[0] || st[1]).OnClick(a.testGitRemote)
+				ui.DynamicOn(func() bool { a.watchModel(); return rm.testing || rm.saving || strings.TrimSpace(rm.url) == "" }, func(off bool) {
+					a.button("git-rem-test", i18n.T("测试连接"), sbtnSecondary, off).OnClick(a.testGitRemote)
 				})
 				ui.Spacer()
 				a.button("git-rem-cancel", i18n.T("取消"), sbtnSecondary, false).OnClick(a.closeGitRemoteModal)
-				a.button("git-rem-save", i18n.T("保存"), sbtnPrimary, false).OnClick(a.submitGitRemote)
+				ui.DynamicOn(func() bool { a.watchModel(); return rm.saving }, func(saving bool) {
+					a.button("git-rem-save", i18n.T("保存"), sbtnPrimary, saving).OnClick(a.submitGitRemote)
+				})
 			})
 		})
 	}, func(panel ui.Element) { panel.Style(s.Padding(17, 20, 16, 20)) })

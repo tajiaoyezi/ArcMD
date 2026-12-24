@@ -7,11 +7,11 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/Ciao1019/ArcMD/internal/fsutil"
 	"github.com/go-git/go-git/v5"
@@ -21,13 +21,29 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
-// InTheWayError tells of a file that another version would replace although no
-// commit has it, nor would one take it: .gitignore lists it, or its name
-// differs only in case from the one Git knows.
-type InTheWayError struct{ Path string }
+// InTheWayError tells of what is at a path where another version has something
+// else.
+type InTheWayError struct {
+	Path string
+	Is   InTheWay
+}
+
+// InTheWay is what is in the way.
+type InTheWay int
+
+const (
+	// NotCommitted is a file no commit has, nor would one take it: .gitignore
+	// lists it, or its name differs only in case from the one Git knows.
+	NotCommitted InTheWay = iota
+	// IsFolder is a folder where the version has a file.
+	IsFolder
+	// IsNoFolder is a file or a link where the version has a folder.
+	IsNoFolder
+)
 
 func (e *InTheWayError) Error() string {
-	return fmt.Sprintf("%q is in the way, and no commit has it", e.Path)
+	why := map[InTheWay]string{NotCommitted: "no commit has it", IsFolder: "it is a folder", IsNoFolder: "it is no folder"}
+	return fmt.Sprintf("%q is in the way, %s", e.Path, why[e.Is])
 }
 
 // fileChange takes a file from one version to another. An entry without a hash
@@ -82,7 +98,7 @@ func (ch *fileChange) apply(root string, repo *git.Repository) error {
 	switch {
 	case errors.Is(err, errFolder):
 		if os.Remove(dst) != nil {
-			return &InTheWayError{ch.rel}
+			return &InTheWayError{ch.rel, IsFolder}
 		}
 		now = &diskFile{}
 	case err != nil:
@@ -189,15 +205,15 @@ func (f *diskFile) holds(hash plumbing.Hash) bool {
 
 // store puts the file into the repository, where it takes the place of old,
 // and returns its entry.
-func (f *diskFile) store(repo *git.Repository, old *index.Entry) (object.TreeEntry, error) {
+func (f *diskFile) store(repo *git.Repository, old *index.Entry, modes bool) (object.TreeEntry, error) {
 	data := f.data
 	mode, err := filemode.NewFromOSFileMode(f.info.Mode())
 	if err != nil {
 		return object.TreeEntry{}, err
 	}
 	if old != nil {
-		if runtime.GOOS == "windows" {
-			mode = old.Mode // nothing on this system tells it
+		if !modes {
+			mode = old.Mode
 		}
 		if isText(data) && bytes.Contains(data, crlf) {
 			was, err := readBlob(repo, old.Hash)
@@ -214,8 +230,30 @@ func (f *diskFile) store(repo *git.Repository, old *index.Entry) (object.TreeEnt
 	return object.TreeEntry{Mode: mode, Hash: hash}, err
 }
 
-// isText keeps the line endings of everything else as they are.
-func isText(data []byte) bool { return utf8.Valid(data) && !bytes.Contains(data, []byte{0}) }
+// tellsModes says whether files here show who may run them. Windows has nothing
+// like that, nor have some disks, for which Git then sets core.fileMode.
+func tellsModes(repo *git.Repository) bool {
+	cfg, err := repo.Config()
+	return runtime.GOOS != "windows" && (err != nil || !strings.EqualFold(cfg.Raw.Section("core").Option("filemode"), "false"))
+}
+
+// isText keeps the line endings of everything else as they are. It goes by the
+// rule of Git, which takes a text in any of the older encodings for one too.
+func isText(data []byte) bool {
+	shown, hidden := 0, 0
+	for i, c := range data {
+		switch {
+		case c == 0, c == '\r' && !bytes.HasPrefix(data[i+1:], lf):
+			return false
+		case c == '\r', c == '\n':
+		case c < ' ' && !strings.ContainsRune("\b\t\f\x1b", rune(c)), c == 127:
+			hidden++
+		default:
+			shown++
+		}
+	}
+	return shown/128 >= hidden
+}
 
 func withLF(data []byte) []byte { return bytes.ReplaceAll(data, crlf, lf) }
 
@@ -230,7 +268,7 @@ func withCRLF(data []byte) []byte {
 // far as this system can tell: Windows has no executable files and often no
 // links, and what cannot be there is not taken for deleted. What a submodule
 // holds, and which version of it the space goes with, is left to other Git
-// programs.
+// programs. So is what is behind a junction, a folder to them and a link here.
 func workingStatus(root string, repo *git.Repository, wt *git.Worktree) (git.Status, error) {
 	st, err := wt.Status()
 	if err != nil {
@@ -240,6 +278,10 @@ func workingStatus(root string, repo *git.Repository, wt *git.Worktree) (git.Sta
 	if err != nil {
 		return nil, err
 	}
+	modes := tellsModes(repo)
+	maps.DeleteFunc(st, func(rel string, s *git.FileStatus) bool {
+		return s.Worktree == git.Untracked && (fsutil.IsTemp(rel) || isJunction(filepath.Join(root, rel)))
+	})
 	for _, e := range idx.Entries {
 		if e.Mode == filemode.Submodule {
 			maps.DeleteFunc(st, func(rel string, _ *git.FileStatus) bool { return strings.HasPrefix(rel, e.Name+"/") })
@@ -247,7 +289,7 @@ func workingStatus(root string, repo *git.Repository, wt *git.Worktree) (git.Sta
 		s := st[e.Name]
 		switch {
 		case s == nil, isIgnoredPath(e.Name):
-		case e.Mode == filemode.Submodule, s.Worktree == git.Deleted && !systemHolds(e.Name):
+		case e.Mode == filemode.Submodule, s.Worktree == git.Deleted && (!systemHolds(e.Name) || behindJunction(root, e.Name)):
 			s.Worktree = git.Unmodified
 		case s.Worktree == git.Modified:
 			dst, err := resolveRepoPath(root, e.Name)
@@ -258,12 +300,21 @@ func workingStatus(root string, repo *git.Repository, wt *git.Worktree) (git.Sta
 			if err != nil || f.info == nil || !f.holds(e.Hash) {
 				continue
 			}
-			if mode, err := filemode.NewFromOSFileMode(f.info.Mode()); runtime.GOOS == "windows" || err == nil && mode == e.Mode {
+			if mode, err := filemode.NewFromOSFileMode(f.info.Mode()); !modes || err == nil && mode == e.Mode {
 				s.Worktree = git.Unmodified
 			}
 		}
 	}
 	return st, nil
+}
+
+func behindJunction(root, rel string) bool {
+	for dir := path.Dir(rel); dir != "."; dir = path.Dir(dir) {
+		if isJunction(filepath.Join(root, dir)) {
+			return true
+		}
+	}
+	return false
 }
 
 // stageAll has the index list the files as they are now, without those Git
@@ -286,6 +337,7 @@ func stageAll(root string, repo *git.Repository, wt *git.Worktree) error {
 		}
 		listed[e.Name] = e
 	}
+	modes := tellsModes(repo)
 	var changes []fileChange
 	for rel, s := range st {
 		if s.Worktree == git.Unmodified || isIgnoredPath(rel) {
@@ -302,7 +354,7 @@ func stageAll(root string, repo *git.Repository, wt *git.Worktree) error {
 				return fmt.Errorf("%s: %w", rel, err)
 			}
 			if f.info != nil {
-				if ch.to, err = f.store(repo, listed[rel]); err != nil {
+				if ch.to, err = f.store(repo, listed[rel], modes); err != nil {
 					return err
 				}
 				ch.written = f.info
@@ -349,16 +401,18 @@ func writeBlob(repo *git.Repository, data []byte) (plumbing.Hash, error) {
 // somebody wrote since. What a repository has of ArcMD's own folder is changed
 // where that can be done: the panel does not show it, so nobody could help.
 func applyChanges(root string, repo *git.Repository, wt *git.Worktree, changes []fileChange) (undo func(), err error) {
-	var made []*fileChange
+	var made []func()
 	undo = func() {
-		for _, ch := range slices.Backward(made) {
-			back := fileChange{rel: ch.rel, from: ch.to, to: ch.from}
-			_ = back.apply(root, repo)
+		for _, back := range slices.Backward(made) {
+			back()
 		}
 	}
 	// Files that go do so first. A folder may have to make way for a file, and
 	// two names that differ only in case are one file on many disks.
 	for _, stays := range []bool{false, true} {
+		if stays {
+			made = append(made, renameFolders(root, repo, changes)...)
+		}
 		for i := range changes {
 			ch := &changes[i]
 			if ch.to.Hash.IsZero() == stays {
@@ -366,7 +420,10 @@ func applyChanges(root string, repo *git.Repository, wt *git.Worktree, changes [
 			}
 			err := ch.apply(root, repo)
 			if ch.made {
-				made = append(made, ch)
+				made = append(made, func() {
+					back := fileChange{rel: ch.rel, from: ch.to, to: ch.from}
+					_ = back.apply(root, repo)
+				})
 			}
 			if err == nil || isIgnoredPath(ch.rel) {
 				continue
@@ -374,13 +431,69 @@ func applyChanges(root string, repo *git.Repository, wt *git.Worktree, changes [
 			undo()
 			if errors.Is(err, ErrDirtyWorktree) {
 				if st, serr := workingStatus(root, repo, wt); serr == nil && (st[ch.rel] == nil || st[ch.rel].Worktree == git.Unmodified) {
-					err = &InTheWayError{ch.rel}
+					err = &InTheWayError{ch.rel, NotCommitted}
 				}
 			}
 			return nil, err
 		}
 	}
 	return undo, nil
+}
+
+// renameFolders gives folders on the disk the names they have in changes, once
+// the files that go are gone. A folder whose name got another case is still
+// there under the old one when it holds something else, a file that Git ignores
+// for one, and Git would see new names for all that is written into it.
+func renameFolders(root string, repo *git.Repository, changes []fileChange) (undo []func()) {
+	was := map[string]string{}
+	goes := map[string]bool{}
+	for _, ch := range changes {
+		if ch.to.Hash.IsZero() {
+			goes[ch.rel] = true
+			for dir := path.Dir(ch.rel); dir != "."; dir = path.Dir(dir) {
+				was[strings.ToLower(dir)] = dir
+			}
+		}
+	}
+	renamed := map[string]string{}
+	for _, ch := range changes {
+		if ch.to.Hash.IsZero() {
+			continue
+		}
+		for dir := path.Dir(ch.rel); dir != "."; dir = path.Dir(dir) {
+			if old := was[strings.ToLower(dir)]; old != "" && old != dir {
+				renamed[dir] = old
+			}
+		}
+	}
+	if len(renamed) == 0 {
+		return nil
+	}
+	listed, err := repo.Storer.Index()
+	if err != nil {
+		return nil
+	}
+	// A folder comes before those in it.
+	for _, dir := range slices.Sorted(maps.Keys(renamed)) {
+		old := renamed[dir]
+		if path.Base(old) == path.Base(dir) || slices.ContainsFunc(listed.Entries, func(e *index.Entry) bool {
+			return strings.HasPrefix(e.Name, old+"/") && !goes[e.Name]
+		}) {
+			continue
+		}
+		in, err := treePath(root, dir)
+		if err != nil {
+			continue
+		}
+		from := filepath.Join(filepath.Dir(in), path.Base(old))
+		// On a disk that tells them apart, both may be there.
+		a, err := os.Lstat(from)
+		b, berr := os.Lstat(in)
+		if err == nil && berr == nil && os.SameFile(a, b) && os.Rename(from, in) == nil {
+			undo = append(undo, func() { _ = os.Rename(in, from) })
+		}
+	}
+	return undo
 }
 
 // indexChanges has the index list the files as changed. With the size and the
@@ -473,6 +586,10 @@ func moveTo(root string, repo *git.Repository, wt *git.Worktree, branch plumbing
 	if err != nil {
 		return "", err
 	}
+	was, err := repo.Reference(branch, false)
+	if err != nil && !errors.Is(err, plumbing.ErrReferenceNotFound) {
+		return "", err
+	}
 	var changes []fileChange
 	for _, rel := range allPaths(from, to) {
 		if from[rel] == to[rel] {
@@ -488,10 +605,12 @@ func moveTo(root string, repo *git.Repository, wt *git.Worktree, branch plumbing
 	if err != nil {
 		return "", err
 	}
-	was, _ := repo.Reference(branch, false)
-	err = repo.Storer.SetReference(plumbing.NewHashReference(branch, commit))
+	if err := replaceRef(repo, was, plumbing.NewHashReference(branch, commit)); err != nil {
+		undo()
+		return "", err
+	}
 	// From here on the name of branch is taken, and it may lead to HEAD.
-	if err == nil && head.Type() == plumbing.HashReference {
+	if head.Type() == plumbing.HashReference {
 		kept, err = keepStray(repo, head.Hash())
 	}
 	if err == nil {
@@ -517,9 +636,44 @@ func moveTo(root string, repo *git.Repository, wt *git.Worktree, branch plumbing
 	return "", err
 }
 
-// replaceKept takes the file at rel to the version to. keep copies what it
-// holds first, unless that is known, which can be found elsewhere.
+// ErrBranchMoved is returned when another Git program has committed while
+// ArcMD was about to move the same branch.
+var ErrBranchMoved = errors.New("another Git program has moved the branch")
+
+// replaceRef puts ref in the place of was, which is nil when there was none.
+func replaceRef(repo *git.Repository, was, ref *plumbing.Reference) error {
+	now, err := repo.Storer.Reference(ref.Name())
+	switch {
+	case errors.Is(err, plumbing.ErrReferenceNotFound):
+		now = nil
+	case err != nil:
+		return err
+	}
+	if (now == nil) != (was == nil) || now != nil && *now != *was {
+		return ErrBranchMoved
+	}
+	return repo.Storer.SetReference(ref)
+}
+
+// replaceKept takes the file at rel to the version to, as keptChange does.
 func replaceKept(root string, repo *git.Repository, rel string, to object.TreeEntry, known plumbing.Hash, keep func(rel string) error) (fileChange, error) {
+	for {
+		ch, err := keptChange(root, repo, rel, to, known, keep)
+		if err != nil {
+			return ch, err
+		}
+		// What somebody wrote in between gets a copy as well.
+		if err := ch.apply(root, repo); !errors.Is(err, ErrDirtyWorktree) {
+			return ch, err
+		}
+	}
+}
+
+// keptChange is the change of the file at rel, whatever it holds, to the
+// version to. keep copies what it holds first, unless that is known, which can
+// be found elsewhere. The repository gets it as well, so that the change can be
+// taken back.
+func keptChange(root string, repo *git.Repository, rel string, to object.TreeEntry, known plumbing.Hash, keep func(rel string) error) (fileChange, error) {
 	ch, err := changeOf(rel, object.TreeEntry{}, to)
 	if err != nil {
 		return ch, err
@@ -528,20 +682,22 @@ func replaceKept(root string, repo *git.Repository, rel string, to object.TreeEn
 	if err != nil {
 		return ch, err
 	}
-	for {
-		now, err := readDisk(dst)
-		if err != nil {
-			return ch, err
-		}
-		if !now.hash.IsZero() && !now.holds(to.Hash) && (known.IsZero() || !now.holds(known)) {
-			if err := keep(rel); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return ch, err
-			}
-		}
-		ch.from = object.TreeEntry{Mode: to.Mode, Hash: now.hash}
-		// Whoever wrote in between gets a copy as well.
-		if err := ch.apply(root, repo); !errors.Is(err, ErrDirtyWorktree) {
+	now, err := readDisk(dst)
+	switch {
+	case errors.Is(err, errFolder):
+		return ch, nil // it goes with the files in it
+	case err != nil || now.info == nil:
+		return ch, err
+	}
+	if !now.holds(to.Hash) && (known.IsZero() || !now.holds(known)) {
+		if err := keep(rel); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return ch, err
 		}
 	}
+	mode, err := filemode.NewFromOSFileMode(now.info.Mode())
+	if err == nil && repo.Storer.HasEncodedObject(now.hash) != nil {
+		_, err = writeBlob(repo, now.data)
+	}
+	ch.from = object.TreeEntry{Mode: mode, Hash: now.hash}
+	return ch, err
 }

@@ -161,3 +161,23 @@ func TestCreateFileAtomicLinkFallbackAndErrExist(t *testing.T) {
 		t.Fatalf("temporary files leaked: %v, %v", entries, err)
 	}
 }
+
+func TestIsTemp(t *testing.T) {
+	var temp string
+	linkFile = func(from, to string) error {
+		temp = from
+		return os.Link(from, to)
+	}
+	defer func() { linkFile = os.Link }()
+	if err := CreateFileAtomic(filepath.Join(t.TempDir(), "note.md"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !IsTemp(temp) {
+		t.Errorf("%s was being written", temp)
+	}
+	for _, name := range []string{"note.md", ".note.md", "note.1.tmp", ".note.tmp", ".note.v1.tmp", ".1.tmp", ".tmp", "a/.note.md.1.tmp/b.md"} {
+		if IsTemp(name) {
+			t.Errorf("%s is a file of the user", name)
+		}
+	}
+}

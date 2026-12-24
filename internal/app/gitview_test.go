@@ -433,6 +433,22 @@ func TestGitDiscardKeepsWhatWasWritten(t *testing.T) {
 		d.has("「周会纪要」刚刚又改过，没有放弃它的改动。")
 	})
 
+	t.Run("a document whose name has another case now", func(t *testing.T) {
+		d := setUp(t)
+		if _, err := os.Lstat(filepath.Join(d.root, "WELCOME.md")); err != nil {
+			t.Skip("this disk tells them apart")
+		}
+		d.must(os.Rename(filepath.Join(d.root, "Welcome.md"), filepath.Join(d.root, "welcome.md")))
+		d.a.refreshGitPanel()
+		d.settle()
+		d.menu("Welcome.md")
+		d.press("放弃改动…")
+		d.press("放弃改动")
+		if d.has("「Welcome.md」没有被删除，它现在叫「welcome.md」。"); !d.exists("welcome.md") {
+			t.Fatal("the document is gone")
+		}
+	})
+
 	t.Run("a deleted document", func(t *testing.T) {
 		d := setUp(t)
 		discard(d, gitDemoOld, "文件会恢复成上次提交的样子。")

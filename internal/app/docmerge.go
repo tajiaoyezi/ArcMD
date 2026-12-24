@@ -1375,7 +1375,12 @@ func (m *docMerge) readWhole(done func()) {
 	if d := a.residentDocument(m.space.ID, m.rel); d != nil && !a.flushDocs([]*document{d}) {
 		return
 	}
-	root, rel, hash := m.space.Root, m.rel, pm.RemoteHash
+	root, rel, theirs, hash := m.space.Root, m.rel, m.rel, pm.RemoteHash
+	for _, cf := range pm.Conflicts {
+		if cf.Path == rel && cf.RemotePath != "" {
+			theirs = cf.RemotePath
+		}
+	}
 	type result struct {
 		whole *mergeWhole
 		err   error
@@ -1396,7 +1401,7 @@ func (m *docMerge) readWhole(done func()) {
 		if err != nil {
 			return result{err: err}
 		}
-		if w.sides[1].data, w.sides[1].exists, err = v.New(rel); err != nil {
+		if w.sides[1].data, w.sides[1].exists, err = v.New(theirs); err != nil {
 			return result{err: err}
 		}
 		for i := range w.sides {
