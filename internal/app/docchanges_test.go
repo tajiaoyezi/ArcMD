@@ -708,6 +708,35 @@ func TestReviewShowsTheLastReading(t *testing.T) {
 	}
 }
 
+// The file is saved, or committed, after its versions were read and before the
+// page shows them.
+func TestReviewOfAFileThatChangesMeanwhile(t *testing.T) {
+	for _, commits := range []bool{false, true} {
+		d := newDocDemo(t)
+		var shows []func()
+		d.a.gitPanel.background = func(work func() func()) { shows = append(shows, work()) }
+		d.a.gitReview(gitDemoMinutes, "")
+		d.a.gitPanel.background = nil
+		if len(shows) != 1 {
+			t.Fatalf("setup: read %d times", len(shows))
+		}
+		if d.add(gitDemoMinutes, "\n又一段。\n"); commits {
+			gitCommitAt(t, d.root, "补一段", "", "我", d.now)
+		}
+		d.a.checkDisk()
+		d.a.refreshGitState(true)
+		d.settle()
+		d.noReview()
+		shows[0]()
+		d.settle()
+		if commits {
+			d.noReview()
+		} else if !strings.Contains(d.page(), "又一段。") {
+			t.Fatal("the page shows an older text")
+		}
+	}
+}
+
 // The versions of a file come while the user is somewhere else already.
 func TestReviewThatComesTooLate(t *testing.T) {
 	for name, c := range map[string]struct {

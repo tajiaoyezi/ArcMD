@@ -249,6 +249,7 @@ type App struct {
 	homeReview  *docReview // shows in the place of the space's home
 	reviewAsked int        // grows as a review is asked for, and as the user goes elsewhere
 	reviewReads int        // how often versions were read for a review
+	reviewsOld  int        // the last of these readings that began before something changed
 	side        sideDock
 	// rightPanelShown is the animated width of what is right of the document:
 	// the assistant, the comments or the side panel. lowerPanelShown is the

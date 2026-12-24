@@ -373,6 +373,9 @@ func (r *docReview) cover(d *document, came bool) {
 		came = true
 	}
 	r.show(d, came)
+	if r.nth <= r.a.reviewsOld {
+		r.a.refreshReviews(r.cloud) // this one was still being read then
+	}
 }
 
 // read reads the versions in the background and gives them to done, with the
@@ -790,6 +793,7 @@ func (a *App) reviews() []*docReview {
 // again, or those since the last sync, as after a save, a commit or a sync. A
 // file without changes shows as itself.
 func (a *App) refreshReviews(cloud bool) {
+	a.reviewsOld = a.reviewReads
 	sp, same := a.gitSpace(), spacegit.SameFile
 	if cloud {
 		same = bytes.Equal // the sync takes other line endings too
