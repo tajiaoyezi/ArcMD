@@ -409,14 +409,20 @@ func TestDiscardOfALinkAndAMode(t *testing.T) {
 	// Git finds out by itself when a disk knows no modes, and notes it.
 	writeTestFile(t, root, ".git/config", readTestFile(t, root, ".git/config")+"[core]\n\tfileMode = false\n")
 	is("on such a disk", "two.md", 0o755, 1)
-	c, err := CommitAll(root, "Link", "", "", "")
-	must(t, err)
-	repo, err := openRepo(root)
-	must(t, err)
-	files, err := commitFiles(repo, plumbing.NewHash(c.Hash))
-	must(t, err)
-	if got := files["one.md"].Mode; got != filemode.Regular {
-		t.Fatalf("committed as %v", got)
+	for _, want := range []filemode.FileMode{filemode.Regular, filemode.Symlink} {
+		if want == filemode.Symlink { // takes the place of the document
+			must(t, os.Remove(doc))
+			must(t, os.Symlink("two.md", doc))
+		}
+		c, err := CommitAll(root, "Link", "", "", "")
+		must(t, err)
+		repo, err := openRepo(root)
+		must(t, err)
+		files, err := commitFiles(repo, plumbing.NewHash(c.Hash))
+		must(t, err)
+		if got := files["one.md"].Mode; got != want {
+			t.Fatalf("committed as %v, want %v", got, want)
+		}
 	}
 }
 

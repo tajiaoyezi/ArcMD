@@ -81,9 +81,25 @@ func (a *App) flushDocs(docs []*document) bool {
 	return true
 }
 
+// relOr is where the document that was at rel is now. Saving one may name it
+// for its title. At rel there may also be a folder, or a file that is not open.
+func (d *document) relOr(rel string) string {
+	if d != nil {
+		return d.rel
+	}
+	return rel
+}
+
+// documentsIn lists the open documents that go along with the file or folder
+// at rel.
+func (a *App) documentsIn(sp *space.Space, rel string) []*document {
+	return slices.DeleteFunc(a.residentDocuments(), func(d *document) bool { return d.space != sp || !within(d.rel, rel) })
+}
+
 // confirmLeaveDocs flushes immediately when autosave is enabled, or opens the
 // Save / Don't Save / Cancel dialog when autosave is disabled and any of docs
-// has unsaved edits.
+// has unsaved edits. Either way a document may have another name afterwards,
+// for its title.
 func (a *App) confirmLeaveDocs(docs []*document, proceed func()) bool {
 	if a.autosaveEnabled() {
 		return a.flush()

@@ -836,8 +836,8 @@ func (a *App) gitEnd(d gitData, cue gitCue) {
 }
 
 // gitLater runs fn after a part of a motion took ms, or at once when nothing
-// moves. Another operation or another space drops it, and left runs when the
-// space is left first.
+// moves. Another operation or another space drops it. A step that must not be
+// lost has left, which runs when the space is left first.
 func (a *App) gitLater(ms float32, fn func(), left ...func()) {
 	p := &a.gitPanel
 	if ms <= 0 || p.fx.still() || a.mainCtx == nil {
@@ -845,10 +845,14 @@ func (a *App) gitLater(ms float32, fn func(), left ...func()) {
 		return
 	}
 	id := p.opID
-	p.leaving = left
+	if left != nil {
+		p.leaving = left
+	}
 	a.mainCtx.After(millis(ms), func() {
 		if p.opID == id {
-			p.leaving = nil
+			if left != nil {
+				p.leaving = nil
+			}
 			fn()
 			a.modelChanged()
 		}

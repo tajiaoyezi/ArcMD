@@ -2403,8 +2403,11 @@ func (a *App) togglePin(sp *space.Space, rel string) {
 		return
 	}
 	if sp.IsPinned(rel) {
-		if d := a.openDocs[place{sp.ID, rel}]; d != nil && d != a.doc && !a.confirmLeaveDocs([]*document{d}, func() { a.togglePin(sp, rel) }) {
-			return
+		if d := a.openDocs[place{sp.ID, rel}]; d != nil && d != a.doc {
+			if !a.confirmLeaveDocs([]*document{d}, func() { a.togglePin(sp, d.rel) }) {
+				return
+			}
+			rel = d.rel
 		}
 		sp.Unpin(rel)
 		a.saveState()
@@ -2452,12 +2455,13 @@ func (a *App) trash(rel string) {
 		a.forgetExternal(sp, rel)
 		return
 	}
-	p, err := resolveFile(sp, rel)
-	if err != nil {
+	doc := a.residentDocument(sp.ID, rel)
+	if !a.confirmLeaveDocs(a.documentsIn(sp, rel), func() { a.trash(doc.relOr(rel)) }) {
 		return
 	}
-	leaving := slices.DeleteFunc(a.residentDocuments(), func(d *document) bool { return d.space != sp || !within(d.rel, rel) })
-	if !a.confirmLeaveDocs(leaving, func() { a.trash(rel) }) {
+	rel = doc.relOr(rel)
+	p, err := resolveFile(sp, rel)
+	if err != nil {
 		return
 	}
 	kept, ok, commentArchID, kErr := a.keepDeletedChecked(sp.ID, sp.Name, sp.Root, rel)

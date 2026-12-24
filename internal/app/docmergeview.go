@@ -56,7 +56,7 @@ func (m *docMerge) textView(width float32) {
 			m.ed.SetOptions(m.options(width, dark))
 		}
 	})
-	a.watchStores(m.files, m.ed)
+	a.watchStores(m.files, m)
 }
 
 func (m *docMerge) options(width float32, dark bool) editor.Options {
@@ -633,6 +633,7 @@ func (m *docMerge) writeOwn(p *mergePlace) {
 	m.writing, p.choice = p, chooseNone
 	if p.draft == nil {
 		p.draft = m.draft(p)
+		p.began = editor.ExportMarkdown(p.draft.Committed())
 	}
 	m.put()
 	m.a.modelChanged()
@@ -680,7 +681,7 @@ func renewIDs(b *model.Block) {
 
 // takeOwn takes what the user wrote, unless that is nothing.
 func (m *docMerge) takeOwn(p *mergePlace) {
-	if !p.writes() {
+	if !writesText(p.draft) {
 		return
 	}
 	m.mergeText.write(p, p.draft.Committed())

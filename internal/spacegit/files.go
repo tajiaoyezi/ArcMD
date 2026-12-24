@@ -84,7 +84,9 @@ func (ch *fileChange) apply(root string, repo *git.Repository) error {
 	}
 	if from.Mode == filemode.Submodule {
 		ch.made, from = true, object.TreeEntry{}
-		_ = os.Remove(dst)
+		if info, err := os.Lstat(dst); err == nil && info.IsDir() {
+			_ = os.Remove(dst)
+		}
 		if to.Hash.IsZero() {
 			return nil
 		}
@@ -225,7 +227,7 @@ func (f *diskFile) store(repo *git.Repository, old object.TreeEntry, modes bool)
 		return object.TreeEntry{}, err
 	}
 	switch {
-	case modes:
+	case modes, mode == filemode.Symlink:
 	case !old.Hash.IsZero():
 		mode = old.Mode
 	case mode == filemode.Executable:
@@ -539,6 +541,30 @@ func indexChanges(repo *git.Repository, changes []fileChange) error {
 			e.ModifiedAt, e.Size = ch.written.ModTime(), uint32(ch.written.Size())
 		}
 		idx.Entries = append(idx.Entries, e)
+	}
+	return repo.Storer.SetIndex(idx)
+}
+
+// indexVersion has the index list the files of a commit and nothing else.
+func indexVersion(repo *git.Repository, commit plumbing.Hash) error {
+	files, err := commitFiles(repo, commit)
+	if err != nil {
+		return err
+	}
+	idx, err := repo.Storer.Index()
+	if err != nil {
+		return err
+	}
+	idx.Entries = slices.DeleteFunc(idx.Entries, func(e *index.Entry) bool {
+		is, ok := files[e.Name]
+		if !ok || e.Stage != index.Merged || e.Hash != is.Hash || e.Mode != is.Mode {
+			return true
+		}
+		delete(files, e.Name)
+		return false
+	})
+	for rel, e := range files {
+		idx.Entries = append(idx.Entries, &index.Entry{Name: rel, Hash: e.Hash, Mode: e.Mode})
 	}
 	return repo.Storer.SetIndex(idx)
 }

@@ -76,7 +76,7 @@ func (a *App) reviewText(r *docReview, width float32) {
 			r.ed.SetOptions(r.options(width, dark))
 		}
 	})
-	a.watchStores(r.files, r.ed)
+	a.watchStores(r.files, r)
 	if r.seen {
 		return
 	}
@@ -190,9 +190,9 @@ func (a *App) ownStore(d *document, target string, of *database.Store) *database
 	return own.Store
 }
 
-// watchStores has ed, a page of d that only shows databases, show them as they
-// are now.
-func (a *App) watchStores(d *document, ed *editor.Editor) {
+// watchStores has c, which loads its files with d and only shows databases, show
+// them as they are now.
+func (a *App) watchStores(d *document, c pageCover) {
 	ui.Watch(func() string {
 		a.watchModel()
 		changed := ""
@@ -207,7 +207,9 @@ func (a *App) watchStores(d *document, ed *editor.Editor) {
 		return changed
 	}, func(changed, _ string) {
 		if changed != "" {
-			ed.RefreshResources()
+			for _, ed := range c.editors() {
+				ed.RefreshResources()
+			}
 		}
 	})
 }

@@ -80,11 +80,14 @@ type mergePlace struct {
 	choice mergeChoice
 	own    mergeVersion   // what the user wrote instead
 	draft  *editor.Editor // where they write that, used or not
+	began  string         // what draft had in it at first, as Markdown
 	both   []string       // the lines of both sides once they were put together
 }
 
 // writes reports whether the user began to write a text for p.
-func (p *mergePlace) writes() bool { return p.draft != nil && writesText(p.draft) }
+func (p *mergePlace) writes() bool {
+	return p.draft != nil && writesText(p.draft) && editor.ExportMarkdown(p.draft.Committed()) != p.began
+}
 
 // wantsOwn reports whether p is to have the text the user wrote, as far as
 // they decided.
@@ -1170,7 +1173,7 @@ func (m *mergeText) carry(was *mergeText) mergeAgain {
 	out := mergeAgain{mergeText: m, now: map[*mergePlace]*mergePlace{}}
 	for _, p := range was.places {
 		if q := m.same(p); q != nil {
-			q.choice, q.own, q.draft = p.choice, p.own, p.draft
+			q.choice, q.own, q.draft, q.began = p.choice, p.own, p.draft, p.began
 			out.now[p] = q
 		} else if p.choice != chooseNone || p.writes() {
 			out.lost = append(out.lost, p)
@@ -1179,7 +1182,7 @@ func (m *mergeText) carry(was *mergeText) mergeAgain {
 	for _, p := range out.lost {
 		if p.writes() {
 			if q := m.like(p); q != nil {
-				q.draft = p.draft
+				q.draft, q.began = p.draft, p.began
 				out.now[p] = q
 			}
 		}

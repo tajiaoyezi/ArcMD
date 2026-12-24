@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/history"
 	"github.com/egoist/mygo/ui"
@@ -106,5 +107,39 @@ func TestVersionGraphemeDiffAndMilestones(t *testing.T) {
 	data, err := os.ReadFile(labelsPath)
 	if err != nil || !strings.Contains(string(data), "归档 v2") {
 		t.Fatalf("expected labels.json to contain renamed milestone, err=%v data=%q", err, string(data))
+	}
+}
+
+// The versions of a database can be compared and brought back.
+func TestDatabaseVersions(t *testing.T) {
+	a, tt := newTestApp(t)
+	a.newDatabaseNamed("", "Tasks")
+	settle(tt)
+	for i, title := range []string{"First plan", "Second plan"} {
+		if err := a.doc.dbView.Store.SetTitle(title); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now().Add(time.Duration(i-2) * time.Hour)
+		if err := history.Record(root(a), a.doc.rel, a.doc.text(), at, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.openVersions()
+	settle(tt)
+	for i, v := range a.versions.versions {
+		if text, err := history.Read(root(a), a.doc.rel, v); err == nil && strings.Contains(text, "First plan") {
+			a.selectVersion(i)
+		}
+	}
+	tt.Frame()
+	if !tt.HasText("First plan") || !tt.HasText("Second plan") {
+		t.Fatalf("no difference shows: %q", tt.Texts())
+	}
+	if err := tt.Click("恢复此版本"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if got := a.doc.dbView.Store.Database().Title; got != "First plan" || a.versions.open {
+		t.Fatalf("the title is %q, still open %v", got, a.versions.open)
 	}
 }

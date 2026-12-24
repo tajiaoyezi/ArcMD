@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1030,6 +1031,100 @@ func TestMergeTakesTheRestAroundWhatIsWritten(t *testing.T) {
 	}
 }
 
+// To take the rest from a side leaves alone what the user is writing.
+func TestMergeTakesTheRestWhileOneIsWritten(t *testing.T) {
+	const own = "先给内测用户，再给大家用。"
+	d := newMergeDemo(t, gitDemoMinutes)
+	d.tap("解决冲突")
+	d.writeOwn(own, false)
+	m := d.merge()
+	d.tap("全部采用")
+	d.tap("剩下的都采用本机的写法")
+	m.chooseRest(1) // from a menu that was open all the time
+	settleMerge(d.tt)
+	if m.writing != m.places[0] || m.places[0].choice != chooseNone || m.places[1].choice != chooseLocal || m.held != 0 {
+		t.Fatalf("got %d and %d, %d are counted, writing %v", m.places[0].choice, m.places[1].choice, m.held, m.writing != nil)
+	}
+	if rest := m.strip().buttons[0]; rest.do != stripDoRest || !rest.off {
+		t.Fatalf("no other place is left to take: %+v", rest)
+	}
+	d.tap("用这段")
+	d.tap("完成合并")
+	settleGit(d.tt)
+	if got := d.read(gitDemoMinutes); !strings.Contains(got, own) || !strings.Contains(got, mergeTodoMine) {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// A merge that is over is forgotten, whatever shows by then. The next conflict
+// of the document begins anew.
+func TestMergeThatIsOverIsForgotten(t *testing.T) {
+	const own = "先给内测用户，再给大家用。"
+	for name, end := range map[string]func(t *testing.T) (d *gitDemo, told []string){
+		"the disk has the same": func(t *testing.T) (*gitDemo, []string) {
+			d := newDiskDemo(t)
+			d.write(gitDemoMinutes, d.a.doc.text())
+			d.a.checkDisk()
+			settleMerge(d.tt)
+			d.tap("逐处选择")
+			return d, nil
+		},
+		"Escape at once": func(t *testing.T) (*gitDemo, []string) {
+			d := newDiskDemo(t)
+			d.tap("逐处选择")
+			d.writeOwn(own, true)
+			d.must(d.tt.Click("完成合并"))
+			d.tt.Advance(60 * time.Millisecond)
+			d.tt.Key(0, ui.KeyEscape)
+			return d, nil
+		},
+		"put off meanwhile": func(t *testing.T) (*gitDemo, []string) {
+			d := newMergeDemo(t, gitDemoMinutes)
+			d.tap("解决冲突")
+			d.writeOwn(own, true)
+			d.tap("采用本机")
+			release := d.held()
+			d.must(d.tt.Click("完成合并"))
+			d.tt.Advance(400 * time.Millisecond)
+			d.must(d.tt.Click("以后再说"))
+			release()
+			settleGit(d.tt)
+			return d, nil
+		},
+		"another space shows": func(t *testing.T) (*gitDemo, []string) {
+			d := newMergeDemo(t, gitDemoMinutes, gitDemoRoadmap)
+			home, other := d.a.state.ActiveSpace(), d.another("读书")
+			d.tap("解决冲突")
+			d.writeOwn(own, true)
+			d.tap("采用本机")
+			release := d.held()
+			d.must(d.tt.Click("完成合并"))
+			d.tt.Advance(400 * time.Millisecond)
+			d.visit(other)
+			release()
+			settleGit(d.tt)
+			return d, d.visit(home)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, told := end(t)
+			settleMerge(d.tt)
+			if len(d.a.merges) != 0 || d.a.doc.conflict {
+				t.Fatalf("%d merges are left, in conflict %v", len(d.a.merges), d.a.doc.conflict)
+			}
+			if slices.Contains(told, "「周会纪要」的冲突已经不在了") || d.kept(gitDemoMinutes, own) > 1 {
+				t.Fatalf("the text is used, and still kept: %q", told)
+			}
+			d.a.doc.ed.SetSelection(0, 0)
+			d.a.doc.ed.ReplaceText(nil, "又改了")
+			d.write(gitDemoMinutes, "# 别处\n\n完全不同的一篇。\n")
+			d.a.checkDisk()
+			settleMerge(d.tt)
+			d.has("用磁盘上的版本", "保留我的修改", "逐处选择")
+		})
+	}
+}
+
 // The file that was deleted is there again while the user is asked which side
 // to take whole.
 func TestMergeOfAFileThatIsBack(t *testing.T) {
@@ -1103,26 +1198,43 @@ func TestDiskConflictWithANewerArcMD(t *testing.T) {
 	for _, newer := range []bool{false, true} {
 		a, tt, w := watchApp(t)
 		d := &gitDemo{t: t, a: a, tt: tt, root: root(a), now: time.Now()}
-		d.write(rel, encode("# 旧文档\n\n第一段。\n"))
+		d.write(rel, encode("第一段。\n"))
 		a.refreshTree()
 		a.open(rel)
 		settleMerge(tt)
 		a.doc.ed.SetSelection(0, 0)
-		a.doc.ed.ReplaceText(nil, "新")
+		a.doc.ed.ReplaceText(nil, "{待定} ") // which is no JSON
 		tt.Frame()
-		theirs := encode("# 旧文档\n\n第一段，别处改过。\n")
-		if newer {
-			theirs = regexp.MustCompile(`"version": \d+`).ReplaceAllString(theirs, fmt.Sprintf(`"version": %d`, model.CurrentVersion+1))
+		writes := func(newer bool) {
+			theirs := encode("第一段，别处改过。\n")
+			if newer {
+				theirs = regexp.MustCompile(`"version": \d+`).ReplaceAllString(theirs, fmt.Sprintf(`"version": %d`, model.CurrentVersion+1))
+			}
+			if unread(rel, theirs) != newer || unread(rel, a.doc.text()) {
+				t.Fatalf("%q and %q", theirs, a.doc.text())
+			}
+			d.write(rel, theirs)
+			w.fire(t, a, tt, written(rel))
+			settleMerge(tt)
 		}
-		if unread(rel, theirs) != newer {
-			t.Fatalf("setup: %q", theirs)
-		}
-		d.write(rel, theirs)
-		w.fire(t, a, tt, written(rel))
-		settleMerge(tt)
+		writes(newer)
 		d.has("用磁盘上的版本", "保留我的修改")
 		if d.offers("逐处选择") == newer {
 			t.Fatalf("a newer one: %v, offers its places: %v", newer, !newer)
+		}
+		if newer {
+			continue
+		}
+		d.tap("逐处选择")
+		if m := d.merge(); len(m.places) != 1 {
+			t.Fatalf("%d places", len(m.places))
+		}
+		// It gets a newer one after the user put that off.
+		d.tap("以后再说")
+		writes(true)
+		d.has("用磁盘上的版本", "保留我的修改")
+		if d.offers("逐处选择") || d.offers("解决冲突") {
+			t.Fatal("there is nothing to choose among any more")
 		}
 	}
 }
@@ -1145,6 +1257,159 @@ func TestMergeWhenArcMDCloses(t *testing.T) {
 	}
 	if n := d.kept(gitDemoMinutes, own); n != 1 {
 		t.Fatalf("%d versions with the text", n)
+	}
+}
+
+// ArcMD waits for Git before it closes, while the user writes on. Nothing is
+// decided by that, and all of the text is kept.
+func TestMergeWhenArcMDClosesLater(t *testing.T) {
+	const first, rest = "先给内测用户", "，再给大家用。"
+	d := newSyncDemo(t, gitDemoMinutes, mergeDemoMinutes, persistedConflict{})
+	d.tap("解决冲突")
+	d.writeOwn(first, false)
+	d.closing()
+	d.a.gitPanel.ensure()
+	d.a.gitPanel.running[d.a.state.ActiveSpace().ID] = 1 // a push that is on its way
+	if d.a.closeMain(&fakeMainWindow{}, "windows") {
+		t.Fatal("closed while Git works")
+	}
+	if n := d.merge().decided(); n != 0 || d.kept(gitDemoMinutes, first) != 1 {
+		t.Fatalf("%d places are decided, %d versions have the text", n, d.kept(gitDemoMinutes, first))
+	}
+	d.tt.Type(rest)
+	settleMerge(d.tt)
+	d.a.gitPanel.running = map[string]int{}
+	if !d.a.closeMain(&fakeMainWindow{}, "windows") || d.kept(gitDemoMinutes, first+rest) != 1 {
+		t.Fatalf("%d versions have all of the text", d.kept(gitDemoMinutes, first+rest))
+	}
+}
+
+// Before the user is done with a text for a database it is none. It is kept all
+// the same, for them to read.
+func TestMergeOwnTextThatIsNoDatabase(t *testing.T) {
+	d := newDatabaseDemo(t, renameTasks(t, "本周任务"), renameTasks(t, "任务清单"))
+	d.a.gitResolve(docDemoTasks)
+	settleMerge(d.tt)
+	d.tap("自己改")
+	ed := d.merge().places[0].draft
+	before, _, _ := strings.Cut(ed.Text(), "本周任务")
+	ed.SetSelection(ui.UTF16Len(before), ed.Len()) // with the quote behind it
+	d.tt.Type("灰度任务")
+	settleMerge(d.tt)
+	d.a.gitAbortMerge()
+	settleGit(d.tt)
+	d.tells("你写的内容已经存进版本历史")
+	d.must(d.tt.Click("查看"))
+	settleMerge(d.tt)
+	d.has("版本历史 · 任务", `"title": "灰度任务`)
+	d.lacks("恢复此版本")
+}
+
+// 自己改 begins with what stands there when that is a table or code. Nothing
+// is kept of it when the user does not touch it.
+func TestMergeNothingIsWritten(t *testing.T) {
+	for kind, text := range map[string]string{
+		"code":   "```go\nfmt.Println(%s)\n```",
+		"table":  "| 项目 | 数量 |\n| --- | --- |\n| 问题 | %s |",
+		"toggle": "<details>\n<summary>一共 %s 个</summary>\n\n先看这里。\n\n</details>",
+	} {
+		for _, write := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, written %v", kind, write), func(t *testing.T) {
+				var sides [3]string
+				for i, n := range [...]string{"1", "2", "3"} {
+					sides[i] = "# 说明\n\n第一段。\n\n" + fmt.Sprintf(text, n) + "\n\n完。\n"
+				}
+				d := newSyncDemo(t, gitDemoMinutes, sides, persistedConflict{})
+				d.tap("解决冲突")
+				d.tap("自己改")
+				ed := d.merge().writing.draft
+				if ed.Text() == "" {
+					t.Fatal("setup: it begins with nothing")
+				}
+				if write {
+					ed.SetSelection(ed.Len(), ed.Len())
+					ed.ReplaceText(nil, "0")
+					d.tt.Frame()
+				}
+				d.tt.Key(0, ui.KeyEscape)
+				settleMerge(d.tt)
+				d.a.savePersistedConflicts(nil)
+				d.a.checkDisk()
+				if told := d.soon("你写的内容已经存进版本历史"); told != write || d.kept(gitDemoMinutes, "说明") > 0 != write {
+					t.Fatalf("told %v, %d versions", told, d.kept(gitDemoMinutes, "说明"))
+				}
+			})
+		}
+	}
+}
+
+// What the user wrote is in the versions of the document, also when that has a
+// window of its own.
+func TestMergeOwnTextOfAWindow(t *testing.T) {
+	const own = "先给内测用户，再给大家用。"
+	d := newSyncDemo(t, gitDemoMinutes, mergeDemoMinutes, persistedConflict{})
+	d.a.open(gitDemoIdeas)
+	settleMerge(d.tt)
+	var win *fakeWindow
+	d.a.newWindow = func(title string, view func(), close func() bool) windowHandle {
+		win = &fakeWindow{title: title, view: view, close: close}
+		return win
+	}
+	d.a.openInWindow(d.a.state.ActiveSpace(), gitDemoMinutes)
+	settleMerge(d.tt)
+	there := *d
+	there.tt = ui.NewTester(win.view, 900, 700)
+	settleMerge(there.tt)
+	tap := func(label string) {
+		t.Helper()
+		there.tap(label)
+		settleMerge(d.tt) // both have one clock
+		settleMerge(there.tt)
+	}
+	tap("解决冲突")
+	tap("自己改")
+	there.tt.Type(own)
+	tap("用这段")
+	d.a.savePersistedConflicts(nil)
+	d.a.refreshMerges()
+	d.tells("你写的内容已经存进版本历史")
+	d.must(d.tt.Click("查看"))
+	settleMerge(d.tt)
+	if v := d.a.versions; !v.open || v.for_ != d.a.doc || d.a.doc.rel != gitDemoMinutes || len(d.a.windows) != 0 {
+		t.Fatalf("open %v, %q shows, %d windows", v.open, d.a.doc.rel, len(d.a.windows))
+	}
+}
+
+// A database that stands in the places to decide about shows what is changed in
+// it meanwhile.
+func TestMergePlacesShowAChangedDatabase(t *testing.T) {
+	var sides [3]string
+	for i, h := range [...]float32{400, 420, 440} {
+		sides[i] = "# 手册\n\n先看这一节。\n\n" + editor.FormatDatabaseEmbed(editor.DatabaseEmbedSpec{Target: docDemoTasks, Height: h}, "| 名称 |\n| --- |\n| 发布清单 |") + "\n\n再继续。\n"
+	}
+	d := newSyncDemo(t, "手册.md", sides, persistedConflict{})
+	writeTasks(t, d.root)
+	d.a.refreshTree()
+	d.a.toggleSidebar()
+	d.tt.Resize(1500, 1400)
+	settleMerge(d.tt)
+	d.tap("解决冲突")
+	done := func() (n int) {
+		for _, text := range d.tt.Texts() {
+			if text == "已完成" {
+				n++
+			}
+		}
+		return n
+	}
+	if n := done(); n != 0 {
+		t.Fatalf("setup: %d are done", n)
+	}
+	setTask(t, d.root, "回归测试", "已完成")
+	d.a.filesChanged(d.a.state.ActiveSpace().ID, []mygo.FileEvent{written(docDemoTasks), written("任务/回归测试.md")})
+	settleMerge(d.tt)
+	if n := done(); n != 2 {
+		t.Fatalf("%d of the two places show it", n)
 	}
 }
 

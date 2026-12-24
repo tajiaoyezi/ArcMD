@@ -242,7 +242,7 @@ func TestGitGoesOnInAnotherSpace(t *testing.T) {
 // The user goes to another space while the commit is made, right after it, or
 // goes and comes back.
 func TestGitCommitIsPushedFromAnotherSpace(t *testing.T) {
-	for _, when := range []string{"during the commit", "after it", "and back"} {
+	for _, when := range []string{"during the commit", "after it", "after it, reading again", "and back"} {
 		for _, refused := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, refused %v", when, refused), func(t *testing.T) {
 				d := newGitDemo(t)
@@ -256,11 +256,14 @@ func TestGitCommitIsPushedFromAnotherSpace(t *testing.T) {
 				p := &d.a.gitPanel
 				p.pushAfter = true
 				d.fill("提交说明", "写了三个文件")
-				if when == "after it" {
+				if strings.HasPrefix(when, "after it") {
 					d.a.gitSubmitCommit()
 					d.tt.Frame()
 					if p.busy != gitIdle || p.commitMsg != "" {
 						t.Fatalf("busy with %v, the message is %q", p.busy, p.commitMsg)
+					}
+					if when != "after it" {
+						d.a.gitReload()
 					}
 					told = d.visit(work)
 				} else {

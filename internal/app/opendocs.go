@@ -153,10 +153,11 @@ func (a *App) closeOpen(sp *space.Space, rel string) {
 	if a.split != nil {
 		a.syncSplit()
 		for i, p := range a.split.panes {
-			if p.doc != nil && p.doc.space == sp && p.doc.rel == rel {
-				if !a.confirmLeaveDocs([]*document{p.doc}, func() { a.closeOpen(sp, rel) }) {
+			if d := p.doc; d != nil && d.space == sp && d.rel == rel {
+				if !a.confirmLeaveDocs([]*document{d}, func() { a.closeOpen(sp, d.rel) }) {
 					return
 				}
+				rel = d.rel
 				group := a.split
 				count := len(group.panes)
 				a.closePane(i)
@@ -181,7 +182,7 @@ func (a *App) closeOpen(sp *space.Space, rel string) {
 					return
 				}
 			}
-		} else if !a.confirmLeaveDocs([]*document{closed}, func() { a.closeOpen(sp, rel) }) {
+		} else if !a.confirmLeaveDocs([]*document{closed}, func() { a.closeOpen(sp, closed.rel) }) {
 			return
 		}
 		a.rememberReadingPosition(closed)
@@ -191,10 +192,12 @@ func (a *App) closeOpen(sp *space.Space, rel string) {
 		a.retireClosedDocuments(closed)
 		return
 	}
-	if !a.confirmLeaveDocs([]*document{a.doc}, func() { a.closeOpen(sp, rel) }) {
+	closed := a.doc
+	if !a.confirmLeaveDocs([]*document{closed}, func() { a.closeOpen(sp, closed.rel) }) {
 		return
 	}
-	closed := a.doc
+	rel = closed.rel
+	p = place{sp.ID, rel}
 	a.rememberReadingPosition(closed)
 	delete(a.openDocs, p)
 	a.collapseClosedDatabase(sp, rel)

@@ -887,6 +887,34 @@ func folderMenuLabel(rel string) string {
 	return strings.ReplaceAll(rel, "/", " / ")
 }
 
+// closePicked closes several open documents at once.
+func (a *App) closePicked(sp *space.Space, rels []string) {
+	docs := make([]*document, len(rels))
+	for i, rel := range rels {
+		docs[i] = a.residentDocument(sp.ID, rel)
+	}
+	if !a.autosaveEnabled() && !a.confirmLeaveDocs(docs, func() {
+		for i, d := range docs {
+			rels[i] = d.relOr(rels[i])
+		}
+		a.closePicked(sp, rels)
+	}) {
+		return
+	}
+	// Close the active document last so focus hops once at the end.
+	for _, shown := range [...]bool{false, true} {
+		for i, d := range docs {
+			if rel := d.relOr(rels[i]); a.isShown(sp, rel) == shown {
+				a.closeOpen(sp, rel)
+				delete(a.picks, rel)
+			}
+		}
+	}
+	if len(a.picks) == 0 {
+		a.picksSpace = ""
+	}
+}
+
 // pickedMenu builds the context menu when right-clicking one of several
 // picked sidebar rows, mirroring Cra's PickedTabsMenu adapted to documents
 // and folders.
@@ -921,24 +949,7 @@ func (a *App) pickedMenu(m *editor.PopupMenu, sp *space.Space, rawGroup []string
 		}
 	}
 	if len(openPins) > 0 {
-		menuItem(m, iconCircleX, i18n.T("关闭并保持置顶")).OnClick(func() {
-			// Close the active document last so focus hops once at the end.
-			for _, p := range openPins {
-				if !a.isShown(sp, p) {
-					a.closeOpen(sp, p)
-					delete(a.picks, p)
-				}
-			}
-			for _, p := range openPins {
-				if a.isShown(sp, p) {
-					a.closeOpen(sp, p)
-					delete(a.picks, p)
-				}
-			}
-			if len(a.picks) == 0 {
-				a.picksSpace = ""
-			}
-		})
+		menuItem(m, iconCircleX, i18n.T("关闭并保持置顶")).OnClick(func() { a.closePicked(sp, openPins) })
 	}
 
 	allPinned := true
