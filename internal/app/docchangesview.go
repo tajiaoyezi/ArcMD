@@ -133,6 +133,7 @@ func (a *App) coverOptions(c pageCover, d, over *document, width float32, dark b
 	o.OutlineWidth, o.SetOutlineWidth = a.prefs.EffectiveOutlineWidth(), a.setOutlineWidth
 	o.OutlineDensity, o.OutlineRight = a.prefs.OutlineDensity, a.prefs.OutlineOnRight()
 	o.TrimImages, o.LoadRawImage = d.trimImages, d.rawImage
+	o.CachedLinkIcon = a.cachedLinkIcon(d)
 	o.OpenLink = func(url string) {
 		if c.own() || strings.Contains(url, "://") {
 			here(func() { a.followLink(url) })

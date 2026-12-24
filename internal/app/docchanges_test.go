@@ -9,6 +9,8 @@ import (
 	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -1052,4 +1054,27 @@ func TestDatabaseOnAPageToReadStaysAsItIs(t *testing.T) {
 			t.Fatalf("the database itself is in another order now: %q", got)
 		}
 	})
+}
+
+func TestReviewShowsTheIconOfACard(t *testing.T) {
+	const rel, page = "网页卡片.md", "https://example.com/guide"
+	d := newDocDemo(t)
+	icon := d.a.linkIconPath(page)
+	d.must(os.MkdirAll(filepath.Dir(icon), 0o755))
+	d.must(os.WriteFile(icon, encodePNG(t, 32, 32), 0o600))
+	card := func(title string) string {
+		return "# 资料\n\n<a href=\"" + page + "\" data-arcmd-link-view=\"card\">" + title + "</a>\n"
+	}
+	d.write(rel, card("入门指南"))
+	d.commit("资料", "", "林夏", d.now)
+	d.write(rel, card("新手指南"))
+	d.a.refreshTree()
+	d.a.refreshGitState(true)
+	d.settle()
+	d.a.gitReview(rel, "")
+	d.settle()
+	r := d.review()
+	if d.a.coverOptions(r, r.files, r.over, 800, false).CachedLinkIcon(page) == nil {
+		t.Fatal("the card has no icon")
+	}
 }

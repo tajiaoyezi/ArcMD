@@ -384,6 +384,10 @@ func TestCompareSaysWhatChanged(t *testing.T) {
 	quote := func(last *document.Block) *document.Block {
 		return &document.Block{ID: "q", Kind: "blockquote", Children: []*document.Block{para, last}}
 	}
+	link := text("paragraph", "见 ")
+	link.Runs = append(link.Runs, document.Run{Text: "https://example.com/guide", Style: document.Style{
+		Link: "https://example.com/guide", Web: document.LinkDisplay{Label: "入门指南"}.WebLink(),
+	}})
 	diagram := text("code", "graph LR\nA --> B")
 	diagram.Language = "mermaid"
 	database := ImportMarkdown(FormatDatabaseEmbed(DatabaseEmbedSpec{Target: "任务.db.md"}, "| 名称 |\n| --- |\n| 清单 |")).Blocks[0]
@@ -416,6 +420,9 @@ func TestCompareSaysWhatChanged(t *testing.T) {
 			b.Children = append(b.Children, &document.Block{ID: "c", Kind: "column", Children: []*document.Block{text("paragraph", "")}})
 		}, "2 栏 → 3 栏"},
 		{"language and place of code", code, func(b *document.Block) { b.Language, b.Indent = "rust", 1 }, "Go → Rust、增加缩进"},
+		{"label of a link that shows its address", link, func(b *document.Block) {
+			b.Runs[1].Style.Web = document.LinkDisplay{Label: "新手指南"}.WebLink()
+		}, "链接文字"},
 	}
 	// Moved into a list item or a toggle, a block may look the same.
 	for name, b := range map[string]*document.Block{
@@ -639,6 +646,9 @@ func TestCompareEmbeds(t *testing.T) {
 	database := func(target, view string, height float32, rows string) string {
 		return FormatDatabaseEmbed(DatabaseEmbedSpec{Target: target, ViewID: view, Height: height}, "| 名称 |\n| --- |\n"+rows)
 	}
+	card := func(title string) string {
+		return `<a href="https://example.com/guide" data-arcmd-link-view="card" data-arcmd-summary="从安装到第一篇文档">` + title + "</a>"
+	}
 	tasks := database("任务.db.md", "table", 380, "| 清单 |")
 	for _, c := range []struct {
 		name, old, new string
@@ -646,6 +656,8 @@ func TestCompareEmbeds(t *testing.T) {
 	}{
 		{"whiteboard in the text", "```excalidraw\n" + board("rectangle") + "\n```", "```excalidraw\n" + board("ellipse") + "\n```", ""},
 		{"part of a note", "![[说明#安装]]", "![[说明#升级]]", ""},
+		{"card of a web page", card("入门指南，2026 年的版本"), card("入门指南，2027 年的版本"), ""},
+		{"card of a web page that was a link", "[入门指南](https://example.com/guide)", card("入门指南"), ""},
 		{"another database", tasks, database("项目.db.md", "table", 380, "| 清单 |"), ""},
 		{"view and height", tasks, database("任务.db.md", "board", 520, "| 清单 |"), "视图、高度"},
 		{"only the table for other programs", tasks, database("任务.db.md", "table", 380, "| 清单 |\n| 名单 |"), "快照"},
