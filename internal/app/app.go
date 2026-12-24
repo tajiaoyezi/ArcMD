@@ -1470,6 +1470,7 @@ func (a *App) showIn(sp *space.Space, rel string, shown ...func(*document)) bool
 	if sp == nil {
 		return false
 	}
+	a.showDraft(sp, rel)
 	then := func(d *document) {
 		a.reviewAsked++
 		d.review, a.homeReview = nil, nil // opened again, it is there to be written
@@ -1717,7 +1718,7 @@ func (a *App) goHistory(step int) {
 	if !a.confirmLeaveDocs(a.leavingCurrentDoc(), func() { a.goHistory(step) }) {
 		return
 	}
-	for a.canGo(step) {
+	for a.canGo(step) && !a.unsaved.open {
 		a.at += step
 		p := a.history[a.at]
 		if a.state.Get(p.space) == nil {
@@ -1744,6 +1745,10 @@ func (a *App) goHistory(step int) {
 			a.navDir, a.navAt = step, time.Time{}
 			return
 		}
+	}
+	if a.unsaved.open { // about what was written in the space it went to
+		a.at -= step
+		a.unsaved.proceed = func() { a.goHistory(step) }
 	}
 }
 

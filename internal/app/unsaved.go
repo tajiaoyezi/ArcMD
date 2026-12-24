@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/Ciao1019/ArcMD/internal/i18n"
+	"github.com/Ciao1019/ArcMD/internal/space"
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -119,6 +120,25 @@ func (a *App) confirmNavigation(proceed func()) bool {
 		})
 	}
 	return a.confirmLeaveDocs(a.leavingCurrentDoc(), proceed)
+}
+
+// showDraft shows the document the active space was left with when only its
+// editor has what was written there. Opening the document rel of sp in its
+// place then asks about that first.
+func (a *App) showDraft(sp *space.Space, rel string) {
+	active := a.state.ActiveSpace()
+	if a.doc != nil || active == nil || a.documentContext > 0 {
+		return
+	}
+	session := a.session(active.ID)
+	d := session.doc
+	if d == nil || !d.hasUnsavedChanges() || d.space == sp && d.rel == rel || inPins(d.space, d.rel) {
+		return
+	}
+	if group := session.split; group != nil && slices.ContainsFunc(group.panes, func(p *splitPane) bool { return p.doc == d }) {
+		return
+	}
+	a.doc, session.doc = d, nil
 }
 
 // leavingCurrentDoc returns the currently shown document if navigating away in
