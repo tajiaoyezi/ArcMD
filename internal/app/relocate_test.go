@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Ciao1019/ArcMD/internal/database"
 	"github.com/Ciao1019/ArcMD/internal/history"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 )
@@ -302,5 +303,100 @@ func TestMarkdownImageCollisionRebasesWithoutOverwriting(t *testing.T) {
 	}
 	if got, _ := vault.Read(dst.Root, "assets/md-1.png"); got != string(data) {
 		t.Fatal("numbered asset bytes mismatch")
+	}
+}
+
+// TestMoveAfterAChangeElsewhere moves or renames an open document that another
+// program changed just before, so that ArcMD has not heard of that yet. What
+// the other program wrote is found the next time, and not written over.
+func TestMoveAfterAChangeElsewhere(t *testing.T) {
+	const theirs = "\n别的程序写的一段。\n"
+	for how, move := range map[string]func(a *App, rel string){
+		"folder": func(a *App, rel string) { a.moveInto(rel, "Archive") },
+		"space":  func(a *App, rel string) { a.moveAcross(a.doc.space.ID, rel, a.state.Spaces[1].ID, "") },
+		"name": func(a *App, rel string) {
+			a.renameIn(a.doc.space, rel)
+			a.newName = "新名字"
+			a.commitRename()
+		},
+	} {
+		for _, typed := range []bool{false, true} {
+			t.Run(how, func(t *testing.T) {
+				a, tt := newTestApp(t)
+				a.state.Add("Work", t.TempDir())
+				root := a.state.ActiveSpace().Root
+				write := func(rel, text string) {
+					t.Helper()
+					full := filepath.Join(root, filepath.FromSlash(rel))
+					if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(full, []byte(text), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				const was = "# 笔记\n\n第一段。\n\n![](笔记.assets/图.png)\n"
+				write("Archive/别的.md", "# 别的\n")
+				write("笔记.assets/图.png", string(encodePNG(t, 8, 8))) // which gets another name with the document
+				write("笔记.md", was)
+				a.refreshTree()
+				a.open("笔记.md")
+				settle(tt)
+				write("笔记.md", was+theirs)
+				move(a, "笔记.md")
+				if a.doc.rel == "笔记.md" && a.doc.space.Root == root {
+					t.Fatal("it did not move")
+				}
+				if typed {
+					a.doc.ed.SetSelection(0, 0)
+					a.doc.ed.ReplaceText(nil, "我的")
+					a.flush()
+					if !a.doc.conflict {
+						t.Error("nothing is asked")
+					}
+				} else {
+					a.checkDisk()
+					if a.doc.conflict || !strings.Contains(a.doc.text(), "别的程序写的一段。") {
+						t.Errorf("the page has %q, conflict %v", a.doc.text(), a.doc.conflict)
+					}
+				}
+				if text, err := vault.Read(a.doc.space.Root, a.doc.rel); err != nil || !strings.Contains(text, theirs) || strings.Contains(text, "笔记.assets") != strings.Contains(a.doc.text(), "笔记.assets") {
+					t.Errorf("the file has %q, %v", text, err)
+				}
+			})
+		}
+	}
+}
+
+// TestMoveOfADatabaseChangedElsewhere is the same for a file that moves as it
+// is.
+func TestMoveOfADatabaseChangedElsewhere(t *testing.T) {
+	const rel = "任务.db.md"
+	a, tt := newTestApp(t)
+	work := a.state.Add("Work", t.TempDir())
+	root := a.state.ActiveSpace().Root
+	was, err := database.EncodeDatabaseMarkdown(database.NewDefault("任务", database.SourceConfig{Type: database.SourceFolder}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := strings.Replace(was, `"title": "任务"`, `"title": "别处改的名字"`, 1)
+	if err := vault.Write(root, rel, was); err != nil {
+		t.Fatal(err)
+	}
+	a.refreshTree()
+	a.open(rel)
+	settle(tt)
+	if now == was || a.doc.dbView == nil {
+		t.Fatalf("setup: %q", was)
+	}
+	if err := vault.Write(root, rel, now); err != nil {
+		t.Fatal(err)
+	}
+	if a.moveAcross(a.state.ActiveSpace().ID, rel, work.ID, "") == "" {
+		t.Fatal("it did not move")
+	}
+	a.checkDisk()
+	if !strings.Contains(a.doc.text(), "别处改的名字") {
+		t.Fatalf("the page has %q", a.doc.text())
 	}
 }
