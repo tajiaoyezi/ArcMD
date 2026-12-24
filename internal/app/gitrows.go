@@ -331,13 +331,6 @@ func gitPlainTitle(title string) bool {
 	return false
 }
 
-func gitFileIcon(rel string) *ui.SVG {
-	if isDisplayImageExt(rel) && !vault.IsDocument(rel) {
-		return iconImage
-	}
-	return fileIconGlyph(rel)
-}
-
 // gitFileName is the title of a document, and any other file's whole name.
 func gitFileName(rel string) string {
 	if !vault.IsDocument(rel) {
@@ -355,7 +348,7 @@ func gitCommitSays(n spacegit.CommitNode) []gitWord {
 	case len(n.Files) != 1:
 		says = gitSay(i18n.T("提交了 {}"), title)
 	case !gitPlainTitle(n.Title):
-		says = append(gitSay(i18n.T("提交了 {}"), title), gitWord{text: " "}, gitChip(gitFileIcon(n.Files[0].Path), gitFileName(n.Files[0].Path)))
+		says = append(gitSay(i18n.T("提交了 {}"), title), gitWord{text: " "}, gitChip(fileIconGlyph(n.Files[0].Path), gitFileName(n.Files[0].Path)))
 	default:
 		f := n.Files[0]
 		sentence := i18n.T("更新了 {}")
@@ -365,7 +358,7 @@ func gitCommitSays(n spacegit.CommitNode) []gitWord {
 		case spacegit.StatusDeleted:
 			sentence = i18n.T("删除了 {}")
 		}
-		says = gitSay(sentence, gitChip(gitFileIcon(f.Path), gitFileName(f.Path)))
+		says = gitSay(sentence, gitChip(fileIconGlyph(f.Path), gitFileName(f.Path)))
 	}
 	return append(says, gitNumbers(n.TotalAdd, n.TotalDel)...)
 }

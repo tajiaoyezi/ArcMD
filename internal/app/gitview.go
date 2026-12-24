@@ -154,7 +154,7 @@ func (a *App) sideTheme() *ui.Theme {
 func (v *gitView) swaps(text func() string, delay, ms, y float32, attrs ...s.Attr) {
 	first := true
 	ui.DynamicOn(text, func(t string) {
-		el := ui.Text(t).Style(attrs...)
+		el := ui.Text(t).Style(attrs...).TooltipTruncated()
 		if !first {
 			el.Style(v.fx.comes(delay, ms, y, 4))
 		}
@@ -297,7 +297,7 @@ func (v *gitView) branchButton() {
 			return i18n.T("现在不在任何分支上")
 		}
 		return fmt.Sprintf(i18n.T("当前分支：%s"), p.snap.Branch)
-	}).TooltipTruncated()
+	})
 	b.Children(func() {
 		v.swaps(func() string {
 			a.watchModel()
@@ -1110,7 +1110,7 @@ func (v *gitView) fileIcon(rel string, size float32) {
 		fileIconWithInk(rel, path.Base(rel), size, v.pal.dim)
 		return
 	}
-	ui.Icon(gitFileIcon(rel)).Style(s.FontSize(size), s.TextColor(v.pal.dim), s.NoShrink(true))
+	ui.Icon(fileIconGlyph(rel)).Style(s.FontSize(size), s.TextColor(v.pal.dim), s.NoShrink(true))
 }
 
 func (v *gitView) numbers(added, removed int) {
@@ -1872,7 +1872,7 @@ func (v *gitView) conflictCard(rel string) {
 		ui.Row().Style(s.Gap(9), s.Align(s.Center), s.Padding(8, 10, 8, 11), s.MinWidth(0)).Children(func() {
 			v.fileIcon(rel, 15)
 			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-				ui.Text(gitFileName(rel)).Style(s.FontWeight(600), s.FixedLineHeight(18), s.SingleLine(true))
+				ui.Text(gitFileName(rel)).Style(s.FontWeight(600), s.FixedLineHeight(18), s.SingleLine(true)).TooltipTruncated()
 				v.swaps(func() string {
 					switch st := get(); {
 					case st.done:

@@ -62,6 +62,7 @@ func TestFileIconGlyphsDistinct(t *testing.T) {
 		"epub":       "Novel.epub",
 		"html":       "Page.html",
 		"mdz":        "Bundle.mdz",
+		"picture":    "Photo.png",
 	}
 	seen := map[*ui.SVG]string{}
 	for kind, rel := range samples {
