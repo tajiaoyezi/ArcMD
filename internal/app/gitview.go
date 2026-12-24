@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -1371,10 +1372,8 @@ func (a *App) gitConflicts() []gitConflict {
 			c.says = "本机已经删除，远端改过"
 		case !cf.RemoteExists:
 			c.says = "远端已经删除，本机改过"
-		case isDisplayImageExt(cf.Path):
-			c.says = "两边都换过这张图"
 		default:
-			c.says = "两边都换过这个文件"
+			c.says = bothReplaced(cf.Path)
 		}
 		all = append(all, c)
 	}
@@ -1387,18 +1386,20 @@ func (a *App) gitConflicts() []gitConflict {
 	return all
 }
 
-// gitConflictCard is what the card of a file of the merge tells.
-func (a *App) gitConflictCard(rel string) sideConflict {
+// gitConflictCards is what the cards of the files of the merge tell.
+func (a *App) gitConflictCards() map[string]sideConflict {
+	cards := map[string]sideConflict{}
 	for _, c := range a.gitConflicts() {
 		switch {
-		case c.path != rel || c.done:
+		case c.done:
+			cards[c.path] = sideConflict{done: true, says: i18n.T("已合并")}
 		case c.whole:
-			return sideConflict{says: i18n.T(c.says)}
+			cards[c.path] = sideConflict{says: i18n.T(c.says)}
 		default:
-			return a.placesLeft(mergeGit, a.gitSpace(), rel, c.places, bothChanged)
+			cards[c.path] = a.placesLeft(mergeGit, a.gitSpace(), c.path, c.places, bothChanged)
 		}
 	}
-	return sideConflict{done: true, says: i18n.T("已合并")}
+	return cards
 }
 
 func (v *gitView) conflicts(comes func(int) s.Attr) {
@@ -1411,6 +1412,7 @@ func (v *gitView) conflicts(comes func(int) s.Attr) {
 			ui.Show(func() bool { a.watchModel(); return len(a.gitConflicts()) > 0 }, func() {
 				v.subhead(i18n.T("需要你决定"), func() string { a.watchModel(); return fmt.Sprint(a.gitPanelConflictCount()) }, nil, comes(0))
 			})
+			says := ui.NewMemoFunc(func() map[string]sideConflict { a.watchModel(); return a.gitConflictCards() }, maps.Equal)
 			ui.Box().Style(comes(1), s.Gap(8), s.Align(s.Start), s.Padding(0, 10, 8, 10), s.Columns(func() s.TrackList {
 				if v.below() {
 					return s.RepeatAutoFit(s.Fr(1).Min(240))
@@ -1425,7 +1427,13 @@ func (v *gitView) conflicts(comes func(int) s.Attr) {
 					}
 					return rels
 				}, func(rel string) string { return rel }, func(rel string) {
-					v.conflictCard("git-conflict-"+rel, rel, "", func() sideConflict { a.watchModel(); return a.gitConflictCard(rel) }, func() { a.gitResolve(rel) })
+					last := sideConflict{done: true, says: i18n.T("已合并")} // while it leaves
+					v.conflictCard("git-conflict-"+rel, rel, "", func() sideConflict {
+						if c, ok := says.Get()[rel]; ok {
+							last = c
+						}
+						return last
+					}, func() { a.gitResolve(rel) })
 				})
 			})
 			merged := func() []string {

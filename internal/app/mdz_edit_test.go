@@ -485,7 +485,7 @@ func TestMDZInPlaceEditExternalConflictAndMissing(t *testing.T) {
 		if len(waits) != 1 || waits[0].rel != a.doc.rel || !waits[0].whole {
 			t.Fatalf("the changes panel lists %+v for a binary .mdz disk conflict", waits)
 		}
-		if card, ok := a.cloudCard(waits[0].id()); !ok || card.says != "文件在别处改过" {
+		if card := a.cloudConflictCards()[waits[0].id()]; card.says != "文件在别处改过" {
 			t.Fatalf("the card of a binary .mdz disk conflict says %q", card.says)
 		}
 		a.cloudResolve(waits[0].id())

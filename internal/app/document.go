@@ -77,6 +77,7 @@ type document struct {
 	mdzHashKnown     bool
 	version          uint64
 	edited           time.Time
+	typed            bool // since the panels were told of it
 	editInputAt      time.Time
 	editInputVer     uint64
 	editInputRev     uint64
@@ -1590,12 +1591,8 @@ func (d *document) viewKey() string {
 	return fmt.Sprintf("editor:%p", d.ed)
 }
 
-func (d *document) autosaveWith(post func(func()), wake func(time.Duration)) {
-	c := ui.Current()
-	if d.isPDF() || d.isBook() {
-		return
-	}
-	d.pollAsyncSave()
+// noteEdits keeps when d was edited last.
+func (d *document) noteEdits() {
 	d.flushSourcePreviewEdits(false)
 	d.noteSourceText()
 	ver := d.ed.Version() + d.sourceVersion
@@ -1609,12 +1606,21 @@ func (d *document) autosaveWith(post func(func()), wake func(time.Duration)) {
 		ver = d.mdzVersion()
 	}
 	if ver != d.version {
-		edited := c.Now()
+		edited := ui.Current().Now()
 		if d.editInputVer == ver && !d.editInputAt.IsZero() && !d.editInputAt.After(edited) {
 			edited = d.editInputAt
 		}
-		d.version, d.edited = ver, edited
+		d.version, d.edited, d.typed = ver, edited, true
 	}
+}
+
+func (d *document) autosaveWith(post func(func()), wake func(time.Duration)) {
+	c := ui.Current()
+	if d.isPDF() || d.isBook() {
+		return
+	}
+	d.pollAsyncSave()
+	d.noteEdits()
 	if d.saving || d.conflict || d.missing || d.sourceModeComposing() || d.mdzComposing() || d.saveErr != nil && d.version == d.failedVersion {
 		return
 	}

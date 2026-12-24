@@ -45,6 +45,10 @@ func (c persistedConflict) remoteKnown() bool {
 	return c.RemoteETag != "" || c.RemoteSize > 0 || c.RemoteModUnix > 0
 }
 
+// whole reports whether the user takes one side whole: the file is no text that
+// could be put together, so the sync made a copy of the other side.
+func (c persistedConflict) whole() bool { return !isDiffableDocPath(c.Path) }
+
 // sameAs reports whether both are about the same versions of a file.
 func (c persistedConflict) sameAs(o persistedConflict) bool {
 	return c.SpaceID == o.SpaceID && c.Path == o.Path && c.ConflictCopyPath == o.ConflictCopyPath &&

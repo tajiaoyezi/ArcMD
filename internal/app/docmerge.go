@@ -127,7 +127,7 @@ func (a *App) conflictOf(d *document) (conflict, bool) {
 		}
 	}
 	if cf, ok := a.cloudConflictOf(d); ok {
-		return conflict{source: mergeCloud, space: d.space, rel: cf.Path, copy: cf.ConflictCopyPath != "" && cf.ConflictCopyPath == d.rel, cloud: cf}, true
+		return conflict{source: mergeCloud, space: d.space, rel: cf.Path, copy: cf.ConflictCopyPath != "" && cf.ConflictCopyPath == d.rel, whole: cf.whole(), cloud: cf}, true
 	}
 	return conflict{}, false
 }
@@ -161,10 +161,7 @@ func (a *App) gitTakenWhole(cf spacegit.MergeConflict) bool {
 // cloudConflictOf is what the cloud sync left to decide about d: it changed on
 // two devices, or it is the copy of a document that did.
 func (a *App) cloudConflictOf(d *document) (persistedConflict, bool) {
-	if d.isWhiteboard() || d.isPDF() || d.isBook() || d.isMDZ() {
-		return persistedConflict{}, false
-	}
-	for _, it := range a.loadPersistedConflicts() {
+	for _, it := range a.syncedConflicts() {
 		if it.SpaceID == d.space.ID && (it.Path == d.rel || it.ConflictCopyPath != "" && it.ConflictCopyPath == d.rel) {
 			return it, true
 		}
@@ -947,8 +944,10 @@ func (a *App) offerStrip(d *document) docStrip {
 		}
 		return st
 	case c.copy:
-		return docStrip{tone: stripWarn, icon: iconAlert, text: fmt.Sprintf(i18n.T("这是「%s」的冲突副本，内容来自云端"), vault.Title(c.rel)),
-			buttons: [3]stripButton{{do: stripDoSettle, label: i18n.T("合并到原文档"), primary: true}}}
+		if !c.whole {
+			settle.label = i18n.T("合并到原文档")
+		}
+		return docStrip{tone: stripWarn, icon: iconAlert, text: fmt.Sprintf(i18n.T("这是「%s」的冲突副本，内容来自云端"), vault.Title(c.rel)), buttons: [3]stripButton{settle}}
 	case a.conflictLocked(c):
 		return lockedStrip()
 	}
@@ -1007,6 +1006,7 @@ type mergeNote struct {
 	onto   place
 	source mergeSource
 	name   string
+	file   bool     // it is no document
 	was    docStrip // what the strip said, while the panel tells it first
 	ready  bool
 }
@@ -1033,7 +1033,7 @@ func (a *App) nextStrip(onto place) docStrip {
 	}
 	st := docStrip{tone: stripOK, icon: iconCheck}
 	next := stripButton{do: stripDoNextFile, primary: true}
-	if n.source == mergeGit {
+	if n.source == mergeGit || n.file || !a.cloudDocuments() {
 		st.text, next.label = gitPlural("「%s」已合并，还有 %d 个文件需要你决定", n.name, left), i18n.T("下一个")
 	} else {
 		st.text, next.label = gitPlural("这篇已合并并保存，还有 %d 篇需要你决定", left), i18n.T("下一篇")
@@ -1098,7 +1098,7 @@ func (m *docMerge) finish() {
 		m.tellCloud()
 		left := a.conflictsLeft(mergeCloud)
 		m.settled(left)
-		if p := a.cloudPlugin(); left == 0 && m.cloud.remoteKnown() && p != nil {
+		if p := a.cloudPlugin(); left == 0 && m.cloud.remoteKnown() && a.cloudSyncs(m.space.ID) {
 			// The other devices get the merged text at once.
 			a.runPluginCommand(p, "sync-now", map[string]any{"trigger": "post-merge"}, true)
 		} else if left == 0 {
@@ -1109,6 +1109,12 @@ func (m *docMerge) finish() {
 		a.refreshTree()
 		m.settled(0)
 	}
+	m.told()
+}
+
+// told has the panels know that the merge is over.
+func (m *docMerge) told() {
+	a := m.a
 	if m.source != mergeGit {
 		a.cloudMerged(m.conflict().id())
 	}
@@ -1194,7 +1200,7 @@ func (m *docMerge) settled(left int) {
 		for i := range was.buttons {
 			was.buttons[i].off = true
 		}
-		n := &mergeNote{onto: m.onto, source: m.source, name: gitFileName(m.rel), was: was}
+		n := &mergeNote{onto: m.onto, source: m.source, name: gitFileName(m.rel), file: !vault.IsDocument(m.rel), was: was}
 		a.mergeNote = n
 		a.after(420, func() {
 			n.ready = true
@@ -1257,8 +1263,8 @@ func (m *docMerge) tellGit(resolve func(root string) ([]spacegit.MergeConflict, 
 }
 
 // tellCloud has the next sync take the merged text for the newer one, and
-// takes the copy of the other side away.
-func (m *docMerge) tellCloud() {
+// takes the copy of the other side away. kept tells whether 最近删除 has it.
+func (m *docMerge) tellCloud() (kept bool) {
 	a, sp := m.a, m.space
 	if copy := m.cloud.ConflictCopyPath; copy != "" && copy != m.rel {
 		viewed := a.doc != nil && a.doc.space == sp && a.doc.rel == copy
@@ -1270,10 +1276,11 @@ func (m *docMerge) tellCloud() {
 		a.state.Forget(sp.ID, copy)
 		if full, err := vault.Resolve(sp.Root, copy); err == nil {
 			if _, err := os.Stat(full); err == nil {
-				kept, err := a.bin.Add(sp.ID, sp.Name, sp.Root, copy, time.Now())
+				item, err := a.bin.Add(sp.ID, sp.Name, sp.Root, copy, time.Now())
+				kept = err == nil
 				if failed := a.trashItem(full); failed != nil {
-					if err == nil {
-						_ = a.bin.Forget(kept)
+					if kept {
+						_, kept = a.bin.Forget(item), false
 					}
 					a.notify("将 %s 移到废纸篓失败。%v", path.Base(copy), failed)
 				}
@@ -1289,6 +1296,7 @@ func (m *docMerge) tellCloud() {
 	a.saveState()
 	a.refreshTree()
 	a.refreshSearch()
+	return kept
 }
 
 // tellSettled takes what was merged off the records of the cloud sync. A sync
@@ -1366,68 +1374,81 @@ func (w *mergeWhole) text(m *docMerge) string {
 }
 
 // readWhole reads both sides: this device's as the file is by now, and the
-// other one's from its commit.
+// other one's from its commit, or from the copy the sync made of it.
 func (m *docMerge) readWhole(done func()) {
 	a := m.a
-	pm := a.gitPanel.snap.PendingMerge
-	if pm == nil {
+	root, rel, copy, hash := m.space.Root, m.rel, m.cloud.ConflictCopyPath, ""
+	if m.source == mergeGit {
+		pm := a.gitPanel.snap.PendingMerge
+		if pm == nil {
+			return
+		}
+		hash = pm.RemoteHash
+	}
+	if !a.flushDocs([]*document{a.residentDocument(m.space.ID, rel), a.residentDocument(m.space.ID, copy)}) {
 		return
 	}
-	if d := a.residentDocument(m.space.ID, m.rel); d != nil && !a.flushDocs([]*document{d}) {
-		return
-	}
-	root, rel, hash := m.space.Root, m.rel, pm.RemoteHash
-	type result struct {
-		whole *mergeWhole
-		err   error
-	}
-	gitDo(a, func() result {
+	in := a.state.Active
+	a.inBackground(func() func() {
 		w := &mergeWhole{}
-		full, err := vault.Resolve(root, rel)
-		if err != nil {
-			return result{err: err}
-		}
-		switch w.sides[0].data, err = os.ReadFile(full); {
-		case err == nil:
-			w.sides[0].exists = true
-		case !fsutil.IsMissingFile(full, err):
-			return result{err: err}
-		}
-		v, err := spacegit.OpenVersions(root, hash)
-		if err != nil {
-			return result{err: err}
-		}
-		if w.sides[1].data, w.sides[1].exists, err = v.New(rel); err != nil {
-			return result{err: err}
+		err := w.sides[0].read(root, rel)
+		if err == nil && hash == "" {
+			err = w.sides[1].read(root, copy)
+		} else if err == nil {
+			var v *spacegit.Versions
+			if v, err = spacegit.OpenVersions(root, hash); err == nil {
+				w.sides[1].data, w.sides[1].exists, err = v.New(rel)
+			}
 		}
 		for i := range w.sides {
 			if side := &w.sides[i]; side.exists && (vault.IsWhiteboard(rel) || isDisplayImageExt(rel)) {
 				side.picture = versionImage(rel, side.data)
 			}
 		}
-		return result{whole: w}
-	}, func(r result) {
-		if r.err != nil {
-			a.notify("无法读取差异：%v", r.err)
-			return
+		return func() {
+			if a.state.Active != in {
+				return
+			}
+			if err != nil {
+				a.notify("无法读取差异：%v", err)
+				return
+			}
+			m.whole = w
+			done()
+			a.modelChanged()
 		}
-		m.whole = r.whole
-		done()
 	})
+}
+
+// read reads the file rel of the folder root as a side, unless it is gone.
+func (side *wholeSide) read(root, rel string) error {
+	full, err := vault.Resolve(root, rel)
+	if err != nil {
+		return err
+	}
+	side.data, err = os.ReadFile(full)
+	if side.exists = err == nil; fsutil.IsMissingFile(full, err) {
+		return nil
+	}
+	return err
 }
 
 // take takes a side whole.
 func (m *docMerge) take(side int) {
 	a := m.a
-	if m.whole == nil || m.whole.chosen != 0 || a.gitReady() == nil {
+	if m.whole == nil || m.whole.chosen != 0 || !m.ready() {
 		return
 	}
 	m.whole.chosen = side + 1
 	m.a.modelChanged()
 	a.after(700, func() {
-		if a.gitReady() == nil || !m.waits() {
+		if !m.ready() || !m.waits() {
 			m.whole.chosen = 0
 			a.modelChanged()
+			return
+		}
+		if m.source == mergeCloud {
+			m.takeCopy(side)
 			return
 		}
 		kept, keep := a.gitKeeps(m.space)
@@ -1439,4 +1460,56 @@ func (m *docMerge) take(side int) {
 			}
 		})
 	})
+}
+
+// takeCopy leaves this device's file as it is, or has it hold what the copy
+// does. 最近删除 gets the side that is not taken.
+func (m *docMerge) takeCopy(side int) {
+	a, sp, root, rel, copy := m.a, m.space, m.space.Root, m.rel, m.cloud.ConflictCopyPath
+	undecided := func() {
+		m.whole.chosen = 0
+		a.modelChanged()
+	}
+	if !a.flushDocs([]*document{a.residentDocument(sp.ID, rel), a.residentDocument(sp.ID, copy)}) {
+		undecided()
+		return
+	}
+	_, keep := a.gitKeeps(sp)
+	a.inBackground(func() func() {
+		var err error
+		if side == 1 {
+			err = replaceBy(root, rel, copy, keep)
+		}
+		return func() {
+			if err != nil {
+				a.notify("保存合并结果失败。%v", saveProblem(err))
+				undecided()
+				return
+			}
+			a.reloadOpenDocsForSpace(sp)
+			m.ended = true
+			kept, says := m.tellCloud(), ""
+			if kept || side == 1 {
+				says = i18n.T("没有采用的那份在「最近删除」里")
+			}
+			m.settled(a.conflictsLeft(mergeCloud))
+			a.gitToast(fmt.Sprintf(i18n.T("「%s」已合并并保存"), gitFileName(rel)), says, "", nil)
+			a.onDocumentSaved(sp.ID)
+			m.told()
+		}
+	})
+}
+
+// replaceBy has the file rel of the folder root hold what the file from does.
+// keep copies what it held first.
+func replaceBy(root, rel, from string, keep func(rel string) error) error {
+	defer fsutil.Exclusive()()
+	text, err := vault.Read(root, from)
+	if err == nil {
+		err = keep(rel)
+	}
+	if err == nil {
+		err = vault.Write(root, rel, text)
+	}
+	return err
 }

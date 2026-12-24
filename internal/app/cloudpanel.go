@@ -42,7 +42,7 @@ type cloudSpace struct {
 	read   bool // what changed is known
 	files  []cloudFile
 	synced time.Time           // when it was last synced
-	copies []persistedConflict // conflict copies the sync does not list
+	copies []persistedConflict // all conflict copies the sync does not list
 	places map[conflictID]int  // where the user has to decide
 	failed string              // why it could not be read; the rest is older
 }
@@ -62,9 +62,10 @@ type cloudPanelState struct {
 	checked  bool                  // the conflict copies are still there
 
 	reading *cloudReading
-	again   cloudExtent // what to read once that is done
-	queued  cloudExtent // what to read in a moment
-	asks    int         // how often the user asked to read again
+	again   cloudExtent          // what to read once that is done
+	queued  cloudExtent          // what to read in a moment
+	asks    int                  // how often the user asked to read again
+	writes  *plugin.FolderSpaces // what a sync under way writes
 
 	failed string // why the last sync did not work
 	synced bool   // a sync ended, and what it left is still to be read
@@ -109,7 +110,7 @@ func (a *App) toggleCloudPanel() {
 }
 
 func (a *App) openCloudPanel() {
-	if a.state.ActiveSpace() == nil {
+	if a.state.ActiveSpace() == nil || a.cfg.Phone {
 		return
 	}
 	a.leaveToSidePanel()
@@ -168,6 +169,23 @@ func (a *App) onCloudFilesChanged(spaceID string) {
 	a.mainCtx.After(180*time.Millisecond, run)
 }
 
+// cloudFollows has the panel show what the user typed into d and did not save,
+// once they pause. With autosave on it is told of that when it is saved.
+func (a *App) cloudFollows(d *document, now time.Time) {
+	if !a.cloud.open || d.isPDF() || d.isBook() {
+		return
+	}
+	if d.noteEdits(); !d.typed {
+		return
+	}
+	if wait := autosaveDelay - now.Sub(d.edited); wait > 0 {
+		a.wakeModelAfter(wait)
+		return
+	}
+	d.typed = false
+	a.onCloudFilesChanged(d.space.ID)
+}
+
 // onCloudSpace is told that another space is the current one, or that other
 // spaces are synced.
 func (a *App) onCloudSpace() {
@@ -197,7 +215,7 @@ func (a *App) refreshCloud(extent cloudExtent) {
 	synced := p.synced
 	a.stopReadingCloud()
 	if _, ok := p.spaces[here]; !ok && a.cloudSyncs(here) {
-		p.spaces[here] = cloudSpace{synced: lastCloudSync(a.cloudSyncStateDir(), here)}
+		p.spaces[here] = cloudSpace{synced: a.cloudSyncedAt(here)}
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	r := &cloudReading{space: here, synced: synced, stop: stop}
@@ -333,6 +351,27 @@ func (a *App) cloudSyncs(id string) bool {
 	return p != nil && slices.Contains(stringSliceValue(a.pluginConfig(p)["spaces"]), id)
 }
 
+// cloudMovedKey is the setting that holds when the user last had the files
+// synced to another place, in milliseconds. What the sync kept before is about
+// the place they were in.
+const cloudMovedKey = "movedAtMs"
+
+func (a *App) cloudMoved() time.Time {
+	if ms, ok := a.pluginConfig(a.cloudPlugin())[cloudMovedKey].(float64); ok {
+		return time.UnixMilli(int64(ms))
+	}
+	return time.Time{}
+}
+
+// cloudSyncedAt is when the space id was last synced to where it is synced now.
+func (a *App) cloudSyncedAt(id string) time.Time {
+	at := lastCloudSync(a.cloudSyncStateDir(), id)
+	if at.Before(a.cloudMoved()) {
+		return time.Time{}
+	}
+	return at
+}
+
 // cloudSync syncs all spaces now.
 func (a *App) cloudSync() {
 	if p := a.cloudPlugin(); p != nil {
@@ -342,9 +381,10 @@ func (a *App) cloudSync() {
 
 // cloudTells reports whether ArcMD tells how a sync ended, and leaves out what
 // the plugin says: the panel shows it, or there is something to decide about.
+// A phone has neither the panel nor the pages on which that is done.
 func (a *App) cloudTells(trigger string, failed bool) bool {
 	a.invalidateConflictsCache()
-	return trigger == "post-merge" || a.sideShows() == sideCloud || !failed && len(a.syncedConflicts()) > 0
+	return !a.cfg.Phone && (trigger == "post-merge" || a.sideShows() == sideCloud || !failed && len(a.syncedConflicts()) > 0)
 }
 
 // cloudSyncEnds is told that a sync of all spaces ended. reason is why it did
@@ -353,11 +393,17 @@ func (a *App) cloudTells(trigger string, failed bool) bool {
 func (a *App) cloudSyncEnds(reason, trigger string, quiet bool) {
 	p := &a.cloud
 	reason = cloudReason(reason)
+	if a.cloudPlugin() == nil {
+		reason = "" // the user turned it off meanwhile, which ended the sync
+	}
 	p.failed, p.synced = reason, p.open
 	a.invalidateConflictsCache()
 	a.refreshReviews(true)
 	a.refreshCloud(cloudAll)
 	a.modelChanged()
+	if a.cfg.Phone {
+		return
+	}
 
 	merged, waits, shows := trigger == "post-merge", a.syncedConflicts(), a.sideShows() == sideCloud
 	see, look := i18n.T("查看"), func() {
@@ -374,7 +420,11 @@ func (a *App) cloudSyncEnds(reason, trigger string, quiet bool) {
 		}
 	case len(waits) > 0:
 		if merged || !quiet {
-			a.gitToast(gitPlural("同步完成，%d 篇文档需要你决定", len(waits)), cloudNames(waits), see, look)
+			says := "同步完成，%d 篇文档需要你决定"
+			if !a.cloudDocuments() {
+				says = "同步完成，%d 个文件需要你决定"
+			}
+			a.gitToast(gitPlural(says, len(waits)), cloudNames(waits), see, look)
 		}
 	case merged:
 		a.gitToast(i18n.T("合并完成，已经上传到云端"), "", "", nil)
@@ -408,9 +458,15 @@ func cloudNames(waits []persistedConflict) string {
 		if len(names) == 3 {
 			return strings.Join(names, i18n.T("、")) + "…"
 		}
-		names = append(names, vault.Title(cf.Path))
+		names = append(names, gitFileName(cf.Path))
 	}
 	return strings.Join(names, i18n.T("、"))
+}
+
+// cloudDocuments reports whether what the user has to decide about are all
+// documents.
+func (a *App) cloudDocuments() bool {
+	return !slices.ContainsFunc(a.cloudConflicts(), func(c conflict) bool { return !vault.IsDocument(c.rel) })
 }
 
 // cloudRuns reports whether a sync is under way.
@@ -478,9 +534,11 @@ type cloudRoot struct {
 	space.Space
 	current  bool
 	syncs    bool
-	stateDir string // where the sync keeps what it did
-	versions string // where the older versions of its documents are
+	moved    time.Time // what the sync did before was with another place
+	stateDir string    // where the sync keeps what it did
+	versions string    // where the older versions of its documents are
 
+	writes    *plugin.FolderSpaces
 	unsaved   map[string][]byte // what the open documents would write
 	disk      map[string][3]string
 	conflicts []persistedConflict
@@ -502,8 +560,8 @@ func (a *App) cloudRoots(extent cloudExtent) []cloudRoot {
 
 func (a *App) cloudRoot(sp *space.Space) cloudRoot {
 	r := cloudRoot{
-		Space: *sp, current: sp == a.state.ActiveSpace(), syncs: a.cloudSyncs(sp.ID), stateDir: a.cloudSyncStateDir(), versions: a.historyRoot(sp),
-		unsaved: map[string][]byte{}, disk: map[string][3]string{},
+		Space: *sp, current: sp == a.state.ActiveSpace(), syncs: a.cloudSyncs(sp.ID), moved: a.cloudMoved(), stateDir: a.cloudSyncStateDir(), versions: a.historyRoot(sp),
+		writes: a.cloud.writes, unsaved: map[string][]byte{}, disk: map[string][3]string{},
 	}
 	r.ExternalFiles = maps.Clone(sp.ExternalFiles)
 	for _, d := range a.residentDocuments() {
@@ -547,7 +605,10 @@ func (r *cloudRoot) read(ctx context.Context) cloudSpace {
 	}
 	decide := func(cf persistedConflict) {
 		waits[cf.Path], waits[cf.ConflictCopyPath] = true, true
-		out.places[conflictID{mergeCloud, place{r.ID, cf.Path}}] = placesIn(cf.Path, r.texts(cf))
+		id := conflictID{mergeCloud, place{r.ID, cf.Path}}
+		if _, counted := out.places[id]; !counted && !cf.whole() {
+			out.places[id] = placesIn(cf.Path, r.texts(cf))
+		}
 	}
 	for _, cf := range r.conflicts {
 		decide(cf)
@@ -557,8 +618,7 @@ func (r *cloudRoot) read(ctx context.Context) cloudSpace {
 		listed[f.Path] = true
 	}
 	for _, f := range files {
-		rel, ok := parseConflictCopyPath(f.Path)
-		if ok && isDiffableDocPath(rel) && listed[rel] && !waits[rel] && !waits[f.Path] {
+		if rel, ok := parseConflictCopyPath(f.Path); ok && listed[rel] && !waits[f.Path] {
 			cf := persistedConflict{SpaceID: r.ID, SpaceName: r.Name, Path: rel, ConflictCopyPath: f.Path}
 			out.copies = append(out.copies, cf)
 			decide(cf)
@@ -567,11 +627,9 @@ func (r *cloudRoot) read(ctx context.Context) cloudSpace {
 	files = slices.DeleteFunc(files, func(f plugin.SpaceFileEntry) bool { return waits[f.Path] })
 
 	add := func(f cloudFile) { out.files = append(out.files, f) }
-	last, synced := persistedBaseline{}, false
-	if r.syncs {
-		if last, synced = readCloudBaseline(r.stateDir, r.ID); synced {
-			out.synced = lastCloudSync(r.stateDir, r.ID)
-		}
+	last, synced := r.baseline()
+	if synced {
+		out.synced = lastCloudSync(r.stateDir, r.ID)
 	}
 	out.read = synced || r.current
 	switch {
@@ -599,8 +657,25 @@ func (r *cloudRoot) read(ctx context.Context) cloudSpace {
 			}
 		}
 	}
+	if r.writes != nil {
+		// What a sync under way got from the cloud did not change here.
+		wrote := map[plugin.SpaceFileKey]bool{}
+		for _, f := range r.writes.Touched() {
+			wrote[f] = true
+		}
+		out.files = slices.DeleteFunc(out.files, func(f cloudFile) bool { return wrote[plugin.SpaceFileKey{SpaceID: r.ID, Path: f.path}] })
+	}
 	slices.SortFunc(out.files, cloudFile.compare)
 	return out
+}
+
+// baseline is how the files of the space were when it was last synced. ok is
+// false when it never was, or not to where it is synced now.
+func (r *cloudRoot) baseline() (last persistedBaseline, ok bool) {
+	if !r.syncs || lastCloudSync(r.stateDir, r.ID).Before(r.moved) {
+		return persistedBaseline{}, false
+	}
+	return readCloudBaseline(r.stateDir, r.ID)
 }
 
 // lastCloudSync is when the space id was last synced.
@@ -753,7 +828,7 @@ func (a *App) cloudConflicts() []conflict {
 		}
 	}
 	for _, cf := range a.syncedConflicts() {
-		add(conflict{source: mergeCloud, space: a.state.Get(cf.SpaceID), rel: cf.Path, cloud: cf})
+		add(conflict{source: mergeCloud, space: a.state.Get(cf.SpaceID), rel: cf.Path, whole: cf.whole(), cloud: cf})
 	}
 	slices.SortFunc(out, func(x, y conflict) int { return a.compareConflicts(x.id(), y.id()) })
 	return out
@@ -787,26 +862,30 @@ func (a *App) cloudCardIDs() []conflictID {
 
 var changedElsewhere = conflictSays{"文件在别处改过 · %d 处冲突", "文件在别处改过 · 都决定好了", "文件在别处改过 · 还剩 %d 处", "文件在别处改过"}
 
-// cloudCard is what the card of a file tells. ok is false once there is
-// nothing to decide about it.
-func (a *App) cloudCard(id conflictID) (card sideConflict, ok bool) {
+// cloudConflictCards is what the cards of the files tell.
+func (a *App) cloudConflictCards() map[conflictID]sideConflict {
+	cards := map[conflictID]sideConflict{}
+	for _, id := range a.cloud.merged {
+		cards[id] = sideConflict{done: true, says: i18n.T("已合并")}
+	}
 	for _, c := range a.cloudConflicts() {
-		if c.id() != id {
-			continue
-		}
+		id := c.id()
 		n, counted := a.cloud.spaces[id.space].places[id]
 		if !counted {
 			n = -1
 		}
 		switch {
+		case c.whole && c.source == mergeCloud:
+			cards[id] = sideConflict{says: i18n.T(bothReplaced(c.rel))}
 		case c.whole:
-			return sideConflict{says: i18n.T(changedElsewhere[3])}, true
+			cards[id] = sideConflict{says: i18n.T(changedElsewhere[3])}
 		case c.source == mergeDisk:
-			return a.placesLeft(mergeDisk, c.space, c.rel, n, changedElsewhere), true
+			cards[id] = a.placesLeft(mergeDisk, c.space, c.rel, n, changedElsewhere)
+		default:
+			cards[id] = a.placesLeft(mergeCloud, c.space, c.rel, n, bothChanged)
 		}
-		return a.placesLeft(mergeCloud, c.space, c.rel, n, bothChanged), true
 	}
-	return sideConflict{done: true, says: i18n.T("已合并")}, slices.Contains(a.cloud.merged, id)
+	return cards
 }
 
 // cloudResolve has the user decide about a file.
@@ -815,7 +894,7 @@ func (a *App) cloudResolve(id conflictID) {
 		if c.id() != id {
 			continue
 		}
-		if c.whole {
+		if c.whole && c.source == mergeDisk {
 			a.openAnywhere(id.space, id.rel) // the strip over it has both buttons
 			return
 		}
@@ -842,8 +921,8 @@ func (a *App) cloudMerged(id conflictID) {
 func (a *App) cloudUploadsAfter(n int) bool {
 	waits, begun := a.syncedConflicts(), false
 	for _, cf := range waits {
-		if !cf.remoteKnown() {
-			return false // only the next sync takes it
+		if !cf.remoteKnown() || !a.cloudSyncs(cf.SpaceID) {
+			return false // only the next sync takes it, or none
 		}
 		m := a.mergeAt(mergeCloud, a.state.Get(cf.SpaceID), cf.Path)
 		begun = begun || m != nil && m.open && !m.ended
@@ -866,7 +945,8 @@ func (a *App) openSpaceFile(id, rel string) {
 }
 
 // syncedConflicts lists what the sync left to decide, and the conflict copies
-// that were found beside their documents.
+// that were found beside their files, one after another when a file has more.
+// They are in the order the panel lists them.
 func (a *App) syncedConflicts() []persistedConflict {
 	p := &a.cloud
 	if !p.checked {
@@ -880,15 +960,16 @@ func (a *App) syncedConflicts() []persistedConflict {
 			}
 		}
 	}
-	listed := a.loadPersistedConflicts()
-	out := slices.Clone(listed)
+	out := slices.Clone(a.loadPersistedConflicts())
 	for _, sp := range a.state.Spaces {
 		for _, cf := range p.spaces[sp.ID].copies {
-			if !slices.ContainsFunc(listed, func(it persistedConflict) bool { return it.SpaceID == sp.ID && it.Path == cf.Path }) {
+			if !slices.ContainsFunc(out, func(it persistedConflict) bool { return it.SpaceID == sp.ID && it.Path == cf.Path }) {
 				out = append(out, cf)
 			}
 		}
 	}
+	at := func(cf persistedConflict) conflictID { return conflictID{mergeCloud, place{cf.SpaceID, cf.Path}} }
+	slices.SortStableFunc(out, func(x, y persistedConflict) int { return a.compareConflicts(at(x), at(y)) })
 	return out
 }
 
@@ -900,15 +981,15 @@ func (a *App) cloudCopied(wrote []plugin.SpaceFileKey) {
 	for _, f := range wrote {
 		rel, ok := parseConflictCopyPath(f.Path)
 		sp := a.state.Get(f.SpaceID)
-		if !ok || sp == nil || !isDiffableDocPath(rel) || !fileThere(sp, rel) || !fileThere(sp, f.Path) {
+		if !ok || sp == nil || !fileThere(sp, rel) || !fileThere(sp, f.Path) {
 			continue
 		}
 		known := p.spaces[sp.ID]
-		if slices.ContainsFunc(known.copies, func(cf persistedConflict) bool { return cf.Path == rel }) {
+		if slices.ContainsFunc(known.copies, func(cf persistedConflict) bool { return cf.ConflictCopyPath == f.Path }) {
 			continue
 		}
 		known.copies = append(slices.Clone(known.copies), persistedConflict{SpaceID: sp.ID, SpaceName: sp.Name, Path: rel, ConflictCopyPath: f.Path})
-		known.synced = lastCloudSync(a.cloudSyncStateDir(), sp.ID)
+		known.synced = a.cloudSyncedAt(sp.ID)
 		if p.spaces == nil {
 			p.spaces = map[string]cloudSpace{}
 		}

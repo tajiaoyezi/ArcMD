@@ -764,7 +764,7 @@ func (a *App) installedPluginCard(p *plugin.Installed) {
 					})
 					break
 				}
-				if m.ID == cloudSyncPluginID {
+				if m.ID == cloudSyncPluginID && !a.cfg.Phone {
 					a.pluginGlassButton("changes-"+m.ID, i18n.T("变更"), i18n.T("查看变更和冲突"), false).OnClick(a.openCloudPanel)
 				}
 				if len(m.Contributes.Settings) > 0 {
@@ -1428,9 +1428,13 @@ func (a *App) savePluginSettings() bool {
 		}
 	}
 	if ss.pluginID == cloudSyncPluginID {
-		if connection := cloudConnectionOf(ss.values); connection != ss.cloudConnection {
+		connection := cloudConnectionOf(ss.values)
+		if connection != ss.cloudConnection {
 			ss.cloudConnection = connection
 			a.invalidateCloudDiscovery()
+		}
+		if was := cloudConnectionOf(a.pluginConfig(p)).files(); was.endpoint != "" && was != connection.files() {
+			ss.values[cloudMovedKey] = float64(a.gitNow().UnixMilli())
 		}
 	}
 	if err := a.pluginsUI.cfg.Save(p.Manifest, ss.values); err != nil {
@@ -2132,7 +2136,7 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 			a.pluginsUI.settings.pullingFolders = nil
 			a.finalizePendingPulls(onlySpaceIDs, nil, true)
 		}
-		if !quiet && !(isCloudSync && a.cloudTells(trigger, true)) {
+		if !quiet && !(isCloudSync && !isPull && a.cloudTells(trigger, true)) {
 			a.notify("%v", err)
 		}
 		if isCloudSync && !isPull {
@@ -2252,6 +2256,7 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 	}
 	st.err = ""
 	if isCloudSync {
+		a.cloud.writes = spaceSvc
 		a.modelChanged()
 	}
 
@@ -2262,6 +2267,7 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 		st.busyLabel = ""
 		defer a.runQueuedPluginSync(p.Manifest.ID, st)
 		if isCloudSync {
+			a.cloud.writes = nil
 			a.tellSettled()
 			a.cloudCopied(spaceSvc.Touched())
 			defer a.keepSyncedTexts()
@@ -2273,7 +2279,7 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 				a.pluginsUI.settings.pullingFolders = nil
 				a.finalizePendingPulls(onlySpaceIDs, nil, len(onlySpaceIDs) == 1)
 			}
-			if !quiet && !(isCloudSync && a.cloudTells(trigger, true)) {
+			if !quiet && !(isCloudSync && !isPull && a.cloudTells(trigger, true)) {
 				a.notify("插件「%s」执行失败。%v", i18n.T(p.Manifest.Name), err)
 			}
 			if isCloudSync && !isPull {
@@ -2686,6 +2692,15 @@ func cloudConnectionOf(vals map[string]any) cloudConnectionSettings {
 		conn.pathStyle, _ = vals["s3PathStyle"].(bool)
 	}
 	return conn
+}
+
+// files is the part of c that tells where the synced files are.
+func (c cloudConnectionSettings) files() cloudConnectionSettings {
+	at := cloudConnectionSettings{provider: c.provider, endpoint: strings.TrimRight(strings.TrimSpace(c.endpoint), "/"), root: strings.Trim(c.root, "/ "), bucket: strings.TrimSpace(c.bucket)}
+	if c.provider == "webdav" {
+		at.user = c.user // each account has files of its own
+	}
+	return at
 }
 
 // Request IDs remain unique when the settings dialog is closed and reopened.

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/i18n"
+	"github.com/Ciao1019/ArcMD/internal/plugin"
 	"github.com/Ciao1019/ArcMD/internal/prefs"
 	"github.com/Ciao1019/ArcMD/internal/space"
 	"github.com/Ciao1019/ArcMD/internal/vault"
@@ -713,6 +714,44 @@ func TestPhoneLibrary(t *testing.T) {
 	phoneTap(t, tt, "恢复 灵感收集.md")
 	if _, err := vault.Read(root(a), "灵感收集.md"); err != nil {
 		t.Fatalf("failed to restore: %v", err)
+	}
+}
+
+// TestPhoneTellsHowASyncEnds checks the phone, which has no panel for the
+// changes: nothing leads there, and a sync that fails is told of.
+func TestPhoneTellsHowASyncEnds(t *testing.T) {
+	a, tt := phoneTest(t, 390, 820)
+	a.pluginsUI.sync = true
+	installCloudSyncViaUI(t, a, tt)
+	a.pluginsUI.settings.open = false
+	a.modelChanged()
+	settle(tt)
+	if _, ok := tt.AccessNamed("查看变更和冲突"); ok {
+		t.Fatal("the plugin offers a panel the phone does not have")
+	}
+	a.clearLibraryState()
+	a.openCloudPanel()
+	settle(tt)
+	if a.cloud.open {
+		t.Fatal("the panel opened")
+	}
+	sync := func(answer *plugin.Response) {
+		a.pluginsUI.instances[cloudSyncPluginID] = pullCommand(func(plugin.Request) *plugin.Response { return answer })
+		a.runPluginCommand(a.cloudPlugin(), "sync-now", nil, false)
+		tt.Frame()
+		tt.Advance(300 * time.Millisecond)
+		tt.Frame()
+	}
+	sync(&plugin.Response{Toast: "云端同步部分失败：云端拒绝写入。", Status: "同步失败：云端拒绝写入。"})
+	if !tt.HasText("云端同步部分失败：云端拒绝写入。") {
+		t.Fatalf("nothing tells that the sync failed: %q", tt.Texts())
+	}
+	// It cannot settle conflicts either, so it does not offer to.
+	sp := a.state.ActiveSpace()
+	a.savePersistedConflicts([]persistedConflict{{SpaceID: sp.ID, SpaceName: sp.Name, Path: "计划.md", RemoteText: "# 计划\n"}})
+	sync(&plugin.Response{Toast: "云端同步完成：上传 0，待合并冲突 1"})
+	if _, ok := tt.AccessNamed("查看"); ok || !tt.HasText("云端同步完成：上传 0，待合并冲突 1") {
+		t.Fatalf("got %q", tt.Texts())
 	}
 }
 

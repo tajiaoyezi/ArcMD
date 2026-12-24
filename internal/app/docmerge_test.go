@@ -474,17 +474,23 @@ func TestMergeOfTheLastPicture(t *testing.T) {
 	d.lacks("已采用", "两边都换过")
 }
 
+// demoBoard is the drawing rel with a rectangle at x.
+func demoBoard(t *testing.T, rel string, x float32) string {
+	t.Helper()
+	scene := whiteboard.NewScene()
+	scene.Elements = append(scene.Elements, &whiteboard.Element{ID: "a", Kind: "rectangle", X: x, Y: 10, W: 80, H: 40})
+	text, err := encodeWhiteboardFile(rel, scene)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return text
+}
+
 // A drawing is taken whole: lines of both files make no drawing.
 func TestMergeOfAWhiteboard(t *testing.T) {
 	d := newGitDemo(t)
 	const rel = "草图.excalidraw.svg"
-	board := func(x float32) string {
-		scene := whiteboard.NewScene()
-		scene.Elements = append(scene.Elements, &whiteboard.Element{ID: "a", Kind: "rectangle", X: x, Y: 10, W: 80, H: 40})
-		text, err := encodeWhiteboardFile(rel, scene)
-		d.must(err)
-		return text
-	}
+	board := func(x float32) string { return demoBoard(t, rel, x) }
 	d.write(rel, board(10))
 	d.commit("画一张草图", "", "林夏", d.now)
 	d.push()

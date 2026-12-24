@@ -143,10 +143,7 @@ func (v *fileVersions) pair(sp space.Space, rel string, working bool, open map[s
 // background.
 func (r *cloudRoot) fileVersions(rel string, open map[string]bool) *fileVersions {
 	v := &fileVersions{base: sinceVersion, pictures: map[versionPicture]editor.ImageResource{}}
-	last, synced := persistedBaseline{}, false
-	if r.syncs {
-		last, synced = readCloudBaseline(r.stateDir, r.ID)
-	}
+	last, synced := r.baseline()
 	var old string
 	if synced {
 		v.base = sinceSync

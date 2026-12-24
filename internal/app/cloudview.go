@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -20,9 +21,9 @@ import (
 // cloudFewFiles is how many files of a space show until the user asks for all.
 const cloudFewFiles = 50
 
-// cloudCards are the cards of the panel over its last line, in their order.
+// cloudParts are the cards of the panel over its last line, in their order.
 // With nothing to list there is one in the place of them all, sideBlank.
-var cloudCards = [...]int{sideConflicts, sideChanges, sideSpaces}
+var cloudParts = [...]int{sideConflicts, sideChanges, sideSpaces}
 
 // cloudView is the changes panel while it shows.
 type cloudView struct {
@@ -74,14 +75,14 @@ func (v *cloudView) lay(w, h float32) (at [sideParts]ui.Rect) {
 		}
 	}
 	part, sum := [sideParts]float32{}, float32(0)
-	for _, i := range cloudCards {
+	for _, i := range cloudParts {
 		part[i] = ui.Untrack(v.stays[i].room)
 		sum += part[i]
 	}
 	if l.g.below {
 		each := (r.W - sideMargin*max(0, sum-1)) / max(1, sum)
 		x := r.X
-		for _, i := range cloudCards {
+		for _, i := range cloudParts {
 			if part[i] > 0 {
 				at[i] = ui.Rect{X: x, Y: r.Y, W: each * part[i], H: r.H}
 				x += (each + sideMargin) * part[i]
@@ -92,7 +93,7 @@ func (v *cloudView) lay(w, h float32) (at [sideParts]ui.Rect) {
 	// What is higher than its share gets what the others leave of theirs.
 	var heights [sideParts]float32
 	left, room := []int{}, r.H-sideMargin*max(0, sum-1)
-	for _, i := range cloudCards {
+	for _, i := range cloudParts {
 		if part[i] > 0 {
 			heights[i] = l.need(i, r.W, 1e6)
 			left = append(left, i)
@@ -116,7 +117,7 @@ func (v *cloudView) lay(w, h float32) (at [sideParts]ui.Rect) {
 		}
 	}
 	y := r.Y
-	for _, i := range cloudCards {
+	for _, i := range cloudParts {
 		if part[i] > 0 {
 			at[i] = ui.Rect{X: r.X, Y: y, W: r.W, H: heights[i] * part[i]}
 			y += (heights[i] + sideMargin) * part[i]
@@ -154,6 +155,7 @@ func (v *cloudView) conflicts(order int, stay *sideStay) {
 	a := v.a
 	box := v.card(sideConflicts, order, "cloud-conflicts-card", stay.shows, func() {
 		cards := func() []conflictID { a.watchModel(); return a.cloudCardIDs() }
+		says := ui.NewMemoFunc(func() map[conflictID]sideConflict { a.watchModel(); return a.cloudConflictCards() }, maps.Equal)
 		v.list("cloud-conflicts", i18n.T("需要你决定"), func() int { return len(cards()) }, func() {
 			// Beside the document a card folds away and takes its room with it.
 			// Below, where they are in columns, it fades, and then the others
@@ -179,9 +181,15 @@ func (v *cloudView) conflicts(order int, stay *sideStay) {
 				}
 				return s.Of(ui.Animate(fades), s.Exit(s.Opacity(0)))
 			})
-			ui.Box().Style(s.Gap(8), s.Padding(0, 10, 8, 10), s.Dynamic(func() s.Attr {
+			grid := ui.Box()
+			size := grid.Size()
+			grid.Style(s.Gap(8), s.Padding(0, 10, 8, 10), s.Dynamic(func() s.Attr {
 				if v.below() {
-					return s.Of(s.Columns(s.RepeatAutoFit(s.Fr(1).Min(240))), s.Align(s.Start))
+					least := float32(240)
+					if room := size.Get().Width - 20; room > 0 {
+						least = min(least, room)
+					}
+					return s.Of(s.Columns(s.RepeatAutoFit(s.Fr(1).Min(least))), s.Align(s.Start))
 				}
 				return s.Direction(s.Vertical)
 			})).Children(func() {
@@ -192,8 +200,7 @@ func (v *cloudView) conflicts(order int, stay *sideStay) {
 					}
 					var last sideConflict // while it leaves
 					v.conflictCard(fmt.Sprintf("cloud-conflict-%d-%s-%s", id.source, id.space, id.rel), id.rel, note, func() sideConflict {
-						a.watchModel()
-						if c, ok := a.cloudCard(id); ok {
+						if c, ok := says.Get()[id]; ok {
 							last = c
 						}
 						return last
@@ -540,7 +547,11 @@ func (a *App) cloudToolbarTooltip() string {
 	case gitBadgeFailed:
 		tip += " · " + i18n.T("同步失败")
 	case gitBadgeConflicts:
-		tip += " · " + gitPlural("%d 篇文档有冲突", b.count)
+		says := "%d 篇文档有冲突"
+		if !a.cloudDocuments() {
+			says = "%d 个文件有冲突"
+		}
+		tip += " · " + gitPlural(says, b.count)
 	}
 	return tip
 }

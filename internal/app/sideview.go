@@ -216,7 +216,7 @@ func (a *App) inSpaceColor(build func()) {
 func (v *sideView) swaps(text func() string, delay, ms, y float32, attrs ...s.Attr) {
 	first := true
 	ui.DynamicOn(text, func(t string) {
-		el := ui.Text(t).Style(attrs...)
+		el := ui.Text(t).Style(attrs...).TooltipTruncated()
 		if !first {
 			el.Style(v.fx.comes(delay, ms, y, 4))
 		}
@@ -383,7 +383,7 @@ func (v *sideView) fileIcon(rel string, size float32) {
 		fileIconWithInk(rel, path.Base(rel), size, v.pal.dim)
 		return
 	}
-	ui.Icon(gitFileIcon(rel)).Style(s.FontSize(size), s.TextColor(v.pal.dim), s.NoShrink(true))
+	ui.Icon(fileIconGlyph(rel)).Style(s.FontSize(size), s.TextColor(v.pal.dim), s.NoShrink(true))
 }
 
 func (v *sideView) numbers(added, removed int) {
@@ -563,6 +563,15 @@ type conflictSays [4]string
 
 var bothChanged = conflictSays{"两边都改过 · %d 处冲突", "两边都改过 · 都决定好了", "两边都改过 · 还剩 %d 处", "两边都改过"}
 
+// bothReplaced says that two sides changed the file rel, of which one is taken
+// whole.
+func bothReplaced(rel string) string {
+	if isDisplayImageExt(rel) {
+		return "两边都换过这张图"
+	}
+	return "两边都换过这个文件"
+}
+
 // placesLeft is the card of the file rel with n places to decide, -1 before
 // they are counted.
 func (a *App) placesLeft(source mergeSource, sp *space.Space, rel string, n int, says conflictSays) sideConflict {
@@ -605,7 +614,7 @@ func (v *sideView) conflictCard(key, rel, note string, get func() sideConflict, 
 			v.fileIcon(rel, 15)
 			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 				ui.Row().Style(s.Gap(7), s.MinWidth(0)).Children(func() {
-					ui.Text(gitFileName(rel)).Style(s.FontWeight(600), s.FixedLineHeight(18), s.SingleLine(true), s.MinWidth(0), s.Shrink(1))
+					ui.Text(gitFileName(rel)).Style(s.FontWeight(600), s.FixedLineHeight(18), s.SingleLine(true), s.MinWidth(0), s.Shrink(1)).TooltipTruncated()
 					if note != "" {
 						ui.Text(note).Style(s.FontSize(12), s.FixedLineHeight(18), s.SingleLine(true), s.TextColor(pal.dim), s.MinWidth(0), s.Shrink(100))
 					}

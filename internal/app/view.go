@@ -462,6 +462,7 @@ func (a *App) maintainDocuments(c *ui.Context) {
 				d.autosaveWith(post, a.wakeModelAfter)
 			} else {
 				d.pollAsyncSave()
+				a.cloudFollows(d, c.Now())
 			}
 			a.syncSavedSearch(d)
 			a.followTitle()
@@ -1252,7 +1253,8 @@ func (a *App) addressOf(sp *space.Space, rel string) {
 	if dir := path.Dir(rel); dir != "." {
 		parts = append(parts, strings.Split(dir, "/")...)
 	}
-	ui.Text(strings.Join(parts, " / ")+" /").Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+	// The name of the file is cut once there is no room for the folders.
+	ui.Text(strings.Join(parts, " / ")+" /").Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1000), style.MinWidth(0))
 	tip := rel
 	if sp.IsExternal() {
 		tip = sp.ExternalFiles[rel]
