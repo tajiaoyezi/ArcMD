@@ -1022,6 +1022,8 @@ func (a *App) closeMain(w mainWindow, goos string) bool {
 	a.clearDBThumbCache("")
 	a.stopAgentIPC()
 	a.closePlugins()
+	a.pluginRunState(cloudSyncPluginID).busy = false // that cuts off a sync
+	a.tellSettled()
 	a.destroyTray()
 	return true
 }

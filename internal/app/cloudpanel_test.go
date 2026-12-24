@@ -821,6 +821,13 @@ func TestCloudHasADocumentOfANewerArcMD(t *testing.T) {
 	if m := d.merge(); m.whole != nil || len(m.places) != 1 || !slices.Equal(m.places[0].sides[0].lines, []string{"第一段，本机改过。"}) {
 		t.Fatalf("whole %v, %d places: %q", m.whole != nil, len(m.places), mergePageLines(m.mergeText))
 	}
+
+	// The open document is compared as Markdown, which may begin with a brace.
+	d = newSyncDemo(t, rel, [3]string{encode("{待定} 第一段。\n"), encode("{待定} 第一段，本机改过。\n"), encode("{待定} 第一段，云端改过。\n")}, persistedConflict{})
+	d.tap("解决冲突")
+	if m := d.merge(); m.whole != nil || len(m.places) != 1 {
+		t.Fatalf("one of them is to be taken whole: %v", m.whole != nil)
+	}
 }
 
 // TestCloudDatabaseStopsFitting changes one of two databases while the user
@@ -1367,6 +1374,55 @@ func TestCloudSyncFailsUnseen(t *testing.T) {
 	d.foot("同步失败", "改动还在本机，没有丢", "重试", d.a.cloud.failed)
 	if !strings.Contains(d.a.cloud.failed, "读不了插件") {
 		t.Fatalf("the reason is %q", d.a.cloud.failed)
+	}
+}
+
+// TestCloudSyncFailsInPlainWords has the network fail while the panel does not
+// show.
+func TestCloudSyncFailsInPlainWords(t *testing.T) {
+	const raw = `工作: PROPFIND https://dav.example.com/dav/: Propfind "https://dav.example.com/dav/": dial tcp: lookup dav.example.com: no such host`
+	for name, run := range map[string]func(plugin.SpaceService) (*plugin.Response, error){
+		"all of it": func(plugin.SpaceService) (*plugin.Response, error) { return nil, errors.New(raw) },
+		"a part": func(plugin.SpaceService) (*plugin.Response, error) {
+			return &plugin.Response{Toast: "云端同步部分失败：" + raw, Status: "同步失败：" + raw}, nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newCloudDemo(t)
+			d.changes(1)
+			d.a.pluginsUI.instances[cloudSyncPluginID] = syncPlugin(run)
+			d.a.cloudSync()
+			if !d.soon("连接不上云端，请检查网络和服务器地址。") || d.tt.HasText("dial tcp") {
+				t.Fatalf("got %q", d.tt.Texts())
+			}
+		})
+	}
+}
+
+// TestCloudMergeWhenArcMDCloses settles a conflict while a sync runs, which has
+// the old records, and closes ArcMD before it ends.
+func TestCloudMergeWhenArcMDCloses(t *testing.T) {
+	d := newCloudDemo(t)
+	d.conflicts(gitDemoMinutes)
+	d.sync()
+	d.a.open(gitDemoMinutes)
+	settleMerge(d.tt)
+	d.syncWaits()
+	d.tap("解决冲突")
+	d.merge().chooseRest(0)
+	settleMerge(d.tt)
+	d.tap("完成合并")
+	if n := len(d.a.settledUntold); n != 1 {
+		t.Fatalf("setup: %d wait for the end of the sync", n)
+	}
+	closed := d.closing()
+	if !d.a.closeMain(&fakeMainWindow{}, "windows") || !closed() {
+		t.Fatal("still open")
+	}
+	d.a.settledUntold = nil // as after a start
+	d.a.invalidateConflictsCache()
+	if cfs := d.a.loadPersistedConflicts(); len(cfs) != 0 {
+		t.Fatalf("the conflict is back: %+v", cfs)
 	}
 }
 
@@ -2054,6 +2110,26 @@ func TestCloudChangesCloseAfterTheSync(t *testing.T) {
 			d.noReview()
 		})
 	}
+}
+
+// TestCloudChangesOfAForgottenText has a sync cut off after it kept the text of
+// the document whose changes show, and before it wrote down that it did.
+func TestCloudChangesOfAForgottenText(t *testing.T) {
+	d := newCloudDemo(t)
+	d.changes(1)
+	d.a.cloudReview(d.here(), gitDemoMinutes)
+	d.settle()
+	d.review()
+	d.a.pluginsUI.instances[cloudSyncPluginID] = syncPlugin(func(plugin.SpaceService) (*plugin.Response, error) {
+		writeCloudBaseSnapshot(d.a.cloudSyncStateDir(), d.here(), gitDemoMinutes, d.read(gitDemoMinutes))
+		return nil, errors.New("module closed with context canceled")
+	})
+	d.sync()
+	if !d.soon("没有保留上次同步时的内容，看不到改了哪里。") {
+		t.Fatalf("nothing tells why: %q", d.tt.Texts())
+	}
+	d.settle()
+	d.noReview()
 }
 
 // ---- reading

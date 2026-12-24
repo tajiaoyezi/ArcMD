@@ -2265,6 +2265,10 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 		a.modelChanged()
 	}
 
+	plain := func(said string) string { return said }
+	if isCloudSync {
+		plain = cloudReason
+	}
 	discoveryGen := a.pluginsUI.settings.remoteSpacesGen
 	finish := func(resp *plugin.Response, err error) {
 		st.busy = false
@@ -2291,7 +2295,7 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 				a.finalizePendingPulls(onlySpaceIDs, nil, len(onlySpaceIDs) == 1)
 			}
 			if !quiet && !off && !(isCloudSync && !isPull && a.cloudTells(trigger, true)) {
-				a.notify("插件「%s」执行失败。%v", i18n.T(p.Manifest.Name), err)
+				a.notify("插件「%s」执行失败。%v", i18n.T(p.Manifest.Name), plain(err.Error()))
 			}
 			if isPull {
 				a.refreshReviews(true)
@@ -2328,7 +2332,7 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 				}
 			} else if resp.Toast != "" && !(isCloudSync && !isPull && a.cloudTells(trigger, st.err != "")) && (!quiet || strings.Contains(resp.Toast, "失败") || strings.Contains(resp.Toast, "冲突") ||
 				strings.Contains(resp.Toast, "上传") || strings.Contains(resp.Toast, "下载") || strings.Contains(resp.Toast, "删除")) {
-				a.notify("%s", resp.Toast)
+				a.notify("%s", plain(resp.Toast))
 			}
 			if resp.Markdown != "" {
 				a.pluginsUI.sheet = pluginSheetState{

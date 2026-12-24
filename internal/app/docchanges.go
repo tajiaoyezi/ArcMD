@@ -339,6 +339,12 @@ func (a *App) cloudReview(id, rel string) {
 	}
 }
 
+// forgotten reports whether v are those of the document rel, and nobody knows
+// any more what it was at the last sync.
+func (v *fileVersions) forgotten(rel string) bool {
+	return v.lost && v.exists && isReviewedText(v.after) && vault.IsDocument(rel)
+}
+
 func (a *App) startReview(r *docReview) {
 	sp, rel := r.space, r.rel
 	a.reviewAsked++
@@ -351,7 +357,7 @@ func (a *App) startReview(r *docReview) {
 			a.notify("无法读取差异：%v", v.err)
 			return
 		}
-		if v.lost && v.exists && isReviewedText(v.after) && vault.IsDocument(rel) {
+		if v.forgotten(rel) {
 			a.openAnywhere(sp.ID, rel)
 			a.notify("没有保留上次同步时的内容，看不到改了哪里。")
 			return
@@ -827,6 +833,9 @@ func (a *App) refreshReviews(cloud bool) {
 			case !v.lost && v.existed == v.exists && same(v.before, v.after),
 				v.base == sinceVersion && !v.existed: // nothing older is known by now
 				now.leave()
+			case v.forgotten(r.rel): // a sync was cut off
+				now.leave()
+				a.notify("没有保留上次同步时的内容，看不到改了哪里。")
 			case v.base != now.base || v.lost != now.lost || v.existed != now.existed || v.exists != now.exists ||
 				!bytes.Equal(v.before, now.before) || !bytes.Equal(v.after, now.after):
 				now.replace(v, nth)
