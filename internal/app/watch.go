@@ -213,8 +213,10 @@ func (a *App) filesChanged(id string, events []mygo.FileEvent) {
 		if d != nil && d.sourcePreviewEd != nil {
 			d.sourcePreviewEd.RefreshResources()
 		}
-		if c := a.coverFor(d); c != nil && c.pageEditor() != nil {
-			c.pageEditor().RefreshResources()
+		if c := a.coverFor(d); c != nil {
+			for _, ed := range c.editors() {
+				ed.RefreshResources()
+			}
 		}
 	}
 	a.invalidateConflictsCache()

@@ -24,6 +24,7 @@ type pageCover interface {
 	own() bool // it is about the document whose page it takes
 	file() (*space.Space, string)
 	pageEditor() *editor.Editor // nil when the file is no text
+	editors() []*editor.Editor  // it, and those of texts that stand between its blocks
 	view(width float32)
 	strip() docStrip
 	do(what string, from ui.Element)

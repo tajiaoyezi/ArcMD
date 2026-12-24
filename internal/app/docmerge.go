@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"reflect"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -345,17 +346,25 @@ func (a *App) followMerges(fromID, from, toID, to string) {
 	a.dropMerges()
 }
 
-// recordOwn puts the file as the user wanted it into its versions.
+// recordOwn puts the file as the user wanted it into its versions. Nothing is
+// decided by that, for the merge may go on.
 func (m *docMerge) recordOwn() error {
+	var undo []func()
 	for _, p := range m.places {
 		if p.choice == chooseNone && p.writes() {
+			own := p.own
+			undo = append(undo, func() { p.choice, p.own = chooseNone, own })
 			m.write(p, p.draft.Committed())
 		}
 	}
+	own := m.text()
+	for _, fn := range undo {
+		fn()
+	}
 	sp, rel := m.document()
-	text, err := m.asFile(sp, rel, m.text())
+	text, err := m.asFile(sp, rel, own)
 	if err != nil {
-		return err
+		text = own // a database that is no longer one, as the user is not done
 	}
 	return history.Record(m.a.historyRoot(sp), rel, text, time.Now(), true)
 }
@@ -379,8 +388,9 @@ func (m *docMerge) keepOwn(title string) {
 		return
 	}
 	sp, rel := m.document()
-	show, action := func() { a.openAnywhere(sp.ID, rel, func(*document) { a.openVersions() }) }, i18n.T("查看")
-	if a.state.Get(sp.ID) != sp || !vault.IsDocument(rel) || !inSpace(sp, rel) {
+	show, action := func() { a.openAnywhere(sp.ID, rel, a.showVersions) }, i18n.T("查看")
+	d := a.residentDocument(sp.ID, rel)
+	if a.state.Get(sp.ID) != sp || !vault.IsDocument(rel) || !inSpace(sp, rel) || d != nil && d.loadErr != nil {
 		show, action = nil, ""
 	}
 	a.undos = append(a.undos, ui.Toast{
@@ -592,10 +602,14 @@ func mergeTexts(rel string, texts [3]string) [3]string {
 	return texts
 }
 
+// arcmdHead is how the file of every .arcmd document begins. The text of an
+// open one, which is Markdown, may begin with a brace as well.
+var arcmdHead = regexp.MustCompile(`^\s*\{[^{}]*"format"\s*:\s*"arcmd"`)
+
 // unread reports whether text is a document that this ArcMD cannot read, as a
 // newer one wrote it. Its lines are JSON, and nothing to choose among.
 func unread(rel, text string) bool {
-	if !isArcmdFile(rel) || !strings.HasPrefix(strings.TrimSpace(text), "{") {
+	if !isArcmdFile(rel) || !arcmdHead.MatchString(text) {
 		return false
 	}
 	_, err := model.Decode(text)
@@ -784,13 +798,19 @@ func (m *docMerge) goOn(part float32) {
 	}
 }
 
-// chooseRest takes the text of a side wherever nothing was decided, one place
-// after another. The strip counts them when that is done, within 3 seconds
-// however many there are.
+// others are the places left but for the one the user writes a text for.
+func (m *docMerge) others() []*mergePlace {
+	return slices.DeleteFunc(m.left(), func(p *mergePlace) bool { return p == m.writing })
+}
+
+// chooseRest takes the text of a side in all the others, one after another. The
+// strip counts them when that is done, within 3 seconds however many there are.
 func (m *docMerge) chooseRest(side int) {
-	left := m.left()
+	left := m.others()
 	m.stopRest()
-	m.writing, m.held = nil, len(left)
+	if len(left) > 0 {
+		m.held = len(m.left())
+	}
 	run := m.rest
 	step := min(170, 3000/float32(max(len(left), 1)))
 	for i, p := range left {
@@ -806,6 +826,9 @@ func (m *docMerge) chooseRest(side int) {
 			if p := m.same(p); p != nil && p.choice == chooseNone && p != m.writing {
 				m.ed.GlideToPlace(m.placeOf(p))
 				m.decide(p, chooseLocal+mergeChoice(side))
+			}
+			if i == len(left)-1 && m.writing != nil {
+				m.ed.GlideToPlace(m.placeOf(m.writing))
 			}
 		})
 	}
@@ -963,6 +986,20 @@ func (m *docMerge) file() (*space.Space, string) { return m.space, m.rel }
 func (m *docMerge) pageEditor() *editor.Editor   { return m.ed }
 func (m *docMerge) words() [2]mergeWords         { return mergeSides[m.source] }
 
+func (m *docMerge) editors() []*editor.Editor {
+	if m.mergeText == nil {
+		return nil
+	}
+	all := []*editor.Editor{m.ed}
+	for _, ps := range m.passages {
+		all = append(all, ps.ed)
+	}
+	if m.writing != nil {
+		all = append(all, m.writing.draft)
+	}
+	return all
+}
+
 // mergeBy is who changed a side last, and when.
 type mergeBy struct {
 	who  string
@@ -1047,7 +1084,7 @@ func (m *docMerge) says() docStrip {
 	case left > 0:
 		finish.off = true
 		return docStrip{tone: stripWarn, icon: iconAlert, text: gitPlural("还有 **%d** 处需要你决定", left), steps: true,
-			buttons: [3]stripButton{{do: stripDoRest, label: i18n.T("全部采用"), menu: true}, later, finish}}
+			buttons: [3]stripButton{{do: stripDoRest, label: i18n.T("全部采用"), menu: true, off: m.held == 0 && len(m.others()) == 0}, later, finish}}
 	case len(m.places) == 0:
 		return docStrip{tone: stripOK, icon: iconCheck, text: i18n.T("两边改的地方不重叠，已经合到一起"), buttons: [3]stripButton{later, finish}}
 	}
@@ -1096,7 +1133,9 @@ func (m *docMerge) commands(cmd func(title, hint string, run func())) {
 			cmd(i18n.T("上一处冲突"), m.a.keyLabel("change-prev"), func() { m.step(-1) })
 			cmd(i18n.T("下一处冲突"), m.a.keyLabel("change-next"), func() { m.step(1) })
 			for side, w := range m.words() {
-				cmd(i18n.T(w.rest), "", func() { m.chooseRest(side) })
+				if len(m.others()) > 0 {
+					cmd(i18n.T(w.rest), "", func() { m.chooseRest(side) })
+				}
 			}
 		} else if m.ready() {
 			cmd(i18n.T("完成合并"), "", m.finish)
@@ -1115,12 +1154,13 @@ func (a *App) offerStrip(d *document) docStrip {
 		return docStrip{}
 	case c.source == mergeDisk:
 		st := docStrip{tone: stripWarn, icon: iconAlert, text: i18n.T("文件在别处改过，这里还有没保存的修改")}
-		if a.mergeAt(c) != nil {
+		can := d.supportsThreeWayMerge()
+		if can && a.mergeAt(c) != nil {
 			st.buttons[0] = settle // the user put it off
 			return st
 		}
 		st.buttons = [3]stripButton{{do: stripDoDisk, label: i18n.T("用磁盘上的版本")}, {do: stripDoMine, label: i18n.T("保留我的修改")}}
-		if d.supportsThreeWayMerge() {
+		if can {
 			st.buttons[2] = stripButton{do: stripDoSettle, label: i18n.T("逐处选择"), primary: true}
 		} else {
 			st.buttons[1].primary = true
@@ -1392,14 +1432,17 @@ func (m *docMerge) settled(left int) {
 		})
 	}
 	end := func() {
-		if m.open && !(m.stays() && left > 0) {
+		defer a.modelChanged()
+		if m.open && m.stays() && left > 0 {
+			return
+		}
+		a.merges = slices.DeleteFunc(a.merges, func(other *docMerge) bool { return other == m })
+		if m.open {
 			m.close()
-			a.merges = slices.DeleteFunc(a.merges, func(other *docMerge) bool { return other == m })
 			if !a.sideHasFocus() {
 				a.focusUncovered(m.host())
 			}
 		}
-		a.modelChanged()
 	}
 	if m.whole != nil || !m.open {
 		end()
@@ -1443,6 +1486,13 @@ func (m *docMerge) tellGit(resolve func(root string) ([]spacegit.MergeConflict, 
 			a.gitFinishMerge()
 		}
 		a.modelChanged()
+	}, func(r result) { // while another space shows
+		if r.err == nil {
+			m.open = false
+			m.settled(0)
+		} else if m.whole != nil {
+			m.whole.chosen = 0
+		}
 	})
 }
 

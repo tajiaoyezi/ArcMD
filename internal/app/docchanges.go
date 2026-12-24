@@ -555,6 +555,13 @@ func (r *docReview) file() (*space.Space, string) { return r.space, r.rel }
 
 func (r *docReview) pageEditor() *editor.Editor { return r.ed }
 
+func (r *docReview) editors() []*editor.Editor {
+	if r.ed == nil {
+		return nil
+	}
+	return []*editor.Editor{r.ed}
+}
+
 // commands lists in the command bar what a page of changes can do.
 func (r *docReview) commands(cmd func(title, hint string, run func())) {
 	a := r.a
