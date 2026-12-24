@@ -1529,6 +1529,10 @@ func (a *App) gitDiscardFile(rel string) {
 			a.notify("「%s」没有被删除，它现在叫「%s」。", rel, is)
 			return
 		}
+		if _, err := os.Lstat(full); err == nil { // only Git leaves it out
+			a.notify("「%s」还在文件夹里，不需要恢复。", gitFileName(rel))
+			return
+		}
 	case fresh:
 		if kept, ok = a.gitTrashFile(sp, rel, full); !ok {
 			return
@@ -1570,10 +1574,15 @@ func (a *App) gitDiscardFile(rel string) {
 			a.gitToast(done, i18n.T("文件在系统的废纸篓里"), "", nil)
 			return
 		}
+		// edited reports whether the user went on writing in the file since.
+		edited := func() bool {
+			d := a.residentDocument(sp.ID, rel)
+			return d != nil && d.hasUnsavedChanges()
+		}
 		a.gitToast(done, "", i18n.T("撤销"), func() {
 			switch {
 			case ch.Status == spacegit.StatusDeleted:
-				if now, err := os.ReadFile(full); err != nil || !bytes.Equal(now, r.clean) {
+				if now, err := os.ReadFile(full); err != nil || edited() || !bytes.Equal(now, r.clean) {
 					a.notify("「%s」又改过了，没有撤销。", gitFileName(rel))
 					return
 				}
@@ -1588,7 +1597,10 @@ func (a *App) gitDiscardFile(rel string) {
 					return
 				}
 			default:
-				err := r.undo()
+				err := error(spacegit.ErrDirtyWorktree)
+				if !edited() {
+					err = r.undo()
+				}
 				if errors.Is(err, spacegit.ErrDirtyWorktree) {
 					a.notify("「%s」又改过了，没有撤销。放弃的内容在「最近删除」里。", gitFileName(rel))
 					return

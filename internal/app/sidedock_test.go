@@ -676,7 +676,6 @@ func TestSidePanelAtItsLowest(t *testing.T) {
 	whole(d, map[string]float32{"分支名": 38, "取消": 30, "创建并切换": 30})
 }
 
-// In the focus mode the page has the whole window, and the beaver its corner.
 // The panel's last line, which a question points to, may have no room.
 func TestSidePanelQuestionShowsWhole(t *testing.T) {
 	for _, note := range []bool{false, true} {
@@ -696,6 +695,59 @@ func TestSidePanelQuestionShowsWhole(t *testing.T) {
 	}
 }
 
+// Notices stand above the panel below the document. Without the panel, as in
+// the focus mode, they stand at the bottom of the window.
+func TestSidePanelLeavesNoticesAtTheBottom(t *testing.T) {
+	d := newGitDemo(t)
+	d.a.prefs.PanelPlace = prefs.PanelBottom
+	d.show()
+	at := func(notice string) float32 {
+		d.a.undos = append(d.a.undos, ui.Toast{ID: notice, Title: notice, Timeout: time.Minute})
+		d.a.modelChanged()
+		d.settle()
+		r, ok := d.tt.Find(notice)
+		if !ok {
+			t.Fatalf("%q does not show", notice)
+		}
+		return r.Y + r.H
+	}
+	above := at("Above the panel")
+	d.a.toggleFocus()
+	d.settle()
+	focus := at("In the focus mode")
+	d.a.toggleFocus()
+	d.settle()
+	if back := at("Above it again"); back != above {
+		t.Errorf("it stands at %v, before the focus mode at %v", back, above)
+	}
+	d.a.closeGitPanel()
+	d.settle()
+	if without := at("Without the panel"); focus != without || without < above+prefs.MinGitPanelHeight {
+		t.Errorf("above the panel %v, in the focus mode %v, without the panel %v", above, focus, without)
+	}
+}
+
+// The panel stays below the document while the assistant has its place, and
+// goes back once that is free.
+func TestSidePanelGoesBackAfterTheAssistant(t *testing.T) {
+	d := newGitDemo(t)
+	d.tt.Resize(1000, 800)
+	d.show()
+	d.a.toggleQA()
+	d.settle()
+	d.tt.Resize(1700, 800)
+	d.settle()
+	if !d.a.sideOpen() || !d.a.qa.open || !d.a.sideBelow() {
+		t.Fatalf("panel %v, assistant %v, below %v", d.a.sideOpen(), d.a.qa.open, d.a.sideBelow())
+	}
+	d.a.toggleQA()
+	d.settle()
+	if !d.a.sideOpen() || d.a.sideBelow() {
+		t.Fatalf("panel %v, below %v", d.a.sideOpen(), d.a.sideBelow())
+	}
+}
+
+// In the focus mode the page has the whole window, and the beaver its corner.
 func TestSidePanelLeavesTheBeaverInTheFocusMode(t *testing.T) {
 	stands := func(open bool, place string) ui.Rect {
 		d := newSideDemo(t)

@@ -168,7 +168,11 @@ func BuildAuth(cfg RemoteConfig) (transport.AuthMethod, error) {
 			return gitssh.NewPublicKeys(user, []byte(cfg.SSHKeyPEM), cfg.SSHPassphrase)
 		}
 		if strings.TrimSpace(cfg.SSHKeyPath) != "" {
-			return gitssh.NewPublicKeysFromFile(user, ExpandHomePath(cfg.SSHKeyPath), cfg.SSHPassphrase)
+			keys, err := gitssh.NewPublicKeysFromFile(user, ExpandHomePath(cfg.SSHKeyPath), cfg.SSHPassphrase)
+			if err != nil {
+				return nil, fmt.Errorf("private key: %w", err)
+			}
+			return keys, nil
 		}
 		return nil, errors.New("SSH key path or PEM is required")
 	default:

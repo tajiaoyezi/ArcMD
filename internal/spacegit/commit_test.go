@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/format/index"
@@ -38,12 +39,7 @@ func filesAt(t *testing.T, root, hash string) map[string]string {
 // inTerminal commits what the index has, as another Git program would.
 func inTerminal(t *testing.T, root string, edit func(idx *index.Index), parents ...string) string {
 	t.Helper()
-	repo, err := openRepo(root)
-	must(t, err)
-	idx, err := repo.Storer.Index()
-	must(t, err)
-	edit(idx)
-	must(t, repo.Storer.SetIndex(idx))
+	repo := inTerminalIndex(t, root, edit)
 	var before []plumbing.Hash
 	for _, p := range parents {
 		before = append(before, plumbing.NewHash(p))
@@ -51,6 +47,56 @@ func inTerminal(t *testing.T, root string, edit func(idx *index.Index), parents 
 	made, err := writeCommit(repo, "In a terminal", &object.Signature{Name: "Bob", When: time.Now()}, before)
 	must(t, err)
 	return made.String()
+}
+
+// inTerminalIndex edits the index alone.
+func inTerminalIndex(t *testing.T, root string, edit func(idx *index.Index)) *git.Repository {
+	t.Helper()
+	repo, err := openRepo(root)
+	must(t, err)
+	idx, err := repo.Storer.Index()
+	must(t, err)
+	edit(idx)
+	must(t, repo.Storer.SetIndex(idx))
+	return repo
+}
+
+// A file that another program took out of the index alone is as it was in the
+// last commit, or changed since. A commit puts it there again.
+func TestFileOutOfTheIndex(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	must(t, Init(root))
+	commitFile(t, root, "a.md", "one\n", "First")
+	commitFile(t, root, "b.bin", "\x00\x01", "Second")
+	inTerminalIndex(t, root, func(idx *index.Index) { idx.Entries = nil })
+	changes := func() []FileChange {
+		snap, err := Status(root)
+		must(t, err)
+		return snap.Changes
+	}
+	if got := changes(); len(got) != 0 {
+		t.Fatalf("nothing changed, got %+v", got)
+	}
+	writeTestFile(t, root, "a.md", "one\ntwo\n")
+	if got := changes(); len(got) != 1 || got[0] != (FileChange{Path: "a.md", Status: StatusModified, Added: 1}) {
+		t.Fatalf("got %+v", got)
+	}
+	_, err := CommitAll(root, "Third", "", "", "")
+	must(t, err)
+	if got := changes(); len(got) != 0 {
+		t.Fatalf("all is committed, got %+v", got)
+	}
+
+	// With the file ignored the next commit is without it.
+	inTerminalIndex(t, root, func(idx *index.Index) {
+		_, err := idx.Remove("a.md")
+		must(t, err)
+	})
+	writeTestFile(t, root, ".gitignore", "a.md\n")
+	if got := changes(); len(got) != 2 || got[1].Path != "a.md" || got[1].Status != StatusDeleted {
+		t.Fatalf("got %+v", got)
+	}
 }
 
 // To Git the old name is gone. On many disks it leads to the renamed file.
