@@ -317,6 +317,7 @@ func (e *Editor) ClearImages() {
 	}
 	clear(e.books)
 	e.books = nil
+	e.clearWebLinkCache()
 	for _, section := range e.noteSections {
 		if section.editor != nil {
 			section.editor.ClearImages()

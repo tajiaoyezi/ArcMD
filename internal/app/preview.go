@@ -168,6 +168,24 @@ func (a *App) updatePreview(c *ui.Context) {
 		p.hover, p.pointer = nil, place{}
 		a.dismissPreview()
 	}
+	if a.pager.moving() {
+		a.clearPreview()
+		return
+	}
+	active := a.state.ActiveSpace()
+	if p.shown != nil && p.shown.space != active {
+		a.clearPreview()
+		return
+	}
+	if p.hover != nil && p.hover.space != active {
+		p.hover = nil
+	}
+	if p.resting != nil && p.resting.space != active {
+		p.resting = nil
+	}
+	if active == nil || (p.pointer != (place{}) && p.pointer.space != active.ID) {
+		p.pointer = place{}
+	}
 	hover := p.hover
 	pointer := p.pointer
 	if a.listDragging || a.carrying != nil || a.dragSettle.active || a.listDrop != nil || a.favDrop != nil || a.renaming != "" || a.spaceForm.open || len(a.picks) > 0 || c.Modifiers()&(ui.Cmd|ui.Shift) != 0 {
@@ -254,6 +272,36 @@ func (a *App) openPreview(t previewTarget) {
 func (a *App) dismissPreview() {
 	a.preview.refocus = false
 	a.closePreview(a.now)
+}
+
+// clearPreview immediately hides any open or pending preview and clears
+// stale hover state (used when switching spaces or paging the sidebar).
+func (a *App) clearPreview() {
+	p := &a.preview
+	hadDoc := p.shown != nil && p.shown.kind == previewDoc
+	changed := p.shown != nil || p.hover != nil || p.resting != nil || p.pointer != (place{}) || p.overCard || p.closing || p.extended
+	p.hover = nil
+	p.resting = nil
+	p.restingSince = time.Time{}
+	p.shown = nil
+	p.overCard = false
+	p.closing = false
+	p.closingAt = time.Time{}
+	p.leftAt = time.Time{}
+	p.items = nil
+	p.query = ""
+	p.selected = 0
+	p.extended = false
+	p.refocus = false
+	p.pointer = place{}
+	p.suppress = place{}
+	if hadDoc {
+		a.scheduleHeapTrim()
+	}
+	a.dropOpenThumbs("")
+	if changed {
+		a.modelChanged()
+	}
 }
 
 // closePreview fades the preview out.

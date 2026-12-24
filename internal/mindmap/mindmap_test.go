@@ -116,6 +116,58 @@ func TestShowDepthFoldSubtreeAndExportSVG(t *testing.T) {
 	}
 }
 
+func TestUnfoldAncestorsHighlightsAndOnNodeKey(t *testing.T) {
+	var s State
+	items := []Item{
+		{ID: "a", Text: "Alpha", Depth: 0},
+		{ID: "a1", Text: "Alpha-1", Depth: 1},
+		{ID: "a1a", Text: "Alpha-1-a", Depth: 2},
+		{ID: "b", Text: "Beta", Depth: 0},
+	}
+	var gotNode string
+	var gotKey ui.Key
+	focusID := ui.NewSignal("a")
+	highlights := ui.NewSignalFunc(map[string]bool{"a1a": true}, nil)
+	tt := ui.NewTester(func() {
+		ui.Dynamic(func() {
+			View(&s, Item{ID: "r", Text: "Root"}, items, Options{
+				Zoom:       1,
+				Selected:   "a",
+				FocusID:    focusID.Get(),
+				Highlights: highlights.Get(),
+				FoldLabel:  "Fold", UnfoldLabel: "Unfold",
+				OnNodeKey: func(id string, ev ui.KeyEvent) bool {
+					gotNode = id
+					gotKey = ev.Key
+					return ev.Key == ui.KeyTab
+				},
+			})
+		})
+	}, 1000, 600)
+	tt.Frame()
+
+	s.FoldSubtree(items, "a", true)
+	s.SetFolded("a", true)
+	tt.Frame()
+	if !s.IsFolded("a") || !s.IsFolded("a1") {
+		t.Fatal("expected ancestors to be folded")
+	}
+	s.UnfoldAncestors(items, "a1a")
+	tt.Frame()
+	if s.IsFolded("a") || s.IsFolded("a1") {
+		t.Fatalf("UnfoldAncestors left folded ancestors: a=%v a1=%v", s.IsFolded("a"), s.IsFolded("a1"))
+	}
+	if _, ok := tt.Find("Alpha-1-a"); !ok {
+		t.Fatal("expected unfolded highlighted leaf to be visible")
+	}
+
+	tt.Key(0, ui.KeyTab)
+	tt.Frame()
+	if gotNode != "a" || gotKey != ui.KeyTab {
+		t.Fatalf("OnNodeKey got (%q, %v); want (%q, %v)", gotNode, gotKey, "a", ui.KeyTab)
+	}
+}
+
 // spreadMap lays out a map whose branches are further apart, at a zoom of 3, than a
 // small view is long.
 func spreadMap(bothSides bool) *State {

@@ -517,3 +517,178 @@ func TestDocumentMapNodeAndCanvasContextMenus(t *testing.T) {
 		t.Fatal("show depth level 1 did not fold branches")
 	}
 }
+
+func TestDocumentMapXMindShortcutsAndNodeSearch(t *testing.T) {
+	a, tt := newTestApp(t)
+	tt.Resize(1400, 860)
+	openSample(t, a, "XMind.arcmd", "# 项目计划\n\n## 设计阶段\n- 架构拆分\n  - 网关模块\n\n## 开发阶段\n- 网关压测\n- 灰度发布")
+	if !a.folded() {
+		a.toggleSidebar()
+	}
+	toggleDocumentMap(a.doc)
+	tt.Frame()
+	tt.Frame()
+
+	// 1. Focus a mind-map node via click + keyboard navigation, then reorder with Alt+Down / Alt+Up.
+	if err := tt.Click("设计阶段"); err != nil {
+		t.Fatalf("click 设计阶段: %v", err)
+	}
+	tt.Frame()
+	tt.Key(ui.Alt, ui.KeyDown)
+	tt.Frame()
+	md := editor.ExportMarkdown(a.doc.ed.Doc)
+	if strings.Index(md, "## 开发阶段") >= strings.Index(md, "## 设计阶段") {
+		t.Fatalf("Alt+Down did not move 设计阶段 below 开发阶段:\n%s", md)
+	}
+	tt.Key(ui.Alt, ui.KeyUp)
+	tt.Frame()
+	md = editor.ExportMarkdown(a.doc.ed.Doc)
+	if strings.Index(md, "## 设计阶段") >= strings.Index(md, "## 开发阶段") {
+		t.Fatalf("Alt+Up did not move 设计阶段 back above 开发阶段:\n%s", md)
+	}
+
+	// 2. Tab adds a child node; Delete removes a non-root branch.
+	beforeBlocks := len(a.doc.ed.Doc.Blocks)
+	tt.Key(0, ui.KeyTab)
+	tt.Frame()
+	if len(a.doc.ed.Doc.Blocks) != beforeBlocks+1 {
+		t.Fatalf("Tab block count = %d; want %d", len(a.doc.ed.Doc.Blocks), beforeBlocks+1)
+	}
+	// Undo as typed: a clicked node keeps the focus in the map. Let the
+	// restored nodes finish moving back before the next click.
+	tt.Key(ui.Cmd, ui.KeyZ)
+	settle(tt)
+
+	// 3. Enter adds a sibling node on a non-root node.
+	if err := tt.Click("灰度发布"); err != nil {
+		t.Fatalf("click 灰度发布: %v", err)
+	}
+	tt.Frame()
+	beforeBlocks = len(a.doc.ed.Doc.Blocks)
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if len(a.doc.ed.Doc.Blocks) != beforeBlocks+1 {
+		t.Fatalf("Enter block count = %d; want %d", len(a.doc.ed.Doc.Blocks), beforeBlocks+1)
+	}
+	// Undo as typed: a clicked node keeps the focus in the map. Let the
+	// restored nodes finish moving back before the next click.
+	tt.Key(ui.Cmd, ui.KeyZ)
+	settle(tt)
+
+	// 4. Delete removes the selected branch.
+	if err := tt.Click("灰度发布"); err != nil {
+		t.Fatalf("click 灰度发布: %v", err)
+	}
+	tt.Frame()
+	tt.Key(0, ui.KeyDelete)
+	tt.Frame()
+	if strings.Contains(editor.ExportMarkdown(a.doc.ed.Doc), "灰度发布") {
+		t.Fatal("Delete did not remove selected branch")
+	}
+	// Undo as typed: a clicked node keeps the focus in the map. Let the
+	// restored nodes finish moving back before the next click.
+	tt.Key(ui.Cmd, ui.KeyZ)
+	settle(tt)
+	if !strings.Contains(editor.ExportMarkdown(a.doc.ed.Doc), "灰度发布") {
+		t.Fatal("Cmd+Z with the map node focused did not undo the delete")
+	}
+
+	// 5. Collapse branches, then open node search and verify auto-unfold + match stepping.
+	a.doc.mindMap.CollapseBranches()
+	tt.Frame()
+	if _, ok := tt.Find("网关模块"); ok {
+		t.Fatal("expected 网关模块 to be hidden while collapsed")
+	}
+	if err := tt.Click("查找节点"); err != nil {
+		t.Fatalf("click 查找节点: %v", err)
+	}
+	tt.Frame()
+	tt.Type("网关")
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("1/2") {
+		t.Fatal("expected node search match counter 1/2")
+	}
+	if _, ok := tt.Find("网关模块"); !ok {
+		t.Fatal("node search did not auto-unfold folded ancestor of 网关模块")
+	}
+	if err := tt.Click("下一个匹配 (Enter)"); err != nil {
+		t.Fatalf("click next match: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("2/2") {
+		t.Fatal("expected node search match counter 2/2 after stepping next")
+	}
+	if err := tt.Click("关闭 (Esc)"); err != nil {
+		t.Fatalf("click close search: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("下一个匹配 (Enter)"); ok {
+		t.Fatal("search bar remained visible after closing")
+	}
+}
+
+func TestDocumentMapTabOnParagraphPromotesChild(t *testing.T) {
+	a, tt := newTestApp(t)
+	tt.Resize(1400, 860)
+	openSample(t, a, "ParaChild.arcmd", "# 根\n\n普通段落")
+	if !a.folded() {
+		a.toggleSidebar()
+	}
+	toggleDocumentMap(a.doc)
+	tt.Frame()
+	tt.Frame()
+	if err := tt.Click("普通段落"); err != nil {
+		t.Fatalf("click 普通段落: %v", err)
+	}
+	tt.Frame()
+	tt.Key(0, ui.KeyTab)
+	tt.Frame()
+	if len(a.doc.ed.Doc.Blocks) != 3 || a.doc.ed.Doc.Blocks[1].Kind != "bullet" || a.doc.ed.Doc.Blocks[2].Kind != "bullet" || a.doc.ed.Doc.Blocks[2].Indent != 1 {
+		t.Fatalf("Tab on paragraph produced unexpected blocks: %+v", a.doc.ed.Doc.Blocks)
+	}
+	a.doc.ed.Undo()
+	tt.Frame()
+	if len(a.doc.ed.Doc.Blocks) != 2 || a.doc.ed.Doc.Blocks[1].Kind != "paragraph" {
+		t.Fatalf("Undo did not restore paragraph: %+v", a.doc.ed.Doc.Blocks)
+	}
+}
+
+func TestDocumentMapSearchSnapshot(t *testing.T) {
+	dir := snapshotDir(t, "set ARCMD_SNAPSHOT to render mind map search snapshots")
+	a, tt := newTestApp(t)
+	tt.Resize(1440, 860)
+	openSample(t, a, "SearchSnap.arcmd", "# 项目计划\n\n## 设计阶段\n- 架构拆分\n  - 网关模块\n\n## 开发阶段\n- 网关压测\n- 灰度发布\n\n## 验收\n- 回归测试")
+	if !a.folded() {
+		a.toggleSidebar()
+	}
+	toggleDocumentMap(a.doc)
+	tt.Frame()
+	tt.Frame()
+	if err := tt.Click("查找节点"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Type("网关")
+	settle(tt)
+
+	save := func(name string) {
+		t.Helper()
+		f, err := os.Create(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = png.Encode(f, tt.Image())
+		cerr := f.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cerr != nil {
+			t.Fatal(cerr)
+		}
+	}
+	save("map-search-light.png")
+	tt.SetDark(true)
+	settle(tt)
+	save("map-search-dark.png")
+}

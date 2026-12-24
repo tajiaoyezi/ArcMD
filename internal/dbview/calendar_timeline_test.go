@@ -1,12 +1,16 @@
 package dbview_test
 
 import (
+	"image/png"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/database"
 	"github.com/Ciao1019/ArcMD/internal/dbview"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -432,5 +436,284 @@ func TestDayflowCalendarModesSidebarAndDetailPopup(t *testing.T) {
 	if state.CalendarDetailOpen.Peek() || len(*opened) != 1 || (*opened)[0] != "side:计划开发" {
 		t.Fatalf("expected detail popup closed and OnOpenRecord side:计划开发, open=%v opened=%v",
 			state.CalendarDetailOpen.Peek(), *opened)
+	}
+}
+
+func TestCalendarDayCurrentTimeIndicatorTicks(t *testing.T) {
+	st := buildTestStore(t)
+	db := st.Database()
+	calView := database.ViewConfig{
+		ID:         "view_cal_tick",
+		Name:       "日历",
+		Type:       database.ViewCalendar,
+		OpenMode:   dbview.OpenSidePeek,
+		Properties: slices.Clone(db.Views[0].Properties),
+		Calendar: &database.CalendarViewConfig{
+			DatePropID:   "prop_date",
+			Mode:         "day",
+			ShowWeekends: true,
+			WeekStart:    1,
+		},
+	}
+	if err := st.AddView(calView, true); err != nil {
+		t.Fatal(err)
+	}
+
+	clock := time.Date(2026, 12, 24, 16, 55, 20, 0, time.UTC)
+	state := dbview.NewState(st)
+	opts := dbview.Options{
+		Now:   clock,
+		NowFn: func() time.Time { return clock },
+	}
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		c.SetTheme(ui.LightTheme())
+		ui.Column().Key("host").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			dbview.View(state, opts)
+		})
+	}, 900, 760)
+	tt.SetLocale("zh-Hans")
+	tt.Frame()
+	tt.Frame()
+
+	// Scroll to the 16:55 area so the live current-time badge is visible in the viewport.
+	state.CalendarTimeScroll.ScrollTo(0, 15*54)
+	tt.Frame()
+	tt.Frame()
+
+	badgeStart, ok := tt.Find("16:55")
+	if !ok {
+		t.Fatalf("expected initial live time badge 16:55, texts=%v", tt.Texts())
+	}
+
+	advance := func(d time.Duration) {
+		clock = clock.Add(d)
+		tt.Advance(d)
+		tt.Frame()
+	}
+
+	// Cross the next minute boundary (16:55:20 -> 16:56:00).
+	advance(40 * time.Second)
+	if !tt.HasText("16:56") || tt.HasText("16:55") {
+		t.Fatalf("expected time badge to advance to 16:56, texts=%v", tt.Texts())
+	}
+
+	// Advance 4 more minutes (16:56:00 -> 17:00:00).
+	for i := 0; i < 4; i++ {
+		advance(time.Minute)
+	}
+	badgeEnd, ok := tt.Find("17:00")
+	if !ok {
+		t.Fatalf("expected time badge to advance to 17:00, texts=%v", tt.Texts())
+	}
+	dy := badgeEnd.Y - badgeStart.Y
+	if dy < 3.5 || dy > 5.5 {
+		t.Fatalf("expected current-time badge to move down by ~4.5px over 5 minutes, got dy=%.2f (startY=%.2f endY=%.2f)",
+			dy, badgeStart.Y, badgeEnd.Y)
+	}
+}
+
+func TestCalendarHeaderWrapsCleanlyAtNarrowWidth(t *testing.T) {
+	rectsOverlap := func(a, b ui.Rect) bool {
+		return a.X < b.X+b.W-0.5 && b.X < a.X+a.W-0.5 && a.Y < b.Y+b.H-0.5 && b.Y < a.Y+a.H-0.5
+	}
+
+	var fullTitleW float32
+	for _, tc := range []struct {
+		name        string
+		width       float32
+		showSidebar bool
+		singleRow   bool
+	}{
+		{name: "wide_single_row", width: 1000, showSidebar: false, singleRow: true},
+		{name: "narrow_sidebar_closed_560", width: 560, showSidebar: false, singleRow: false},
+		{name: "narrow_with_sidebar", width: 580, showSidebar: true, singleRow: false},
+		{name: "narrow_no_sidebar", width: 420, showSidebar: false, singleRow: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := buildTestStore(t)
+			db := st.Database()
+			showSB := tc.showSidebar
+			calView := database.ViewConfig{
+				ID:         "view_cal_hdr",
+				Name:       "日历",
+				Type:       database.ViewCalendar,
+				OpenMode:   dbview.OpenSidePeek,
+				Properties: slices.Clone(db.Views[0].Properties),
+				Calendar: &database.CalendarViewConfig{
+					DatePropID:   "prop_date",
+					Mode:         "day",
+					ShowWeekends: true,
+					WeekStart:    1,
+					ShowSidebar:  &showSB,
+				},
+			}
+			if err := st.AddView(calView, true); err != nil {
+				t.Fatal(err)
+			}
+
+			now := time.Date(2026, 12, 24, 16, 55, 0, 0, time.UTC)
+			state := dbview.NewState(st)
+			opts := dbview.Options{Now: now}
+			tt := ui.NewTester(func() {
+				c := ui.Current()
+				c.SetTheme(ui.LightTheme())
+				ui.Column().Key("host").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+					dbview.View(state, opts)
+				})
+			}, tc.width, 640)
+			tt.SetLocale("zh-Hans")
+			tt.Frame()
+			tt.Frame()
+
+			if dir := os.Getenv("ARCMD_SNAPSHOT"); dir != "" {
+				if f, err := os.Create(filepath.Join(dir, "cal-hdr-"+tc.name+".png")); err == nil {
+					_ = png.Encode(f, tt.Image())
+					_ = f.Close()
+				}
+			}
+
+			titleBox, ok := tt.Find("2026 年 12 月 24 日")
+			if !ok || titleBox.W < 40 {
+				t.Fatalf("expected readable calendar title, ok=%v box=%+v texts=%v", ok, titleBox, tt.Texts())
+			}
+			if tc.singleRow {
+				fullTitleW = titleBox.W
+			} else if fullTitleW > 0 && titleBox.W < fullTitleW-0.5 {
+				t.Fatalf("calendar title truncated at width=%.0f: got W=%.1f, want full W=%.1f",
+					tc.width, titleBox.W, fullTitleW)
+			}
+
+			labels := []string{"日", "周", "月", "年", "日程", "今天", "未排期 (0)"}
+			boxes := make([]ui.Rect, 0, len(labels)+1)
+			names := make([]string, 0, len(labels)+1)
+			boxes = append(boxes, titleBox)
+			names = append(names, "title")
+			for _, lbl := range labels {
+				acc, ok := tt.AccessNamed(lbl)
+				if !ok {
+					t.Fatalf("missing calendar header control %q, access=%v", lbl, tt.AccessAll())
+				}
+				if acc.Bounds.W <= 0 || acc.Bounds.H <= 0 {
+					t.Fatalf("control %q has empty bounds %+v", lbl, acc.Bounds)
+				}
+				boxes = append(boxes, acc.Bounds)
+				names = append(names, lbl)
+			}
+
+			for i := 0; i < len(boxes); i++ {
+				for j := i + 1; j < len(boxes); j++ {
+					if rectsOverlap(boxes[i], boxes[j]) {
+						t.Fatalf("calendar header controls %q (%+v) and %q (%+v) overlap at width=%.0f",
+							names[i], boxes[i], names[j], boxes[j], tc.width)
+					}
+				}
+			}
+
+			if tc.singleRow {
+				baseCenterY := boxes[0].Y + boxes[0].H/2
+				for i := 1; i < len(boxes); i++ {
+					cy := boxes[i].Y + boxes[i].H/2
+					if diff := cy - baseCenterY; diff < -4 || diff > 4 {
+						t.Fatalf("expected wide header on a single row, %q centerY=%.1f vs title centerY=%.1f",
+							names[i], cy, baseCenterY)
+					}
+				}
+			}
+		})
+	}
+
+	// Sweep all critical narrow-to-medium widths across all modes with multi-part titles
+	// to verify no intermediate width ever truncates the title or overlaps header controls.
+	for _, mc := range []struct {
+		mode  string
+		title string
+	}{
+		{mode: "day", title: "2026 年 12 月 24 日"},
+		{mode: "week", title: "2026-12-21 – 12-27"},
+		{mode: "agenda", title: "2026 年 12 月 · 日程"},
+		{mode: "month", title: "2026 年 12 月"},
+		{mode: "year", title: "2026 年"},
+	} {
+		t.Run("sweep_"+mc.mode, func(t *testing.T) {
+			st := buildTestStore(t)
+			db := st.Database()
+			showSB := false
+			calView := database.ViewConfig{
+				ID:         "view_cal_sweep_" + mc.mode,
+				Name:       "日历",
+				Type:       database.ViewCalendar,
+				OpenMode:   dbview.OpenSidePeek,
+				Properties: slices.Clone(db.Views[0].Properties),
+				Calendar: &database.CalendarViewConfig{
+					DatePropID:   "prop_date",
+					Mode:         mc.mode,
+					ShowWeekends: true,
+					WeekStart:    1,
+					ShowSidebar:  &showSB,
+				},
+			}
+			if err := st.AddView(calView, true); err != nil {
+				t.Fatal(err)
+			}
+
+			now := time.Date(2026, 12, 24, 16, 55, 0, 0, time.UTC)
+			state := dbview.NewState(st)
+			opts := dbview.Options{Now: now}
+			tt := ui.NewTester(func() {
+				c := ui.Current()
+				c.SetTheme(ui.LightTheme())
+				ui.Column().Key("host").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+					dbview.View(state, opts)
+				})
+			}, 1000, 640)
+			tt.SetLocale("zh-Hans")
+			tt.Frame()
+			tt.Frame()
+
+			wideTitle, ok := tt.Find(mc.title)
+			if !ok || wideTitle.W < 30 {
+				t.Fatalf("missing wide title %q, ok=%v box=%+v", mc.title, ok, wideTitle)
+			}
+
+			labels := []string{"日", "周", "月", "年", "日程", "今天", "未排期 (0)"}
+			if mc.mode == "year" {
+				labels = append(labels, "按月对齐", "连续画布")
+			}
+
+			for w := float32(340); w <= 760; w += 20 {
+				tt.Resize(w, 640)
+				tt.Frame()
+				tt.Frame()
+
+				tb, ok := tt.Find(mc.title)
+				if !ok {
+					t.Fatalf("mode=%s w=%.0f: missing title %q", mc.mode, w, mc.title)
+				}
+				if tb.W < wideTitle.W-0.5 {
+					t.Fatalf("mode=%s w=%.0f: title %q truncated (got W=%.1f, want %.1f)",
+						mc.mode, w, mc.title, tb.W, wideTitle.W)
+				}
+
+				boxes := []ui.Rect{tb}
+				names := []string{"title"}
+				for _, lbl := range labels {
+					acc, ok := tt.AccessNamed(lbl)
+					if !ok {
+						t.Fatalf("mode=%s w=%.0f: missing %q", mc.mode, w, lbl)
+					}
+					boxes = append(boxes, acc.Bounds)
+					names = append(names, lbl)
+				}
+				for i := 0; i < len(boxes); i++ {
+					for j := i + 1; j < len(boxes); j++ {
+						if rectsOverlap(boxes[i], boxes[j]) {
+							t.Fatalf("mode=%s w=%.0f: %q (%+v) overlaps %q (%+v)",
+								mc.mode, w, names[i], boxes[i], names[j], boxes[j])
+						}
+					}
+				}
+			}
+		})
 	}
 }

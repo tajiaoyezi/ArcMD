@@ -8,6 +8,7 @@ import (
 
 	"github.com/Ciao1019/ArcMD/internal/database"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
+	"github.com/Ciao1019/ArcMD/internal/uiscroll"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -132,7 +133,7 @@ func timelineView(
 
 	tlRoot := ui.Column().Key("tl-root").Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0))
 	tlRoot.Children(func() {
-		scrollerW := ui.NewSignal(float32(0))
+		scrollerW := ui.NewSignal(st.rememberWidth("tl:"+view.ID, 0))
 
 		leftWFn := func() float32 {
 			if !tcfg.ShowTable {
@@ -170,7 +171,11 @@ func timelineView(
 		ui.Box().Style(style.Height(1), style.Background(pal.Border))
 
 		// 2. Horizontally scrollable Timeline ruler + virtualized rows.
-		scrollerX := ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Align(style.Stretch), style.Grow(1), style.MinWidth(0), style.MinHeight(0)).Key("tl-x").TrackScroll(st.TimelineScrollX)
+		var scrollerX ui.Element
+		ui.Column().Key("tl-x-wrap").Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0)).Children(func() {
+			scrollerX = ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Align(style.Stretch), style.Grow(1), style.MinWidth(0), style.MinHeight(0)).Key("tl-x")
+			uiscroll.Attach(scrollerX, uiscroll.Options{Horizontal: true, Track: st.TimelineScrollX})
+		})
 
 		// Center near Today on initial entry or zoom change (queued on ScrollState for first layout).
 		centerKey := view.ID + ":" + spec.id
@@ -184,12 +189,16 @@ func timelineView(
 			st.TimelineScrollX.ScrollTo(min(maxScroll, max(0, targetX)), 0)
 		}
 		if initW := scrollerX.Size().Get().Width; initW > 0 {
+			st.rememberWidth("tl:"+view.ID, initW)
 			ui.Current().After(0, func() {
 				scrollerW.Set(initW)
 			})
 		}
 		ui.Watch(func() float32 { return scrollerX.Size().Get().Width }, func(sw, _ float32) {
-			scrollerW.Set(sw)
+			if sw > 0 {
+				st.rememberWidth("tl:"+view.ID, sw)
+				scrollerW.Set(sw)
+			}
 		})
 
 		scrollerX.Children(func() {

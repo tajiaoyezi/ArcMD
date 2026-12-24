@@ -29,6 +29,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/dbview"
 	model "github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/Ciao1019/ArcMD/internal/editor"
+	"github.com/Ciao1019/ArcMD/internal/fontlib"
 	"github.com/Ciao1019/ArcMD/internal/fsutil"
 	"github.com/Ciao1019/ArcMD/internal/history"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
@@ -2447,17 +2448,37 @@ func (a *App) buildMarkdownPDFBytes(d *document) ([]byte, int, error) {
 
 	w := pdf.NewWriter(tmp, d.title())
 	editor.RegisterMathPDFFonts(w)
+	assets := slices.Clone(a.fonts.assets)
+	latinFont, bodyFont, codeFont := normalizePDFFontSelection(a.prefs.LatinFontFamily, a.prefs.FontFamily, a.prefs.CodeFontFamily)
+	if families := missingPDFFontFamilies(assets, latinFont, bodyFont, codeFont); len(families) > 0 {
+		if faces, ferr := fontlib.FindSystemFaces(families, filepath.Join(a.cfg.ConfigDir, "font-cache")); ferr == nil {
+			registerSelectedPDFFonts(w, assets, faces, latinFont, bodyFont, codeFont)
+		} else {
+			registerSelectedPDFFonts(w, assets, nil, latinFont, bodyFont, codeFont)
+		}
+	} else {
+		registerSelectedPDFFonts(w, assets, nil, latinFont, bodyFont, codeFont)
+	}
 	ed := editor.FromDocument(doc)
+	latinFamily := a.prefs.BodyLatinFamily()
 	opts := editor.Options{
-		Width:           paperWidth,
-		Theme:           documentTheme(false),
-		Page:            pageStyle(false),
-		LoadImage:       func(url string) editor.ImageResource { return a.pdfImageResource(d, url) },
-		LoadRawImage:    func(url string) image.Image { return a.pdfRawImage(d, url) },
-		LoadNoteSection: func(ref string) (editor.NoteSection, error) { return a.loadNoteSectionForPDF(d, ref) },
-		LoadWhiteboard:  func(url string) (*whiteboard.Scene, uint64, error) { return a.loadWhiteboardFor(d, url) },
-		LoadPDF:         func(url string) (*pdfdoc.Document, uint64, error) { return a.loadPDFFor(d, url) },
-		LoadBook:        func(url string) (*bookdoc.Document, uint64, error) { return a.loadBookFor(d, url) },
+		Width:            paperWidth,
+		Theme:            documentTheme(false),
+		Page:             pageStyle(false),
+		FontSize:         a.prefs.ReadingSize(),
+		LineHeight:       a.prefs.ReadingLine(),
+		FontFamily:       a.prefs.BodyBaseFamily(),
+		LatinFontFamily:  latinFamily,
+		CodeFontFamily:   a.prefs.CodeFamily(),
+		PDFBodyFont:      a.prefs.FontFamily != "",
+		PDFBodyLatinFont: latinFamily != "",
+		PDFCodeFont:      a.prefs.CodeFontFamily != "",
+		LoadImage:        func(url string) editor.ImageResource { return a.pdfImageResource(d, url) },
+		LoadRawImage:     func(url string) image.Image { return a.pdfRawImage(d, url) },
+		LoadNoteSection:  func(ref string) (editor.NoteSection, error) { return a.loadNoteSectionForPDF(d, ref) },
+		LoadWhiteboard:   func(url string) (*whiteboard.Scene, uint64, error) { return a.loadWhiteboardFor(d, url) },
+		LoadPDF:          func(url string) (*pdfdoc.Document, uint64, error) { return a.loadPDFFor(d, url) },
+		LoadBook:         func(url string) (*bookdoc.Document, uint64, error) { return a.loadBookFor(d, url) },
 		LoadDatabase: func(target string) (*database.Store, dbview.Options, uint64, error) {
 			return a.loadDatabaseFor(d, target)
 		},

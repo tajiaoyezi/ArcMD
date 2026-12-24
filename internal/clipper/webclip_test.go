@@ -73,6 +73,49 @@ func TestWebClipURLValidationAndExtraction(t *testing.T) {
 	}
 }
 
+// Behind a proxy in fake-IP mode every public site resolves to 198.18.0.0/15,
+// so such an answer must not count as a local address. The same address in a
+// URL does, and so does a private address in either place.
+func TestWebClipAllowsProxyFakeIP(t *testing.T) {
+	for _, tc := range []struct {
+		ip            string
+		answer, inURL bool
+	}{
+		{"198.18.2.10", false, true},
+		{"198.19.255.254", false, true},
+		{"::ffff:198.18.2.10", false, true},
+		{"93.184.216.34", false, false},
+		{"198.20.0.1", false, false},
+		{"127.0.0.1", true, true},
+		{"10.0.0.1", true, true},
+		{"192.168.1.1", true, true},
+		{"169.254.169.254", true, true},
+		{"::1", true, true},
+	} {
+		ip := netip.MustParseAddr(tc.ip)
+		if got := isBlockedAnswer(ip); got != tc.answer {
+			t.Errorf("isBlockedAnswer(%s) = %v, want %v", tc.ip, got, tc.answer)
+		}
+		address := netip.AddrPortFrom(ip, 443).String()
+		if err := refusePrivateDial("tcp", address, nil); (err != nil) != tc.answer {
+			t.Errorf("dialing the answer %s: %v, want refused = %v", address, err, tc.answer)
+		}
+		if got := ResolvesToBlockedAddress(t.Context(), tc.ip); got != tc.inURL {
+			t.Errorf("ResolvesToBlockedAddress(%s) = %v, want %v", tc.ip, got, tc.inURL)
+		}
+		if !tc.inURL {
+			continue
+		}
+		res, err := NewSafeImageClient(false).Get("http://" + address + "/a.png")
+		if err == nil {
+			res.Body.Close()
+		}
+		if !errors.Is(err, errBlockedImageAddress) {
+			t.Errorf("image at %s: %v, want %v", address, err, errBlockedImageAddress)
+		}
+	}
+}
+
 func TestWebClipMarkdownCleanup(t *testing.T) {
 	in := strings.Join([]string{
 		`阅读 [知乎外链](https://link.zhihu.com/?target=https%3A%2F%2Fexample.com%2F%E6%96%87%E6%A1%A3%3Futm_source%3Dzhihu%26id%3D42) 和 [知乎直答](https://zhida.zhihu.com/search?q=test)。`,

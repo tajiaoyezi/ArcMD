@@ -162,11 +162,20 @@ func (m *MarkdownSourceMap) AnchorAtRuneOffset(doc *document.Document, targetRun
 	return anchor, targetByte < firstStart, relFrac
 }
 
+// Structured alerts map through their children, like ordinary blockquotes.
+// A single-paragraph alert maps directly into the text after its marker.
+func sourceBlockKind(b *document.Block) string {
+	if b.IsQuoteContainer() {
+		return "blockquote"
+	}
+	return b.Kind
+}
+
 func (m *MarkdownSourceMap) refineAnchorAtByte(docBlk, srcBlk *document.Block, sp [2]int, targetByte int, anchor *SourceAnchor) {
 	if docBlk == nil || srcBlk == nil || anchor == nil {
 		return
 	}
-	switch docBlk.Kind {
+	switch sourceBlockKind(docBlk) {
 	case "table":
 		rowIdx := -1
 		for ri, srcRow := range srcBlk.Children {
@@ -230,7 +239,7 @@ func (m *MarkdownSourceMap) refineAnchorAtByte(docBlk, srcBlk *document.Block, s
 			}
 			if csp, ok := m.spanOf(srcChild); ok {
 				start := csp[0]
-				if docBlk.Kind == "blockquote" {
+				if docBlk.IsQuoteContainer() {
 					start = expandQuoteLineStart(m.source, sp[0], start)
 				}
 				if start <= targetByte {
@@ -242,6 +251,9 @@ func (m *MarkdownSourceMap) refineAnchorAtByte(docBlk, srcBlk *document.Block, s
 		}
 		if childIdx >= 0 {
 			m.refineAnchorAtByte(docBlk.Children[childIdx], srcBlk.Children[childIdx], childSpan, targetByte, anchor)
+			return
+		}
+		if docBlk.IsQuoteContainer() {
 			return
 		}
 		anchor.LeafID = docBlk.ID
@@ -390,7 +402,7 @@ func (m *MarkdownSourceMap) narrowAnchorSpan(docBlk, srcBlk *document.Block, lea
 		return [2]int{}, false
 	}
 	if leafID != "" {
-		switch docBlk.Kind {
+		switch sourceBlockKind(docBlk) {
 		case "table":
 			if rowIdx, _, ok := findTableCellPath(docBlk, leafID); ok && rowIdx < len(srcBlk.Children) {
 				if rowSpan, ok := m.spanOf(srcBlk.Children[rowIdx]); ok {
@@ -659,7 +671,7 @@ func (m *MarkdownSourceMap) refineCaretOffset(docBlk, srcBlk *document.Block, sp
 	if docBlk == nil || srcBlk == nil {
 		return sp[0]
 	}
-	switch docBlk.Kind {
+	switch sourceBlockKind(docBlk) {
 	case "table":
 		if rowIdx, colIdx, ok := findTableCellPath(docBlk, leafID); ok && rowIdx < len(srcBlk.Children) {
 			srcRow := srcBlk.Children[rowIdx]

@@ -10,6 +10,7 @@ import (
 
 	"github.com/Ciao1019/ArcMD/internal/database"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
+	"github.com/Ciao1019/ArcMD/internal/uiscroll"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -502,7 +503,7 @@ func renderDayTimeGridView(
 		// DayView right-hand companion panel (Mini Calendar + Day Event List) per DayFlow DayView.png.
 		if !opts.Embedded {
 			ui.Show(func() bool {
-				w := splitRow.Size().Get().Width
+				w := st.rememberWidth("cal-day-split:"+view.ID, splitRow.Size().Get().Width)
 				return w == 0 || w >= 718
 			}, func() {
 				renderDayRightPanel(st, db, dateProp, visibleEvents, eventsByDay, cursor, today, ccfg, openMode, opts, pal, df, loc)
@@ -677,7 +678,7 @@ func renderDayOrWeekTimeGrid(
 
 	root.Children(func() {
 		size := root.Size()
-		ui.DynamicOn(func() float32 { return size.Get().Width }, func(totalW float32) {
+		ui.DynamicOn(func() float32 { return st.rememberWidth("cal-tg:"+view.ID, size.Get().Width) }, func(totalW float32) {
 			scrollKey := view.ID + ":" + map[bool]string{true: "day", false: "week"}[isDayMode]
 
 			if totalW <= 0 {
@@ -785,10 +786,62 @@ func renderDayOrWeekTimeGrid(
 					break
 				}
 			}
-			nowMins := now.Hour()*60 + now.Minute()
-			nowY := float32(nowMins) / 60 * dfHourHeight
+			curNow := now
+			if opts.NowFn != nil || opts.Now.IsZero() {
+				curNow = opts.currentNow().In(loc)
+			}
+			nowSig := ui.NewSignal(curNow)
+			if todayCol >= 0 && (opts.NowFn != nil || opts.Now.IsZero()) {
+				c := ui.Current()
+				stopped := false
+				var cancelTick func()
+				var scheduleTick func(at time.Time)
+				scheduleTick = func(at time.Time) {
+					nextMin := at.Truncate(time.Minute).Add(time.Minute)
+					wait := nextMin.Sub(at)
+					if wait <= 0 {
+						wait = time.Minute
+					} else if wait < 50*time.Millisecond {
+						wait = 50 * time.Millisecond
+					}
+					cancelTick = c.After(wait, func() {
+						if stopped {
+							return
+						}
+						latest := opts.currentNow().In(loc)
+						prev := nowSig.Peek()
+						if latest.Hour() != prev.Hour() || latest.Minute() != prev.Minute() ||
+							latest.Year() != prev.Year() || latest.Month() != prev.Month() || latest.Day() != prev.Day() {
+							nowSig.Set(latest)
+						}
+						scheduleTick(latest)
+					})
+				}
+				scheduleTick(curNow)
+				ui.OnCleanup(func() {
+					stopped = true
+					if cancelTick != nil {
+						cancelTick()
+					}
+				})
+			}
+			nowYFn := func() float32 {
+				t := nowSig.Get()
+				return float32(t.Hour()*60+t.Minute()) / 60 * dfHourHeight
+			}
+			badgeYFn := func() float32 {
+				return max(0, min(totalGridH-18, nowYFn()-9))
+			}
+			nowTextFn := func() string {
+				return nowSig.Get().Format("15:04")
+			}
 
-			ui.ScrollView().Key("cal-tg-scroll").TrackScroll(st.CalendarTimeScroll).Style(s.Grow(1), s.MinHeight(0)).Children(func() {
+			var tgScroll ui.Element
+			ui.Column().Key("cal-tg-scroll-wrap").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
+				tgScroll = ui.ScrollView().Key("cal-tg-scroll").Style(s.Grow(1), s.MinHeight(0))
+				uiscroll.Attach(tgScroll, uiscroll.Options{Vertical: true, Track: st.CalendarTimeScroll})
+			})
+			tgScroll.Children(func() {
 				gridRow := ui.Row().Key("cal-tg-canvas").Style(s.Height(totalGridH), s.Align(s.Stretch))
 				gridRow.Children(func() {
 					// Left Hour Gutter (00:00 .. 23:00 + current time badge).
@@ -801,9 +854,8 @@ func renderDayOrWeekTimeGrid(
 					})
 					if todayCol >= 0 {
 						gutter.Children(func() {
-							badgeY := max(0, min(totalGridH-18, nowY-9))
-							ui.Box().Key("cal-now-badge").Style(s.Position(s.Absolute), s.Right(6), s.Top(badgeY), s.Height(18), s.Padding(0, 6), s.Radius(4), s.Background(df.nowBadgeBg), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-								ui.Text(now.Format("15:04")).Style(s.FontSize(10.5), s.FontWeight(600), s.TextColor(df.nowBadgeFg), s.NoWrap(true))
+							ui.Box().Key("cal-now-badge").Style(s.Position(s.Absolute), s.Right(6), s.Top(badgeYFn), s.Height(18), s.Padding(0, 6), s.Radius(4), s.Background(df.nowBadgeBg), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+								ui.Text(nowTextFn).Style(s.FontSize(10.5), s.FontWeight(600), s.TextColor(df.nowBadgeFg), s.NoWrap(true))
 							})
 						})
 					}
@@ -877,9 +929,9 @@ func renderDayOrWeekTimeGrid(
 							if dotX < 0 {
 								dotX = 0
 							}
-							line := ui.Box().Key("cal-now-line").Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(nowY), s.Height(1.5), s.Background(df.nowLine)).PassThrough(true)
+							line := ui.Box().Key("cal-now-line").Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(nowYFn), s.Height(1.5), s.Background(df.nowLine)).PassThrough(true)
 							_ = line
-							ui.Box().Key("cal-now-dot").Style(s.Position(s.Absolute), s.Left(dotX), s.Top(nowY-3), s.Radius(3.5), s.Background(df.nowLine)).Style(s.Width(7), s.Height(7)).PassThrough(true)
+							ui.Box().Key("cal-now-dot").Style(s.Position(s.Absolute), s.Left(dotX), s.Top(func() float32 { return nowYFn() - 3 }), s.Radius(3.5), s.Background(df.nowLine)).Style(s.Width(7), s.Height(7)).PassThrough(true)
 						}
 					})
 				})
@@ -1128,7 +1180,7 @@ func renderYearFixedWeekView(
 
 	yrRoot.Children(func() {
 		size := yrRoot.Size()
-		ui.DynamicOn(func() float32 { return size.Get().Width }, func(areaW float32) {
+		ui.DynamicOn(func() float32 { return st.rememberWidth("cal-yr-fixed:"+view.ID, size.Get().Width) }, func(areaW float32) {
 
 			if areaW <= 0 {
 				areaW = 920
@@ -1156,7 +1208,12 @@ func renderYearFixedWeekView(
 			})
 
 			// 2. Scrollable 12-Month rows below header.
-			ui.ScrollView().Key("cal-yr-fscroll").TrackScroll(st.CalendarYearScroll).Style(s.Grow(1), s.MinHeight(0)).Children(func() {
+			var yrFScroll ui.Element
+			ui.Column().Key("cal-yr-fscroll-wrap").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
+				yrFScroll = ui.ScrollView().Key("cal-yr-fscroll").Style(s.Grow(1), s.MinHeight(0))
+				uiscroll.Attach(yrFScroll, uiscroll.Options{Vertical: true, Track: st.CalendarYearScroll})
+			})
+			yrFScroll.Children(func() {
 				ui.Column().Key("cal-yr-rows").Children(func() {
 					for m := time.January; m <= time.December; m++ {
 						first := time.Date(year, m, 1, 0, 0, 0, 0, loc)
@@ -1299,11 +1356,15 @@ func renderYearCanvasView(
 		allDays = append(allDays, d)
 	}
 
-	scroll := ui.ScrollView().Key("cal-yr-cscroll").TrackScroll(st.CalendarYearScroll).Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0))
+	var scroll ui.Element
+	ui.Column().Key("cal-yr-cscroll-wrap").Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0)).Children(func() {
+		scroll = ui.ScrollView().Key("cal-yr-cscroll").Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0))
+		uiscroll.Attach(scroll, uiscroll.Options{Vertical: true, Track: st.CalendarYearScroll})
+	})
 
 	scroll.Children(func() {
 		size := scroll.Size()
-		ui.DynamicOn(func() float32 { return size.Get().Width }, func(areaW float32) {
+		ui.DynamicOn(func() float32 { return st.rememberWidth("cal-yr-scroll:"+view.ID, size.Get().Width) }, func(areaW float32) {
 
 			if areaW <= 0 {
 				areaW = 920
@@ -1488,7 +1549,12 @@ func renderAgendaView(
 		}
 	}
 
-	ui.ScrollView().Key("cal-agenda-scroll").TrackScroll(st.CalendarAgendaScroll).Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Padding(14, 22)).Children(func() {
+	var agendaScroll ui.Element
+	ui.Column().Key("cal-agenda-scroll-wrap").Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0)).Children(func() {
+		agendaScroll = ui.ScrollView().Key("cal-agenda-scroll").Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Padding(14, 22))
+		uiscroll.Attach(agendaScroll, uiscroll.Options{Vertical: true, Track: st.CalendarAgendaScroll})
+	})
+	agendaScroll.Children(func() {
 		if len(daysList) == 0 {
 			ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(48), s.Gap(8)).Children(func() {
 				ui.Icon(iconViewCalendar).Style(s.FontSize(28), s.TextColor(pal.TextMuted.Alpha(0.45)))

@@ -33,6 +33,15 @@ type TextLine struct {
 	RTL                       bool
 }
 
+// GlyphRun describes one positioned visual cluster on a shaped line in layout
+// DIP coordinates. Start and End are UTF-16 offsets in the layout text.
+type GlyphRun struct {
+	Start, End int
+	X, W       float32
+	Baseline   float32
+	RTL        bool
+}
+
 type Object struct {
 	Index int
 	Rect  ui.Rect
@@ -186,6 +195,93 @@ func (l *TextLayout) PreviousBoundary(offset int) int {
 
 func (l *TextLayout) NextBoundary(offset int) int {
 	return l.utf16Index(l.geometry.NextBoundary(l.runeIndex(offset, false)))
+}
+
+func (l *TextLayout) runeOffset(offset int) int {
+	i := max(0, min(offset, l.utf16Index(l.length)))
+	if l.units == nil {
+		return i
+	}
+	j, exact := slices.BinarySearch(l.units, i)
+	if !exact && j > 0 {
+		j--
+	}
+	return j
+}
+
+// GlyphRuns returns the positioned visual clusters overlapping r in visual
+// left-to-right order within each line. Each LTR cluster's width is clamped
+// against the next visual cluster on the same line so kerning overhangs across
+// styled run boundaries do not spill into the following glyph.
+func (l *TextLayout) GlyphRuns(r ui.TextInputRange) []GlyphRun {
+	if l == nil {
+		return nil
+	}
+	start, end := min(r.Start, r.End), max(r.Start, r.End)
+	rStart, rEnd := l.runeOffset(start), l.runeOffset(end)
+	if rStart >= rEnd {
+		return nil
+	}
+	nat := native(l)
+	var out []GlyphRun
+	for li := range nat.Lines {
+		line := &nat.Lines[li]
+		if line.Start >= rEnd {
+			break
+		}
+		if line.End <= rStart {
+			continue
+		}
+		gs := line.Glyphs
+		for i := 0; i < len(gs); {
+			g0 := gs[i]
+			next := i + 1
+			left, right := g0.X, g0.X+g0.Advance
+			for next < len(gs) && gs[next].Cluster == g0.Cluster && gs[next].Runes == g0.Runes {
+				g := gs[next]
+				left = min(left, g.X)
+				right = max(right, g.X+g.Advance)
+				next++
+			}
+			if g0.Object || g0.Runes <= 0 {
+				i = next
+				continue
+			}
+			if !g0.RTL && next < len(gs) {
+				nextLeft := gs[next].X
+				for k := next + 1; k < len(gs) && gs[k].Cluster == gs[next].Cluster && gs[k].Runes == gs[next].Runes; k++ {
+					nextLeft = min(nextLeft, gs[k].X)
+				}
+				if nextLeft > left && nextLeft < right {
+					right = nextLeft
+				}
+			}
+			cStart, cEnd := g0.Cluster, g0.Cluster+g0.Runes
+			a, z := max(rStart, cStart), min(rEnd, cEnd)
+			if a < z {
+				x0, x1 := left, right
+				if a != cStart || z != cEnd {
+					p0 := float32(a-cStart) / float32(g0.Runes)
+					p1 := float32(z-cStart) / float32(g0.Runes)
+					if g0.RTL {
+						p0, p1 = 1-p1, 1-p0
+					}
+					x0 = left + (right-left)*p0
+					x1 = left + (right-left)*p1
+				}
+				out = append(out, GlyphRun{
+					Start:    l.utf16Index(a),
+					End:      l.utf16Index(z),
+					X:        x0,
+					W:        max(0, x1-x0),
+					Baseline: g0.Y,
+					RTL:      g0.RTL,
+				})
+			}
+			i = next
+		}
+	}
+	return out
 }
 
 func (l *TextLayout) SelectionRects(ranges ...ui.TextInputRange) []ui.Rect {

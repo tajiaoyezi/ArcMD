@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -176,11 +177,277 @@ func TestPaletteIndexRefreshes(t *testing.T) {
 	}
 }
 
-// TestPaletteSnapshot renders the bar before typing and with text hits,
-// for review.
+func TestAllCommandsShortcut(t *testing.T) {
+	a, tt := newTestApp(t)
+	a.open("Welcome.md")
+	tt.Frame()
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyP)
+	tt.Frame()
+	if !a.palette.open || a.palette.query != ">" || len(a.results()) <= paletteLimit {
+		t.Fatal("expected the full command list")
+	}
+	tt.Type("标题编号")
+	if a.palette.query != ">标题编号" || !tt.HasText("开启标题编号") {
+		t.Fatalf("typing should preserve the prefix, got %q", a.palette.query)
+	}
+	tt.Key(0, ui.KeyEnter)
+	if a.palette.open || !a.doc.ed.Doc.HeadingNumbering {
+		t.Fatal("Enter did not run the filtered command")
+	}
+	for _, k := range []ui.Key{ui.KeyK, ui.KeyL, ui.KeyP} {
+		tt.Key(ui.Cmd, k)
+		if !a.palette.open || a.palette.query != "" {
+			t.Fatalf("regular palette changed for %v", k)
+		}
+		tt.Key(0, ui.KeyEscape)
+	}
+}
+
+func TestAllCommandsShortcutSettings(t *testing.T) {
+	a, tt := newTestApp(t)
+	a.openSettings(tabShortcuts)
+	tt.Advance(300 * time.Millisecond)
+	bar, okBar := tt.Find("更改快捷键：命令栏")
+	all, okAll := tt.Find("更改快捷键：显示所有命令")
+	next, okNext := tt.Find("更改快捷键：新建文档")
+	if !okBar || !okAll || !okNext || !(bar.Y < all.Y && all.Y < next.Y) {
+		t.Fatal("All Commands should be between Command Bar and New Document")
+	}
+	if err := tt.Click("更改快捷键：显示所有命令"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	key := combo(ui.Cmd|ui.Shift, ui.KeyJ)
+	tt.Key(key.Mods, key.Key)
+	tt.Frame()
+	if a.keyLabel("all-commands") != key.Label() || a.palette.open {
+		t.Fatal("recording should update the binding without opening the palette")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Advance(300 * time.Millisecond)
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyP)
+	if a.palette.open {
+		t.Fatal("previous shortcut still active")
+	}
+	tt.Key(key.Mods, key.Key)
+	if !a.palette.open || a.palette.query != ">" {
+		t.Fatal("custom shortcut did not open command mode")
+	}
+	tt.Key(0, ui.KeyEscape)
+	if !a.rebind("all-commands", nil) || a.keyLabel("all-commands") != "" {
+		t.Fatal("failed to clear shortcut")
+	}
+	a.resetKeys("all-commands")
+	if a.keyLabel("all-commands") != combo(ui.Cmd|ui.Shift, ui.KeyP).Label() {
+		t.Fatal("failed to restore shortcut")
+	}
+}
+
+func TestAllCommandsShortcutRespectsExistingBinding(t *testing.T) {
+	a, tt := newTestApp(t)
+	key := combo(ui.Cmd|ui.Shift, ui.KeyP)
+	a.prefs.Keys = map[string]string{"palette": key.String()}
+	a.bindingsChanged()
+	tt.Frame()
+	tt.Key(key.Mods, key.Key)
+	if !a.palette.open || a.palette.query != "" || a.keyLabel("all-commands") != "" {
+		t.Fatal("new default overrode an existing binding")
+	}
+	tt.Key(0, ui.KeyEscape)
+	a.resetKeys("palette")
+	tt.Frame()
+	tt.Key(key.Mods, key.Key)
+	if !a.palette.open || a.palette.query != ">" {
+		t.Fatal("freed shortcut did not return to All Commands")
+	}
+}
+
+func TestAllCommandsLabels(t *testing.T) {
+	for _, tc := range []struct{ lang, button, action string }{
+		{"zh-Hans", "所有命令", "显示所有命令"},
+		{"zh-Hant", "所有命令", "顯示所有命令"},
+		{"en", "All commands", "Show All Commands"},
+	} {
+		t.Run(tc.lang, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			t.Cleanup(func() { i18n.SetLanguage("zh-Hans") })
+			i18n.SetLanguage(tc.lang)
+			b, ok := bindingOf("all-commands")
+			if !ok || bindingLabel(b) != tc.action {
+				t.Fatalf("shortcut label = %q, want %q", bindingLabel(b), tc.action)
+			}
+			tt.Key(ui.Cmd, ui.KeyK)
+			tt.Advance(300 * time.Millisecond)
+			if err := tt.Hover(tc.button); err != nil {
+				t.Fatal(err)
+			}
+			tt.Advance(800 * time.Millisecond)
+			if !tt.HasText(a.withKey(tc.action, "all-commands")) {
+				t.Fatalf("missing tooltip for %q", tc.action)
+			}
+		})
+	}
+}
+
+func TestPaletteCommandSpacing(t *testing.T) {
+	a, tt := newTestApp(t)
+	tt.Key(ui.Cmd, ui.KeyK)
+	tt.Advance(300 * time.Millisecond)
+	tt.Type(">")
+	tt.Advance(300 * time.Millisecond)
+	caret, active := tt.TextCaret()
+	hint, found := tt.Find("输入关键词筛选命令")
+	if gap := hint.X - caret.X; !active || !found || gap < 1 || gap > 5 {
+		t.Fatalf("command hint gap = %.1f, caret=%+v hint=%+v", gap, caret, hint)
+	}
+	tt.Type("标题")
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Key(ui.Cmd, ui.KeyC)
+	if text := tt.Clipboard(); text != ">标题" || a.palette.query != text {
+		t.Fatalf("spacing changed text: clipboard=%q query=%q", text, a.palette.query)
+	}
+}
+
+func TestPaletteCommandEntry(t *testing.T) {
+	a, tt := newTestApp(t)
+	a.open("Welcome.md")
+	tt.Key(ui.Cmd, ui.KeyK)
+	tt.Advance(200 * time.Millisecond)
+	if err := tt.Click("所有命令"); err != nil {
+		t.Fatal(err)
+	}
+	if a.palette.query != ">" || !tt.HasText("输入关键词筛选命令") || tt.HasText("所有命令") {
+		t.Fatalf("command entry: %q, %v", a.palette.query, tt.Texts())
+	}
+	tt.Compose("biao", 4)
+	if tt.HasText("输入关键词筛选命令") {
+		t.Fatal("command hint overlaps composition")
+	}
+	tt.Type("标题编号")
+	if a.palette.query != ">标题编号" || !tt.HasText("开启标题编号") {
+		t.Fatalf("lost focus or prefix after click: %q", a.palette.query)
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Key(0, ui.KeyBackspace)
+	if !tt.HasText("所有命令") {
+		t.Fatal("clearing the field did not restore the entry")
+	}
+}
+
+func TestPaletteCommandEntryExcludesPickers(t *testing.T) {
+	for _, picker := range []string{"bookmarks", "split"} {
+		t.Run(picker, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			if picker == "bookmarks" {
+				a.openBookmarks()
+			} else {
+				a.openPalette()
+				a.palette.pane = &splitPane{}
+			}
+			tt.Frame()
+			if tt.HasText("所有命令") {
+				t.Fatal("command entry visible in picker")
+			}
+			tt.Type(">")
+			if tt.HasText("输入关键词筛选命令") {
+				t.Fatal("command hint visible in picker")
+			}
+		})
+	}
+}
+
+func TestPaletteLiteralPunctuation(t *testing.T) {
+	a, tt := newTestApp(t)
+	addSpace(t, a, "Books", map[string]string{"》读书笔记.md": "# Books", "＞读书笔记.md": "# Notes"})
+	tt.Key(ui.Cmd, ui.KeyK)
+	tt.Advance(200 * time.Millisecond)
+	for _, title := range []string{"》读书笔记", "＞读书笔记"} {
+		tt.Key(ui.Cmd, ui.KeyA)
+		tt.Type(title)
+		got := a.results()
+		if len(got) == 0 || got[0].kind != "文档" || got[0].title != title || tt.HasText("所有命令") {
+			t.Fatalf("literal search for %q: %v", title, kinds(got))
+		}
+	}
+}
+
+func TestPaletteBrowseCommands(t *testing.T) {
+	a, tt := newTestApp(t)
+	addSpace(t, a, "Work", map[string]string{"标题编号.md": "# 标题编号", "Other.md": "标题编号"})
+	a.open("Welcome.md")
+	tt.Resize(900, 360)
+	tt.Frame()
+	tt.Key(ui.Cmd, ui.KeyK)
+	tt.Advance(150 * time.Millisecond)
+	if got := len(a.results()); got != paletteLimit {
+		t.Fatalf("idle results = %d", got)
+	}
+	tt.Type(">")
+	all := a.results()
+	want := 0
+	for _, act := range a.actions() {
+		if act.kind == "命令" || act.kind == "插件" {
+			if want >= len(all) || all[want].title != act.title || all[want].hint != act.hint || all[want].kind != act.kind {
+				t.Fatalf("command %d should be %q with hint %q", want, act.title, act.hint)
+			}
+			want++
+		}
+	}
+	if len(all) != want || want <= paletteLimit {
+		t.Fatalf("got %d commands, want all %d", len(all), want)
+	}
+	first, ok := tt.Find(all[0].title)
+	if !ok {
+		t.Fatal("missing first command")
+	}
+	tt.Scroll(first.Center(), 0, 100000)
+	tt.Advance(300 * time.Millisecond)
+	last := all[len(all)-1].title
+	if r, ok := tt.Find(last); !ok || r.H < 28 || r.Y < 0 || r.Y+r.H > 360 {
+		t.Fatalf("cannot scroll to final command %q: %+v", last, r)
+	}
+	for range paletteLimit + 3 {
+		tt.Key(0, ui.KeyDown)
+	}
+	tt.Key(0, ui.KeyUp)
+	if a.palette.index != paletteLimit+2 {
+		t.Fatalf("selected index = %d", a.palette.index)
+	}
+	title := all[a.palette.index].title
+	if r, ok := tt.Find(title); !ok || r.H < 28 || r.Y < 0 || r.Y+r.H > 360 {
+		t.Fatalf("selected command %q out of view: %+v", title, r)
+	}
+	tt.Type(" 标题编号")
+	if got := a.results(); len(got) != 1 || got[0].title != "开启标题编号" || a.palette.index != 0 {
+		t.Fatalf("filtered results = %v, index = %d", kinds(got), a.palette.index)
+	}
+	tt.Key(0, ui.KeyEnter)
+	if a.palette.open || !a.doc.ed.Doc.HeadingNumbering {
+		t.Fatal("Enter did not run the heading numbering command")
+	}
+	tt.Key(ui.Cmd, ui.KeyK)
+	tt.Advance(150 * time.Millisecond)
+	tt.Type(">")
+	tt.Key(0, ui.KeyBackspace)
+	if got := a.results(); len(got) != paletteLimit || a.palette.query != "" {
+		t.Fatalf("backspace did not restore idle results: %v", kinds(got))
+	}
+	tt.Type("标题编号")
+	if !tt.HasText("文档") || !tt.HasText("内容") {
+		t.Fatalf("regular search lost document or content hits: %v", kinds(a.results()))
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type(">")
+	tt.Key(0, ui.KeyEscape)
+	if a.palette.open {
+		t.Fatal("Escape did not close the command bar")
+	}
+}
+
+// TestPaletteSnapshot renders the idle bar, text hits and command browser.
 func TestPaletteSnapshot(t *testing.T) {
 	dir := snapshotDir(t, "set ARCMD_SNAPSHOT to render the command bar")
-	for _, name := range []string{"idle", "text"} {
+	for _, name := range []string{"idle", "text", "commands"} {
 		t.Run(name, func(t *testing.T) {
 			a, tt := newTestApp(t)
 			addSpace(t, a, "Work", map[string]string{
@@ -189,15 +456,37 @@ func TestPaletteSnapshot(t *testing.T) {
 			})
 			a.open("Journal/Ideas.md")
 			a.open("Welcome.md")
-			q := ""
-			if name == "text" {
-				q = "folders"
+			switch name {
+			case "commands":
+				tt.Key(ui.Cmd|ui.Shift, ui.KeyP)
+			case "text":
+				typeQuery(a, tt, "folders")
+			default:
+				typeQuery(a, tt, "")
 			}
-			typeQuery(a, tt, q)
+			if name == "commands" || name == "idle" {
+				tt.Advance(300 * time.Millisecond)
+			}
 			for range 3 {
 				tt.Frame()
 			}
 			savePNG(t, filepath.Join(dir, "palette-"+name+".png"), tt)
+			if name == "commands" {
+				tt.SetScale(2)
+				savePNG(t, filepath.Join(dir, "palette-prefix-2x.png"), tt)
+				tt.Type("标题")
+				tt.Advance(200 * time.Millisecond)
+				savePNG(t, filepath.Join(dir, "palette-filter-2x.png"), tt)
+			}
+			if name == "idle" {
+				tt.SetScale(2)
+				tt.Frame()
+				if err := tt.Hover("所有命令"); err != nil {
+					t.Fatal(err)
+				}
+				tt.Advance(800 * time.Millisecond)
+				savePNG(t, filepath.Join(dir, "palette-entry-2x.png"), tt)
+			}
 		})
 	}
 }
@@ -262,5 +551,69 @@ func TestAsyncPaletteRefreshAndHistoryMicroGlide(t *testing.T) {
 	tt.Frame()
 	if a.navDir != 0 {
 		t.Fatalf("history micro-glide did not settle: navDir=%d", a.navDir)
+	}
+}
+
+func TestAllCommandsUndoRedoKeyword(t *testing.T) {
+	a, tt := newTestApp(t)
+	a.open("Welcome.md")
+	tt.Frame()
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyP)
+	tt.Frame()
+	all := a.results()
+	tt.Type("标题编号")
+	tt.Key(ui.Cmd, ui.KeyZ)
+	if a.palette.query != ">" || len(a.results()) != len(all) || !tt.HasText("输入关键词筛选命令") {
+		t.Fatalf("undo did not restore all commands: %q", a.palette.query)
+	}
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyZ)
+	if a.palette.query != ">标题编号" || !tt.HasText("开启标题编号") {
+		t.Fatalf("redo did not restore the filter: %q", a.palette.query)
+	}
+	tt.Key(ui.Cmd, ui.KeyZ)
+	tt.Key(0, ui.KeyEnter)
+	if recent := a.prefs.RecentCommands; len(recent) == 0 || recent[0] != all[0].title {
+		t.Fatalf("Enter should run the first unfiltered command, got %v", recent)
+	}
+}
+
+func TestAllCommandsUndoRedoEntry(t *testing.T) {
+	a, tt := newTestApp(t)
+	tt.Key(ui.Cmd, ui.KeyK)
+	tt.Advance(300 * time.Millisecond)
+	if err := tt.Click("所有命令"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(ui.Cmd, ui.KeyZ)
+	if a.palette.query != "" || !tt.HasText("所有命令") || len(a.results()) > paletteLimit {
+		t.Fatal("undo did not restore the regular command bar")
+	}
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyZ)
+	if a.palette.query != ">" || len(a.results()) <= paletteLimit {
+		t.Fatal("redo did not restore all commands")
+	}
+}
+
+func TestAllCommandsDefersSearch(t *testing.T) {
+	a, tt := newTestApp(t)
+	// A refresh requested during an existing scan queues another pass.
+	a.search.busy, a.search.again = true, false
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyP)
+	tt.Frame()
+	tt.Type("标题编号")
+	tt.Key(ui.Cmd, ui.KeyZ)
+	if a.search.again {
+		t.Fatal("command-only filtering requested a document scan")
+	}
+	tt.Key(0, ui.KeyBackspace)
+	if !a.search.again || a.palette.query != "" {
+		t.Fatal("removing the prefix should start document search")
+	}
+	a.search.again = false
+	tt.Key(ui.Cmd, ui.KeyZ)
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyZ)
+	tt.Type("Welcome")
+	if a.search.again || !tt.HasText("Welcome") {
+		t.Fatal("regular search should reuse the first refresh")
 	}
 }

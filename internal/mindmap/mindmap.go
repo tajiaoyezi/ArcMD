@@ -69,6 +69,11 @@ type Options struct {
 	Prepare                func(index int) bool // measure a newly visible rich node
 	FoldLabel, UnfoldLabel string
 	NodeMenu               func(ui.Element, string)
+	OnNodeKey              func(string, ui.KeyEvent) bool
+	OnNodeFocus            func(id string, focused bool) // a node takes or loses the keyboard focus
+	Highlights             map[string]bool
+	HighlightFill          style.Color
+	HighlightCurrentFill   style.Color
 }
 
 type node struct {
@@ -312,6 +317,30 @@ func (s *State) hasClosedAncestor(items []Item, id string) bool {
 		}
 	}
 	return false
+}
+
+// UnfoldAncestors expands any folded ancestor branch of id so it becomes visible.
+// The outermost of them is the one shown now, so it is the node kept in place.
+func (s *State) UnfoldAncestors(items []Item, id string) {
+	if len(s.closed) == 0 || id == "" {
+		return
+	}
+	idx, ok := s.nodeIndex[id]
+	if !ok || idx < 0 || idx >= len(s.nodes) {
+		return
+	}
+	n := len(items)
+	outermost := ""
+	for p := s.nodes[idx].parent; p >= 0 && p < len(s.nodes); p = s.nodes[p].parent {
+		if p < n && s.closed[items[p].ID] {
+			outermost = items[p].ID
+			delete(s.closed, outermost)
+		}
+	}
+	if outermost != "" {
+		s.Hold(outermost)
+		s.invalidate()
+	}
 }
 
 // Hold keeps node id in place on the screen as the tree around it changes.
@@ -815,7 +844,8 @@ func buildMap(s *State, rootItem Item, items []Item, o Options) {
 				item = items[i]
 			}
 			selected := o.Selected != "" && item.ID == o.Selected
-			lod := z < 0.32 && nd.h*z < 9 && !selected && i < n && item.Depth > 0 && !item.Image
+			highlighted := len(o.Highlights) > 0 && o.Highlights[item.ID]
+			lod := z < 0.32 && nd.h*z < 9 && !selected && !highlighted && i < n && item.Depth > 0 && !item.Image
 			if lod {
 				if visible(nd.x, nd.y, nd.x+nd.w, nd.y+nd.h) {
 					ink := branchInk(t, o.Colors, nd.branch).Alpha(.55)
@@ -901,8 +931,9 @@ func buildMap(s *State, rootItem Item, items []Item, o Options) {
 				text = item.Text
 			}
 			selected := o.Selected != "" && item.ID == o.Selected
+			highlighted := len(o.Highlights) > 0 && o.Highlights[item.ID]
 			inView := visible(nd.x, nd.y, nd.x+nd.w, nd.y+nd.h) || ((o.Reveal || o.Locate) && selected)
-			lod := z < 0.32 && nd.h*z < 9 && !selected && i < n && item.Depth > 0 && !item.Image
+			lod := z < 0.32 && nd.h*z < 9 && !selected && !highlighted && i < n && item.Depth > 0 && !item.Image
 			if inView && !lod {
 				fs, wt := labelFont(t, i, items)
 				if i < n && item.Draw != nil && o.Prepare != nil && o.Prepare(i) {
@@ -912,6 +943,9 @@ func buildMap(s *State, rootItem Item, items []Item, o Options) {
 					Role(ui.RoleButton).AccessSelected(selected).Label(text)
 				if o.FocusID != "" && o.FocusID == item.ID {
 					el.AutoFocus(ui.FocusOptions{PreventScroll: true})
+				}
+				if o.OnNodeFocus != nil {
+					el.OnFocus(func(on bool) { o.OnNodeFocus(item.ID, on) })
 				}
 				dragged := false
 				if o.Pan != nil {
@@ -955,7 +989,29 @@ func buildMap(s *State, rootItem Item, items []Item, o Options) {
 					el.Style(style.Background(style.Palette.Background.Alpha(0)), style.Radius(t.Space(1)))
 					el.Style(style.Hover(style.Background(style.Palette.SurfaceHover)))
 				}
-				if selected {
+				if highlighted {
+					matchFill := o.HighlightFill
+					if matchFill.A == 0 {
+						matchFill = t.Warning.Alpha(.25)
+					}
+					if selected && o.HighlightCurrentFill.A != 0 {
+						matchFill = o.HighlightCurrentFill
+					}
+					ringColor := t.Accent
+					ringWidth := float32(1.25)
+					if selected {
+						ringWidth = 1.75
+					} else {
+						ringColor = ringColor.Alpha(.55)
+					}
+					if i == n && item.Draw == nil {
+						el.Style(style.BorderWidth(ringWidth), style.BorderColor(ringColor))
+					} else if !item.Image {
+						el.Style(style.Background(matchFill), style.BorderWidth(ringWidth), style.BorderColor(ringColor))
+					} else {
+						el.Style(style.BorderWidth(ringWidth), style.BorderColor(ringColor))
+					}
+				} else if selected {
 					if item.CodeBlock {
 						el.Style(style.BorderWidth(1.25), style.BorderColor(branchInk(t, o.Colors, nd.branch).Alpha(.65)))
 					} else if item.Panel && !item.Image {
@@ -982,9 +1038,12 @@ func buildMap(s *State, rootItem Item, items []Item, o Options) {
 						s.SetFolded(item.ID, !s.IsFolded(item.ID))
 					})
 				}
-				if o.Navigate != nil {
+				if o.Navigate != nil || o.OnNodeKey != nil {
 					el.OnKey(func(ev ui.KeyEvent) bool {
-						if ev.Mods != 0 {
+						if o.OnNodeKey != nil && o.OnNodeKey(item.ID, ev) {
+							return true
+						}
+						if o.Navigate == nil || ev.Mods != 0 {
 							return false
 						}
 						target := ""

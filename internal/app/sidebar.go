@@ -26,9 +26,11 @@ type dragged struct{ space, rel string }
 // (28 compact, 32 standard, 40 comfortable), with matching corner radius,
 // icon size and font size.
 const (
-	rowIndent = 16
-	rowGap    = 1
-	rowInset  = 8 // the rows' margin from the sidebar's edges
+	rowIndent                  = 16
+	rowGap                     = 1
+	rowInset                   = 8                   // the rows' margin from the sidebar's edges
+	sidebarScrollInset float32 = 2                   // keeps the scrollbar thumb [dock-10, dock-4] clear of sidebar-resize [dock-4, dock+4]
+	rowEndInset                = uiscroll.Gutter + 4 // right margin: keeps row highlights and 3 DIP shadows [<= dock-11] clear of the 6 DIP hovered scrollbar
 
 	sidebarVirtualThreshold = 160
 	sidebarVirtualOverscan  = 480
@@ -435,8 +437,8 @@ func (a *App) spaceColumn(sp *space.Space, isLive func() bool, header, favShown 
 		ui.Column().Key("tree-wrap").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 			var tree ui.Element
 			ui.Column().Key("tree-scroll-box").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
-				tree = ui.ScrollView().Key("tree").Style(style.Grow(1), style.MinHeight(0), style.Padding(2, uiscroll.Gutter, 2, rowInset))
-				uiscroll.Attach(tree, uiscroll.Options{Vertical: true, Track: sess.tree.Track()})
+				tree = ui.ScrollView().Key("tree").Style(style.Grow(1), style.MinHeight(0), style.Padding(2, rowEndInset, 2, rowInset))
+				uiscroll.Attach(tree, uiscroll.Options{Vertical: true, Track: sess.tree.Track(), Insets: style.Edges{Right: sidebarScrollInset}})
 			})
 			restingPins := len(pins)
 			highlight := 0
@@ -673,7 +675,7 @@ func (a *App) spaceColumn(sp *space.Space, isLive func() bool, header, favShown 
 				})
 			})
 			ui.Show(sticky, func() {
-				footer := ui.Box().Key("new-doc-sticky").Style(style.Padding(6, uiscroll.Gutter, 0, rowInset), style.NoShrink(true))
+				footer := ui.Box().Key("new-doc-sticky").Style(style.Padding(6, rowEndInset, 0, rowInset), style.NoShrink(true))
 				footer.Draw(func(p *ui.Painter, r ui.Rect) {
 					if sess.tree.Y() < sess.tree.MaxY()-1 {
 						p.Fill(ui.Rect{X: r.X + 4, Y: r.Y, W: max(0, r.W-8), H: 1}, separator(t), 0)
@@ -707,8 +709,8 @@ func (a *App) spaceColumn(sp *space.Space, isLive func() bool, header, favShown 
 		// Cra's column: the header 8 DIPs under the favorites when shown, or
 		// aligned flush with the main card's top edge when favorites are hidden.
 		// The file tree owns its own horizontal padding (rowInset on the left,
-		// uiscroll.Gutter on the right) so row highlights and focus rings never
-		// clip against the scroll viewport or collide with the floating scrollbar.
+		// rowEndInset on the right) so row highlights, shadows, and focus rings
+		// never clip against the scroll viewport or collide with the floating scrollbar.
 		ui.Column().Key("column").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 			if header {
 				pad := ui.Column().Key("header-pad").Style(style.Padding(0, rowInset, 0, rowInset))
@@ -750,9 +752,7 @@ func (a *App) spaceColumn(sp *space.Space, isLive func() bool, header, favShown 
 				}
 			}, func(ts treeState) {
 				if ts.folder != "" {
-					ui.Column().Key("external-folder-pad").Style(style.Grow(1), style.MinHeight(0), style.Padding(0, rowInset, 0, rowInset)).Children(func() {
-						a.externalFolderSidebar(sp, ts.folder)
-					})
+					a.externalFolderSidebar(sp, ts.folder)
 					return
 				}
 				if !ts.virtualized {
@@ -772,7 +772,7 @@ func (a *App) spaceColumn(sp *space.Space, isLive func() bool, header, favShown 
 					if label == "" {
 						return
 					}
-					btn := ui.ButtonBase().Key("external-folder-switch").Style(style.Height(28), style.Margin(2, rowInset, 4, rowInset), style.Padding(0, 10), style.Radius(8), style.Gap(6), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer), style.NoShrink(true)).
+					btn := ui.ButtonBase().Key("external-folder-switch").Style(style.Height(28), style.Margin(2, rowEndInset, 4, rowInset), style.Padding(0, 10), style.Radius(8), style.Gap(6), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer), style.NoShrink(true)).
 						FocusRingOffset(-1.5).Label(i18n.T(label))
 					btn.Style(style.Hover(style.Background(hoverFill(th()))))
 					btn.Children(func() {
@@ -1260,8 +1260,8 @@ func (a *App) spaceColumnPersistent(sp *space.Space, live bool, pinHeight *ui.An
 	ui.Column().Key("tree-wrap").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 		var tree ui.Element
 		ui.Column().Key("tree-scroll-box").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
-			tree = ui.ScrollView().Key("tree").Style(style.Grow(1), style.MinHeight(0), style.Padding(2, uiscroll.Gutter, 2, rowInset))
-			uiscroll.Attach(tree, uiscroll.Options{Vertical: true, Track: sess.tree.Track()})
+			tree = ui.ScrollView().Key("tree").Style(style.Grow(1), style.MinHeight(0), style.Padding(2, rowEndInset, 2, rowInset))
+			uiscroll.Attach(tree, uiscroll.Options{Vertical: true, Track: sess.tree.Track(), Insets: style.Edges{Right: sidebarScrollInset}})
 		})
 		if live {
 			a.sideRows.viewport = tree
@@ -1406,7 +1406,7 @@ func (a *App) spaceColumnPersistent(sp *space.Space, live bool, pinHeight *ui.An
 			ui.Box().Style(style.Height(6))
 		})
 		ui.Show(sticky, func() {
-			footer := ui.Box().Key("new-doc-sticky").Style(style.Padding(6, uiscroll.Gutter, 0, rowInset), style.NoShrink(true))
+			footer := ui.Box().Key("new-doc-sticky").Style(style.Padding(6, rowEndInset, 0, rowInset), style.NoShrink(true))
 			footer.Draw(func(p *ui.Painter, r ui.Rect) {
 				if sess.tree.Y() < sess.tree.MaxY()-1 {
 					p.Fill(ui.Rect{X: r.X + 4, Y: r.Y, W: max(0, r.W-8), H: 1}, separator(a.columnTheme(c, sp)), 0)
@@ -2130,7 +2130,7 @@ func (a *App) nodeRowWith(sp *space.Space, n *vault.Node, depth int, parent stri
 			r := row.Bounds()
 			cardW := r.W - inset
 			if cardW <= 0 {
-				cardW = a.sidebarPaneWidth() - rowInset - uiscroll.Gutter - inset
+				cardW = a.sidebarPaneWidth() - rowInset - rowEndInset - inset
 			}
 			cardW = max(48, cardW)
 			gx := min(max(a.dragOffset.X, 8), max(8, cardW-8))
@@ -2287,6 +2287,12 @@ func (a *App) nodeRowWith(sp *space.Space, n *vault.Node, depth int, parent stri
 				a.hoverRow(previewDoc, sp, n.Path, row.Bounds())
 			}
 		} else if wasHovered {
+			wasHovered = false
+			a.leavePreviewRow(place{sp.ID, n.Path})
+		}
+	})
+	ui.OnCleanup(func() {
+		if wasHovered {
 			wasHovered = false
 			a.leavePreviewRow(place{sp.ID, n.Path})
 		}

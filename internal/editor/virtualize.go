@@ -820,7 +820,7 @@ func (e *Editor) blockMetrics(b *document.Block, w float32, header bool) blockMe
 				m.top, m.bottom = 6*z, 6*z+m.gap
 			}
 		}
-	case "quote":
+	case "quote", "blockquote":
 		m.left, m.top, m.bottom, m.gap = 14*z, 0, 8*z, 8*z
 	case "callout":
 		m.gap = 8 * z

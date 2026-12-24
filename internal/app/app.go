@@ -434,6 +434,7 @@ type App struct {
 	webClipSess        *mygo.Session
 	webClipFetch       func(context.Context, string) (clipper.WebClipPage, error)
 	webClipImageClient *http.Client
+	webLinkClient      *http.Client
 	openWebClipLogin   func(string)
 	dbThumbCache       map[string]cachedImage
 	dbThumbOrder       []string
@@ -2270,6 +2271,7 @@ func (a *App) switchSpaceOnly(id string) bool {
 		a.clearPicks("")
 	}
 	a.finishSpaceEdit()
+	a.clearPreview()
 	a.closeWhatsNew()
 	a.home.closeOverlays()
 	a.home.justCaptured = ""

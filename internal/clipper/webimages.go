@@ -30,11 +30,19 @@ var errBlockedImageAddress = errors.New("clipper: image address points to local 
 // rejects private/loopback IPs after DNS resolution to block DNS rebinding.
 func NewSafeImageClient(allowPrivate bool) *http.Client {
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	dial := dialer.DialContext
 	if !allowPrivate {
 		dialer.Control = refusePrivateDial
+		dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+			// Control sees only the resolved address, not whether the URL had it.
+			if ap, err := netip.ParseAddrPort(address); err == nil && IsBlockedIP(ap.Addr()) {
+				return nil, errBlockedImageAddress
+			}
+			return dialer.DialContext(ctx, network, address)
+		}
 	}
 	transport := &http.Transport{
-		DialContext:           dialer.DialContext,
+		DialContext:           dial,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 15 * time.Second,
 		MaxIdleConnsPerHost:   webClipImgConcurrency,
@@ -57,7 +65,7 @@ func refusePrivateDial(_, address string, _ syscall.RawConn) error {
 		return err
 	}
 	ip, err := netip.ParseAddr(host)
-	if err != nil || IsBlockedIP(ip) {
+	if err != nil || isBlockedAnswer(ip) {
 		return errBlockedImageAddress
 	}
 	return nil

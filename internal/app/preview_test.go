@@ -269,3 +269,127 @@ func TestPreviewSnapshot(t *testing.T) {
 		}
 	}
 }
+
+// Switching to another space (including External Space's sibling folder view)
+// or starting a sideways swipe must immediately dismiss any open preview and
+// clear stale hover state.
+func TestSpaceSwitchImmediatelyDismissesPreview(t *testing.T) {
+	openDocPreview := func(t *testing.T, a *App, tt *ui.Tester, rel string) ui.Rect {
+		t.Helper()
+		r := rowRect(a, rel)
+		if r.W == 0 {
+			t.Fatalf("row %q not found", rel)
+		}
+		tt.MoveTo(ui.Point{X: r.X + 40, Y: r.Y + r.H/2})
+		tt.Frame()
+		tt.Advance(time.Second)
+		tt.Frame()
+		if a.preview.shown == nil || a.preview.shown.kind != previewDoc || a.preview.shown.rel != rel {
+			t.Fatalf("expected doc preview for %q, got %+v", rel, a.preview.shown)
+		}
+		return r
+	}
+
+	t.Run("regular-to-external-folder", func(t *testing.T) {
+		a, tt := newTestApp(t)
+		a.state.Favorites = nil
+		a.sidebarChanged()
+		settle(tt)
+
+		extDir := t.TempDir()
+		extFile := filepath.Join(extDir, "External.md")
+		if err := os.WriteFile(extFile, []byte("# External\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.WriteFile(filepath.Join(extDir, "Sibling.md"), []byte("# Sibling\n"), 0o600)
+
+		a.prefs.ExternalSiblingFolder = true
+		if !a.openSystemFile(extFile) {
+			t.Fatal("openSystemFile failed")
+		}
+		settle(tt)
+		regular := a.state.Spaces[0]
+		a.switchSpace(regular.ID)
+		settle(tt)
+
+		r := openDocPreview(t, a, tt, "Journal/Ideas.md")
+		// Switch to External Space without moving the pointer off the old row.
+		a.switchSpace(space.ExternalID)
+		tt.Frame()
+		if a.preview.shown != nil || a.preview.hover != nil || a.preview.resting != nil {
+			t.Fatalf("preview lingered after switching to external space: shown=%+v hover=%+v resting=%+v", a.preview.shown, a.preview.hover, a.preview.resting)
+		}
+		tt.Advance(600 * time.Millisecond)
+		tt.MoveTo(ui.Point{X: r.X + 40, Y: r.Y + r.H/2})
+		tt.Advance(600 * time.Millisecond)
+		tt.Frame()
+		if a.preview.shown != nil {
+			t.Fatalf("old space preview reappeared in external space: %+v", a.preview.shown)
+		}
+	})
+
+	t.Run("regular-to-regular", func(t *testing.T) {
+		a, tt := newTestApp(t)
+		a.state.Favorites = nil
+		dirB := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dirB, "Beta.md"), []byte("# Beta\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		spB := a.state.Add("Beta", dirB)
+		a.sidebarChanged()
+		settle(tt)
+
+		openDocPreview(t, a, tt, "Journal/Ideas.md")
+		a.switchSpace(spB.ID)
+		tt.Frame()
+		if a.preview.shown != nil || a.preview.hover != nil {
+			t.Fatalf("preview lingered after switching to regular space: shown=%+v hover=%+v", a.preview.shown, a.preview.hover)
+		}
+		if a.preview.resting != nil && a.preview.resting.space != spB {
+			t.Fatalf("stale resting target from previous space: %+v", a.preview.resting)
+		}
+	})
+
+	t.Run("extended-folder-preview-to-other-space", func(t *testing.T) {
+		a, tt := newTestApp(t)
+		a.state.Favorites = nil
+		spB := a.state.Add("Beta", t.TempDir())
+		a.state.ActiveSpace().SetExpanded("Journal", false)
+		a.sidebarChanged()
+		settle(tt)
+
+		hoverRow(t, a, tt, "Journal")
+		settle(tt)
+		tt.Type("idea")
+		tt.Frame()
+		if !a.preview.extended || a.preview.shown == nil {
+			t.Fatal("extended folder preview did not open")
+		}
+
+		a.switchSpace(spB.ID)
+		tt.Frame()
+		if a.preview.shown != nil || a.preview.extended {
+			t.Fatalf("extended folder preview lingered after space switch: shown=%+v extended=%v", a.preview.shown, a.preview.extended)
+		}
+	})
+
+	t.Run("swipe-gesture-dismisses-preview", func(t *testing.T) {
+		a, tt := newTestApp(t)
+		a.state.Favorites = nil
+		a.state.Add("Beta", t.TempDir())
+		a.sidebarChanged()
+		settle(tt)
+
+		openDocPreview(t, a, tt, "Journal/Ideas.md")
+		if !a.pagerScroll(ui.ScrollEvent{DX: 12, DY: 0, Precise: true}, a.now) {
+			t.Fatal("expected pagerScroll to enter horizontal swipe")
+		}
+		if !a.pager.moving() {
+			t.Fatal("expected pager to be moving")
+		}
+		tt.Frame()
+		if a.preview.shown != nil || a.preview.hover != nil {
+			t.Fatalf("preview remained visible during swipe: shown=%+v hover=%+v", a.preview.shown, a.preview.hover)
+		}
+	})
+}

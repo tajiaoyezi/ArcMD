@@ -66,10 +66,10 @@ func siblingLists(d *Document) [][]*Block {
 	out := [][]*Block{d.Blocks}
 	for i := 0; i < len(out); i++ {
 		for _, b := range out[i] {
-			switch b.Kind {
-			case "blockquote":
+			switch {
+			case b.IsQuoteContainer():
 				out = append(out, b.Children)
-			case "columns":
+			case b.Kind == "columns":
 				for _, column := range b.Children {
 					out = append(out, column.Children)
 				}

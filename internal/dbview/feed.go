@@ -159,8 +159,13 @@ func renderFeedCard(
 		cardBg = tintBg
 	}
 	card := ui.Column().Key("fcard:"+rec.ID).Style(s.Radius(12), s.Background(cardBg), s.BorderWidth(1), s.BorderColor(pal.Border), s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 4, Spread: 0, Color: pal.ShadowEdge}), s.Padding(padY, padX), s.Gap(gap), s.Cursor(s.CursorPointer), s.Overflow(s.Clip)).
-		Focusable().Role(ui.RoleArticle).Label(rec.Title).
-		Style(s.Of(ui.Animate(&ui.Transition{Animation: dbSpringCard, Position: true, Colors: true, Shadow: true, ExitDuration: 150 * time.Millisecond, Opacity: true, Pose: true}), s.Enter(s.Y(-8), s.Scale(0.97), s.Opacity(0.78)), s.Exit(s.Scale(0.95), s.Opacity(0))))
+		Focusable().Role(ui.RoleArticle).Label(rec.Title)
+	cardTrans := ui.Animate(&ui.Transition{Animation: dbSpringCard, Position: true, Colors: true, Shadow: true, ExitDuration: 150 * time.Millisecond, Opacity: true, Pose: true})
+	if st.Motion.IsRecentlyCreated(rec.ID, ui.Current().Now()) {
+		card.Style(s.Of(cardTrans, s.Enter(s.Y(-8), s.Scale(0.97), s.Opacity(0.78)), s.Exit(s.Scale(0.95), s.Opacity(0))))
+	} else {
+		card.Style(s.Of(cardTrans, s.Exit(s.Scale(0.95), s.Opacity(0))))
+	}
 	if tinted {
 		card.DrawOver(func(p *ui.Painter, r ui.Rect) {
 			p.Fill(ui.Rect{X: r.X, Y: r.Y, W: 3, H: r.H}, tintAccent, 0)

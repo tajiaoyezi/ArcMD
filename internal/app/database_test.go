@@ -2390,3 +2390,185 @@ func TestDatabaseHeaderTitleDoesNotStealFocusFromSidePeek(t *testing.T) {
 		t.Fatalf("expected both lines typed into Side Peek body without focus theft, got %q", body)
 	}
 }
+
+func TestDatabaseSidePeekTypingKeepsLeftViewPixelStable(t *testing.T) {
+	a, tt := newTestApp(t)
+	tt.Resize(1280, 760)
+	sp := a.state.ActiveSpace()
+
+	a.newDatabaseNamed("", "开发进度管理")
+	tt.Frame()
+	if a.doc == nil || !a.doc.isDatabase() {
+		t.Fatalf("expected database opened, got %+v", a.doc)
+	}
+	st := a.doc.dbView.Store
+	db := st.Database()
+	boardView := dbview.NewViewConfig(database.ViewBoard, "看板", db)
+	if err := st.AddView(boardView, true); err != nil {
+		t.Fatalf("AddView(board): %v", err)
+	}
+	galleryView := dbview.NewViewConfig(database.ViewGallery, "画廊", db)
+	galleryView.Gallery = &database.GalleryViewConfig{CardSize: "medium", CoverSource: "cover", ShowIcon: true}
+	if err := st.AddView(galleryView, false); err != nil {
+		t.Fatalf("AddView(gallery): %v", err)
+	}
+	calDayView := dbview.NewViewConfig(database.ViewCalendar, "日历日", db)
+	calDayView.Calendar = &database.CalendarViewConfig{Mode: "day"}
+	if err := st.AddView(calDayView, false); err != nil {
+		t.Fatalf("AddView(calendar day): %v", err)
+	}
+	timelineView := dbview.NewViewConfig(database.ViewTimeline, "时间轴", db)
+	if err := st.AddView(timelineView, false); err != nil {
+		t.Fatalf("AddView(timeline): %v", err)
+	}
+	initial := map[string]database.Value{}
+	if boardView.Group != nil {
+		if gp, idx := db.PropertyByID(boardView.Group.PropertyID); idx >= 0 && len(gp.Options) > 0 {
+			initial[gp.ID] = database.TextValue(gp.Options[0].Name)
+		}
+	}
+	rec, err := st.CreateRecord("UI功能优化列表", initial, "1. 初始内容")
+	if err != nil {
+		t.Fatalf("CreateRecord: %v", err)
+	}
+	// Give the record a real PNG cover so Gallery's "cover" mode renders the cover image
+	// instead of falling back to live body excerpt text.
+	var coverBuf bytes.Buffer
+	coverImg := image.NewRGBA(image.Rect(0, 0, 32, 32))
+	for y := 0; y < 32; y++ {
+		for x := 0; x < 32; x++ {
+			coverImg.SetRGBA(x, y, color.RGBA{R: 72, G: 132, B: 224, A: 255})
+		}
+	}
+	if err := png.Encode(&coverBuf, coverImg); err != nil {
+		t.Fatalf("png.Encode: %v", err)
+	}
+	coverDir := filepath.Dir(filepath.Join(sp.Root, filepath.FromSlash(rec.Path)))
+	if err := os.WriteFile(filepath.Join(coverDir, "cover.png"), coverBuf.Bytes(), 0o644); err != nil {
+		t.Fatalf("WriteFile cover.png: %v", err)
+	}
+	rawRec, err := vault.Read(sp.Root, rec.Path)
+	if err != nil {
+		t.Fatalf("vault.Read record: %v", err)
+	}
+	withCover := strings.Replace(rawRec, "---\n", "---\ncover: cover.png\n", 1)
+	if withCover == rawRec {
+		withCover = "---\ncover: cover.png\n---\n\n" + rawRec
+	}
+	if err := vault.Write(sp.Root, rec.Path, withCover); err != nil {
+		t.Fatalf("Write record with cover: %v", err)
+	}
+	a.refreshOpenDatabases(sp.ID)
+	if got := st.Record(rec.ID); got == nil || got.Cover != "cover.png" {
+		t.Fatalf("expected refreshed record cover=cover.png, got %+v", got)
+	}
+	tt.Frame()
+
+	// Open the record in Side Peek and settle past any initial mount animations.
+	a.openRecordPeek(a.doc, st, sp, rec, dbview.OpenSidePeek)
+	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
+	tt.Frame()
+	tt.Frame()
+
+	if !a.dbPeek.open || a.dbPeek.doc == nil || a.dbPeek.doc.ed == nil {
+		t.Fatalf("expected Side Peek doc open, got %+v", a.dbPeek)
+	}
+
+	// Capture the entire left database pane region (including right-edge vertical & bottom-edge horizontal scrollbars).
+	// Sidebar is ~230px wide; Side Peek is ~500px on the right of 1280px.
+	sampleRect := func(img *image.RGBA) (x0, y0, x1, y1 int) {
+		b := img.Bounds()
+		return min(b.Max.X, 245), min(b.Max.Y, 110), min(b.Max.X, 765), min(b.Max.Y, 755)
+	}
+	diffRegion := func(img1, img2 *image.RGBA) (int, image.Rectangle) {
+		x0, y0, x1, y1 := sampleRect(img1)
+		diff := 0
+		minX, minY, maxX, maxY := x1, y1, x0, y0
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				if img1.RGBAAt(x, y) != img2.RGBAAt(x, y) {
+					diff++
+					if x < minX {
+						minX = x
+					}
+					if y < minY {
+						minY = y
+					}
+					if x+1 > maxX {
+						maxX = x + 1
+					}
+					if y+1 > maxY {
+						maxY = y + 1
+					}
+				}
+			}
+		}
+		if diff == 0 {
+			return 0, image.Rectangle{}
+		}
+		return diff, image.Rect(minX, minY, maxX, maxY)
+	}
+
+	verifyTypingStable := func(viewLabel, viewID, input string) {
+		t.Helper()
+		a.doc.dbView.SetActiveView(viewID)
+		tt.Frame()
+		tt.Advance(2500 * time.Millisecond)
+		tt.Frame()
+		tt.Frame()
+
+		a.dbPeek.doc.ed.Focus()
+		a.dbPeek.doc.ed.Engine.SetSelection(1<<20, 1<<20)
+		tt.Frame()
+		before := tt.Image()
+		revBefore := st.Revision()
+
+		// Type in Side Peek body: this triggers syncPeekBodyEdits -> store.Refresh -> revision bump.
+		tt.Type(input)
+		// Check frame 1 immediately (catches 1-frame size==0 layout flashes and native scrollbar flashes).
+		tt.Frame()
+		frame1 := tt.Image()
+		// Check frame 2 at 16ms (catches replayed Enter animations and scrollbar flash on frame 2).
+		tt.Advance(16 * time.Millisecond)
+		tt.Frame()
+		frame2 := tt.Image()
+
+		if st.Revision() == revBefore {
+			t.Fatalf("%s: expected typing in Side Peek body to refresh store revision (stayed %d)", viewLabel, revBefore)
+		}
+		cur := st.Record(rec.ID)
+		if cur == nil || cur.Title != "UI功能优化列表" {
+			t.Fatalf("%s: expected body typing to keep record title intact, got %+v", viewLabel, cur)
+		}
+		if !strings.Contains(cur.Excerpt, input) {
+			t.Fatalf("%s: expected typed text %q in record excerpt, got %q", viewLabel, input, cur.Excerpt)
+		}
+		if changed, rect := diffRegion(before, frame1); changed != 0 {
+			t.Fatalf("%s: left database view flashed on frame 1 while typing in Side Peek: %d pixels changed in %v (title=%q cover=%q excerpt=%q)", viewLabel, changed, rect, cur.Title, cur.Cover, cur.Excerpt)
+		}
+		if changed, rect := diffRegion(before, frame2); changed != 0 {
+			t.Fatalf("%s: left database view jumped/flashed on frame 2 while typing in Side Peek: %d pixels changed in %v", viewLabel, changed, rect)
+		}
+	}
+
+	verifyTypingStable("board", boardView.ID, "看板稳定")
+	verifyTypingStable("gallery", galleryView.ID, "画廊稳定")
+	verifyTypingStable("calendar_day", calDayView.ID, "日历稳定")
+	verifyTypingStable("timeline", timelineView.ID, "时间轴稳")
+
+	// Creating a new record must also update the top-right record count badge immediately.
+	if !tt.HasText("1 条记录") {
+		t.Fatalf("expected top-right badge '1 条记录', texts=%v", tt.Texts())
+	}
+	rec2, err := st.CreateRecord("第二条记录", nil, "")
+	if err != nil {
+		t.Fatalf("CreateRecord(2): %v", err)
+	}
+	a.syncDatabaseEditsToDocs(sp, a.doc, st, []string{rec2.Path})
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("2 条记录") {
+		t.Fatalf("expected top-right badge to update to '2 条记录', texts=%v", tt.Texts())
+	}
+}

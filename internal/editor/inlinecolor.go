@@ -97,7 +97,7 @@ func (e *Editor) inlineColorSelection() *inlineColorPanel {
 		return true
 	}
 
-	if id, r, ok := e.cellRange(); ok {
+	if id, r, ok := e.formattingCellRange(); ok {
 		t.table, t.cells = id, r
 	} else if sel := e.tableSel; sel.ok {
 		d, ok := e.selectedLine()
@@ -117,14 +117,9 @@ func (e *Editor) inlineColorSelection() *inlineColorPanel {
 			return nil
 		}
 		covered := document.CoveredCells(table)
-		for _, row := range table.Children[r.Row0 : r.Row1+1] {
-			if r.Col1 >= len(row.Children) {
+		for cell := range t.line.formatTarget(r).Cells(table) {
+			if !covered[cell] && !include(cell.Runs) {
 				return nil
-			}
-			for _, cell := range row.Children[r.Col0 : r.Col1+1] {
-				if !covered[cell] && !include(cell.Runs) {
-					return nil
-				}
 			}
 		}
 	} else {
@@ -166,7 +161,7 @@ func (e *Editor) applyInlineColor(p *inlineColorPanel, value ColorPreset) {
 		return
 	}
 	if p.target.table != "" {
-		e.Engine.SetCellsTextColor(p.target.table, p.target.cells, value.Color, value.Background)
+		e.Engine.SetCellsTextColor(p.target.table, p.target.line.formatTarget(p.target.cells), value.Color, value.Background)
 	} else {
 		e.Engine.SetTextColor(value.Color, value.Background)
 	}

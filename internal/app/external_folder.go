@@ -11,6 +11,8 @@ import (
 
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/space"
+	"github.com/Ciao1019/ArcMD/internal/uiscroll"
+	"github.com/Ciao1019/ArcMD/internal/uistate"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -27,6 +29,7 @@ type externalFolderView struct {
 	dir                                      string
 	rows, visible                            []externalFolderRow
 	expanded                                 map[string]bool
+	scroll                                   uistate.ScrollPosition
 	cancel                                   context.CancelFunc
 	loading, failed, truncated, inCollection bool
 }
@@ -115,12 +118,14 @@ func (f *externalFolderView) updateVisible() {
 }
 
 func (a *App) showExternalFolder(dir string) {
+	a.clearPreview()
 	ctx, cancel := context.WithCancel(context.Background())
 	folder := &externalFolderView{dir: dir, loading: true, cancel: cancel, expanded: make(map[string]bool)}
 	if previous := a.externalFolder; previous != nil {
 		previous.cancel()
 		if previous.dir == dir {
 			folder.rows, folder.visible, folder.expanded, folder.truncated = previous.rows, previous.visible, previous.expanded, previous.truncated
+			folder.scroll = previous.scroll
 		}
 	}
 	a.externalFolder = folder
@@ -194,6 +199,7 @@ func (a *App) externalFolderSwitchLabel(sp *space.Space) string {
 
 func (a *App) toggleExternalFolder(sp *space.Space) {
 	if f := a.externalFolderFor(sp); f != nil {
+		a.clearPreview()
 		f.inCollection = !f.inCollection
 		a.modelChanged()
 	}
@@ -203,7 +209,7 @@ func (a *App) externalFolderSidebar(sp *space.Space, dir string) {
 	c := ui.Current()
 	theme := func() *ui.Theme { return a.columnTheme(c, sp) }
 	ui.Column().Key("external-folder:"+dir).Style(style.Grow(1), style.MinHeight(0)).Children(func() {
-		ui.Row().Style(style.Padding(8, 6, 8, 8), style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		ui.Row().Style(style.Padding(8, rowInset+6, 8, rowInset+8), style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 				title := func() string {
 					a.watchModel()
@@ -255,7 +261,7 @@ func (a *App) externalFolderSidebar(sp *space.Space, dir string) {
 			}
 		}
 		ui.Show(func() bool { return status() != "" }, func() {
-			ui.Text(status).Role(ui.RoleStatus).Style(style.Padding(4, 10), style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+			ui.Text(status).Role(ui.RoleStatus).Style(style.Padding(4, rowInset+10), style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 		})
 		density := func() string { a.watchModel(); return a.sidebarDensity() }
 		ui.DynamicOn(density, func(string) {
@@ -266,62 +272,94 @@ func (a *App) externalFolderSidebar(sp *space.Space, dir string) {
 				}
 				return nil
 			}
-			ui.List(rows, func(item externalFolderRow) string { return item.rel }, func(item externalFolderRow, _ ui.ListRow) {
-				name := path.Base(item.rel)
-				full := filepath.Join(dir, filepath.FromSlash(item.rel))
-				expanded := func() bool {
-					a.watchModel()
-					f := a.externalFolder
-					return f != nil && f.expanded[item.rel]
-				}
-				selected := func() bool {
-					a.watchModel()
-					return a.doc != nil && a.doc.space == sp && sameExternalFilePath(sp.ExternalFiles[a.doc.rel], full)
-				}
-				row := ui.ButtonBase().Focusable().Label(name).Tooltip(full).Style(style.Direction(style.Horizontal), style.Width(style.Fill),
-					style.Height(a.sidebarRowHeight()), style.Padding(0, 10, 0, 10+float32(min(item.depth, 6)*rowIndent)), style.Gap(8), style.Align(style.Center), style.Radius(a.sidebarRowRadius()),
-					style.Cursor(style.CursorPointer))
-				if item.folder {
-					row.Expanded(expanded)
-				}
-				over := hoverState(row)
-				row.Style(style.Background(func() style.Color {
-					if selected() {
-						return glass(theme())
+			rh, rad, insetY := a.sidebarRowHeight(), a.sidebarRowRadius(), a.sidebarRowInsetY()
+			fontSize, iconSize := a.sidebarRowFontSize(), a.sidebarRowIconSize()
+			var track *ui.ScrollState
+			if f := a.visibleExternalFolder(sp); f != nil {
+				track = f.scroll.Track()
+			}
+			listWrap := ui.Column().Key("external-folder-scroll-box").Style(style.Grow(1), style.MinHeight(0))
+			listWrap.Children(func() {
+				list := ui.List(rows, func(item externalFolderRow) string { return item.rel }, func(item externalFolderRow, _ ui.ListRow) {
+					name := path.Base(item.rel)
+					full := filepath.Join(dir, filepath.FromSlash(item.rel))
+					expanded := func() bool {
+						a.watchModel()
+						f := a.externalFolder
+						return f != nil && f.expanded[item.rel]
 					}
-					if over.Get() {
-						return hoverFill(theme())
+					selected := func() bool {
+						a.watchModel()
+						return a.doc != nil && a.doc.space == sp && sameExternalFilePath(sp.ExternalFiles[a.doc.rel], full)
 					}
-					return style.Transparent
-				}))
-				row.Children(func() {
+					inset := float32(min(item.depth, 6) * rowIndent)
+					row := ui.ButtonBase().Focusable().FocusRing(false).FocusRingOffset(-1.5).Label(name).Tooltip(full).Style(
+						style.Direction(style.Horizontal), style.Width(style.Fill),
+						style.Height(rh), style.Padding(0, 8, 0, 10+inset), style.Gap(8), style.Align(style.Center),
+						style.Background(style.Transparent), style.TextColor(style.Palette.Text),
+						style.Cursor(style.CursorPointer))
 					if item.folder {
-						folderGlyph(a.columnLook(sp), expanded(), false, expanded)
-						ui.Text(name).Style(style.FontSize(13), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
-						return
+						row.Expanded(expanded)
 					}
-					title := vault.Title(item.rel)
-					fileIcon(item.rel, title, 16)
-					ui.Text(docName(title)).Style(style.FontSize(13), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
-				})
-				row.OnClick(func() {
-					f := a.externalFolder
-					if f == nil {
-						return
-					}
-					if item.folder {
-						if f.expanded[item.rel] {
-							delete(f.expanded, item.rel)
-						} else {
-							f.expanded[item.rel] = true
+					over := hoverState(row)
+					ui.Effect(func() {
+						theme()
+						selected()
+						over.Get()
+						row.Repaint()
+					})
+					row.Draw(func(p *ui.Painter, r ui.Rect) {
+						dt := theme()
+						fr := ui.Rect{X: r.X + inset, Y: r.Y + insetY, W: max(0, r.W-inset), H: max(0, r.H-2*insetY)}
+						hl := selected()
+						var fill style.Color
+						lifted := false
+						if hl {
+							fill, lifted = glass(dt), !dt.Dark
+						} else if over.Peek() {
+							fill = hoverFill(dt)
 						}
-						f.updateVisible()
-						a.modelChanged()
-						return
-					}
-					a.openFileFromFolder(full, f)
-				})
-			}).RowHeight(a.sidebarRowHeight()).Style(style.Grow(1), style.MinHeight(0))
+						if lifted {
+							p.Shadow(fr, rad, 0, 1, 3, 0, black.Alpha(0.06))
+						}
+						if fill.A > 0 {
+							p.Fill(fr, fill, rad)
+						}
+						if row.FocusVisible() {
+							p.FocusRing(fr, rad)
+						}
+					})
+					row.Children(func() {
+						if item.folder {
+							folderGlyph(a.columnLook(sp), expanded(), false, expanded)
+							ui.Text(name).Style(style.FontSize(fontSize), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+							return
+						}
+						title := vault.Title(item.rel)
+						fileIcon(item.rel, title, iconSize)
+						ui.Text(docName(title)).Style(style.FontSize(fontSize), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+					})
+					row.OnClick(func() {
+						f := a.externalFolder
+						if f == nil {
+							return
+						}
+						if item.folder {
+							if f.expanded[item.rel] {
+								delete(f.expanded, item.rel)
+							} else {
+								f.expanded[item.rel] = true
+							}
+							f.updateVisible()
+							a.modelChanged()
+							return
+						}
+						a.openFileFromFolder(full, f)
+					})
+				}).RowHeight(rh)
+				list.Key("external-folder-list").Style(style.Grow(1), style.MinHeight(0), style.Padding(2, rowEndInset, 2, rowInset))
+				uiscroll.AttachHost(list.Element, listWrap, uiscroll.Options{Vertical: true, Track: track, Insets: style.Edges{Right: sidebarScrollInset}})
+			})
 		})
 	})
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/search"
 	"github.com/Ciao1019/ArcMD/internal/space"
 	"github.com/Ciao1019/ArcMD/internal/spacegit"
+	"github.com/Ciao1019/ArcMD/internal/uimenu"
 	"github.com/Ciao1019/ArcMD/internal/uiscroll"
 	"github.com/Ciao1019/ArcMD/internal/uistate"
 	"github.com/Ciao1019/ArcMD/internal/update"
@@ -25,17 +26,20 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// paletteLimit is how many results the command bar shows.
+// paletteLimit caps named results in the regular command bar.
 const paletteLimit = 9
+
+const commandPrefix = ">"
 
 // palette is the command bar's state.
 type palette struct {
-	open      bool
-	query     string
-	lastQuery string
-	index     int
-	reveal    bool
-	pane      *splitPane // document picker for one split pane
+	open           bool
+	searchDeferred bool
+	query          string
+	lastQuery      string
+	index          int
+	reveal         bool
+	pane           *splitPane // document picker for one split pane
 	// bookmarks lists the bookmarks instead (bookmarks.go); renaming is
 	// the one being named while renameOn, newLabel what is typed.
 	bookmarks     bool
@@ -72,9 +76,20 @@ type action struct {
 type palettePillMatch struct{}
 
 func (a *App) openPalette() {
+	a.openPaletteWithQuery("")
+}
+
+func (a *App) openPaletteWithQuery(query string) {
 	a.clearPendingDocumentFocus()
-	a.palette = palette{open: true}
-	defer a.modelChanged()
+	// Direct command access needs neither document names nor full-text hits.
+	a.palette = palette{open: true, query: query, searchDeferred: strings.HasPrefix(query, commandPrefix)}
+	if !a.palette.searchDeferred {
+		a.preparePaletteSearch()
+	}
+	a.modelChanged()
+}
+
+func (a *App) preparePaletteSearch() {
 	// Other spaces' folders are read again for their documents' names,
 	// and the index takes in what changed since.
 	active := a.state.ActiveSpace()
@@ -197,6 +212,13 @@ func (a *App) actions() []action {
 		id := s.ID
 		out = append(out, action{kind: i18n.T("空间"), title: i18n.T("切换到 ") + s.Name, hint: s.Icon, run: func() { a.switchSpace(id) }})
 	}
+	return a.appendCommands(out)
+}
+
+// appendCommands keeps the same context checks for built-in and plugin
+// commands without walking any document trees in command-only mode.
+func (a *App) appendCommands(out []action) []action {
+	active := a.state.ActiveSpace()
 	cmd := func(title, hint string, run func()) {
 		out = append(out, action{kind: i18n.T("命令"), title: title, hint: hint, run: run})
 	}
@@ -933,12 +955,23 @@ func (a *App) results() []action {
 	if strings.HasPrefix(strings.TrimSpace(q), "#") {
 		return a.tagResults(q)
 	}
+	var candidates []action
+	commandsOnly := a.palette.pane == nil && strings.HasPrefix(q, commandPrefix)
+	if commandsOnly {
+		q = strings.TrimSpace(strings.TrimPrefix(q, commandPrefix))
+		candidates = a.appendCommands(nil)
+		if q == "" {
+			return candidates
+		}
+	} else {
+		candidates = a.actions()
+	}
 	type scored struct {
 		action
 		score int
 	}
 	var ms []scored
-	for _, act := range a.actions() {
+	for _, act := range candidates {
 		var s int
 		var ok bool
 		if act.kind == i18n.T("文档") {
@@ -958,6 +991,12 @@ func (a *App) results() []action {
 		ms = append(ms, scored{act, s})
 	}
 	slices.SortStableFunc(ms, func(x, y scored) int { return y.score - x.score })
+	if commandsOnly {
+		for i, m := range ms {
+			candidates[i] = m.action
+		}
+		return candidates[:len(ms)]
+	}
 	hits := a.textHits(q)
 	limit := paletteLimit
 	if len(hits) > 0 {
@@ -1041,6 +1080,103 @@ func (a *App) idleResults() []action {
 	return out[:min(len(out), paletteLimit)]
 }
 
+// paletteInput keeps the field mounted while its command hint changes, so
+// typing, undo and IME composition all stay with the same native input.
+func (a *App) paletteInput(t *ui.Theme, width float32) *ui.TextInputElement {
+	p := &a.palette
+	if p.bookmarks || p.pane != nil {
+		placeholder := i18n.T("选择分屏文档")
+		if p.bookmarks {
+			placeholder = i18n.T("搜索书签")
+		}
+		input := a.textInput(&p.query).Placeholder(placeholder)
+		input.Style(style.FontSize(16), style.Padding(10, 12))
+		return input
+	}
+
+	var input *ui.TextInputElement
+	ui.Column().Children(func() {
+		placeholder := i18n.T("搜索文档、内容或命令")
+		if width < 400 {
+			placeholder = i18n.T("搜索")
+		}
+		draft := ui.NewSignal(p.query)
+		ui.Watch(func() string { a.watchModel(); return p.query }, func(text, _ string) { draft.Set(text) })
+		syncQuery := func() {
+			if text := draft.Peek(); text != p.query {
+				p.query = text
+				if p.searchDeferred && !strings.HasPrefix(text, commandPrefix) {
+					p.searchDeferred = false
+					a.preparePaletteSearch()
+				}
+				a.modelChanged()
+			}
+		}
+		// Undo and redo restore the signal without firing OnChange. Keep
+		// ordinary edits synchronous so Enter sees the current filter.
+		ui.Watch(draft.Get, func(_, _ string) { syncQuery() })
+		input = uimenu.BoundTextInput(draft).OnChange(syncQuery).Placeholder(placeholder)
+		const inset, border, caretGap = 12, 1, 4
+		font := style.FontSize(14)
+		commands := ui.NewMemo(func() bool {
+			a.watchModel()
+			return strings.HasPrefix(p.query, commandPrefix)
+		})
+		// TextRange pads both sides. Offset its leading padding so the
+		// prefix stays aligned without adding spaces to the editable text.
+		input.TextRanges(func() []ui.TextRange {
+			if commands.Get() {
+				return []ui.TextRange{{Start: 0, End: 1, PaddingX: caretGap}}
+			}
+			return nil
+		})
+		input.Style(font, style.Height(41), style.Padding(0, inset), style.PaddingLeft(func() float32 {
+			if commands.Get() {
+				return inset - caretGap
+			}
+			return inset
+		}))
+		ui.Show(func() bool {
+			a.watchModel()
+			return p.query == "" && !input.Composing()
+		}, func() {
+			label := i18n.T("所有命令")
+			ui.Row().Key("palette-all-commands").Label(label).Tooltip(a.withKey(i18n.T("显示所有命令"), "all-commands")).Role(ui.RoleButton).KeepFocus().
+				Style(style.Position(style.Absolute), style.Right(8), style.Top(6), style.Bottom(6),
+					style.Align(style.Center), style.Gap(6), style.Padding(0, 6), style.Radius(5),
+					style.Cursor(style.CursorPointer), style.Hover(style.Background(hoverFill(t)))).
+				OnClick(func() {
+					input.Focus()
+					input.ReplaceText(0, 0, commandPrefix)
+				}).Children(func() {
+				ui.Box().Style(style.Width(18), style.Height(18), style.Radius(5),
+					style.BorderWidth(1), style.BorderColor(t.Text.Alpha(.24)), style.Background(t.Surface)).
+					Draw(func(pt *ui.Painter, r ui.Rect) {
+						// Center the > on the keycap rather than the font baseline.
+						m := r.Center()
+						var key ui.Path
+						key.MoveTo(m.X-3, m.Y-2.75).LineTo(m.X+3, m.Y).LineTo(m.X-3, m.Y+2.75)
+						pt.StrokePath(&key, 1.25, t.TextMuted)
+					})
+				if width >= 220 {
+					ui.Text(label).Style(style.FontSize(12), style.TextColor(t.TextMuted))
+				}
+			})
+		})
+		ui.Show(func() bool {
+			a.watchModel()
+			return p.query == commandPrefix && !input.Composing()
+		}, func() {
+			prefixWidth := ui.Current().ShapeText(commandPrefix, font, 0).Width
+			ui.Row().PassThrough(true).Style(style.Position(style.Absolute), style.Left(inset+border+prefixWidth+2*caretGap), style.Right(inset),
+				style.Top(0), style.Bottom(0), style.Align(style.Center)).Children(func() {
+				ui.Text(i18n.T("输入关键词筛选命令")).PassThrough(true).Style(font, style.TextColor(t.TextMuted), style.SingleLine(true))
+			})
+		})
+	})
+	return input
+}
+
 // paletteView is the command bar, over the dimmed window.
 func (a *App) paletteView() {
 	c := ui.Current()
@@ -1069,16 +1205,9 @@ func (a *App) paletteView() {
 		run := func(act action) {
 			a.runPaletteAction(act)
 		}
-		placeholder := i18n.T("搜索文档、内容或执行命令")
-		if p.pane != nil {
-			placeholder = i18n.T("选择分屏文档")
-		}
-		if p.bookmarks {
-			placeholder = i18n.T("搜索书签")
-		}
 		ui.Column().Style(style.Width(width), style.Gap(6)).Children(func() {
-			input := a.textInput(&p.query).Placeholder(placeholder)
-			input.AutoFocus().Label(i18n.T("命令栏")).Style(style.FontSize(16), style.Padding(10, 12))
+			input := a.paletteInput(t, width)
+			input.AutoFocus().Label(i18n.T("命令栏"))
 			input.OnSubmit(func() {
 				if res := a.results(); len(res) > 0 {
 					run(res[min(p.index, len(res)-1)])
@@ -1286,7 +1415,13 @@ func (a *App) editorActions(cmd func(string, string, func())) {
 		if item.key != "" {
 			hint = a.keyLabel(item.key)
 		}
-		cmd(i18n.T("转换为")+item.name, hint, after(func() { ed.Prefix(item.prefix) }))
+		cmd(i18n.T("转换为")+item.name, hint, after(func() {
+			if item.prefix == "> " {
+				ed.SetBlockKind("quote", 0)
+				return
+			}
+			ed.Prefix(item.prefix)
+		}))
 	}
 	cmd(i18n.T("在下方新建段落"), a.keyLabel("newline"), after(func() { ed.Engine.Insert(model.NewBlock("paragraph", "")) }))
 	cmd(i18n.T("上移行"), a.keyLabel("move-line-up"), after(func() { ed.MoveLines(-1) }))
@@ -1311,7 +1446,13 @@ func (a *App) editorActions(cmd func(string, string, func())) {
 	cmd(i18n.T("插入双栏"), "", after(func() { ed.Engine.Insert(model.Columns()) }))
 	cmd(i18n.T("插入折叠块"), "", after(func() { ed.InsertToggle() }))
 	for _, item := range []struct{ name, kind string }{{i18n.T("插入代码块"), "code"}, {i18n.T("插入高亮块"), "callout"}, {i18n.T("插入分隔线"), "rule"}} {
-		cmd(item.name, "", after(func() { ed.Engine.Insert(model.NewBlock(item.kind, "")) }))
+		cmd(item.name, "", after(func() {
+			if item.kind != "rule" && (ed.Anchor != ed.Caret || len(ed.BlockSelection()) > 0) {
+				ed.SetBlockKind(item.kind, 0)
+				return
+			}
+			ed.Engine.Insert(model.NewBlock(item.kind, ""))
+		}))
 	}
 	for _, item := range []struct{ name, align string }{{i18n.T("左对齐"), "left"}, {i18n.T("居中对齐"), "center"}, {i18n.T("右对齐"), "right"}} {
 		cmd(item.name, "", after(func() { ed.Engine.Align(item.align) }))

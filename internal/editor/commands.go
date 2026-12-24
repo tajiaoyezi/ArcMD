@@ -131,7 +131,7 @@ func (e *Editor) MoveLines(delta int) bool {
 	e.UnmarkText()
 	var moved bool
 	if sel := e.tableSel; sel.ok {
-		if !sel.rows {
+		if !sel.rows || sel.multi != nil {
 			return false
 		}
 		e.tableSel.index = e.Engine.ShiftTableRow(sel.id, sel.index, delta)

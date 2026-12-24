@@ -138,6 +138,17 @@ func IsAllowedNavigation(raw string) bool {
 	}
 }
 
+// fakeIPPrefix is the range that proxies such as Clash and Surge answer DNS
+// lookups from in fake-IP mode.
+var fakeIPPrefix = netip.MustParsePrefix("198.18.0.0/15")
+
+// isBlockedAnswer is IsBlockedIP for an address a hostname resolved to. A
+// proxy's fake IP says nothing about where the host is, and behind such a proxy
+// every public site has one. An address written in the URL is not an answer.
+func isBlockedAnswer(ip netip.Addr) bool {
+	return IsBlockedIP(ip) && !fakeIPPrefix.Contains(ip.Unmap())
+}
+
 // ResolvesToBlockedAddress checks DNS answers for hostname before opening it in
 // the web view, rejecting any hostname that resolves to a private/local IP.
 // Lookup errors are left to the page loader so real network messages surface.
@@ -154,7 +165,7 @@ func ResolvesToBlockedAddress(ctx context.Context, hostname string) bool {
 		return false
 	}
 	for _, addr := range addrs {
-		if IsBlockedIP(addr) {
+		if isBlockedAnswer(addr) {
 			return true
 		}
 	}

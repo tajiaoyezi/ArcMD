@@ -1274,7 +1274,41 @@ func (e *Editor) exportVectorRowText(
 						}
 						rc.X, rc.W = minX, maxX-minX
 					}
-					vp.DrawText(substr, px(r.x-scrollX+rc.X), py(baseline), pw(rc.W), float64(sz)*sy, style, pdfRGBA(col))
+					decX0, decX1 := rc.X, rc.X+rc.W
+					glyphRuns := r.layout.GlyphRuns(ui.TextInputRange{Start: chunk.start, End: chunk.end})
+					hasRTL := false
+					for _, gr := range glyphRuns {
+						if gr.RTL {
+							hasRTL = true
+							break
+						}
+					}
+					if !chunk.emoji && !hasRTL && len(glyphRuns) > 0 {
+						pdfRuns := make([]pdf.TextRun, 0, len(glyphRuns))
+						for _, gr := range glyphRuns {
+							gs := ui.UTF16ByteOffset(blockText, gr.Start)
+							ge := ui.UTF16ByteOffset(blockText, gr.End)
+							if ge <= gs {
+								continue
+							}
+							pdfRuns = append(pdfRuns, pdf.TextRun{
+								Text:      blockText[gs:ge],
+								X:         px(r.x - scrollX + gr.X),
+								W:         pw(gr.W),
+								BaselineY: py(r.y + gr.Baseline),
+							})
+						}
+						if len(pdfRuns) > 0 {
+							vp.DrawPositionedText(pdfRuns, py(baseline), float64(sz)*sy, style, pdfRGBA(col))
+							decX0 = glyphRuns[0].X
+							lastGR := glyphRuns[len(glyphRuns)-1]
+							decX1 = max(decX0, lastGR.X+lastGR.W)
+						} else {
+							vp.DrawText(substr, px(r.x-scrollX+rc.X), py(baseline), pw(rc.W), float64(sz)*sy, style, pdfRGBA(col))
+						}
+					} else {
+						vp.DrawText(substr, px(r.x-scrollX+rc.X), py(baseline), pw(rc.W), float64(sz)*sy, style, pdfRGBA(col))
+					}
 					if chunk.emoji {
 						e.drawEmojiSprite(vp, substr, sz, col, px(r.x-scrollX+rc.X), py(r.y+rc.Y), sx, sy)
 					}
@@ -1284,7 +1318,7 @@ func (e *Editor) exportVectorRowText(
 							dc = col
 						}
 						lw := max(0.75, float64(sz)*0.065*sy)
-						x0, x1 := px(r.x-scrollX+rc.X), px(r.x-scrollX+rc.X+rc.W)
+						x0, x1 := px(r.x-scrollX+decX0), px(r.x-scrollX+decX1)
 						if mygostyle.Resolve(sg.span.Style).Underline() {
 							uy := py(baseline + sz*0.14)
 							vp.Line(x0, uy, x1, uy, lw, pdfRGBA(dc), false)

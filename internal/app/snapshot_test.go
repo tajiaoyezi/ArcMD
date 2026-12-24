@@ -303,6 +303,47 @@ func TestSnapshot(t *testing.T) {
 	}
 }
 
+func TestGroupedParagraphsSnapshot(t *testing.T) {
+	dir := snapshotDir(t, "set ARCMD_SNAPSHOT to render multi-paragraph conversions")
+	for _, dark := range []bool{false, true} {
+		a, tt := newTestApp(t)
+		doc := editor.ImportMarkdown("# 发布前检查\n\n**确认改动范围**\n\n1. 阅读变更记录\n2. 在测试环境验证\n   - [x] 保留一份备份\n\n一次只发布一项改动。\n\n遇到问题时，先回到上一个稳定版本。")
+		for _, line := range []string{"func ready() {", "    check()", "", "    publish()", "}"} {
+			doc.Blocks = append(doc.Blocks, model.NewBlock("paragraph", line))
+		}
+		engine := model.NewEngineOwned(doc)
+		for _, group := range []struct {
+			start, end int
+			kind       string
+		}{{7, 12, "code"}, {5, 7, "quote"}, {1, 5, "callout"}} {
+			var ids []string
+			for _, b := range doc.Blocks[group.start:group.end] {
+				ids = append(ids, b.ID)
+			}
+			engine.SetBlocksKind(ids, group.kind, 0)
+		}
+		md := editor.ExportMarkdown(doc)
+		if err := vault.Write(root(a), "Checklist.md", md); err != nil {
+			t.Fatal(err)
+		}
+		a.refreshTree()
+		a.open("Checklist.md")
+		if len(a.doc.ed.Doc.Blocks) != 4 {
+			t.Fatalf("expected title and three converted blocks, got %s", md)
+		}
+		name := "grouped-paragraphs"
+		tt.Resize(1130, 810)
+		if dark {
+			name += "-dark-narrow"
+			tt.SetDark(true)
+			tt.Resize(690, 810)
+		}
+		tt.Frame()
+		tt.Advance(time.Second)
+		savePNG(t, filepath.Join(dir, name+".png"), tt)
+	}
+}
+
 // snapshotDir returns the directory ARCMD_SNAPSHOT names, created if
 // missing, so each snapshot test can run on its own. It skips the test
 // when the variable is unset.

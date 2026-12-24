@@ -248,3 +248,43 @@ func TestHighlightRectsBridgesPaddedSpans(t *testing.T) {
 		t.Fatalf("disjoint out-of-order HighlightRects = %+v, want 2 separate rects", disjoint)
 	}
 }
+
+func TestGlyphRunsClampsKerningAndHandlesObjectsAndSurrogates(t *testing.T) {
+	// Styled boundary with CJK punctuation + bold text: every cluster's slot
+	// must stay within the next cluster's left edge without overhanging.
+	spans := []ui.Span{
+		{Text: "办理件号、件状态", Style: style.FontWeight(style.Weight(700))},
+		{Text: "（已受理）"},
+	}
+	l := ShapeRichText(spans, style.Of(style.Font("system-ui"), style.FontSize(16)), 700)
+	boldEnd := len([]rune("办理件号、件状态"))
+	boldRuns := l.GlyphRuns(ui.TextInputRange{Start: 0, End: boldEnd})
+	nextRuns := l.GlyphRuns(ui.TextInputRange{Start: boldEnd, End: boldEnd + len([]rune("（已受理）"))})
+	if len(boldRuns) != boldEnd || len(nextRuns) != 5 {
+		t.Fatalf("unexpected run counts: bold=%d next=%d", len(boldRuns), len(nextRuns))
+	}
+	lastBold := boldRuns[len(boldRuns)-1]
+	firstNext := nextRuns[0]
+	if lastBold.X+lastBold.W > firstNext.X+0.01 {
+		t.Fatalf("bold trailing cluster [%v..%v] overhangs next cluster at %v",
+			lastBold.X, lastBold.X+lastBold.W, firstNext.X)
+	}
+
+	// Surrogate pair + inline object: object placeholders must be skipped and
+	// UTF-16 offsets after the surrogate pair must stay aligned.
+	lObj := ShapeRichText([]ui.Span{
+		{Text: "😀A"},
+		{Text: "\uFFFC", ObjectWidth: 20, ObjectHeight: 14},
+		{Text: "B"},
+	}, style.FontSize(16), 0)
+	runs := lObj.GlyphRuns(ui.TextInputRange{Start: 0, End: 5})
+	if len(runs) != 3 {
+		t.Fatalf("expected 3 non-object glyph runs, got %+v", runs)
+	}
+	if runs[0].Start != 0 || runs[0].End != 2 || runs[1].Start != 2 || runs[1].End != 3 || runs[2].Start != 4 || runs[2].End != 5 {
+		t.Fatalf("unexpected UTF-16 offsets around surrogate/object: %+v", runs)
+	}
+	if runs[2].X < runs[1].X+runs[1].W+18 {
+		t.Fatalf("post-object glyph did not clear inline object width: %+v", runs)
+	}
+}
