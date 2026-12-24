@@ -906,6 +906,26 @@ func TestMergeOfADiskConflict(t *testing.T) {
 	d.lacks("解决冲突", "需要你决定")
 }
 
+// TestMergeKeepsBookmarks checks that the merged text still has its bookmarks,
+// and the text before it, too, once the merge is undone.
+func TestMergeKeepsBookmarks(t *testing.T) {
+	d := newDiskDemo(t)
+	doc := d.a.doc
+	last := doc.ed.Doc.Blocks[len(doc.ed.Doc.Blocks)-1]
+	d.a.toggleBookmark(doc, last.ID)
+	d.tap("逐处选择")
+	d.tap("采用磁盘上的文件")
+	d.tap("完成合并")
+	d.noMerge()
+	for _, when := range []string{"merged", "undone"} {
+		blocks := doc.ed.Doc.Blocks
+		if _, ok := d.a.marksOf(doc)[blocks[len(blocks)-1].ID]; !ok {
+			t.Fatalf("%s: %q has no bookmark", when, blocks[len(blocks)-1].Text())
+		}
+		doc.ed.Engine.Undo()
+	}
+}
+
 func TestDiskConflictStrip(t *testing.T) {
 	for _, press := range []string{"用磁盘上的版本", "保留我的修改"} {
 		d := newDiskDemo(t)

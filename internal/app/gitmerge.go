@@ -362,10 +362,14 @@ func (d *document) saveMerged(text string) error {
 		}
 		view = merged.dbView
 		text, err = view.Store.EncodeMarkdown(time.Now())
-	} else if doc = editor.ImportMarkdown(text); d.isArcmd() {
-		text, err = doc.EncodeFile()
 	} else {
-		text = editor.NormalizeLineEndings(text, d.targetLineEnding())
+		doc = editor.ImportMarkdown(text)
+		keepIDs(doc.Blocks, d.ed.Engine.Doc.Blocks)
+		if d.isArcmd() {
+			text, err = doc.EncodeFile()
+		} else {
+			text = editor.NormalizeLineEndings(text, d.targetLineEnding())
+		}
 	}
 	if err == nil {
 		err = d.replaceKnown(text)
@@ -380,6 +384,21 @@ func (d *document) saveMerged(text string) error {
 		d.refreshSourceFromModel()
 	}
 	return d.write(true)
+}
+
+// keepIDs gives the blocks that are in was too the IDs they have there, by
+// which bookmarks find them.
+func keepIDs(blocks, was []*model.Block) {
+	ids := map[string][]string{}
+	for b := range editor.BookmarkBlocks(was) {
+		says := editor.BlockExcerpt(b)
+		ids[says] = append(ids[says], b.ID)
+	}
+	for b := range editor.BookmarkBlocks(blocks) {
+		if says := editor.BlockExcerpt(b); len(ids[says]) > 0 {
+			b.ID, ids[says] = ids[says][0], ids[says][1:]
+		}
+	}
 }
 
 // replaceKnown writes text over the file, as long as it still holds what the
