@@ -623,6 +623,13 @@ func mergeFile(repo *git.Repository, rel string, b, l, r object.TreeEntry) (obje
 		texts[0], texts[1], texts[2], ok = database.MergeTexts(texts[0], texts[1], texts[2])
 		cf.Binary = !ok || !inUTF8
 	}
+	if both && strings.EqualFold(filepath.Ext(rel), ".arcmd") {
+		for _, side := range texts[1:] {
+			if _, err := document.Decode(side); err != nil {
+				cf.Binary = true // a newer ArcMD wrote it, and nobody can choose among lines of JSON
+			}
+		}
+	}
 	if both && !cf.Binary {
 		sess := merge.NewSession(texts[0], texts[1], texts[2])
 		sess.ApplyNonConflicting()

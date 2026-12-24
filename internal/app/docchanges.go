@@ -282,7 +282,7 @@ func (a *App) gitReview(rel, hash string) {
 			return
 		}
 		a.closeWhatsNew()
-		r.cover(a.doc, true)
+		r.cover(a.pageInFront(), true)
 	})
 }
 

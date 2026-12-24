@@ -789,6 +789,56 @@ func TestReviewLeavesTheHome(t *testing.T) {
 	}
 }
 
+// The pane in front has no document yet, and the file is none that would open
+// in it.
+func TestPagesBesideAnEmptyPane(t *testing.T) {
+	for name, c := range map[string]struct {
+		start func(t *testing.T) *gitDemo
+		open  func(d *gitDemo)
+		says  string
+	}{
+		"changes":  {newDocDemo, func(d *gitDemo) { d.a.gitReview(gitDemoOld, "") }, "已经删除，提交以后其他人那里也会删除"},
+		"conflict": {func(t *testing.T) *gitDemo { return newMergeDemo(t, gitDemoPicture) }, func(d *gitDemo) { d.a.gitResolve(gitDemoPicture) }, "两边都换过「首页截图.png」"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := c.start(t)
+			d.a.open(gitDemoIdeas)
+			d.a.addSplitPane()
+			d.a.palette.open = false
+			d.settle()
+			if d.a.doc != nil {
+				t.Fatal("setup: the pane is not empty")
+			}
+			c.open(d)
+			settleMerge(d.tt)
+			d.has(c.says)
+			if len(d.a.split.panes) != 2 || d.a.doc == nil || d.a.doc.rel != gitDemoIdeas {
+				t.Fatalf("%d panes, %v is in front", len(d.a.split.panes), d.a.doc)
+			}
+		})
+	}
+}
+
+// The user goes from there to the panes they had, and then to the home.
+func TestReviewDoesNotComeBackToTheHome(t *testing.T) {
+	d := newDocDemo(t)
+	d.a.open(gitDemoIdeas)
+	d.a.openSplit(d.a.state.ActiveSpace(), "Welcome.md", false, false)
+	d.settle()
+	d.a.openSpaceHome()
+	d.settle()
+	d.a.gitReview(gitDemoOld, "")
+	d.settle()
+	d.has("已经删除，提交以后其他人那里也会删除")
+	d.press("打开分屏 1：Ideas")
+	if d.a.split == nil {
+		t.Fatal("setup: no panes")
+	}
+	d.a.openSpaceHome()
+	d.settle()
+	d.lacks("已经删除，提交以后其他人那里也会删除")
+}
+
 // Git gives files the line endings of Windows there. Without another change
 // they are what the last commit has.
 func TestReviewEndsWithLineEndingsOfWindows(t *testing.T) {
@@ -1017,6 +1067,30 @@ func TestDatabaseOnAPageToReadIsUpToDate(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A database whose file is away for a moment, as some programs replace files,
+// shows again on a page that only shows it.
+func TestDatabaseOnAPageToReadComesBack(t *testing.T) {
+	eachPageToRead(t, func(t *testing.T, d *gitDemo) {
+		d.a.toggleSidebar()
+		d.a.closeGitPanel()
+		d.settle()
+		shows := func() bool { _, ok := d.tt.Find("回归测试"); return ok }
+		id, text := d.a.state.ActiveSpace().ID, d.read(docDemoTasks)
+		if !shows() {
+			t.Fatal("setup: the database does not show")
+		}
+		d.must(os.Remove(filepath.Join(d.root, docDemoTasks)))
+		d.a.filesChanged(id, []mygo.FileEvent{{Op: mygo.FileRemove, Path: docDemoTasks}})
+		d.settle()
+		d.write(docDemoTasks, text)
+		d.a.filesChanged(id, []mygo.FileEvent{{Op: mygo.FileCreate, Path: docDemoTasks}})
+		d.settle()
+		if !shows() {
+			t.Fatalf("the page has %q", d.tt.Texts())
+		}
+	})
 }
 
 // The view of a database can be sorted on a page that only shows it, but that

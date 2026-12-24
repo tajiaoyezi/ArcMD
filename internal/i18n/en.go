@@ -3917,6 +3917,7 @@ var en = map[string]string{
 	"「%s」刚才又被改过，请再看一遍":       "“%s” was changed again. Please take another look",
 	"你写的内容还在，点「自己改」就能看到":     "Your text is still there. Choose Write My Own to see it",
 	"「%s」的冲突已经不在了":           "“%s” has no conflict any more",
+	"「%s」没有用上你写的内容":          "“%s” does not use the text you wrote",
 	"你写的内容已经存进版本历史":          "Your text is in the version history",
 	"你写的内容没有存进版本历史。%v":       "Couldn't put your text into the version history. %v",
 	"查看":    "Show",

@@ -662,6 +662,7 @@ func (a *App) followSplitPaths(fromID, from, toID, to string) {
 			}
 		}
 	}
+	a.followMerges(fromID, from, toID, to)
 }
 
 // Ordinary documents belong to their group's segmented sidebar row. Pins

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -199,6 +200,7 @@ type docMerge struct {
 	space  *space.Space
 	rel    string
 	cloud  persistedConflict
+	doc    place // the document, which may have been moved since
 	onto   place // the document whose page it takes, none for the space's home
 	open   bool
 	came   bool // another page showed before
@@ -305,6 +307,44 @@ func (m *docMerge) hasOwn() bool {
 	return m.mergeText != nil && slices.ContainsFunc(m.places, (*mergePlace).wantsOwn)
 }
 
+// document is where the document of m is by now.
+func (m *docMerge) document() (*space.Space, string) {
+	return cmp.Or(m.a.state.Get(m.doc.space), m.space), m.doc.rel
+}
+
+// followMerges has the merges go with what moved from one name to another. A
+// pull and the cloud still know a document by its old name, so that something
+// else is left to decide about it, or nothing.
+func (a *App) followMerges(fromID, from, toID, to string) {
+	sp := a.state.Get(toID)
+	if len(a.merges) == 0 || sp == nil || fromID == toID && from == to {
+		return
+	}
+	goes := func(p *place) bool {
+		if p.space != fromID || !within(p.rel, from) {
+			return false
+		}
+		*p = place{toID, to + p.rel[len(from):]}
+		return true
+	}
+	for _, m := range a.merges {
+		own := m.own()
+		goes(&m.onto)
+		switch {
+		case !goes(&m.doc):
+		case m.source == mergeDisk:
+			m.space, m.rel = sp, m.doc.rel
+			if m.files != nil {
+				m.files.space, m.files.rel = m.space, m.rel
+			}
+		case own:
+			m.open = false
+		}
+	}
+	a.invalidateConflictsCache()
+	a.dropMerges()
+}
+
 // recordOwn puts the file as the user wanted it into its versions.
 func (m *docMerge) recordOwn() error {
 	for _, p := range m.places {
@@ -312,11 +352,12 @@ func (m *docMerge) recordOwn() error {
 			m.write(p, p.draft.Committed())
 		}
 	}
-	text, err := m.asFile(m.text())
+	sp, rel := m.document()
+	text, err := m.asFile(sp, rel, m.text())
 	if err != nil {
 		return err
 	}
-	return history.Record(m.a.historyRoot(m.space), m.rel, text, time.Now(), true)
+	return history.Record(m.a.historyRoot(sp), rel, text, time.Now(), true)
 }
 
 // recordMerges keeps what the user wrote for conflicts that are not settled
@@ -332,17 +373,18 @@ func (a *App) recordMerges() {
 // keepOwn keeps the file as the user wanted it, for they wrote a part of it
 // that is not used. title says why, with a %s for the name.
 func (m *docMerge) keepOwn(title string) {
-	a, sp, rel := m.a, m.space, m.rel
+	a := m.a
 	if err := m.recordOwn(); err != nil {
 		a.notify("你写的内容没有存进版本历史。%v", saveProblem(err))
 		return
 	}
+	sp, rel := m.document()
 	show, action := func() { a.openAnywhere(sp.ID, rel, func(*document) { a.openVersions() }) }, i18n.T("查看")
-	if a.state.Get(sp.ID) != sp || !vault.IsDocument(rel) {
+	if a.state.Get(sp.ID) != sp || !vault.IsDocument(rel) || !inSpace(sp, rel) {
 		show, action = nil, ""
 	}
 	a.undos = append(a.undos, ui.Toast{
-		ID: "merge-own:" + sp.ID + ":" + rel, Title: fmt.Sprintf(title, vault.Title(rel)), Description: i18n.T("你写的内容已经存进版本历史"),
+		ID: "merge-own:" + sp.ID + ":" + rel, Title: fmt.Sprintf(title, vault.Title(m.rel)), Description: i18n.T("你写的内容已经存进版本历史"),
 		Timeout: undoTimeout, Action: action, OnAction: show,
 	})
 	a.modelChanged()
@@ -397,7 +439,7 @@ func (m *docMerge) about(it persistedConflict) bool {
 // inSpace reports whether the folder of sp has the file rel, as far as that is
 // known.
 func inSpace(sp *space.Space, rel string) bool {
-	full, err := vault.Resolve(sp.Root, rel)
+	full, err := resolveFile(sp, rel)
 	if err != nil {
 		return false
 	}
@@ -428,7 +470,7 @@ func (a *App) openConflict(c conflict) {
 	case c.source == mergeGit:
 		c.whole = true
 	}
-	if a.doc == nil && c.space != a.state.ActiveSpace() {
+	if a.pageInFront() == nil && c.space != a.state.ActiveSpace() {
 		// It takes the place of a page, and there is none but the home of
 		// its own space.
 		if a.switchSpace(c.space.ID); c.space != a.state.ActiveSpace() {
@@ -455,7 +497,7 @@ func (a *App) settle(c conflict, d *document, came bool) {
 	}
 	m := a.mergeAt(c)
 	if m == nil {
-		m = &docMerge{a: a, source: c.source, space: c.space, rel: c.rel}
+		m = &docMerge{a: a, source: c.source, space: c.space, rel: c.rel, doc: place{c.space.ID, c.rel}}
 		a.merges = append(a.merges, m)
 	}
 	m.cloud, m.failed, m.onto, m.came = c.cloud, "", placeOfDoc(d), came
@@ -538,6 +580,9 @@ func (m *docMerge) texts() [3]string {
 
 // mergeTexts are three versions of the file rel as they are merged.
 func mergeTexts(rel string, texts [3]string) [3]string {
+	if unread(rel, texts[0]) {
+		texts[0] = "" // as if nothing were known of it
+	}
 	for i, text := range texts {
 		texts[i] = mergeSourceText(rel, text)
 	}
@@ -545,6 +590,16 @@ func mergeTexts(rel string, texts [3]string) [3]string {
 		texts[0], texts[1], texts[2], _ = database.MergeTexts(texts[0], texts[1], texts[2])
 	}
 	return texts
+}
+
+// unread reports whether text is a document that this ArcMD cannot read, as a
+// newer one wrote it. Its lines are JSON, and nothing to choose among.
+func unread(rel, text string) bool {
+	if !isArcmdFile(rel) || !strings.HasPrefix(strings.TrimSpace(text), "{") {
+		return false
+	}
+	_, err := model.Decode(text)
+	return err != nil
 }
 
 // mergeSourceText is the text of the file rel as it is merged: Markdown for a
@@ -744,7 +799,7 @@ func (m *docMerge) chooseRest(side int) {
 				m.a.modelChanged()
 			}
 			// The texts may have been read again, or the user was faster.
-			if p := m.same(p); p != nil && p.choice == chooseNone {
+			if p := m.same(p); p != nil && p.choice == chooseNone && p != m.writing {
 				m.ed.GlideToPlace(m.placeOf(p))
 				m.decide(p, chooseLocal+mergeChoice(side))
 			}
@@ -1269,7 +1324,7 @@ func (m *docMerge) save(text string) error {
 		a.withDocument(d, func() { err = d.saveMerged(text) })
 		return err
 	}
-	text, err := m.asFile(text)
+	text, err := m.asFile(m.space, m.rel, text)
 	if err != nil {
 		return err
 	}
@@ -1280,15 +1335,15 @@ func (m *docMerge) save(text string) error {
 	return vault.Write(m.space.Root, m.rel, text)
 }
 
-// asFile is text as the file has it.
-func (m *docMerge) asFile(text string) (string, error) {
+// asFile is text as the file rel of sp has it.
+func (m *docMerge) asFile(sp *space.Space, rel, text string) (string, error) {
 	switch {
-	case isArcmdFile(m.rel):
+	case isArcmdFile(rel):
 		return editor.ImportMarkdown(text).EncodeFile()
-	case vault.IsDatabase(m.rel):
-		return database.RefreshSnapshot(m.space.Root, m.rel, text, time.Now())
+	case vault.IsDatabase(rel):
+		return database.RefreshSnapshot(sp.Root, rel, text, time.Now())
 	}
-	was, _ := vault.Read(m.space.Root, m.rel)
+	was, _ := vault.Read(sp.Root, rel)
 	return editor.NormalizeLineEndings(text, editor.ResolveLineEnding(m.a.lineEndingPref(), was)), nil
 }
 
@@ -1317,6 +1372,9 @@ func (m *docMerge) settled(left int) {
 	a := m.a
 	m.ended, m.failed, a.mergeNote = true, "", nil
 	m.gen++
+	if m.whole != nil && m.hasOwn() { // from when there were places to decide
+		m.keepOwn(i18n.T("「%s」没有用上你写的内容"))
+	}
 	was := m.says()
 	if left > 0 {
 		for i := range was.buttons {
@@ -1450,11 +1508,17 @@ func (a *App) refreshMerges() {
 	}
 	a.dropMerges()
 	for _, m := range a.merges {
-		if !m.open || m.ended || m.whole != nil || m.mergeText == nil || m.writing != nil || !m.known() {
-			continue
+		there := true
+		if m.whole != nil {
+			there = m.whole.sides[0].exists
 		}
-		if m.source == mergeGit && !inSpace(m.space, m.rel) {
+		switch {
+		case !m.open || m.ended || !m.known() || m.whole != nil && m.whole.chosen != 0 || m.whole == nil && (m.mergeText == nil || m.writing != nil):
+			continue
+		case m.source == mergeGit && there != inSpace(m.space, m.rel):
 			m.open = false // what is left to decide is another question by now
+			continue
+		case m.whole != nil:
 			continue
 		}
 		if m.source == mergeCloud {

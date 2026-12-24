@@ -293,6 +293,7 @@ func (a *App) openSpaceHome() {
 	} else if !a.confirmLeaveDocs(a.leavingCurrentDoc(), a.openSpaceHome) {
 		return
 	}
+	a.leaveCover(nil) // it stayed there since the panes came back
 	a.reviewAsked++
 	if a.updates.whatsNewOpen {
 		a.closeWhatsNew()

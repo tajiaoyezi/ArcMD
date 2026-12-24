@@ -589,6 +589,7 @@ func (a *App) followOpenDocMove(sp *space.Space, from, to string) {
 		a.doc.rel = to + a.doc.rel[len(from):]
 		a.doc.syncMovedPath()
 	}
+	a.followMerges(sp.ID, from, sp.ID, to)
 }
 
 const maxDBThumbCache = 128
