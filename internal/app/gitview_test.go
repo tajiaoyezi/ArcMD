@@ -703,6 +703,22 @@ func TestGitNewBranch(t *testing.T) {
 	})
 }
 
+// TestGitLongNames checks that a name with too little room shows whole under
+// the pointer.
+func TestGitLongNames(t *testing.T) {
+	d := newGitDemo(t)
+	const name = "feature/把会议纪要整理成待办清单并提醒负责人"
+	d.must(spacegit.CreateBranch(d.root, name))
+	d.show()
+	shown := func() int { return strings.Count(strings.Join(d.tt.Texts(), "\n"), name) }
+	before, at := shown(), d.spot("当前分支："+name)
+	d.tt.MoveTo(ui.Point{X: at.X - 20, Y: at.Y})
+	d.tt.Advance(time.Second)
+	if after := shown(); after != before+1 {
+		t.Fatalf("the name shows %d times, %d before", after, before)
+	}
+}
+
 func TestGitSideBranchFolds(t *testing.T) {
 	bothPlaces(t, func(t *testing.T, d *gitDemo) {
 		d.show()

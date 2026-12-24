@@ -101,7 +101,7 @@ func (v *gitView) branchButton() {
 			return i18n.T("现在不在任何分支上")
 		}
 		return fmt.Sprintf(i18n.T("当前分支：%s"), p.snap.Branch)
-	}).TooltipTruncated()
+	})
 	b.Children(func() {
 		v.swaps(func() string {
 			a.watchModel()
