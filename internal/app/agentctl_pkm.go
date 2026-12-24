@@ -2210,7 +2210,7 @@ func (a *App) ctlHistoryRestore(raw []byte) (any, error) {
 
 	// Snapshot current state before restoring so no data is ever lost.
 	if cur, cErr := a.readCurrentTextForHistory(sp, rel); cErr == nil && cur != "" {
-		_ = history.Record(histRoot, rel, cur, time.Now().Add(-time.Second), true)
+		_ = history.Retain(histRoot, rel, cur, time.Now().Add(-time.Second))
 	}
 
 	k := docKind(rel)
