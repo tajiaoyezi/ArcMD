@@ -34,7 +34,11 @@ func MergeTexts(base, local, remote string) (_, _, _ string, ok bool) {
 	if err != nil {
 		return "", local, remote, false
 	}
-	merger{apart: base == ""}.databases(was, here, there)
+	apart := base == ""
+	if apart && !fit(here, there) {
+		return "", local, remote, false
+	}
+	merger{apart: apart}.databases(was, here, there)
 	texts := [3]string{base, local, remote}
 	for i, db := range []*Database{was, here, there} {
 		if texts[i] == "" {
@@ -47,6 +51,14 @@ func MergeTexts(base, local, remote string) (_, _, _ string, ok bool) {
 		texts[i] = withHeading(withSchema(texts[i], withCommas(schema, true)), here.Title)
 	}
 	return withSnapshotOf(texts[0], local), texts[1], withSnapshotOf(texts[2], local), true
+}
+
+// fit reports whether there is a database with all that a and b have, as the
+// user may want.
+func fit(a, b *Database) bool {
+	a, b = a.Clone(), b.Clone()
+	merger{}.databases(&Database{}, a, b)
+	return a.Validate() == nil && b.Validate() == nil
 }
 
 // MergedText returns the file for text, which was put together from the lines

@@ -249,8 +249,10 @@ func TestMergeTextsThatDoNotGoTogether(t *testing.T) {
 		}
 		return encoded(t, db)
 	}
-	if _, local, remote, ok := mergeTexts(version(), version("a"), version("b")); ok || local != version("a") || remote != version("b") {
-		t.Fatalf("got %v\n%s\n---\n%s", ok, local, remote)
+	for _, base := range []string{version(), ""} {
+		if _, local, remote, ok := mergeTexts(base, version("a"), version("b")); ok || local != version("a") || remote != version("b") {
+			t.Fatalf("got %v\n%s\n---\n%s", ok, local, remote)
+		}
 	}
 }
 
