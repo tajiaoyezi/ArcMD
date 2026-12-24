@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -382,7 +383,11 @@ func Pull(ctx context.Context, root string, cfg RemoteConfig) (PullResult, error
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return PullResult{}, ctx.Err()
 	}
-	remote := remoteOr(cfg.Name)
+	return takeIn(root, repo, wt, remoteOr(cfg.Name))
+}
+
+// takeIn merges what was fetched from the remote into HEAD.
+func takeIn(root string, repo *git.Repository, wt *git.Worktree, remote string) (PullResult, error) {
 	branch, err := currentBranch(repo)
 	if err != nil {
 		return PullResult{}, err
@@ -403,7 +408,7 @@ func Pull(ctx context.Context, root string, cfg RemoteConfig) (PullResult, error
 	}
 	history := reachable(repo, root+"\x00upstream", []plumbing.Hash{ref.Hash()})
 	if history[head.Hash()] {
-		if _, err := moveTo(root, repo, wt, head.Name(), ref.Hash()); err != nil {
+		if _, err := moveTo(root, repo, wt, head.Name(), head.Hash(), ref.Hash()); err != nil {
 			return PullResult{}, err
 		}
 		return PullResult{FastForwarded: true, CommitHash: ref.Hash().String()}, nil
@@ -441,11 +446,15 @@ func takeOver(root string, repo *git.Repository, wt *git.Worktree, remote, branc
 			}
 		}
 	}
+	name := plumbing.NewBranchReferenceName(branch)
+	if _, err := repo.Storer.Reference(name); err == nil {
+		return PullResult{AlreadyUpToDate: true, NoBranch: true, Others: have}, nil // it is here, with commits of its own
+	}
 	ref, err := repo.Reference(plumbing.NewRemoteReferenceName(remote, branch), true)
 	if err != nil {
 		return PullResult{}, err
 	}
-	if _, err := moveTo(root, repo, wt, plumbing.NewBranchReferenceName(branch), ref.Hash()); err != nil {
+	if _, err := moveTo(root, repo, wt, name, plumbing.ZeroHash, ref.Hash()); err != nil {
 		return PullResult{}, err
 	}
 	return PullResult{FastForwarded: true, CommitHash: ref.Hash().String()}, nil
@@ -614,6 +623,13 @@ func mergeFile(repo *git.Repository, rel string, b, l, r object.TreeEntry) (obje
 		texts[0], texts[1], texts[2], ok = database.MergeTexts(texts[0], texts[1], texts[2])
 		cf.Binary = !ok || !inUTF8
 	}
+	if both && strings.EqualFold(filepath.Ext(rel), ".arcmd") {
+		for _, side := range texts[1:] {
+			if _, err := document.Decode(side); err != nil {
+				cf.Binary = true // a newer ArcMD wrote it, and nobody can choose among lines of JSON
+			}
+		}
+	}
 	if both && !cf.Binary {
 		sess := merge.NewSession(texts[0], texts[1], texts[2])
 		sess.ApplyNonConflicting()
@@ -680,7 +696,9 @@ func sameNames(base, mine, their map[string]object.TreeEntry) (here, there map[s
 		}
 		moved := map[string]object.TreeEntry{}
 		for is, rel := range were {
-			moved[is] = files[rel]
+			e := files[rel]
+			e.Name = path.Base(is)
+			moved[is] = e
 			delete(files, rel)
 		}
 		maps.Copy(files, moved)
@@ -736,8 +754,8 @@ func refreshTables(root string, repo *git.Repository, rels []string, changes []f
 				continue
 			}
 			now := &diskFile{info: fresh.written, data: []byte(text)}
-			if to, err := now.store(repo, &index.Entry{Mode: ch.to.Mode, Hash: ch.to.Hash}, false); err == nil {
-				ch.to, ch.written = object.TreeEntry{Mode: ch.to.Mode, Hash: to.Hash}, fresh.written
+			if to, err := now.store(repo, ch.to, false); err == nil {
+				ch.to, ch.written = to, fresh.written
 			}
 		}
 	}

@@ -207,12 +207,15 @@ func (a *App) filesChanged(id string, events []mygo.FileEvent) {
 	}
 	a.invalidateResolvedImages()
 	defer a.modelChanged()
-	for _, d := range a.visibleDocuments() {
-		if d.ed != nil {
+	for _, d := range append(a.visibleDocuments(), nil) { // nil is the space's home
+		if d != nil && d.ed != nil {
 			d.ed.RefreshResources()
 		}
-		if d.sourcePreviewEd != nil {
+		if d != nil && d.sourcePreviewEd != nil {
 			d.sourcePreviewEd.RefreshResources()
+		}
+		if c := a.coverFor(d); c != nil && c.pageEditor() != nil {
+			c.pageEditor().RefreshResources()
 		}
 	}
 	a.invalidateConflictsCache()
@@ -365,6 +368,7 @@ func (a *App) filesChanged(id string, events []mygo.FileEvent) {
 			a.withDocument(d, a.checkDisk)
 		}
 	}
+	a.refreshMerges() // they are about other files, too
 	if attachmentsMoved {
 		a.relinkAttachments(sp, moves)
 	}

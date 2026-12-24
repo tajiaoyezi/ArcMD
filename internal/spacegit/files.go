@@ -209,27 +209,38 @@ func SameFile(was, data []byte) bool {
 	return bytes.Equal(was, data) || isText(data) && bytes.Contains(data, crlf) && bytes.Equal(was, withLF(data))
 }
 
+// is tells whether the file is that of a version, as far as files here show
+// their modes.
+func (f *diskFile) is(e object.TreeEntry, modes bool) bool {
+	mode, err := filemode.NewFromOSFileMode(f.info.Mode())
+	return f.holds(e.Hash) && (!modes || err == nil && mode == e.Mode)
+}
+
 // store puts the file into the repository, where it takes the place of old,
 // and returns its entry.
-func (f *diskFile) store(repo *git.Repository, old *index.Entry, modes bool) (object.TreeEntry, error) {
+func (f *diskFile) store(repo *git.Repository, old object.TreeEntry, modes bool) (object.TreeEntry, error) {
 	data := f.data
 	mode, err := filemode.NewFromOSFileMode(f.info.Mode())
 	if err != nil {
 		return object.TreeEntry{}, err
 	}
-	if old != nil {
-		if !modes {
-			mode = old.Mode
+	switch {
+	case modes:
+	case !old.Hash.IsZero():
+		mode = old.Mode
+	case mode == filemode.Executable:
+		mode = filemode.Regular // there, all files look like that
+	}
+	if isText(data) && bytes.Contains(data, crlf) {
+		was, err := readBlob(repo, old.Hash)
+		if err != nil {
+			return object.TreeEntry{}, err
 		}
-		if isText(data) && bytes.Contains(data, crlf) {
-			was, err := readBlob(repo, old.Hash)
-			if err != nil {
-				return object.TreeEntry{}, err
-			}
-			// Else every line would count as changed.
-			if bytes.Contains(was, lf) && !bytes.Contains(was, crlf) {
-				data = withLF(data)
-			}
+		plain := withLF(data)
+		known := plumbing.ComputeHash(plumbing.BlobObject, plain) // of a renamed document
+		// Else every line would count as changed.
+		if bytes.Contains(was, lf) && !bytes.Contains(was, crlf) || old.Hash.IsZero() && repo.Storer.HasEncodedObject(known) == nil {
+			data = plain
 		}
 	}
 	hash, err := writeBlob(repo, data)
@@ -303,10 +314,7 @@ func workingStatus(root string, repo *git.Repository, wt *git.Worktree) (git.Sta
 				continue
 			}
 			f, err := readDisk(dst)
-			if err != nil || f.info == nil || !f.holds(e.Hash) {
-				continue
-			}
-			if mode, err := filemode.NewFromOSFileMode(f.info.Mode()); !modes || err == nil && mode == e.Mode {
+			if err == nil && f.info != nil && f.is(object.TreeEntry{Mode: e.Mode, Hash: e.Hash}, modes) {
 				s.Worktree = git.Unmodified
 			}
 		}
@@ -336,12 +344,16 @@ func stageAll(root string, repo *git.Repository, wt *git.Worktree) error {
 	if err != nil {
 		return err
 	}
-	listed := map[string]*index.Entry{}
+	listed := map[string]object.TreeEntry{}
 	for _, e := range idx.Entries {
 		if e.Stage != 0 { // one of the versions of an open conflict
 			return ErrUnfinished
 		}
-		listed[e.Name] = e
+		listed[e.Name] = object.TreeEntry{Mode: e.Mode, Hash: e.Hash}
+	}
+	head, err := lastTree(repo)
+	if err != nil {
+		return err
 	}
 	modes := tellsModes(repo)
 	var changes []fileChange
@@ -360,7 +372,11 @@ func stageAll(root string, repo *git.Repository, wt *git.Worktree) error {
 				return fmt.Errorf("%s: %w", rel, err)
 			}
 			if f.info != nil {
-				if ch.to, err = f.store(repo, listed[rel], modes); err != nil {
+				old, ok := listed[rel]
+				if !ok {
+					old = entryOf(head, rel)
+				}
+				if ch.to, err = f.store(repo, old, modes); err != nil {
 					return err
 				}
 				ch.written = f.info
@@ -527,6 +543,22 @@ func indexChanges(repo *git.Repository, changes []fileChange) error {
 	return repo.Storer.SetIndex(idx)
 }
 
+// lastTree is what the last commit holds, nil before the first one.
+func lastTree(repo *git.Repository) (*object.Tree, error) {
+	head, err := repo.Head()
+	if errors.Is(err, plumbing.ErrReferenceNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	c, err := repo.CommitObject(head.Hash())
+	if err != nil {
+		return nil, err
+	}
+	return c.Tree()
+}
+
 // commitFiles lists the files of a commit by their paths. go-git's own walk
 // would leave out what follows a folder it cannot read, and those files would
 // then count as deleted. It also refuses some names, but does not say whose.
@@ -564,11 +596,13 @@ func allPaths(versions ...map[string]object.TreeEntry) []string {
 }
 
 // moveTo changes the space from the version at HEAD to commit, which becomes
-// the end of branch and the branch the current one. It does all of it or
-// nothing, and files Git does not track stay. go-git's own reset would remove
-// those, the version history in .arcmd among them. kept names the branch that
-// was made for the version before, if HEAD was the only way to it.
-func moveTo(root string, repo *git.Repository, wt *git.Worktree, branch plumbing.ReferenceName, commit plumbing.Hash) (kept string, err error) {
+// the end of branch and the branch the current one. end is where the caller
+// saw branch end, zero for a new one: what was committed on it since is not
+// left behind. It does all of it or nothing, and files Git does not track stay.
+// go-git's own reset would remove those, the version history in .arcmd among
+// them. kept names the branch that was made for the version before, if HEAD was
+// the only way to it.
+func moveTo(root string, repo *git.Repository, wt *git.Worktree, branch plumbing.ReferenceName, end, commit plumbing.Hash) (kept string, err error) {
 	head, err := repo.Reference(plumbing.HEAD, false)
 	if err != nil {
 		return "", err
@@ -592,8 +626,11 @@ func moveTo(root string, repo *git.Repository, wt *git.Worktree, branch plumbing
 	if err != nil {
 		return "", err
 	}
-	was, err := repo.Reference(branch, false)
-	if err != nil && !errors.Is(err, plumbing.ErrReferenceNotFound) {
+	var was *plumbing.Reference
+	if !end.IsZero() {
+		was = plumbing.NewHashReference(branch, end)
+	}
+	if err := stillAt(repo, branch, was); err != nil {
 		return "", err
 	}
 	var changes []fileChange
@@ -646,9 +683,10 @@ func moveTo(root string, repo *git.Repository, wt *git.Worktree, branch plumbing
 // ArcMD was about to move the same branch.
 var ErrBranchMoved = errors.New("another Git program has moved the branch")
 
-// replaceRef puts ref in the place of was, which is nil when there was none.
-func replaceRef(repo *git.Repository, was, ref *plumbing.Reference) error {
-	now, err := repo.Storer.Reference(ref.Name())
+// stillAt returns ErrBranchMoved unless name still is was, which is nil when
+// there was none.
+func stillAt(repo *git.Repository, name plumbing.ReferenceName, was *plumbing.Reference) error {
+	now, err := repo.Storer.Reference(name)
 	switch {
 	case errors.Is(err, plumbing.ErrReferenceNotFound):
 		now = nil
@@ -657,6 +695,14 @@ func replaceRef(repo *git.Repository, was, ref *plumbing.Reference) error {
 	}
 	if (now == nil) != (was == nil) || now != nil && *now != *was {
 		return ErrBranchMoved
+	}
+	return nil
+}
+
+// replaceRef puts ref in the place of was.
+func replaceRef(repo *git.Repository, was, ref *plumbing.Reference) error {
+	if err := stillAt(repo, ref.Name(), was); err != nil {
+		return err
 	}
 	return repo.Storer.SetReference(ref)
 }

@@ -154,6 +154,9 @@ func (a *App) closeOpen(sp *space.Space, rel string) {
 		a.syncSplit()
 		for i, p := range a.split.panes {
 			if p.doc != nil && p.doc.space == sp && p.doc.rel == rel {
+				if !a.confirmLeaveDocs([]*document{p.doc}, func() { a.closeOpen(sp, rel) }) {
+					return
+				}
 				group := a.split
 				count := len(group.panes)
 				a.closePane(i)

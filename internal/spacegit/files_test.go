@@ -131,7 +131,7 @@ func TestMovingToAnotherVersionIsAllOrNothing(t *testing.T) {
 		clean := readAll(t, root)
 		writeTestFile(t, root, c.rel, c.text)
 		before := readAll(t, root)
-		if _, err := moveTo(root, repo, wt, back, plumbing.NewHash(first)); !errors.Is(err, c.want) {
+		if _, err := moveTo(root, repo, wt, back, plumbing.ZeroHash, plumbing.NewHash(first)); !errors.Is(err, c.want) {
 			t.Fatalf("%s: %v", c.what, err)
 		}
 		if got := readAll(t, root); !maps.Equal(got, before) {
@@ -150,7 +150,7 @@ func TestMovingToAnotherVersionIsAllOrNothing(t *testing.T) {
 		}
 	}
 
-	_, err = moveTo(root, repo, wt, back, plumbing.NewHash(first))
+	_, err = moveTo(root, repo, wt, back, plumbing.ZeroHash, plumbing.NewHash(first))
 	must(t, err)
 	want := map[string]string{"a.md": "a1\n", "b/gone.md": "gone\n", "m.md": "m1\n", ".gitignore": readTestFile(t, root, ".gitignore")}
 	if got := readAll(t, root); !maps.Equal(got, want) {
@@ -479,7 +479,6 @@ func TestPullOfANameInOtherCase(t *testing.T) {
 	}
 }
 
-// A script stays one that can be run, and a link stays a link.
 // A side may have renamed a document, or its folder, while the other went on
 // with it.
 func TestMergeOfNamesInOtherCase(t *testing.T) {
@@ -498,11 +497,13 @@ func TestMergeOfNamesInOtherCase(t *testing.T) {
 		{"added on both sides", map[string]string{"new.md": "mine\n"}, map[string]string{"New.md": "theirs\n"}, map[string]string{"doc.md": five, "new.md": "mine\n"}, "new.md"},
 		{"its folder renamed there, one added here", map[string]string{"notes/b.md": "b\n"}, map[string]string{"notes/a.md": "", "Notes/a.md": "a\n"}, map[string]string{"doc.md": five, "Notes/a.md": "a\n", "Notes/b.md": "b\n"}, ""},
 		{"its folder renamed here, deleted there", map[string]string{"notes/a.md": "", "Notes/a.md": "a\n"}, map[string]string{"notes/a.md": ""}, map[string]string{"doc.md": five}, ""},
+		{"a picture renamed there, changed here", map[string]string{"pic.png": "\x00mine"}, map[string]string{"pic.png": "", "Pic.png": "\x00base"}, map[string]string{"doc.md": five, "Pic.png": "\x00mine"}, ""},
+		{"a picture renamed here, changed there", map[string]string{"pic.png": "", "Pic.png": "\x00base"}, map[string]string{"pic.png": "\x00theirs"}, map[string]string{"doc.md": five, "Pic.png": "\x00theirs"}, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			_, b := remotePair(t)
-			onRemote(t, b, map[string]*object.TreeEntry{"notes/a.md": text("a\n")})
+			onRemote(t, b, map[string]*object.TreeEntry{"notes/a.md": text("a\n"), "pic.png": text("\x00base")})
 			pull(t, b)
 			theirs := map[string]*object.TreeEntry{"more.md": text("more\n")}
 			for rel, content := range c.theirs {
@@ -530,6 +531,9 @@ func TestMergeOfNamesInOtherCase(t *testing.T) {
 			want["more.md"], want[".gitignore"] = "more\n", before[".gitignore"]
 			if _, ok := c.theirs["notes/a.md"]; !ok {
 				want["notes/a.md"] = "a\n"
+			}
+			if _, ok := c.theirs["pic.png"]; !ok && c.mine["pic.png"] == "" {
+				want["pic.png"] = "\x00base"
 			}
 			if got := readAll(t, b); !maps.Equal(got, want) {
 				t.Fatalf("files are %q, want %q", got, want)
@@ -649,14 +653,16 @@ func switchTo(t *testing.T, root, branch string) {
 	must(t, err)
 }
 
-// whileWorking lets a test act once the content of a document is needed.
+// whileWorking lets a test act once something of that kind is needed: a commit,
+// or what a document holds.
 type whileWorking struct {
 	storage.Storer
-	act func()
+	kind plumbing.ObjectType
+	act  func()
 }
 
 func (s *whileWorking) EncodedObject(kind plumbing.ObjectType, hash plumbing.Hash) (plumbing.EncodedObject, error) {
-	if act := s.act; act != nil && kind == plumbing.BlobObject {
+	if act := s.act; act != nil && kind == s.kind {
 		s.act = nil
 		act()
 	}
@@ -680,9 +686,9 @@ func TestBranchMovedByAnotherProgram(t *testing.T) {
 	repo, wt, err := openTree(b)
 	must(t, err)
 	var third string
-	repo.Storer = &whileWorking{repo.Storer, func() { third = elsewhere("3.md", second) }}
+	repo.Storer = &whileWorking{repo.Storer, plumbing.BlobObject, func() { third = elsewhere("3.md", second) }}
 	before := readAll(t, b)
-	if _, err := moveTo(b, repo, wt, "refs/heads/main", plumbing.NewHash(first)); !errors.Is(err, ErrBranchMoved) {
+	if _, err := moveTo(b, repo, wt, "refs/heads/main", plumbing.NewHash(second), plumbing.NewHash(first)); !errors.Is(err, ErrBranchMoved) {
 		t.Fatalf("going back: %v", err)
 	}
 	if got := readAll(t, b); !maps.Equal(got, before) || headOf(t, b) != third {
@@ -704,5 +710,45 @@ func TestBranchMovedByAnotherProgram(t *testing.T) {
 	must(t, AbortMerge(b, func(string) error { fourth = elsewhere("4.md", third); return nil }))
 	if got := headOf(t, b); got != fourth {
 		t.Fatalf("after giving up the merge the last commit is %s, want %s", got, fourth)
+	}
+}
+
+// A pull looks at the history before it moves the branch, which takes a while
+// for a long one.
+func TestCommitWhileAPullTakesIn(t *testing.T) {
+	t.Parallel()
+	a, b := remotePair(t)
+	first := headOf(t, b)
+	commitFile(t, a, "doc.md", "one\nremote\nthree\nfour\nfive\n", "Remote")
+	push(t, a)
+	must(t, Fetch(t.Context(), b, RemoteConfig{}))
+	repo, wt, err := openTree(b)
+	must(t, err)
+	var made string
+	repo.Storer = &whileWorking{repo.Storer, plumbing.CommitObject, func() {
+		writeTestFile(t, b, "mine.md", "mine\n")
+		made = inTerminal(t, b, func(idx *index.Index) {
+			hash, err := writeBlob(repo, []byte("mine\n"))
+			must(t, err)
+			idx.Entries = append(idx.Entries, &index.Entry{Name: "mine.md", Mode: filemode.Regular, Hash: hash})
+		}, first)
+	}}
+	if _, err := takeIn(b, repo, wt, "origin"); !errors.Is(err, ErrBranchMoved) || headOf(t, b) != made {
+		t.Fatalf("%v; the last commit is %s, want %s", err, headOf(t, b), made)
+	}
+	if res := pull(t, b); !res.AutoMerged || readTestFile(t, b, "mine.md") != "mine\n" {
+		t.Fatalf("the next pull: %+v", res)
+	}
+}
+
+// A discard that cannot be written down is taken back.
+func TestDiscardWithoutAnIndex(t *testing.T) {
+	t.Parallel()
+	_, b := remotePair(t)
+	writeTestFile(t, b, "doc.md", "mine\n")
+	must(t, os.Rename(filepath.Join(b, ".git", "index"), filepath.Join(b, ".git", "index.away")))
+	must(t, os.Mkdir(filepath.Join(b, ".git", "index"), 0o755))
+	if _, err := DiscardFile(b, "doc.md", []byte("mine\n")); err == nil || readTestFile(t, b, "doc.md") != "mine\n" {
+		t.Fatalf("%v; the document is %q", err, readTestFile(t, b, "doc.md"))
 	}
 }

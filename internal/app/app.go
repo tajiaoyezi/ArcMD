@@ -2456,7 +2456,8 @@ func (a *App) trash(rel string) {
 	if err != nil {
 		return
 	}
-	if a.autosaveEnabled() && !a.flush() {
+	leaving := slices.DeleteFunc(a.residentDocuments(), func(d *document) bool { return d.space != sp || !within(d.rel, rel) })
+	if !a.confirmLeaveDocs(leaving, func() { a.trash(rel) }) {
 		return
 	}
 	kept, ok, commentArchID, kErr := a.keepDeletedChecked(sp.ID, sp.Name, sp.Root, rel)

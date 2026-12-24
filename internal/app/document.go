@@ -387,7 +387,7 @@ func (d *document) cachedSourceCaretLine() int {
 
 func (d *document) isArcmd() bool { return strings.EqualFold(path.Ext(d.rel), ".arcmd") }
 func (d *document) supportsThreeWayMerge() bool {
-	return d != nil && !d.isWhiteboard() && !d.isDatabase() && !d.isPDF() && !d.isBook() && !d.isMDZ()
+	return d != nil && !d.isWhiteboard() && !d.isDatabase() && !d.isPDF() && !d.isBook() && !d.isMDZ() && !(d.conflict && unread(d.rel, d.diskNow))
 }
 func (d *document) title() string { return vault.Title(d.rel) }
 func (d *document) text() string {

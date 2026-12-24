@@ -1129,8 +1129,8 @@ func (m *mergeText) same(p *mergePlace) *mergePlace {
 	return nil
 }
 
-// like is the place of m without a text of the user's that has most of the
-// lines of p. It is nil when none has any.
+// like is the place of m that has most of the lines of p, of those where
+// nothing was decided or written. It is nil when none has any.
 func (m *mergeText) like(p *mergePlace) *mergePlace {
 	lines := func(p *mergePlace) []string {
 		return slices.DeleteFunc(slices.Concat(p.old.lines, p.sides[0].lines, p.sides[1].lines), func(l string) bool { return strings.TrimSpace(l) == "" })
@@ -1148,7 +1148,7 @@ func (m *mergeText) like(p *mergePlace) *mergePlace {
 				n++
 			}
 		}
-		if n > most && q.draft == nil {
+		if n > most && q.choice == chooseNone && q.draft == nil {
 			like, most = q, n
 		}
 	}

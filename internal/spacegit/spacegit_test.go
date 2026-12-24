@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -306,8 +307,10 @@ func TestPullLeavesWhatLinesCannotMerge(t *testing.T) {
 		"drawing": {rel: board, base: lines("<svg>", "a", "b", "c", "d", "</svg>"), local: lines("<svg>", "A", "b", "c", "d", "</svg>"),
 			remote: lines("<svg>", "a", "b", "c", "D", "</svg>"), whole: true},
 		"native document": {rel: "a.arcmd", base: native("moved", "b", "c", "d", "e", "f", "g"), local: native("b", "c", "moved", "d", "e", "f", "g"), remote: native("b", "c", "d", "e", "moved", "f", "g")},
-		"deleted here":    {rel: "a.md", base: lines("a", "b"), remote: lines("new", "a", "b")},
-		"deleted there":   {rel: "a.md", base: lines("a", "b"), local: lines("a", "b", "new")},
+		"document of a newer ArcMD": {rel: "a.arcmd", base: native("b", "c"), local: native("b", "c", "mine"),
+			remote: regexp.MustCompile(`"version": \d+`).ReplaceAllString(native("theirs", "b", "c"), `"version": 999`), whole: true},
+		"deleted here":  {rel: "a.md", base: lines("a", "b"), remote: lines("new", "a", "b")},
+		"deleted there": {rel: "a.md", base: lines("a", "b"), local: lines("a", "b", "new")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx, remote := context.Background(), RemoteConfig{Name: "origin"}

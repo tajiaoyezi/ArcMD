@@ -364,7 +364,7 @@ func (a *App) startReview(r *docReview) {
 			return
 		}
 		a.closeWhatsNew()
-		r.cover(a.doc, true)
+		r.cover(a.pageInFront(), true)
 	})
 }
 

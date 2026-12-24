@@ -1,7 +1,6 @@
 package spacegit
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -218,6 +217,7 @@ func Status(root string) (RepoSnapshot, error) {
 	if err != nil {
 		return snap, err
 	}
+	modes := tellsModes(repo)
 
 	var changes []FileChange
 	seen := make(map[string]bool)
@@ -226,14 +226,11 @@ func Status(root string) (RepoSnapshot, error) {
 		if isIgnoredPath(rel) {
 			continue
 		}
-		if fs.Worktree == git.Unmodified && fs.Staging == git.Unmodified {
+		if !conflictSet[rel] && asCommitted(root, headTree, rel, fs, modes) {
 			continue
 		}
 		seen[rel] = true
-		fc, same := classifyAndDiffWorking(root, headTree, rel, fs, conflictSet[rel])
-		if !same {
-			changes = append(changes, fc)
-		}
+		changes = append(changes, classifyAndDiffWorking(root, headTree, rel, fs, conflictSet[rel]))
 	}
 	// Ensure any unresolved conflict file appears even if working tree matches HEAD.
 	for rel := range conflictSet {
@@ -269,11 +266,37 @@ func Status(root string) (RepoSnapshot, error) {
 	return snap, nil
 }
 
-// classifyAndDiffWorking tells what changed in a file since the last commit,
-// and whether that is nothing: another program may have taken a file out of
-// the index alone, where a commit made here puts it again.
-func classifyAndDiffWorking(root string, headTree *object.Tree, rel string, fs *git.FileStatus, conflicted bool) (fc FileChange, same bool) {
-	fc = FileChange{Path: rel}
+// asCommitted reports whether a commit made here would have the file rel as
+// head has it, nil when nothing is committed. Another program may have changed
+// the index alone, which is then listed anew.
+func asCommitted(root string, head *object.Tree, rel string, fs *git.FileStatus, modes bool) bool {
+	was := entryOf(head, rel)
+	switch {
+	case fs.Worktree == git.Unmodified:
+		return fs.Staging == git.Unmodified
+	case fs.Worktree == git.Deleted, was.Hash.IsZero():
+		return fs.Worktree == git.Deleted && was.Hash.IsZero()
+	}
+	dst, err := resolveRepoPath(root, rel)
+	if err != nil {
+		return false
+	}
+	f, err := readDisk(dst)
+	return err == nil && f.info != nil && f.is(was, modes)
+}
+
+// entryOf is the file rel of a commit, one of zero hash when it has none.
+func entryOf(tree *object.Tree, rel string) object.TreeEntry {
+	if tree != nil {
+		if e, err := tree.FindEntry(rel); err == nil {
+			return *e
+		}
+	}
+	return object.TreeEntry{}
+}
+
+func classifyAndDiffWorking(root string, headTree *object.Tree, rel string, fs *git.FileStatus, conflicted bool) FileChange {
+	fc := FileChange{Path: rel}
 	var oldBytes, newBytes []byte
 	var oldOK, newOK bool
 	if headTree != nil {
@@ -302,12 +325,9 @@ func classifyAndDiffWorking(root string, headTree *object.Tree, rel string, fs *
 			}
 		}
 	}
-	if fs.Worktree == git.Untracked && oldOK && newOK && !conflicted && bytes.Equal(oldBytes, newBytes) {
-		return fc, true
-	}
 	if (oldOK && isBinaryBytes(oldBytes)) || (newOK && isBinaryBytes(newBytes)) {
 		fc.Binary = true
-		return fc, false
+		return fc
 	}
 	oldText := ""
 	newText := ""
@@ -320,7 +340,7 @@ func classifyAndDiffWorking(root string, headTree *object.Tree, rel string, fs *
 	diff := merge.UnifiedDiff(oldText, newText, 0)
 	fc.Added = diff.Added
 	fc.Removed = diff.Removed
-	return fc, false
+	return fc
 }
 
 func aheadBehind(repo *git.Repository, local, remote *object.Commit) (ahead, behind int) {

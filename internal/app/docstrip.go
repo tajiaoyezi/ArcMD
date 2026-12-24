@@ -45,6 +45,16 @@ func (a *App) coverFor(d *document) pageCover {
 	return nil
 }
 
+// pageInFront is the document whose page another one takes the place of, nil
+// for the space's home. An empty pane has none, so that the next one with a
+// document comes to the front.
+func (a *App) pageInFront() *document {
+	if a.split != nil && a.doc == nil {
+		a.focusPane(slices.IndexFunc(a.split.panes, func(p *splitPane) bool { return p.doc != nil }), false)
+	}
+	return a.doc
+}
+
 // coverFiles are what the pages in the place of documents load their pictures
 // with.
 func (a *App) coverFiles() []*document {
@@ -107,7 +117,7 @@ func (a *App) docStripFor(d *document) docStrip {
 	if d != nil && d.missing {
 		return missingStrip()
 	}
-	if st := a.nextStrip(placeOfDoc(d)); st.shown() || d == nil {
+	if st := a.nextStrip(placeOfDoc(d)); d == nil || st.shown() && !d.conflict {
 		return st
 	}
 	return a.offerStrip(d)
