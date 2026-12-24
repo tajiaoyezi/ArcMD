@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
 // remotePair returns two clones of one empty bare repository on this disk,
@@ -204,10 +206,20 @@ func TestTimelineAlwaysHasTheOpenVersion(t *testing.T) {
 	t.Parallel()
 	a, _ := remotePair(t)
 	first := headOf(t, a)
+	repo, err := git.PlainOpen(a)
+	must(t, err)
+	wt, err := repo.Worktree()
+	must(t, err)
 	for i := range 5 {
-		commitFile(t, a, "doc.md", fmt.Sprint(i, "\n"), fmt.Sprint(i))
+		writeTestFile(t, a, "doc.md", fmt.Sprint(i, "\n"))
+		_, err := wt.Add("doc.md")
+		must(t, err)
+		// Commits made in the same second have no order.
+		at := &object.Signature{Name: "Alice", Email: "a@e.com", When: time.Now().Add(time.Duration(i+1) * time.Minute)}
+		_, err = wt.Commit(fmt.Sprint(i), &git.CommitOptions{Author: at})
+		must(t, err)
 	}
-	_, _, err := RewindToCommit(a, first)
+	_, _, err = RewindToCommit(a, first)
 	must(t, err)
 	tl := timeline(t, a, 3)
 	if n := tl.Nodes[0]; n.Hash != first || !n.IsHead || len(tl.Nodes) != 6 {

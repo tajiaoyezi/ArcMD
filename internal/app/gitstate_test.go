@@ -442,10 +442,16 @@ func TestGitManyLanesLeaveRoomForTitles(t *testing.T) {
 	if l.lanes() < 10 {
 		t.Fatalf("expected many lanes, got %d", l.lanes())
 	}
+	titles := 0
 	for _, n := range d.tt.AccessAll() {
-		if strings.HasPrefix(n.Name, "在分支") && n.Role == ui.RoleText && n.Bounds.W > 0 && n.Bounds.W < 60 {
-			t.Fatalf("%q has only %.0f to show in", n.Name, n.Bounds.W)
+		if strings.HasPrefix(n.Name, "在分支") && n.Role == ui.RoleText && n.Bounds.W > 0 {
+			if titles++; n.Bounds.W < 60 {
+				t.Fatalf("%q has only %.0f to show in", n.Name, n.Bounds.W)
+			}
 		}
+	}
+	if titles < 5 {
+		t.Fatalf("expected the titles in the list, got %d", titles)
 	}
 }
 
@@ -482,11 +488,6 @@ func TestGitPanelFollowsTheLanguage(t *testing.T) {
 	d.a.applyLanguage()
 	d.a.modelChanged()
 	d.settle()
-	for _, k := range d.a.gitPanel.commits.shown {
-		if tag := d.a.gitPanel.commits.rows[k]; tag.kind == gitFoldRow || tag.kind == gitOlderRow {
-			continue
-		}
-	}
 	d.has("Yesterday 18:05", "In sync with the remote")
 	d.lacks("昨天 18:05", "和远端一致")
 }
