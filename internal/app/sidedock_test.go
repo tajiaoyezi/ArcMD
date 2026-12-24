@@ -384,6 +384,20 @@ func TestSidePanelInANarrowWindow(t *testing.T) {
 	d.isAt(prefs.PanelBottom)
 }
 
+// TestSidePanelLeavesTheNameInTheAddress checks that the folders give way
+// before the name of the file, when the panel leaves the address little room.
+func TestSidePanelLeavesTheNameInTheAddress(t *testing.T) {
+	d := newSideDemo(t)
+	d.tight()
+	d.a.open(gitDemoMinutes)
+	d.settle()
+	folders, _ := d.tt.Find("Personal / Journal /")
+	name, ok := d.tt.Find("周会纪要.md")
+	if !ok || folders.W > 1 || name.W < 50 {
+		t.Fatalf("the folders take %v, the name has %v", folders.W, name.W)
+	}
+}
+
 func TestSidePanelFromTheCommandBar(t *testing.T) {
 	d := newSideDemo(t)
 	d.settle()

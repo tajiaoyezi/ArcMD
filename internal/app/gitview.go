@@ -1105,7 +1105,7 @@ func (v *gitView) fileIcon(rel string, size float32) {
 		fileIconWithInk(rel, path.Base(rel), size, v.pal.dim)
 		return
 	}
-	ui.Icon(gitFileIcon(rel)).Style(s.FontSize(size), s.TextColor(v.pal.dim), s.NoShrink(true))
+	ui.Icon(fileIconGlyph(rel)).Style(s.FontSize(size), s.TextColor(v.pal.dim), s.NoShrink(true))
 }
 
 func (v *gitView) numbers(added, removed int) {
