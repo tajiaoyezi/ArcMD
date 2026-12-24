@@ -89,6 +89,7 @@ func (e *Editor) applyLiveInline(l document.Leaf, edit liveInlineEdit) bool {
 			s.Code, next.Code = true, false
 		case "link":
 			s.Link, next.Link = edit.link, ""
+			s.Web, next.Web = document.WebLink{}, document.WebLink{}
 		}
 	}
 	if edit.fill != "" {

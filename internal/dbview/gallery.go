@@ -44,7 +44,7 @@ func galleryView(
 	size := scroller.Size()
 
 	scroller.Children(func() {
-		ui.DynamicOn(func() float32 { return size.Get().Width }, func(measuredW float32) {
+		ui.DynamicOn(func() float32 { return st.rememberWidth("gallery:"+view.ID, size.Get().Width) }, func(measuredW float32) {
 			availW := measuredW - 2*padX
 			if availW <= 120 {
 				availW = 860
@@ -210,7 +210,12 @@ func renderGalleryCard(
 	} else if cardSettling {
 		card.Style(ui.LiveOpacity(0.16))
 	} else {
-		card.Style(s.Of(ui.Animate(&ui.Transition{Animation: dbSpringCard, Position: animatePos, Colors: true, Shadow: true, ExitDuration: 150 * time.Millisecond, Opacity: true, Pose: true}), s.Enter(s.Y(-8), s.Scale(0.96), s.Opacity(0.78)), s.Exit(s.Scale(0.94), s.Opacity(0))))
+		cardTrans := ui.Animate(&ui.Transition{Animation: dbSpringCard, Position: animatePos, Colors: true, Shadow: true, ExitDuration: 150 * time.Millisecond, Opacity: true, Pose: true})
+		if st.Motion.IsRecentlyCreated(rec.ID, ui.Current().Now()) {
+			card.Style(s.Of(cardTrans, s.Enter(s.Y(-8), s.Scale(0.96), s.Opacity(0.78)), s.Exit(s.Scale(0.94), s.Opacity(0))))
+		} else {
+			card.Style(s.Of(cardTrans, s.Exit(s.Scale(0.94), s.Opacity(0))))
+		}
 	}
 	if tinted {
 		card.DrawOver(func(p *ui.Painter, r ui.Rect) {

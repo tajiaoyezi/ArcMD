@@ -25,6 +25,7 @@ type Options struct {
 	HideViewTabs         bool
 	Compact              bool
 	Now                  time.Time
+	NowFn                func() time.Time
 	LoadImage            func(recPath, imgURL string) *ui.Bitmap
 	OnChanged            func(affectedPaths []string)
 	OnRenameTitle        func(newTitle string) error
@@ -36,6 +37,18 @@ type Options struct {
 	OnNotify             func(msg string)
 	OnAfterCreate        func(rec *database.Record)
 	OnPropsToggle        func(collapsed bool)
+}
+
+func (o Options) currentNow() time.Time {
+	if o.NowFn != nil {
+		if t := o.NowFn(); !t.IsZero() {
+			return t
+		}
+	}
+	if !o.Now.IsZero() {
+		return o.Now
+	}
+	return time.Now()
 }
 
 // State holds all transient UI state for one open database view or page
@@ -139,6 +152,10 @@ type State struct {
 	TabScroll            *ui.ScrollState
 	BoardScrollX         *ui.ScrollState
 	BoardScrollY         *ui.ScrollState
+	boardColScrolls      map[string]*ui.ScrollState
+	viewWidths           map[string]float32
+	lastChartKey         string
+	rebuildingSameView   bool
 	ListScroll           *ui.ListElement[tableItem, string]
 	ListScrollPosition   *ui.ScrollState
 	GalleryScroll        *ui.ScrollState
@@ -330,6 +347,7 @@ func NewState(store *database.Store) *State {
 		TabScroll:                 ui.NewScrollState(),
 		BoardScrollX:              ui.NewScrollState(),
 		BoardScrollY:              ui.NewScrollState(),
+		boardColScrolls:           make(map[string]*ui.ScrollState),
 		GalleryScroll:             ui.NewScrollState(),
 		CalendarScroll:            ui.NewScrollState(),
 		CalendarTimeScroll:        ui.NewScrollState(),
@@ -788,6 +806,32 @@ func (s *State) setCellAndNotify(recID, propID string, val database.Value, opts 
 		opts.OnChanged(affected)
 	}
 	return true
+}
+
+func (s *State) boardColScroll(key string) *ui.ScrollState {
+	if s.boardColScrolls == nil {
+		s.boardColScrolls = make(map[string]*ui.ScrollState)
+	}
+	sc, ok := s.boardColScrolls[key]
+	if !ok {
+		sc = ui.NewScrollState()
+		s.boardColScrolls[key] = sc
+	}
+	return sc
+}
+
+// rememberWidth returns w when measured (> 0) and caches it by key so a
+// same-view rebuild does not flash a hardcoded fallback width on frame 0
+// before layout measures the freshly mounted container.
+func (s *State) rememberWidth(key string, w float32) float32 {
+	if w > 0 {
+		if s.viewWidths == nil {
+			s.viewWidths = make(map[string]float32)
+		}
+		s.viewWidths[key] = w
+		return w
+	}
+	return s.viewWidths[key]
 }
 
 func ensureOptionColor(idx int) string {

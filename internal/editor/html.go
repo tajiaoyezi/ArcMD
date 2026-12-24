@@ -902,6 +902,7 @@ func (h *htmlImporter) walk(n *html.Node, style document.Style) {
 	case atom.A:
 		if href := strings.TrimSpace(attr(n, "href")); safeLinkURL(href) {
 			style.Link = href
+			style.Web = readLinkDisplay(n, href).WebLink()
 		}
 	case atom.Br:
 		if h.pre {

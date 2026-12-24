@@ -886,6 +886,7 @@ func clearHTMLAddedStyle(base, added document.Style) document.Style {
 	}
 	if added.Link != "" {
 		base.Link = ""
+		base.Web = document.WebLink{}
 	}
 	return base
 }

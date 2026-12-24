@@ -1,6 +1,7 @@
 package dbview
 
 import (
+	"fmt"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -893,4 +894,381 @@ func TestPaletteAccentTextAndDarkSurfaceTokens(t *testing.T) {
 		t.Fatalf("expected consistent semantic Danger color for current-time indicator, light=%v dark=%v",
 			lightCal.nowLine, darkCal.nowLine)
 	}
+}
+
+func TestStoreRevisionDoesNotReplayEnterTransitionsOrResetBoardColScroll(t *testing.T) {
+	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
+
+	// 1. Every database view type must stay pixel-stable on BOTH frame 1 (immediate remount)
+	// and frame 2 (mid-transition) of a same-view store revision rebuild, including at a narrow
+	// Side-Peek width (460px) where width-0 fallbacks (860-920px) would otherwise flash wrong columns.
+	for _, width := range []float32{960, 460} {
+		for _, vt := range []database.ViewType{
+			database.ViewBoard,
+			database.ViewTable,
+			database.ViewList,
+			database.ViewGallery,
+			database.ViewFeed,
+			database.ViewChart,
+			database.ViewCalendar,
+			database.ViewTimeline,
+			database.ViewForm,
+		} {
+			t.Run(fmt.Sprintf("%s_w%.0f", vt, width), func(t *testing.T) {
+				store := buildMotionTestStore(t)
+				db := store.SchemaSnapshot()
+				viewID := db.Views[0].ID
+				if vt != database.ViewTable && vt != database.ViewBoard {
+					vc := NewViewConfig(vt, string(vt), db)
+					if err := store.AddView(vc, true); err != nil {
+						t.Fatal(err)
+					}
+					viewID = vc.ID
+				} else if vt == database.ViewBoard {
+					viewID = "view_board"
+				}
+				state := NewState(store)
+				state.SetActiveView(viewID)
+				opts := Options{Now: now}
+
+				tt := ui.NewTester(func() {
+					c := ui.Current()
+					c.SetTheme(ui.LightTheme())
+					ui.Column().Key("host").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+						View(state, opts)
+					})
+				}, width, 640)
+				tt.SetLocale("zh-Hans")
+				tt.Frame()
+				// Advance past all mount transitions AND native/uiscroll scrollbar fade delays (~1.75s)
+				// so any remount-triggered scrollbar flash is caught as a pixel diff.
+				tt.Advance(2500 * time.Millisecond)
+				tt.Frame()
+				tt.Frame()
+
+				before := tt.Image()
+				revBefore := store.Revision()
+
+				// Force a store revision bump via live-doc timestamp refresh (same visible card fields).
+				recs := store.Records()
+				if len(recs) == 0 {
+					t.Fatal("missing records")
+				}
+				first := recs[0]
+				if _, err := store.Refresh([]database.LiveDoc{{
+					Path:      first.Path,
+					Text:      "---\nstatus: 未开始\n---\n\n# 需求 A\n",
+					UpdatedAt: first.UpdatedAt.Add(time.Second),
+				}}); err != nil {
+					t.Fatal(err)
+				}
+				if store.Revision() == revBefore {
+					t.Fatalf("expected Refresh to bump revision (stayed %d)", revBefore)
+				}
+
+				// Inspect BOTH the immediate post-rebuild frame (catches 1-frame size==0 layout flashes)
+				// and the subsequent 16ms frame (catches replayed Enter animations).
+				checkFrame := func(label string) {
+					after := tt.Image()
+					b := before.Bounds()
+					diff := 0
+					for y := 0; y < b.Max.Y; y++ {
+						for x := 0; x < b.Max.X; x++ {
+							if before.RGBAAt(x, y) != after.RGBAAt(x, y) {
+								diff++
+							}
+						}
+					}
+					if diff != 0 {
+						t.Fatalf("view %s (w=%.0f) jumped/flashed on %s: %d pixels changed", vt, width, label, diff)
+					}
+				}
+				tt.Frame()
+				checkFrame("frame1")
+				tt.Advance(16 * time.Millisecond)
+				tt.Frame()
+				checkFrame("frame2")
+			})
+		}
+	}
+
+	// 2. A scrolled Kanban column must keep its vertical scroll offset across a store revision rebuild.
+	t.Run("board_column_scroll_preserved", func(t *testing.T) {
+		store := buildMotionTestStore(t)
+		for i := 0; i < 12; i++ {
+			if _, err := store.CreateRecord(fmt.Sprintf("长列卡片 %02d", i+1), map[string]database.Value{
+				"prop_status": database.TextValue("未开始"),
+			}, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		state := NewState(store)
+		state.SetActiveView("view_board")
+		opts := Options{Now: now}
+
+		tt := ui.NewTester(func() {
+			c := ui.Current()
+			c.SetTheme(ui.LightTheme())
+			ui.Column().Key("host").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				View(state, opts)
+			})
+		}, 960, 480)
+		tt.SetLocale("zh-Hans")
+		tt.Frame()
+		tt.Advance(500 * time.Millisecond)
+		tt.Frame()
+
+		cardBefore, ok := tt.AccessNamed("长列卡片 01")
+		if !ok {
+			t.Fatal("missing 长列卡片 01")
+		}
+		pt := ui.Point{X: cardBefore.Bounds.X + cardBefore.Bounds.W/2, Y: cardBefore.Bounds.Y + cardBefore.Bounds.H/2}
+		tt.Wheel(pt, 0, 180, false, 0)
+		tt.Frame()
+		cardScrolled, ok := tt.AccessNamed("长列卡片 01")
+		if !ok {
+			t.Fatal("missing 长列卡片 01 after scroll")
+		}
+		if cardScrolled.Bounds.Y >= cardBefore.Bounds.Y-20 {
+			t.Fatalf("expected board column to scroll down, beforeY=%.1f scrolledY=%.1f", cardBefore.Bounds.Y, cardScrolled.Bounds.Y)
+		}
+
+		// Trigger a store revision rebuild (mirrors Side Peek body edit).
+		revBefore := store.Revision()
+		first := store.Records()[0]
+		if _, err := store.Refresh([]database.LiveDoc{{
+			Path:      first.Path,
+			Text:      "---\nstatus: 未开始\n---\n\n# 需求 A\n",
+			UpdatedAt: now.Add(time.Minute),
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		if store.Revision() == revBefore {
+			t.Fatalf("expected Refresh to bump revision")
+		}
+		tt.Frame()
+		tt.Advance(16 * time.Millisecond)
+		tt.Frame()
+
+		cardAfter, ok := tt.AccessNamed("长列卡片 01")
+		if !ok {
+			t.Fatal("missing 长列卡片 01 after revision rebuild")
+		}
+		if diff := cardAfter.Bounds.Y - cardScrolled.Bounds.Y; diff < -2 || diff > 2 {
+			t.Fatalf("board column scroll jumped on revision rebuild: scrolledY=%.1f afterY=%.1f", cardScrolled.Bounds.Y, cardAfter.Bounds.Y)
+		}
+	})
+
+	// 3. A scrolled narrow Gallery view (1 column) must keep both its scroll offset and single-column
+	// layout with zero pixel changes across frame 1 and frame 2 of a store revision rebuild.
+	t.Run("gallery_scrolled_narrow_preserved", func(t *testing.T) {
+		store := buildMotionTestStore(t)
+		db := store.SchemaSnapshot()
+		gvc := NewViewConfig(database.ViewGallery, "画廊", db)
+		gvc.Gallery = &database.GalleryViewConfig{CardSize: "medium", CoverSource: "cover", ShowIcon: true}
+		if err := store.AddView(gvc, true); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 8; i++ {
+			if _, err := store.CreateRecord(fmt.Sprintf("画廊卡片 %02d", i+1), map[string]database.Value{
+				"prop_status": database.TextValue("未开始"),
+			}, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		state := NewState(store)
+		state.SetActiveView(gvc.ID)
+		opts := Options{Now: now}
+
+		tt := ui.NewTester(func() {
+			c := ui.Current()
+			c.SetTheme(ui.LightTheme())
+			ui.Column().Key("host").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				View(state, opts)
+			})
+		}, 460, 560)
+		tt.SetLocale("zh-Hans")
+		tt.Frame()
+		tt.Advance(500 * time.Millisecond)
+		tt.Frame()
+
+		cardBefore, ok := tt.AccessNamed("需求 A")
+		if !ok {
+			t.Fatal("missing 需求 A")
+		}
+		pt := ui.Point{X: 230, Y: 300}
+		tt.Wheel(pt, 0, 260, false, 0)
+		tt.Frame()
+		tt.Advance(2 * time.Second)
+		tt.Frame()
+		tt.Frame()
+
+		cardScrolled, ok := tt.AccessNamed("需求 A")
+		if !ok {
+			t.Fatal("missing 需求 A after scroll")
+		}
+		if cardScrolled.Bounds.Y >= cardBefore.Bounds.Y-40 {
+			t.Fatalf("expected gallery to scroll down, beforeY=%.1f scrolledY=%.1f", cardBefore.Bounds.Y, cardScrolled.Bounds.Y)
+		}
+
+		before := tt.Image()
+		revBefore := store.Revision()
+		first := store.Records()[0]
+		if _, err := store.Refresh([]database.LiveDoc{{
+			Path:      first.Path,
+			Text:      "---\nstatus: 未开始\n---\n\n# 需求 A\n",
+			UpdatedAt: first.UpdatedAt.Add(time.Second),
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		if store.Revision() == revBefore {
+			t.Fatalf("expected Refresh to bump revision")
+		}
+
+		checkFrame := func(label string) {
+			after := tt.Image()
+			b := before.Bounds()
+			diff := 0
+			for y := 0; y < b.Max.Y; y++ {
+				for x := 0; x < b.Max.X; x++ {
+					if before.RGBAAt(x, y) != after.RGBAAt(x, y) {
+						diff++
+					}
+				}
+			}
+			if diff != 0 {
+				t.Fatalf("scrolled narrow gallery jumped/flashed on %s: %d pixels changed", label, diff)
+			}
+		}
+		tt.Frame()
+		checkFrame("frame1")
+		tt.Advance(16 * time.Millisecond)
+		tt.Frame()
+		checkFrame("frame2")
+	})
+
+	// 4. Calendar Day view (auto-scrolled to 07:30) must not flash its vertical scrollbar
+	// when a same-view store revision rebuild remounts the time-grid ScrollView.
+	t.Run("calendar_day_no_scrollbar_flash", func(t *testing.T) {
+		store := buildMotionTestStore(t)
+		db := store.SchemaSnapshot()
+		cvc := NewViewConfig(database.ViewCalendar, "日历", db)
+		cvc.Calendar = &database.CalendarViewConfig{Mode: "day"}
+		if err := store.AddView(cvc, true); err != nil {
+			t.Fatal(err)
+		}
+		state := NewState(store)
+		state.SetActiveView(cvc.ID)
+		opts := Options{Now: now}
+
+		tt := ui.NewTester(func() {
+			c := ui.Current()
+			c.SetTheme(ui.LightTheme())
+			ui.Column().Key("host").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				View(state, opts)
+			})
+		}, 460, 640)
+		tt.SetLocale("zh-Hans")
+		tt.Frame()
+		tt.Advance(2500 * time.Millisecond)
+		tt.Frame()
+		tt.Frame()
+
+		before := tt.Image()
+		revBefore := store.Revision()
+		first := store.Records()[0]
+		if _, err := store.Refresh([]database.LiveDoc{{
+			Path:      first.Path,
+			Text:      "---\nstatus: 未开始\n---\n\n# 需求 A\n",
+			UpdatedAt: first.UpdatedAt.Add(time.Second),
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		if store.Revision() == revBefore {
+			t.Fatalf("expected Refresh to bump revision")
+		}
+
+		checkFrame := func(label string) {
+			after := tt.Image()
+			b := before.Bounds()
+			diff := 0
+			for y := 0; y < b.Max.Y; y++ {
+				for x := 0; x < b.Max.X; x++ {
+					if before.RGBAAt(x, y) != after.RGBAAt(x, y) {
+						diff++
+					}
+				}
+			}
+			if diff != 0 {
+				t.Fatalf("calendar day view flashed on %s: %d pixels changed", label, diff)
+			}
+		}
+		tt.Frame()
+		checkFrame("frame1")
+		tt.Advance(16 * time.Millisecond)
+		tt.Frame()
+		checkFrame("frame2")
+	})
+
+	// 5. A horizontally scrolled Table view must not flash its horizontal scrollbar on revision rebuild.
+	t.Run("table_scrolled_x_no_scrollbar_flash", func(t *testing.T) {
+		store := buildMotionTestStore(t)
+		db := store.SchemaSnapshot()
+		state := NewState(store)
+		state.SetActiveView(db.Views[0].ID)
+		opts := Options{Now: now}
+
+		tt := ui.NewTester(func() {
+			c := ui.Current()
+			c.SetTheme(ui.LightTheme())
+			ui.Column().Key("host").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				View(state, opts)
+			})
+		}, 460, 640)
+		tt.SetLocale("zh-Hans")
+		tt.Frame()
+		state.TableScrollX.ScrollTo(80, 0)
+		tt.Frame()
+		tt.Advance(2500 * time.Millisecond)
+		tt.Frame()
+		tt.Frame()
+		if state.TableScrollX.X() <= 0 {
+			t.Fatalf("expected table scrolled horizontally, got X=%.1f", state.TableScrollX.X())
+		}
+
+		before := tt.Image()
+		revBefore := store.Revision()
+		first := store.Records()[0]
+		if _, err := store.Refresh([]database.LiveDoc{{
+			Path:      first.Path,
+			Text:      "---\nstatus: 未开始\n---\n\n# 需求 A\n",
+			UpdatedAt: first.UpdatedAt.Add(time.Second),
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		if store.Revision() == revBefore {
+			t.Fatalf("expected Refresh to bump revision")
+		}
+
+		checkFrame := func(label string) {
+			after := tt.Image()
+			b := before.Bounds()
+			diff := 0
+			for y := 0; y < b.Max.Y; y++ {
+				for x := 0; x < b.Max.X; x++ {
+					if before.RGBAAt(x, y) != after.RGBAAt(x, y) {
+						diff++
+					}
+				}
+			}
+			if diff != 0 {
+				t.Fatalf("horizontally scrolled table flashed on %s: %d pixels changed", label, diff)
+			}
+		}
+		tt.Frame()
+		checkFrame("frame1")
+		tt.Advance(16 * time.Millisecond)
+		tt.Frame()
+		checkFrame("frame2")
+	})
 }

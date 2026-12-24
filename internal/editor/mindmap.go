@@ -518,9 +518,12 @@ func truncateMapBlock(src *document.Block) (preview *document.Block, clipped boo
 		}
 		return p, clipped, moreHint
 
-	case "blockquote", "column":
+	case "blockquote", "column", "callout":
+		if src.Kind == "callout" && !src.IsQuoteContainer() {
+			break
+		}
 		limit := min(len(src.Children), mapMaxColumnBlocks)
-		p := &document.Block{ID: src.ID, Kind: src.Kind, Indent: src.Indent}
+		p := &document.Block{ID: src.ID, Kind: src.Kind, Indent: src.Indent, Color: src.Color, Emoji: src.Emoji}
 		clipped = len(src.Children) > limit
 		for _, child := range src.Children[:limit] {
 			preview, cut, _ := truncateMapBlock(child)

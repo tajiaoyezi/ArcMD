@@ -810,3 +810,95 @@ func TestPastedURLLabelRejectsSpoofingAndFillers(t *testing.T) {
 		}
 	}
 }
+
+func TestTableRectCopyPasteAllDragDirections(t *testing.T) {
+	md := strings.Join([]string{
+		"| 编号 | B 列 | C 列 | D 列 |",
+		"| --- | --- | --- | --- |",
+		"| 061 | B061 | C061 | D061 |",
+		"| 062 | B062 | C062 | D062 |",
+	}, "\n")
+	for _, tc := range []struct {
+		name           string
+		r0, c0, r1, c1 int
+	}{
+		{"TL_to_BR", 1, 1, 2, 2},
+		{"BR_to_TL", 2, 2, 1, 1},
+		{"TR_to_BL", 1, 2, 2, 1},
+		{"BL_to_TR", 2, 1, 1, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, tt := newTester(md)
+			focus(e, tt)
+			tbl := e.Doc.Blocks[0]
+			before := e.Doc.PlainText()
+			from, _ := e.Engine.LeafByID(tbl.Children[tc.r0].Children[tc.c0].ID)
+			to, _ := e.Engine.LeafByID(tbl.Children[tc.r1].Children[tc.c1].ID)
+			if from.Start < to.Start {
+				e.SetSelection(from.Start, to.End)
+			} else {
+				e.SetSelection(from.End, to.Start)
+			}
+			tt.Frame()
+			tt.Key(ui.Cmd, ui.KeyC)
+			if data, err := tt.ClipboardData().Read(fragmentFormat); err != nil || len(data) == 0 {
+				t.Fatalf("missing native fragment clipboard: err=%v len=%d", err, len(data))
+			}
+			tt.Key(ui.Cmd, ui.KeyV)
+			tt.Frame()
+			if err := e.Doc.Validate(); err != nil {
+				t.Fatalf("Validate after paste: %v", err)
+			}
+			if got := e.Doc.PlainText(); got != before {
+				t.Fatalf("paste changed table:\ngot:  %q\nwant: %q", got, before)
+			}
+		})
+	}
+
+	t.Run("paste_distinct_slice_over_antidiagonal_and_undo", func(t *testing.T) {
+		e, tt := newTester(md)
+		focus(e, tt)
+		tbl := e.Doc.Blocks[0]
+		before := e.Doc.PlainText()
+
+		// Copy cols 0..1 of rows 1..2 (061, B061 / 062, B062).
+		srcFrom, _ := e.Engine.LeafByID(tbl.Children[1].Children[0].ID)
+		srcTo, _ := e.Engine.LeafByID(tbl.Children[2].Children[1].ID)
+		e.SetSelection(srcFrom.Start, srcTo.End)
+		tt.Frame()
+		tt.Key(ui.Cmd, ui.KeyC)
+
+		// Select cols 1..2 of rows 1..2 along the top-right to bottom-left diagonal and paste.
+		dstFrom, _ := e.Engine.LeafByID(tbl.Children[1].Children[2].ID)
+		dstTo, _ := e.Engine.LeafByID(tbl.Children[2].Children[1].ID)
+		e.SetSelection(dstFrom.Start, dstTo.End)
+		tt.Frame()
+		tt.Key(ui.Cmd, ui.KeyV)
+		tt.Frame()
+
+		if err := e.Doc.Validate(); err != nil {
+			t.Fatalf("Validate after paste: %v", err)
+		}
+		gotRow1 := []string{
+			tbl.Children[1].Children[0].Text(),
+			tbl.Children[1].Children[1].Text(),
+			tbl.Children[1].Children[2].Text(),
+			tbl.Children[1].Children[3].Text(),
+		}
+		wantRow1 := []string{"061", "061", "B061", "D061"}
+		for i := range wantRow1 {
+			if gotRow1[i] != wantRow1[i] {
+				t.Fatalf("row 1 = %v, want %v", gotRow1, wantRow1)
+			}
+		}
+		if got := tbl.Children[2].Children[3].Text(); got != "D062" {
+			t.Fatalf("untouched cell (2,3) = %q, want D062", got)
+		}
+
+		tt.Key(ui.Cmd, ui.KeyZ)
+		tt.Frame()
+		if got := e.Doc.PlainText(); got != before {
+			t.Fatalf("undo did not restore original table:\ngot:  %q\nwant: %q", got, before)
+		}
+	})
+}

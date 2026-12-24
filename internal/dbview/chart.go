@@ -136,8 +136,13 @@ func chartView(
 					return
 				}
 
-				canvas := ui.Box().Key("chart-canvas:"+cfg.Kind).Style(style.Grow(1), style.MinWidth(0), style.MinHeight(220)).
-					Style(style.Of(ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: dbEaseOut}, Position: true, Size: true, Colors: true, Shadow: true, Opacity: true, Pose: true}), style.Enter(style.Y(5), style.Opacity(0.78))))
+				chartKey := view.ID + ":" + cfg.Kind
+				animateChart := st.lastChartKey != "" && st.lastChartKey != chartKey
+				st.lastChartKey = chartKey
+				canvas := ui.Box().Key("chart-canvas:"+cfg.Kind).Style(style.Grow(1), style.MinWidth(0), style.MinHeight(220))
+				if animateChart {
+					canvas.Style(style.Of(ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: dbEaseOut}, Position: true, Size: true, Colors: true, Shadow: true, Opacity: true, Pose: true}), style.Enter(style.Y(5), style.Opacity(0.78))))
+				}
 				var pointer ui.Point
 				canvas.OnPointerMove(func(x, y float32) {
 					pointer = ui.Point{X: x, Y: y}

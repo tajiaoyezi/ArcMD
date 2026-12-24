@@ -10,6 +10,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/database"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/uimenu"
+	"github.com/Ciao1019/ArcMD/internal/uiscroll"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -112,10 +113,7 @@ func calendarView(
 	opts Options,
 	pal Palette,
 ) {
-	now := opts.Now
-	if now.IsZero() {
-		now = time.Now()
-	}
+	now := opts.currentNow()
 	loc := now.Location()
 	if loc == nil {
 		loc = time.UTC
@@ -639,55 +637,57 @@ func renderCalendarHeader(
 
 	showSidebar := cfg.ShowSidebar != nil && *cfg.ShowSidebar
 
-	ui.Row().Key("cal-hdr").Style(style.Height(46), style.Padding(4, 16), style.Gap(8), style.Align(style.Center), style.BorderColor(pal.Border.Alpha(0.65)), style.BorderWidth(0, 0, 1, 0)).Children(func() {
-		// Sidebar toggle & quick create button matching DayFlow header.
-		if !opts.Embedded {
-			sbBtn := ui.Box().Key("cal-sb-toggle").Style(style.Width(28), style.Height(28)).Style(style.Radius(6), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).Focusable().Role(ui.RoleButton).
-				Label(i18n.T("切换日历侧边栏")).Tooltip(i18n.T("切换日历侧边栏"))
-			if showSidebar {
-				sbBtn.Style(style.Background(pal.Surface))
-			} else {
-				sbBtn.Style(style.Hover(style.Background(pal.RowHover)))
-			}
-			sbBtn.Children(func() {
-				ink := pal.TextMuted
+	ui.Row().Key("cal-hdr").Style(style.MinHeight(46), style.Padding(8, 16), style.Gap(8), style.Align(style.Center), style.Wrap(true), style.BorderColor(pal.Border.Alpha(0.65)), style.BorderWidth(0, 0, 1, 0)).Children(func() {
+		ui.Row().Key("cal-hdr-lead").Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true), style.MaxWidth(style.Percent(100))).Children(func() {
+			// Sidebar toggle & quick create button matching DayFlow header.
+			if !opts.Embedded {
+				sbBtn := ui.Box().Key("cal-sb-toggle").Style(style.Width(28), style.Height(28), style.NoShrink(true)).Style(style.Radius(6), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).Focusable().Role(ui.RoleButton).
+					Label(i18n.T("切换日历侧边栏")).Tooltip(i18n.T("切换日历侧边栏"))
 				if showSidebar {
-					ink = pal.Text
+					sbBtn.Style(style.Background(pal.Surface))
+				} else {
+					sbBtn.Style(style.Hover(style.Background(pal.RowHover)))
 				}
-				ui.Icon(iconPanelLeft).Style(style.FontSize(14), style.TextColor(ink))
-			})
-			sbBtn.OnClick(func() {
-				vc := view.Clone()
-				next := !showSidebar
-				ensureCalendarConfig(&vc, db).ShowSidebar = &next
-				saveViewAndNotify(st, vc, opts)
-			})
-		}
+				sbBtn.Children(func() {
+					ink := pal.TextMuted
+					if showSidebar {
+						ink = pal.Text
+					}
+					ui.Icon(iconPanelLeft).Style(style.FontSize(14), style.TextColor(ink))
+				})
+				sbBtn.OnClick(func() {
+					vc := view.Clone()
+					next := !showSidebar
+					ensureCalendarConfig(&vc, db).ShowSidebar = &next
+					saveViewAndNotify(st, vc, opts)
+				})
+			}
 
-		if !readOnlyDate {
-			addHdrBtn := ui.Box().Key("cal-quick-add").Style(style.Width(28), style.Height(28)).Style(style.Radius(6), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).Focusable().Role(ui.RoleButton).
-				Label(i18n.T("快速新建日程")).Tooltip(i18n.T("新建日程"))
-			addHdrBtn.Style(style.Hover(style.Background(pal.RowHover)))
-			addHdrBtn.Children(func() {
-				ui.Icon(iconPlus).Style(style.FontSize(15), style.TextColor(pal.TextMuted))
-			})
-			addHdrBtn.OnClick(func() {
-				initVal := database.DateRangeValue(cursor.Format("2006-01-02"), "", false)
-				if cfg.Mode == "day" || cfg.Mode == "week" {
-					initVal = database.DateRangeValue(cursor.Format("2006-01-02")+"T09:00", cursor.Format("2006-01-02")+"T10:00", true)
-				}
-				createRecordWithInitial(st, db, map[string]database.Value{
-					dateProp.ID: initVal,
-				}, opts)
-			})
-		}
+			if !readOnlyDate {
+				addHdrBtn := ui.Box().Key("cal-quick-add").Style(style.Width(28), style.Height(28), style.NoShrink(true)).Style(style.Radius(6), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).Focusable().Role(ui.RoleButton).
+					Label(i18n.T("快速新建日程")).Tooltip(i18n.T("新建日程"))
+				addHdrBtn.Style(style.Hover(style.Background(pal.RowHover)))
+				addHdrBtn.Children(func() {
+					ui.Icon(iconPlus).Style(style.FontSize(15), style.TextColor(pal.TextMuted))
+				})
+				addHdrBtn.OnClick(func() {
+					initVal := database.DateRangeValue(cursor.Format("2006-01-02"), "", false)
+					if cfg.Mode == "day" || cfg.Mode == "week" {
+						initVal = database.DateRangeValue(cursor.Format("2006-01-02")+"T09:00", cursor.Format("2006-01-02")+"T10:00", true)
+					}
+					createRecordWithInitial(st, db, map[string]database.Value{
+						dateProp.ID: initVal,
+					}, opts)
+				})
+			}
 
-		ui.Text(titleText).Style(style.FontSize(17.5), style.FontWeight(700), style.TextColor(pal.Text), style.SingleLine(true))
+			ui.Text(titleText).Style(style.FontSize(17.5), style.FontWeight(700), style.TextColor(pal.Text), style.SingleLine(true))
+		})
 
 		ui.Spacer()
 
 		// DayFlow Segmented View Switcher: Day | Week | Month | Year | Agenda
-		ui.Row().Key("cal-mode-seg").Style(style.Gap(2), style.Padding(2), style.Radius(9), style.Background(df.segTrackBg)).Children(func() {
+		ui.Row().Key("cal-mode-seg").Style(style.Gap(2), style.Padding(2), style.Radius(9), style.Background(df.segTrackBg), style.NoShrink(true)).Children(func() {
 			for _, m := range []struct{ id, label string }{
 				{"day", i18n.T("日")},
 				{"week", i18n.T("周")},
@@ -697,7 +697,7 @@ func renderCalendarHeader(
 			} {
 				cand := m
 				active := cfg.Mode == cand.id
-				btn := ui.ButtonBase().Key("cm:"+cand.id).Style(style.Height(24), style.Padding(0, 10), style.Radius(7), style.Align(style.Center), style.Cursor(style.CursorPointer), style.Background(style.Transparent), style.TextColor(pal.Text), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Colors: true})).Focusable().Role(ui.RoleTab).AccessSelected(active).Label(cand.label)
+				btn := ui.ButtonBase().Key("cm:"+cand.id).Style(style.Height(24), style.Padding(0, 10), style.Radius(7), style.Align(style.Center), style.NoShrink(true), style.Cursor(style.CursorPointer), style.Background(style.Transparent), style.TextColor(pal.Text), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Colors: true})).Focusable().Role(ui.RoleTab).AccessSelected(active).Label(cand.label)
 
 				if !active {
 					btn.Style(style.Hover(style.Background(pal.RowHover)))
@@ -729,14 +729,14 @@ func renderCalendarHeader(
 			if yMode == "" {
 				yMode = "fixed-week"
 			}
-			ui.Row().Key("cal-ymode-seg").Style(style.Gap(2), style.Padding(2), style.Radius(8), style.Background(df.segTrackBg)).Children(func() {
+			ui.Row().Key("cal-ymode-seg").Style(style.Gap(2), style.Padding(2), style.Radius(8), style.Background(df.segTrackBg), style.NoShrink(true)).Children(func() {
 				for _, ym := range []struct{ id, label string }{
 					{"fixed-week", i18n.T("按月对齐")},
 					{"year-canvas", i18n.T("连续画布")},
 				} {
 					cand := ym
 					active := yMode == cand.id
-					btn := ui.ButtonBase().Key("cym:"+cand.id).Style(style.Height(24), style.Padding(0, 8), style.Radius(6), style.Align(style.Center), style.Cursor(style.CursorPointer)).Focusable().Role(ui.RoleTab).AccessSelected(active).Label(cand.label)
+					btn := ui.ButtonBase().Key("cym:"+cand.id).Style(style.Height(24), style.Padding(0, 8), style.Radius(6), style.Align(style.Center), style.NoShrink(true), style.Cursor(style.CursorPointer)).Focusable().Role(ui.RoleTab).AccessSelected(active).Label(cand.label)
 					if active {
 						btn.Style(style.Background(df.segActiveBg)).Style(style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: pal.ShadowEdge}))
 					} else {
@@ -761,8 +761,8 @@ func renderCalendarHeader(
 		}
 
 		// DayFlow unified TodayBox: < | Today | >
-		ui.Row().Key("cal-nav-group").Style(style.Height(28), style.Radius(7), style.Background(df.headerBtnBg), style.BorderWidth(1), style.BorderColor(df.headerBtnBorder), style.Align(style.Center), style.Overflow(style.Clip)).Children(func() {
-			prevBtn := ui.Box().Key("cal-prev").Style(style.Width(26), style.Height(26)).Style(style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).Focusable().Role(ui.RoleButton).Label(i18n.T("上一周期")).Tooltip(i18n.T("上一周期"))
+		ui.Row().Key("cal-nav-group").Style(style.Height(28), style.Radius(7), style.Background(df.headerBtnBg), style.BorderWidth(1), style.BorderColor(df.headerBtnBorder), style.Align(style.Center), style.Overflow(style.Clip), style.NoShrink(true)).Children(func() {
+			prevBtn := ui.Box().Key("cal-prev").Style(style.Width(26), style.Height(26), style.NoShrink(true)).Style(style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).Focusable().Role(ui.RoleButton).Label(i18n.T("上一周期")).Tooltip(i18n.T("上一周期"))
 			prevBtn.Style(style.Hover(style.Background(pal.RowHover)))
 			prevBtn.Children(func() {
 				ui.Icon(iconChevronLeft).Style(style.FontSize(13), style.TextColor(pal.TextMuted))
@@ -773,7 +773,7 @@ func renderCalendarHeader(
 
 			ui.Box().Style(style.Width(1), style.Height(16), style.Background(df.headerBtnBorder))
 
-			todayBtn := ui.ButtonBase().Key("cal-today").Style(style.Height(26), style.Padding(0, 10), style.Align(style.Center), style.Cursor(style.CursorPointer)).Focusable().Role(ui.RoleButton).Label(i18n.T("今天"))
+			todayBtn := ui.ButtonBase().Key("cal-today").Style(style.Height(26), style.Padding(0, 10), style.Align(style.Center), style.NoShrink(true), style.Cursor(style.CursorPointer)).Focusable().Role(ui.RoleButton).Label(i18n.T("今天"))
 			todayBtn.Style(style.Hover(style.Background(pal.RowHover)))
 			todayBtn.Children(func() {
 				ui.Text(i18n.T("今天")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(pal.Text), style.SingleLine(true))
@@ -785,7 +785,7 @@ func renderCalendarHeader(
 
 			ui.Box().Style(style.Width(1), style.Height(16), style.Background(df.headerBtnBorder))
 
-			nextBtn := ui.Box().Key("cal-next").Style(style.Width(26), style.Height(26)).Style(style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).Focusable().Role(ui.RoleButton).Label(i18n.T("下一周期")).Tooltip(i18n.T("下一周期"))
+			nextBtn := ui.Box().Key("cal-next").Style(style.Width(26), style.Height(26), style.NoShrink(true)).Style(style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).Focusable().Role(ui.RoleButton).Label(i18n.T("下一周期")).Tooltip(i18n.T("下一周期"))
 			nextBtn.Style(style.Hover(style.Background(pal.RowHover)))
 			nextBtn.Children(func() {
 				ui.Icon(iconChevronRight).Style(style.FontSize(13), style.TextColor(pal.TextMuted))
@@ -848,11 +848,15 @@ func renderMonthView(
 	ui.Column().Key("cal-main").Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0)).Children(func() {
 		renderCalendarWeekdayBar(ccfg, pal)
 
-		scroll := ui.ScrollView().Key("cal-scroll").TrackScroll(st.CalendarScroll).Style(style.Grow(1), style.MinHeight(0))
+		var scroll ui.Element
+		ui.Column().Key("cal-scroll-wrap").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+			scroll = ui.ScrollView().Key("cal-scroll").Style(style.Grow(1), style.MinHeight(0))
+			uiscroll.Attach(scroll, uiscroll.Options{Vertical: true, Track: st.CalendarScroll})
+		})
 
 		scroll.Children(func() {
 			size := scroll.Size()
-			ui.DynamicOn(func() float32 { return size.Get().Width }, func(gridW float32) {
+			ui.DynamicOn(func() float32 { return st.rememberWidth("cal-month:"+view.ID, size.Get().Width) }, func(gridW float32) {
 
 				if gridW <= 0 {
 					gridW = 880
@@ -1454,7 +1458,12 @@ func renderCalendarUnscheduledDrawer(
 		}
 
 		todayKey := today.Format("2006-01-02")
-		ui.ScrollView().Key("cal-unsched-scroll").TrackScroll(st.CalendarUnschedScroll).Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+		var unschedScroll ui.Element
+		ui.Column().Key("cal-unsched-scroll-wrap").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+			unschedScroll = ui.ScrollView().Key("cal-unsched-scroll").Style(style.Grow(1), style.MinHeight(0))
+			uiscroll.Attach(unschedScroll, uiscroll.Options{Vertical: true, Track: st.CalendarUnschedScroll})
+		})
+		unschedScroll.Children(func() {
 			ui.Column().Style(style.Padding(8, 10), style.Gap(6)).Children(func() {
 				for _, r := range unscheduled {
 					rec := r

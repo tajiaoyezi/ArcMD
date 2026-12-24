@@ -75,6 +75,10 @@ func (e *Editor) bindView() *editorMount {
 				break
 			}
 		}
+		if e.mount == nil {
+			e.web.hover = linkHover{}
+			e.cancelWebRequest()
+		}
 		if e.mount == nil && e.onUnmount != nil {
 			e.onUnmount()
 		}
@@ -182,6 +186,12 @@ func (e *Editor) SetTextSelection(r ui.TextInputRange) {
 func (e *Editor) Command(name string, run bool) bool {
 	if e.services == nil {
 		return false
+	}
+	if e.tableSel.ok {
+		switch name {
+		case "cut", "copy", "copyPlain", "delete", "paste", "pasteAndMatchStyle":
+			return false
+		}
 	}
 	selected := e.Anchor != e.Caret || len(e.blocks.ids) > 0
 	if !selected {

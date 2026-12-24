@@ -206,7 +206,7 @@ func BookmarkBlocks(blocks []*document.Block) iter.Seq[*document.Block] {
 		var walk func([]*document.Block) bool
 		walk = func(blocks []*document.Block) bool {
 			for _, b := range blocks {
-				if b.Kind == "blockquote" {
+				if b.IsQuoteContainer() {
 					if !walk(b.Children) {
 						return false
 					}
@@ -228,7 +228,7 @@ func firstBookmarkLeaf(b *document.Block) *document.Block {
 }
 
 func firstBookmarkBlock(b *document.Block) *document.Block {
-	for b.Kind == "blockquote" {
+	for b.IsQuoteContainer() {
 		b = b.Children[0]
 	}
 	return b
@@ -244,7 +244,7 @@ func (e *Editor) BookmarkTarget() *document.Block {
 	}
 	leaf := e.Engine.LeafAt(e.Caret)
 	owner := e.blockByID(leaf.Owner)
-	if owner != nil && owner.Kind == "blockquote" {
+	if owner.IsQuoteContainer() {
 		if leaf.Parent == &owner.Children {
 			return leaf.Block
 		}
@@ -912,7 +912,7 @@ type bookmarkButton struct {
 
 func (e *Editor) hoveredBookmarkID() string {
 	if e.bookmarks.toggle != nil {
-		if b := e.blockByID(e.hoverID); b != nil && b.Kind == "blockquote" {
+		if b := e.blockByID(e.hoverID); b.IsQuoteContainer() {
 			if i := e.rowSpace.nearest(e.pointer); i >= 0 {
 				if r := &e.rows[i]; r.leaf.Owner == b.ID && r.quoteItem != nil {
 					return r.quoteItem.ID
@@ -985,7 +985,7 @@ func (e *Editor) visibleBookmarkButtons() []bookmarkButton {
 		if block == nil {
 			continue
 		}
-		if block.Kind != "blockquote" {
+		if !block.IsQuoteContainer() {
 			add(block, h.rect.Y, h.top)
 			continue
 		}

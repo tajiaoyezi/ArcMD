@@ -33,6 +33,23 @@ func TestHeadingNumberingFormatMigration(t *testing.T) {
 	}
 }
 
+func TestStructuredCalloutFormatMigration(t *testing.T) {
+	const legacy = `{"format":"arcmd","version":19,"blocks":[{"id":"a","kind":"callout","runs":[{"text":"old"}]}]}`
+	doc, err := Decode(legacy)
+	if err != nil || doc.Version != CurrentVersion || doc.PlainText() != "old" {
+		t.Fatalf("legacy callout failed to migrate: %v", err)
+	}
+	const children = `"children":[{"id":"p","kind":"paragraph"}]`
+	for _, raw := range []string{
+		`{"format":"arcmd","version":19,"blocks":[{"id":"a","kind":"callout",` + children + `}]}`,
+		`{"format":"arcmd","version":20,"blocks":[{"id":"a","kind":"callout","runs":[{"text":"lost"}],` + children + `}]}`,
+	} {
+		if _, err := Decode(raw); err == nil {
+			t.Fatalf("accepted invalid callout %s", raw)
+		}
+	}
+}
+
 func TestBlockquoteFormatMigration(t *testing.T) {
 	const structured = `{"id":"q","kind":"blockquote","children":[{"id":"n","kind":"numbered"}]}`
 	doc, err := Decode(`{"format":"arcmd","version":12,"blocks":[{"id":"q","kind":"quote","runs":[{"text":"old"}]}]}`)

@@ -220,17 +220,18 @@ func (e *Editor) moreMenu() {
 				e.FollowFootnote()
 			})
 		})
-		switch leaf.Block.Kind {
-		case "callout":
+		if callout := e.Engine.CaretCallout(); callout != nil {
 			m.Separator()
 			GlassSubmenuItem(m, iconPalette, i18n.T("高亮块颜色"), func(sub *PopupMenu) {
 				for _, tone := range document.CalloutColors {
-					GlassColorMenuItem(sub, e.calloutDotColor(tone), false, CalloutName(tone), leaf.Block.Color == tone).OnClick(func() {
-						e.Engine.SetColor(leaf.Block.ID, tone)
+					GlassColorMenuItem(sub, e.calloutDotColor(tone), false, CalloutName(tone), callout.Color == tone).OnClick(func() {
+						e.Engine.SetColor(callout.ID, tone)
 						e.Focus()
 					})
 				}
 			})
+		}
+		switch leaf.Block.Kind {
 		case "code":
 			if !isWhiteboardBlock(leaf.Block) {
 				m.Separator()
