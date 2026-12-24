@@ -335,6 +335,7 @@ func (a *App) onWindowFocus() {
 		a.home.indexDirty = true
 		a.refreshSearch()
 	}
+	a.onGitSpaceChanged(sp.ID) // another program may have committed
 	if a.settingsOpen && a.settingsTab == tabSpaces {
 		a.refreshSettingsSpacesCache()
 	}

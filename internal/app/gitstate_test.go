@@ -114,6 +114,106 @@ func TestGitPanelFollowsTheSpace(t *testing.T) {
 	d.has("整理上线安排", "发布清单")
 }
 
+// A push or a pull goes on when the user goes to another space. The panel
+// shows it again when they come back, where it can be stopped as before.
+func TestGitGoesOnInAnotherSpace(t *testing.T) {
+	leave := func(t *testing.T, run func(d *gitDemo)) (d *gitDemo, first, work *space.Space, end func()) {
+		d = newGitDemo(t)
+		d.show()
+		first, work = d.a.state.ActiveSpace(), d.another("工作")
+		var held func() func()
+		d.a.gitPanel.background = func(w func() func()) { held = w }
+		run(d)
+		d.a.gitPanel.background = nil
+		d.visit(work)
+		d.has("工作 的草稿")
+		d.lacks("正在推送", "正在拉取")
+		return d, first, work, func() {
+			held()()
+			settleGit(d.tt)
+		}
+	}
+	pull := func(d *gitDemo) { d.theirs(); d.a.gitPull() }
+	refused := func(d *gitDemo) { d.theirs(); d.a.gitPush() }
+
+	t.Run("pushes", func(t *testing.T) {
+		d, first, work, end := leave(t, func(d *gitDemo) { d.a.gitPush() })
+		d.visit(first)
+		d.has("正在推送", "取消")
+		d.visit(work)
+		end()
+		if head, err := spacegit.Status(first.Root); err != nil || d.remoteHead("main") != head.HeadHash {
+			t.Fatalf("not pushed: %v", err)
+		}
+		d.visit(first)
+		d.lacks("正在推送", "推送失败")
+	})
+	t.Run("pulls", func(t *testing.T) {
+		d, first, _, end := leave(t, pull)
+		end()
+		d.visit(first)
+		d.has("调整灰度时间")
+	})
+	t.Run("stops", func(t *testing.T) {
+		d, first, _, end := leave(t, pull)
+		d.visit(first)
+		d.press("取消")
+		d.has("正在取消…")
+		end()
+		d.lacks("正在取消…", "调整灰度时间", "拉取失败")
+	})
+	t.Run("stops with the app", func(t *testing.T) {
+		d, first, _, end := leave(t, pull)
+		closed := false
+		if !d.a.waitForGit(func() { closed = true }) {
+			t.Fatal("expected to wait")
+		}
+		end()
+		d.visit(first)
+		d.lacks("调整灰度时间")
+		if !closed {
+			t.Fatal("still waiting")
+		}
+	})
+	t.Run("fails elsewhere", func(t *testing.T) {
+		d, first, _, end := leave(t, refused)
+		end()
+		d.has("「" + first.Name + "」推送失败。远端有这台电脑还没有的提交，先拉取，再推送。")
+	})
+	t.Run("fails after the return", func(t *testing.T) {
+		d, first, _, end := leave(t, refused)
+		d.visit(first)
+		end()
+		d.has("推送失败", "远端有这台电脑还没有的提交，先拉取，再推送。")
+		if !d.offers("拉取") || d.offers("重试") {
+			t.Fatal("to push again would fail again")
+		}
+	})
+	t.Run("does not overwrite", func(t *testing.T) {
+		d, first, _, end := leave(t, pull)
+		d.write("Welcome.md", "刚刚写的\n")
+		end()
+		d.has("「" + first.Name + "」拉取失败。拉取会更新文件夹里的文档，要先把现在的内容提交下来。")
+		if d.read("Welcome.md") != "刚刚写的\n" {
+			t.Fatal("overwritten")
+		}
+	})
+}
+
+// What another program commits shows once the window has the focus again.
+func TestGitReadsAgainWithTheFocus(t *testing.T) {
+	d := newGitDemo(t)
+	d.changes(3)
+	d.show()
+	d.commit("在终端里提交的", "", "林夏", d.now)
+	d.settle()
+	d.lacks("在终端里提交的")
+	d.a.onWindowFocus()
+	d.settle()
+	settleGit(d.tt)
+	d.has("在终端里提交的")
+}
+
 // What is not a document opens in the program for it.
 func TestGitOpensOtherFiles(t *testing.T) {
 	d := newGitDemo(t)
