@@ -32,10 +32,11 @@ type docReview struct {
 	a     *App
 	space *space.Space
 	rel   string
-	hash  string    // the commit; "" compares the last one with the file as it is
-	by    string    // who made the commit, and when
-	over  *document // whose page it takes: the file's own, or what showed before
-	mine  bool      // over is the file's own
+	hash  string              // the commit; "" compares the last one with the file as it is
+	node  spacegit.CommitNode // the commit as it was then
+	by    string              // who made the commit, and when
+	over  *document           // whose page it takes: the file's own, or what showed before
+	mine  bool                // over is the file's own
 	*fileVersions
 
 	files  *document      // loads the pictures the folder has
@@ -260,6 +261,7 @@ func (a *App) gitReview(rel, hash string) {
 	}
 	r := &docReview{a: a, space: sp, rel: rel, hash: hash, open: map[string]bool{}}
 	if n := a.gitPanel.node(hash); n != nil {
+		r.node = *n
 		r.by = n.Author + " · " + gitWhen(n.When, a.gitNow())
 	}
 	a.reviewAsked++
@@ -449,11 +451,19 @@ func (r *docReview) strip() docStrip {
 	return st
 }
 
+// commit is the commit of r as it stands now. The list may not reach back to
+// it any more.
+func (r *docReview) commit() spacegit.CommitNode {
+	if n := r.a.gitPanel.node(r.hash); n != nil {
+		return *n
+	}
+	return r.node
+}
+
 // canRewind reports whether the space can go back to the commit of r.
 func (r *docReview) canRewind() bool {
-	p := &r.a.gitPanel
-	n := p.node(r.hash)
-	return n != nil && n.Reachable && !n.IsHead && p.snap.PendingMerge == nil && r.a.gitSpace() == r.space
+	p, n := &r.a.gitPanel, r.commit()
+	return n.Reachable && n.Hash != p.snap.HeadHash && p.snap.PendingMerge == nil && r.a.gitSpace() == r.space
 }
 
 func (r *docReview) do(what string, from ui.Element) {
@@ -474,13 +484,13 @@ func (r *docReview) do(what string, from ui.Element) {
 func (r *docReview) rewind(from ui.Element) {
 	a := r.a
 	if a.gitPanel.open && !a.focus && !a.library.open && !a.inWindow(r.over) {
-		a.gitRewind(r.hash, from)
+		a.gitRewindTo(r.commit(), from)
 		return
 	}
 	if a.win != nil && a.inWindow(r.over) {
 		a.win.Focus()
 	}
-	a.gitCommand(func() { a.gitRewind(r.hash, ui.Element{}) })
+	a.gitCommand(func() { a.gitRewindTo(r.commit(), ui.Element{}) })
 }
 
 // step goes to the next place, or with -1 to the one before, around the ends.
@@ -682,7 +692,7 @@ func (a *App) refreshReviews() {
 			}
 			switch {
 			case a.reviewFor(now.over) != now || now.nth > nth || v.err != nil:
-			case v.existed == v.exists && bytes.Equal(v.before, v.after):
+			case v.existed == v.exists && spacegit.SameFile(v.before, v.after):
 				now.leave()
 			case v.existed != now.existed || v.exists != now.exists || !bytes.Equal(v.before, now.before) || !bytes.Equal(v.after, now.after):
 				now.replace(v, nth)

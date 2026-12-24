@@ -49,6 +49,7 @@ func (m *docMerge) view(width float32) {
 				m.ed.SetOptions(m.options(width, dark))
 			}
 		})
+		a.watchStores(m.files, m.ed)
 	})
 }
 

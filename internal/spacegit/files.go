@@ -203,6 +203,12 @@ func (f *diskFile) holds(hash plumbing.Hash) bool {
 		plumbing.ComputeHash(plumbing.BlobObject, withLF(f.data)) == hash
 }
 
+// SameFile reports whether a file with data has not changed since the version
+// was, whatever line endings Git wrote it with.
+func SameFile(was, data []byte) bool {
+	return bytes.Equal(was, data) || isText(data) && bytes.Contains(data, crlf) && bytes.Equal(was, withLF(data))
+}
+
 // store puts the file into the repository, where it takes the place of old,
 // and returns its entry.
 func (f *diskFile) store(repo *git.Repository, old *index.Entry, modes bool) (object.TreeEntry, error) {

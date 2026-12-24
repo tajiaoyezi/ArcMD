@@ -2056,6 +2056,18 @@ func (a *App) resolveDatabaseRef(d *document, target string) (*space.Space, stri
 	return nil, "", false
 }
 
+// openStore is the database rel of sp as far as it is open, in an editor or on
+// a page.
+func (a *App) openStore(sp *space.Space, rel string) *database.Store {
+	if res := a.residentDocument(sp.ID, rel); res != nil && res.loadErr == nil && res.isDatabase() {
+		return res.dbView.Store
+	}
+	if entry := a.embedDBs[sp.ID+"\x00"+rel]; entry != nil {
+		return entry.store
+	}
+	return nil
+}
+
 func (a *App) loadDatabaseFor(d *document, target string) (*database.Store, dbview.Options, uint64, error) {
 	sp, dbRel, ok := a.resolveDatabaseRef(d, target)
 	if !ok {

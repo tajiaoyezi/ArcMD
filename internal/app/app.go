@@ -2294,6 +2294,7 @@ func (a *App) switchSpaceOnly(id string) bool {
 	if a.carrying == nil && a.carried == nil {
 		a.clearPicks("")
 	}
+	a.reviewAsked++
 	a.finishSpaceEdit()
 	a.closeWhatsNew()
 	a.home.closeOverlays()
