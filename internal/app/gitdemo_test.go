@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"fmt"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -107,13 +109,69 @@ func newGitSpace(t *testing.T) *gitDemo {
 func newGitDemo(t *testing.T) *gitDemo {
 	t.Helper()
 	d := newGitSpace(t)
+	d.start("history", d.makeHistory)
+	return d
+}
+
+// gitDemoFiles holds the files of the spaces and of the remotes that tests have
+// started from in this run.
+var gitDemoFiles = map[string][2]map[string][]byte{}
+
+// start has the space and the remote hold what build writes and commits. Only
+// the first test that asks for it builds it. The others get a copy, because a
+// history takes most of a second where files are slow.
+func (d *gitDemo) start(name string, build func()) {
+	d.t.Helper()
+	d.bare = d.t.TempDir()
+	made, ok := gitDemoFiles[name]
+	if !ok {
+		build()
+		gitDemoFiles[name] = [2]map[string][]byte{d.filesUnder(d.root), d.filesUnder(d.bare)}
+		return
+	}
+	d.putUnder(d.root, made[0])
+	d.putUnder(d.bare, made[1])
+	d.must(spacegit.SetRemote(d.root, "origin", d.bare))
+}
+
+// filesUnder reads every file in dir. A folder has no content.
+func (d *gitDemo) filesUnder(dir string) map[string][]byte {
+	d.t.Helper()
+	files := map[string][]byte{}
+	d.must(filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, p)
+		if files[rel] = nil; !e.IsDir() {
+			b, err := os.ReadFile(p)
+			files[rel] = append([]byte{}, b...)
+			return err
+		}
+		return nil
+	}))
+	return files
+}
+
+func (d *gitDemo) putUnder(dir string, files map[string][]byte) {
+	d.t.Helper()
+	for _, rel := range slices.Sorted(maps.Keys(files)) { // a folder comes before what is in it
+		if p := filepath.Join(dir, rel); files[rel] == nil {
+			d.must(os.MkdirAll(p, 0o755))
+		} else {
+			d.must(os.WriteFile(p, files[rel], 0o644))
+		}
+	}
+}
+
+func (d *gitDemo) makeHistory() {
+	d.t.Helper()
 	repo, err := git.PlainInitWithOptions(d.root, &git.PlainInitOptions{
 		InitOptions: git.InitOptions{DefaultBranch: plumbing.NewBranchReferenceName("main")},
 	})
 	d.must(err)
 	d.must(spacegit.EnsureGitignore(d.root))
 	d.must(spacegit.SetAuthor(d.root, "林夏", "linxia@example.com"))
-	d.bare = t.TempDir()
 	_, err = git.PlainInitWithOptions(d.bare, &git.PlainInitOptions{
 		InitOptions: git.InitOptions{DefaultBranch: plumbing.NewBranchReferenceName("main")}, Bare: true,
 	})
@@ -152,7 +210,6 @@ func newGitDemo(t *testing.T) *gitDemo {
 	d.add(gitDemoRoadmap, "10 月 18 日上线桌面版。\n官网当天一起发布。\n更新日志当天一起发布。\n下载页提前一天检查。\n")
 	d.write(gitDemoMinutes, gitDemoMinutesV1)
 	d.commit("整理上线安排", "", "林夏", at(14, 18, 5))
-	return d
 }
 
 func (d *gitDemo) must(err error) {
