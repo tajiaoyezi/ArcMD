@@ -242,15 +242,15 @@ func (a *App) moveWithResources(src *space.Space, rel string, dst *space.Space, 
 			continue
 		}
 		if d.live.isWhiteboard() || d.live.isPDF() || d.live.isBook() || d.live.isMDZ() || d.live.isDatabase() {
-			if d.live.isWhiteboard() || d.live.isDatabase() {
-				d.live.diskText = d.original
-			}
 			continue
 		}
 		d.live.ed.RelocateImages(d.urls)
 		d.live.ed.RelocateLinks(d.urls)
-		text, _ := relocateText(d.rel, d.original, d.urls)
-		d.live.diskText = text
+		// Else another program changed the file since the document was read, and
+		// the next look at the disk is to find that.
+		if d.live.diskText == d.original {
+			d.live.diskText, _ = relocateText(d.rel, d.original, d.urls)
+		}
 		d.live.baseline, _ = d.live.ed.Committed().Digest()
 		d.live.rememberBaseline(d.live.ed.Committed())
 		if d.live.source {
@@ -897,6 +897,7 @@ func (a *App) renameWithResources(sp *space.Space, rel, name string) (string, er
 	}
 
 	diskText, readErr := vault.Read(sp.Root, to)
+	known := live != nil && readErr == nil && live.diskText == diskText // else another program changed it
 	if readErr == nil {
 		collectFromText(diskText)
 	}
@@ -932,7 +933,7 @@ func (a *App) renameWithResources(sp *space.Space, rel, name string) (string, er
 		if live != nil && !live.isWhiteboard() && !live.isPDF() && !live.isBook() && !live.isMDZ() && !live.isDatabase() {
 			wasClean := !live.changed()
 			live.ed.RelocateImages(urls)
-			if readErr == nil {
+			if known {
 				live.diskText = diskText
 			}
 			if wasClean {
