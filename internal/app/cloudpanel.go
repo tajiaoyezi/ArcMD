@@ -565,6 +565,8 @@ func cloudReason(said string) string {
 		return i18n.T("服务器地址没有加密。请换成 https 开头的地址，或者在云端同步设置里打开「允许非加密 HTTP」。")
 	case has("x509: "):
 		return i18n.T("云端的安全证书没有通过检查，所以没有连接。")
+	case has("module closed with context deadline exceeded"): // runPluginCommand gives it no more time
+		return i18n.T("同步用了 10 分钟还没有完成，已经停下来，请再同步一次。")
 	case has("Client.Timeout", "deadline exceeded", "i/o timeout", "handshake timeout"):
 		return i18n.T("云端没有回应，请检查网络，稍后再试一次。")
 	case has("dial tcp", ": EOF", "connection reset", "forcibly closed", "server gave HTTP response"):

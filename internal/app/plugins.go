@@ -44,6 +44,7 @@ type pluginState struct {
 	host                   *plugin.WASMHost
 	cfg                    *plugin.ConfigStore
 	instances              map[string]plugin.Instance
+	stops                  map[string]context.CancelFunc // ends the last command of a plugin, should it still run
 	startInstance          func(p *plugin.Installed) (plugin.Instance, error)
 	cachedConfigs          map[string]map[string]any
 	httpClient             *http.Client
@@ -279,15 +280,19 @@ func (a *App) syncPluginInstances() {
 			active[p.Manifest.ID] = true
 		}
 	}
-	for id, inst := range a.pluginsUI.instances {
+	for id := range a.pluginsUI.instances {
 		if !active[id] {
-			_ = inst.Close()
-			delete(a.pluginsUI.instances, id)
+			a.closePluginInstance(id)
 		}
 	}
 }
 
+// closePluginInstance ends what the plugin id is doing, too. Closing its
+// instance only keeps it from starting anything else.
 func (a *App) closePluginInstance(id string) {
+	if stop := a.pluginsUI.stops[id]; stop != nil {
+		stop()
+	}
 	if inst, ok := a.pluginsUI.instances[id]; ok {
 		_ = inst.Close()
 		delete(a.pluginsUI.instances, id)
@@ -2268,7 +2273,9 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 		defer a.runQueuedPluginSync(p.Manifest.ID, st)
 		if isCloudSync {
 			over()
-			a.cloud.writes = nil
+			if a.cloud.writes == spaceSvc { // installed again, it may sync again by now
+				a.cloud.writes = nil
+			}
 			a.tellSettled()
 			a.cloudCopied(spaceSvc.Touched())
 			defer a.keepSyncedTexts()
@@ -2286,7 +2293,10 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 			if !quiet && !off && !(isCloudSync && !isPull && a.cloudTells(trigger, true)) {
 				a.notify("插件「%s」执行失败。%v", i18n.T(p.Manifest.Name), err)
 			}
-			if isCloudSync && !isPull {
+			if isPull {
+				a.refreshReviews(true)
+				a.refreshCloud(cloudAll)
+			} else if isCloudSync {
 				a.cloudSyncEnds(err.Error(), trigger, quiet)
 			}
 			return
@@ -2393,17 +2403,19 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 	if parentCtx == nil {
 		parentCtx = context.Background()
 	}
-	baseCtx := plugin.WithSpaceService(parentCtx, spaceSvc)
+	ctx, cancel := context.WithTimeout(plugin.WithSpaceService(parentCtx, spaceSvc), timeout)
+	if a.pluginsUI.stops == nil {
+		a.pluginsUI.stops = map[string]context.CancelFunc{}
+	}
+	a.pluginsUI.stops[p.Manifest.ID] = cancel
 	post := a.asyncPost()
 	if a.pluginsUI.sync || post == nil {
-		ctx, cancel := context.WithTimeout(baseCtx, timeout)
 		resp, err := inst.Invoke(ctx, req)
 		cancel()
 		finish(resp, err)
 		return
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(baseCtx, timeout)
 		defer cancel()
 		resp, err := inst.Invoke(ctx, req)
 		post(func() { finish(resp, err) })

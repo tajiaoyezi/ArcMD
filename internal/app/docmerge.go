@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
@@ -26,6 +27,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/merge"
 	"github.com/Ciao1019/ArcMD/internal/space"
 	"github.com/Ciao1019/ArcMD/internal/spacegit"
+	"github.com/Ciao1019/ArcMD/internal/trashbin"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/egoist/mygo/ui"
 )
@@ -1697,17 +1699,24 @@ func (m *docMerge) takeCopy(side int) {
 		whole.chosen = 0
 		a.modelChanged()
 	}
-	if !a.flushDocs([]*document{a.residentDocument(sp.ID, rel), a.residentDocument(sp.ID, copy)}) {
+	d := a.residentDocument(sp.ID, rel)
+	if !a.flushDocs([]*document{d, a.residentDocument(sp.ID, copy)}) {
 		undecided()
 		return
 	}
 	_, keep := a.gitKeeps(sp)
+	bin, id, name := a.bin, sp.ID, sp.Name
+	shows := d == nil || d.loadErr == nil // its versions do, too
 	a.inBackground(func() func() {
 		var err error
-		if side == 1 {
+		switch {
+		case side == 1:
 			err = replaceBy(root, rel, cloud, keep)
-		} else if copy == "" {
+		case copy != "":
+		case shows:
 			err = history.Record(versions, rel, cloud.RemoteText, time.Now(), true)
+		default:
+			err = keepAsDeleted(bin, id, name, rel, cloud.RemoteText)
 		}
 		return func() {
 			if err != nil {
@@ -1720,7 +1729,7 @@ func (m *docMerge) takeCopy(side int) {
 			m.ended = true
 			kept, says := m.tellCloud(), ""
 			switch {
-			case kept || side == 1:
+			case kept || side == 1 || copy == "" && !shows:
 				says = i18n.T("没有采用的那份在「最近删除」里")
 			case copy == "":
 				says = i18n.T("没有采用的那份在版本历史里")
@@ -1734,6 +1743,24 @@ func (m *docMerge) takeCopy(side int) {
 }
 
 var errNoDatabase = errors.New("no database that this ArcMD reads")
+
+// keepAsDeleted puts text among the deleted files, as if the file rel of the
+// space had held it.
+func keepAsDeleted(bin trashbin.Bin, spaceID, space, rel, text string) error {
+	root, err := os.MkdirTemp("", "arcmd-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(root)
+	full := filepath.Join(root, filepath.FromSlash(rel))
+	if err = os.MkdirAll(filepath.Dir(full), 0o700); err == nil {
+		err = os.WriteFile(full, []byte(text), 0o600)
+	}
+	if err == nil {
+		_, err = bin.AddFile(spaceID, space, root, rel, time.Now())
+	}
+	return err
+}
 
 // replaceBy has the file rel of the folder root hold what the cloud has. keep
 // copies what it held first.

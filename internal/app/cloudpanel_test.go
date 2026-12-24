@@ -6,15 +6,18 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"image/color"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/database"
+	model "github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/merge"
@@ -733,6 +736,93 @@ func TestCloudDatabasesThatDoNotFit(t *testing.T) {
 	}
 }
 
+// TestCloudBrokenDatabase has the user take a database that ArcMD cannot open.
+// It cannot show its version history either, so the other one goes to
+// Recently Deleted.
+func TestCloudBrokenDatabase(t *testing.T) {
+	sides := apartDatabases(t)
+	sides[1] = strings.Replace(sides[1], `"version": `, `"version": 9`, 1)
+	d := newCloudDemo(t)
+	d.write(docDemoTasks, sides[0])
+	d.sync()
+	d.write(docDemoTasks, sides[1])
+	d.syncNotes(docDemoTasks, sides)
+	d.a.open(docDemoTasks)
+	settleMerge(d.tt)
+	if d.a.doc.loadErr == nil {
+		t.Fatal("setup: it can be opened")
+	}
+	d.tap("解决冲突")
+	d.must(d.tt.Click("采用本机"))
+	d.tells("没有采用的那份在「最近删除」里")
+	if !d.keeps(sides[2]) || d.kept(docDemoTasks, "截止日期") > 0 || d.read(docDemoTasks) != sides[1] {
+		t.Fatalf("in the trash %v, in the history %d", d.keeps(sides[2]), d.kept(docDemoTasks, "截止日期"))
+	}
+}
+
+// TestCloudHasADocumentOfANewerArcMD has the cloud get a document that this
+// ArcMD cannot read, before or while the user settles what is different. One of
+// the two is taken whole then.
+func TestCloudHasADocumentOfANewerArcMD(t *testing.T) {
+	const rel, own = "Journal/旧文档.arcmd", "第一段，我自己写的。"
+	encode := func(text string) string {
+		out, err := editor.ImportMarkdown(text).EncodeFile()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	base, mine, theirs := encode("# 旧文档\n\n第一段。\n"), encode("# 旧文档\n\n第一段，本机改过。\n"), encode("# 旧文档\n\n第一段，云端改过。\n")
+	newer := func(text string) string {
+		return regexp.MustCompile(`"version": \d+`).ReplaceAllString(text, fmt.Sprintf(`"version": %d`, model.CurrentVersion+1))
+	}
+	for side, take := range []string{"采用本机", "采用云端"} {
+		for _, while := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, meanwhile %v", take, while), func(t *testing.T) {
+				says := newer(theirs)
+				if while {
+					says = theirs
+				}
+				d := newSyncDemo(t, rel, [3]string{base, mine, says}, persistedConflict{})
+				d.tap("解决冲突")
+				if while {
+					d.writeOwn(own, true)
+					list := d.a.loadPersistedConflicts()
+					list[0].RemoteText = newer(theirs)
+					d.a.savePersistedConflicts(list)
+					d.a.refreshMerges()
+					d.a.modelChanged()
+					settleMerge(d.tt)
+					d.noMerge()
+					d.tap("解决冲突")
+				}
+				if d.merge().whole == nil {
+					t.Fatal("the page asks about lines")
+				}
+				d.must(d.tt.Click(take))
+				d.tells("「旧文档」已合并并保存")
+				if while {
+					d.tells("「旧文档」没有用上你写的内容")
+				}
+				settleMerge(d.tt)
+				if want := [2]string{mine, newer(theirs)}[side]; d.read(rel) != want {
+					t.Fatalf("the file has %q", d.read(rel))
+				}
+				if n := d.kept(rel, own); n > 0 != while {
+					t.Fatalf("%d versions with the user's own text", n)
+				}
+			})
+		}
+	}
+
+	// What both had once is of no use when it cannot be read.
+	d := newSyncDemo(t, rel, [3]string{newer(base), mine, theirs}, persistedConflict{})
+	d.tap("解决冲突")
+	if m := d.merge(); m.whole != nil || len(m.places) != 1 || !slices.Equal(m.places[0].sides[0].lines, []string{"第一段，本机改过。"}) {
+		t.Fatalf("whole %v, %d places: %q", m.whole != nil, len(m.places), mergePageLines(m.mergeText))
+	}
+}
+
 // TestCloudDatabaseStopsFitting changes one of two databases while the user
 // settles what is different about them, so that they do not fit any more.
 func TestCloudDatabaseStopsFitting(t *testing.T) {
@@ -1242,6 +1332,8 @@ func TestCloudReason(t *testing.T) {
 		asked + "http: server gave HTTP response to HTTPS client":                                                                     unreached,
 		asked + "context deadline exceeded (Client.Timeout exceeded while awaiting headers)":                                          silent,
 		asked + "net/http: TLS handshake timeout":                                                                                     silent,
+		"plugin: dev.arcmd.cloud-sync: module closed with context deadline exceeded":                                                  "同步用了 10 分钟还没有完成，已经停下来，请再同步一次。",
+		"plugin: dev.arcmd.cloud-sync: module closed with context canceled":                                                           "同步到一半时插件停止了运行，请再试一次。",
 		asked + "tls: failed to verify certificate: x509: certificate signed by unknown authority":                                    "云端的安全证书没有通过检查，所以没有连接。",
 		`工作: GET http://nas.example.com/notes: plugin: "http://nas.example.com/notes" requires https (or enable Allow Insecure HTTP)`: "服务器地址没有加密。请换成 https 开头的地址，或者在云端同步设置里打开「允许非加密 HTTP」。",
 		"工作: WebDAV 认证或权限失败 (HTTP 401)":                                                                                               "工作: WebDAV 认证或权限失败 (HTTP 401)",
@@ -1514,6 +1606,90 @@ func TestCloudTurnedOffUnseen(t *testing.T) {
 	}
 }
 
+// waitingPlugin syncs until it is told to stop. It is closed once it has begun.
+type waitingPlugin chan struct{}
+
+func (waitingPlugin) Close() error { return nil }
+func (began waitingPlugin) Invoke(ctx context.Context, _ plugin.Request) (*plugin.Response, error) {
+	close(began)
+	<-ctx.Done()
+	return nil, fmt.Errorf("module closed with %w", ctx.Err())
+}
+
+// syncWaits starts a sync that goes on in the background until it is told to
+// stop. ended takes what it left for the window to do.
+func (d *cloudDemo) syncWaits() (ended func()) {
+	d.t.Helper()
+	posts, began := make(chan func(), 64), make(waitingPlugin)
+	d.a.search.async, d.a.pluginsUI.sync, d.a.runAsync = true, false, func(fn func()) { posts <- fn }
+	d.a.pluginsUI.instances[cloudSyncPluginID] = began
+	d.a.cloudSync()
+	<-began
+	st := d.a.pluginRunState(cloudSyncPluginID)
+	if !st.busy || d.a.cloud.writes == nil {
+		d.t.Fatal("setup: no sync runs")
+	}
+	return func() {
+		d.t.Helper()
+		for st.busy {
+			select {
+			case fn := <-posts:
+				fn()
+			case <-time.After(20 * time.Second):
+				d.t.Fatal("the sync goes on")
+			}
+		}
+		d.settle()
+	}
+}
+
+// TestCloudSyncStopsWithItsPlugin has the user turn the plugin off or remove it
+// while it syncs. It does not go on where nobody sees it.
+func TestCloudSyncStopsWithItsPlugin(t *testing.T) {
+	for how, end := range map[string]func(d *cloudDemo){
+		"off":     func(d *cloudDemo) { d.a.setPluginEnabled(cloudSyncPluginID, false) },
+		"removed": func(d *cloudDemo) { d.a.uninstallPlugin(cloudSyncPluginID) },
+		"elsewhere": func(d *cloudDemo) {
+			d.must(d.a.plugins.SetEnabled(cloudSyncPluginID, false))
+			d.a.reloadPlugins()
+		},
+	} {
+		t.Run(how, func(t *testing.T) {
+			d := newCloudDemo(t)
+			d.changes(2)
+			d.show()
+			ended := d.syncWaits()
+			end(d)
+			d.a.notices = nil
+			ended()
+			d.foot("没有开启云端同步", "和版本历史里的旧版本对照")
+			if len(d.a.notices) > 0 || d.a.cloudRuns() || d.a.cloud.writes != nil {
+				t.Fatalf("it runs %v, writes %v and says %q", d.a.cloudRuns(), d.a.cloud.writes != nil, d.a.notices)
+			}
+		})
+	}
+}
+
+// TestCloudSyncAfterAStoppedOne installs the plugin again and syncs before the
+// sync that ended with the old one was heard of.
+func TestCloudSyncAfterAStoppedOne(t *testing.T) {
+	d := newCloudDemo(t)
+	d.show()
+	first := d.syncWaits()
+	d.a.uninstallPlugin(cloudSyncPluginID)
+	d.a.search.async = false
+	installCloudSyncViaUI(t, d.a, d.tt)
+	d.a.pluginsUI.settings.open = false
+	second := d.syncWaits()
+	writes := d.a.cloud.writes
+	first()
+	if d.a.cloud.writes != writes || !d.a.cloudRuns() {
+		t.Fatal("the end of the first sync counts for the second")
+	}
+	d.a.setPluginEnabled(cloudSyncPluginID, false)
+	second()
+}
+
 // TestCloudPluginUpdatedWhileItSyncs has the plugin replaced under a sync.
 func TestCloudPluginUpdatedWhileItSyncs(t *testing.T) {
 	d := newCloudDemo(t)
@@ -1527,12 +1703,16 @@ func TestCloudPluginUpdatedWhileItSyncs(t *testing.T) {
 }
 
 // TestCloudPullFails checks that a space that could not be fetched is told of
-// beside the panel too, for it says nothing of that.
+// beside the panel too, for it says nothing of that. The panel knows what the
+// user did meanwhile.
 func TestCloudPullFails(t *testing.T) {
 	d := newCloudDemo(t)
 	d.show()
 	d.a.pluginsUI.instances[cloudSyncPluginID] = syncPlugin(func(plugin.SpaceService) (*plugin.Response, error) {
-		d.a.pluginsUI.settings.open = false // the user goes on meanwhile
+		d.a.pluginsUI.settings.open = false
+		d.write("新的一篇.md", "# 新的一篇\n")
+		d.a.filesChanged(d.here(), []mygo.FileEvent{{Op: mygo.FileCreate, Path: "新的一篇.md"}})
+		d.settle()
 		return nil, errors.New("云端没有回应")
 	})
 	items := []remoteSpaceItem{{Name: "归档", Folder: "归档"}}
@@ -1543,7 +1723,55 @@ func TestCloudPullFails(t *testing.T) {
 		t.Fatalf("nothing tells of it: %q", d.tt.Texts())
 	}
 	d.settle()
-	d.foot("上次同步 14:20", "没有等待上传的文档", "立即同步")
+	d.foot("上次同步 14:20", "1 篇文档等待上传", "立即同步")
+}
+
+// TestCloudChangesOfWhatIsNotSynced shows what changed since the last sync when
+// there is none to compare with any more. The page then has what is older in
+// the space's version history, or is the document again when that has nothing.
+func TestCloudChangesOfWhatIsNotSynced(t *testing.T) {
+	for how, end := range map[string]func(d *cloudDemo){
+		"another place": func(d *cloudDemo) {
+			d.a.openPluginSettings(cloudSyncPluginID)
+			*d.a.pluginsUI.settings.strBufs["webdavRoot"] = "备份"
+			if !d.a.savePluginSettings() {
+				d.t.Fatal("the settings were not saved")
+			}
+			d.a.pluginsUI.settings.open = false
+		},
+		"off":              func(d *cloudDemo) { d.a.setPluginEnabled(cloudSyncPluginID, false) },
+		"only another one": func(d *cloudDemo) { d.takes(d.work) },
+	} {
+		for _, older := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, older %v", how, older), func(t *testing.T) {
+				d := newCloudDemo(t)
+				d.a.open(gitDemoMinutes)
+				d.settle()
+				if older {
+					d.a.doc.ed.SetSelection(0, 0)
+					d.a.doc.ed.ReplaceText(nil, "改")
+					d.a.flush()
+				} else {
+					d.write(gitDemoMinutes, "改"+d.read(gitDemoMinutes))
+					d.a.checkDisk()
+				}
+				d.show()
+				d.a.cloudReview(d.here(), gitDemoMinutes)
+				d.settle()
+				d.has("和上次同步时相比")
+				end(d)
+				d.settle()
+				if !older {
+					d.noReview()
+					return
+				}
+				if d.review().base != sinceVersion {
+					t.Fatal("it still compares with the last sync")
+				}
+				d.has("和版本历史里的旧版本相比")
+			})
+		}
+	}
 }
 
 // TestCloudAnotherServer has the user sync with another place. What the sync

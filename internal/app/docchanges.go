@@ -817,9 +817,11 @@ func (a *App) refreshReviews(cloud bool) {
 			}
 			switch {
 			case a.reviewFor(now.over) != now || now.nth > nth || v.err != nil:
-			case !v.lost && v.existed == v.exists && same(v.before, v.after):
+			case !v.lost && v.existed == v.exists && same(v.before, v.after),
+				v.base == sinceVersion && !v.existed: // nothing older is known by now
 				now.leave()
-			case v.existed != now.existed || v.exists != now.exists || !bytes.Equal(v.before, now.before) || !bytes.Equal(v.after, now.after):
+			case v.base != now.base || v.lost != now.lost || v.existed != now.existed || v.exists != now.exists ||
+				!bytes.Equal(v.before, now.before) || !bytes.Equal(v.after, now.after):
 				now.replace(v, nth)
 			default:
 				now.nth = nth
