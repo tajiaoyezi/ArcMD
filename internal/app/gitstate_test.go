@@ -57,13 +57,19 @@ func (d *gitDemo) soon(text string) bool {
 	return false
 }
 
-// visit makes sp the current space as another program does.
-func (d *gitDemo) visit(sp *space.Space) {
+// visit makes sp the current space as another program does. told are the first
+// texts to show there.
+func (d *gitDemo) visit(sp *space.Space) (told []string) {
 	d.t.Helper()
 	d.must(d.a.state.SetActive(sp.ID))
 	d.a.modelChanged()
+	for range 6 {
+		d.tt.Frame()
+	}
+	told = d.tt.Texts()
 	d.settle()
 	settleGit(d.tt)
+	return told
 }
 
 // detach opens a version without its branch, as other Git programs can.
@@ -192,14 +198,151 @@ func TestGitGoesOnInAnotherSpace(t *testing.T) {
 		}
 	})
 	t.Run("does not overwrite", func(t *testing.T) {
-		d, first, _, end := leave(t, pull)
+		d, first, work, end := leave(t, pull)
 		d.write("Welcome.md", "刚刚写的\n")
 		end()
 		d.has("「" + first.Name + "」拉取失败。拉取会更新文件夹里的文档，要先把现在的内容提交下来。")
 		if d.read("Welcome.md") != "刚刚写的\n" {
 			t.Fatal("overwritten")
 		}
+		d.visit(first)
+		end = d.held()
+		d.a.gitPanel.snap.Changes = nil // it does not know them yet
+		d.a.gitPull()
+		d.visit(work)
+		d.visit(first)
+		end()
+		d.has("拉取失败", "拉取会更新文件夹里的文档，要先把现在的内容提交下来。")
+		d.lacks("打开远端设置")
 	})
+	t.Run("says that a commit failed", func(t *testing.T) {
+		d, first, _, end := leave(t, func(d *gitDemo) { d.changes(2); d.a.gitSubmitCommit() })
+		d.write(".git/MERGE_HEAD", "")
+		end()
+		d.has("「" + first.Name + "」提交失败。另一个 Git 程序在这个文件夹里还有没做完的操作，例如合并。请先在那个程序里完成或取消。")
+	})
+	t.Run("says that the version stayed", func(t *testing.T) {
+		for want, run := range map[string]func(d *gitDemo){
+			"回到旧版本失败。": func(d *gitDemo) { d.a.gitRewind(d.at("更新灰度范围"), ui.Element{}) },
+			"切换分支失败。": func(d *gitDemo) {
+				d.a.gitSwitchBranch("checkpoint-2")
+				d.tt.Frame()
+				d.tt.Advance(200 * time.Millisecond) // its commits unfold first
+				d.tt.Frame()
+			},
+		} {
+			d, _, _, end := leave(t, run)
+			d.write("Welcome.md", "刚刚写的\n")
+			end()
+			d.has(want + "文件夹里的内容刚刚又变了，还没有提交。请再试一次。")
+		}
+	})
+}
+
+// The user goes to another space while the commit is made, right after it, or
+// goes and comes back.
+func TestGitCommitIsPushedFromAnotherSpace(t *testing.T) {
+	for _, when := range []string{"during the commit", "after it", "and back"} {
+		for _, refused := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, refused %v", when, refused), func(t *testing.T) {
+				d := newGitDemo(t)
+				d.changes(3)
+				d.show()
+				if refused {
+					d.theirs()
+				}
+				first, work := d.a.state.ActiveSpace(), d.another("工作")
+				var told []string
+				p := &d.a.gitPanel
+				p.pushAfter = true
+				d.fill("提交说明", "写了三个文件")
+				if when == "after it" {
+					d.a.gitSubmitCommit()
+					d.tt.Frame()
+					if p.busy != gitIdle || p.commitMsg != "" {
+						t.Fatalf("busy with %v, the message is %q", p.busy, p.commitMsg)
+					}
+					told = d.visit(work)
+				} else {
+					release := d.held()
+					d.a.gitSubmitCommit()
+					d.visit(work)
+					if when == "and back" {
+						d.visit(first)
+					}
+					release()
+					told = d.tt.Texts()
+				}
+				const why = "远端有这台电脑还没有的提交，先拉取，再推送。"
+				if slices.Contains(told, "「"+first.Name+"」推送失败。"+why) != (refused && when != "and back") {
+					t.Fatalf("told %v", told)
+				}
+				snap, err := spacegit.Status(first.Root)
+				d.must(err)
+				if len(snap.Changes) != 0 || (d.remoteHead("main") == snap.HeadHash) == refused {
+					t.Fatalf("%d changes left, the remote is at %s, we are at %s", len(snap.Changes), d.remoteHead("main"), snap.HeadHash)
+				}
+				d.visit(first)
+				if when == "and back" && refused {
+					d.has("推送失败", why)
+				} else if !refused {
+					d.has("和远端一致")
+				}
+				if p.commitMsg != "" || len(p.running) != 0 {
+					t.Fatalf("the message is %q, %v still run", p.commitMsg, p.running)
+				}
+				acts := spacegit.ReadActivity(first.Root)
+				if act := acts[len(acts)-1]; act.Kind != spacegit.ActivityPush || act.Head != snap.HeadHash || act.Count != 3 {
+					t.Fatalf("the activity ends with %+v", act)
+				}
+			})
+		}
+	}
+}
+
+// The user may be back when that push begins.
+func TestGitCommitIsPushedAfterTheReturn(t *testing.T) {
+	d := newGitDemo(t)
+	d.changes(3)
+	d.show()
+	first, work := d.a.state.ActiveSpace(), d.another("工作")
+	d.a.gitPanel.pushAfter = true
+	var works []func() func()
+	d.a.gitPanel.background = func(w func() func()) { works = append(works, w) }
+	d.a.gitSubmitCommit()
+	d.visit(work)
+	d.visit(first)
+	for range len(works) { // the commit, and what the panel reads since
+		works[0]()()
+		works = works[1:]
+	}
+	d.settle()
+	d.has("正在推送 3 个提交…", "取消")
+	d.press("取消")
+	d.has("正在取消…")
+	d.a.gitPanel.background = nil
+	for _, w := range works {
+		w()()
+	}
+	settleGit(d.tt)
+	d.has("3 个提交还没推送")
+	d.lacks("推送失败")
+}
+
+// What went wrong shows half a second later, so that quick work does not flash.
+func TestGitTellsOfAFailureWhenTheSpaceIsLeftAtOnce(t *testing.T) {
+	for what, run := range map[string]func(a *App){"推送": (*App).gitPush, "拉取": (*App).gitPull} {
+		d := newGitDemo(t)
+		d.show()
+		first, work := d.a.state.ActiveSpace(), d.another("工作")
+		d.must(os.RemoveAll(d.bare))
+		run(d.a)
+		d.tt.Frame()
+		d.lacks(what + "失败")
+		if told := d.visit(work); !slices.Contains(told, "「"+first.Name+"」"+what+"失败。没有找到这个仓库，请检查地址有没有写错。") {
+			t.Errorf("told %v", told)
+		}
+	}
 }
 
 // What another program commits shows once the window has the focus again.
@@ -1268,6 +1411,22 @@ func TestGitSaysNothingOfADocumentBehind(t *testing.T) {
 			t.Fatalf("shown %v: told %v", shows, !shows)
 		}
 	}
+}
+
+// A push changes no files, so a document that goes during one is gone.
+func TestGitDocumentDeletedDuringAPush(t *testing.T) {
+	d := newGitDemo(t)
+	d.show()
+	d.a.open(gitDemoIdeas)
+	d.settle()
+	release := d.held()
+	d.a.gitPush()
+	d.must(os.Remove(filepath.Join(d.root, filepath.FromSlash(gitDemoIdeas))))
+	d.a.withDocument(d.a.doc, d.a.checkDisk)
+	if !d.soon("「Ideas」已被移动或删除。") {
+		t.Fatalf("told %v", d.tt.Texts())
+	}
+	release()
 }
 
 func TestGitQuestionGoesWithThePanel(t *testing.T) {

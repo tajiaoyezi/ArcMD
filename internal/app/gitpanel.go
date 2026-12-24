@@ -142,6 +142,7 @@ type gitPanelState struct {
 	cancelOp context.CancelFunc // of a push or a pull that was not canceled yet
 	canceled bool               // it was, and has not ended
 	opID     uint64
+	leaving  []func() // what gitLater waits with, for when the space is left first
 
 	// running counts the operations of each space that have not ended, also of
 	// one that is no longer current. left says that the one of this space began
@@ -391,9 +392,12 @@ func (a *App) leaveGitSpace(next string) {
 	if p.spaceID != "" {
 		p.drafts[p.spaceID] = gitDraft{p.commitMsg, p.commitBody, p.noteOpen}
 	}
+	var leaving []func()
 	if p.spaceID != next {
 		a.closeGitToast() // its button is about the space that was left
+		leaving = p.leaving
 	}
+	p.leaving = nil
 	draft := p.drafts[next]
 	p.spaceID = next
 	p.commitMsg, p.commitBody, p.noteOpen = draft.msg, draft.body, draft.note
@@ -413,6 +417,9 @@ func (a *App) leaveGitSpace(next string) {
 	p.reading, p.again, p.whole = 0, false, false
 	p.stale, p.look, p.after = time.Time{}, p.open, nil
 	p.branchOpen, p.branchName, p.question = false, "", nil
+	for _, fn := range leaving {
+		fn()
+	}
 	a.modelChanged()
 }
 
@@ -664,7 +671,7 @@ func gitRun[T any](a *App, kind gitBusy, work func(ctx context.Context, root str
 		p.stopCheck()
 		p.stopCheck = nil
 	}
-	p.busy, p.begun, p.canceled, p.failed, p.question = kind, a.gitClockNow(), false, nil, nil
+	p.busy, p.begun, p.canceled, p.failed, p.question, p.leaving = kind, a.gitClockNow(), false, nil, nil, nil
 	p.opID++
 	p.reading, p.again, p.whole = 0, false, false
 	id, root, limit := p.opID, sp.Root, max(p.limit, gitPage)
@@ -695,22 +702,35 @@ func gitRun[T any](a *App, kind gitBusy, work func(ctx context.Context, root str
 					a.sideRefocus(kind)
 				}
 			} else {
-				if p.spaceID == sp.ID {
-					a.refreshTree()
-					p.busy, p.op, p.cancelOp, p.canceled, p.left = gitIdle, nil, nil, false, false
-					a.refreshGitState(p.open)
-				}
+				a.gitBack(sp)
 				for _, tell := range away {
 					tell(res)
 				}
 			}
-			a.modelChanged()
-			if then := p.rested; then != nil && len(p.running) == 0 {
-				p.rested = nil
-				then()
-			}
+			a.gitRest()
 		}
 	})
+}
+
+// gitBack has the panel show sp again after an operation that began before the
+// space was left, in case the user is back.
+func (a *App) gitBack(sp *space.Space) {
+	p := &a.gitPanel
+	if p.spaceID == sp.ID {
+		a.refreshTree()
+		p.busy, p.op, p.cancelOp, p.canceled, p.left = gitIdle, nil, nil, false, false
+		a.refreshGitState(p.open)
+	}
+}
+
+// gitRest runs what waits for the end of all operations when none is left.
+func (a *App) gitRest() {
+	a.modelChanged()
+	p := &a.gitPanel
+	if then := p.rested; then != nil && len(p.running) == 0 {
+		p.rested = nil
+		then()
+	}
 }
 
 // sideHasFocus reports whether something in the side panel takes the keys.
@@ -812,16 +832,19 @@ func (a *App) gitEnd(d gitData, cue gitCue) {
 }
 
 // gitLater runs fn after a part of a motion took ms, or at once when nothing
-// moves. Another operation or another space drops it.
-func (a *App) gitLater(ms float32, fn func()) {
+// moves. Another operation or another space drops it, and left runs when the
+// space is left first.
+func (a *App) gitLater(ms float32, fn func(), left ...func()) {
 	p := &a.gitPanel
 	if ms <= 0 || p.fx.still() || a.mainCtx == nil {
 		fn()
 		return
 	}
 	id := p.opID
+	p.leaving = left
 	a.mainCtx.After(millis(ms), func() {
 		if p.opID == id {
+			p.leaving = nil
 			fn()
 			a.modelChanged()
 		}
@@ -894,14 +917,25 @@ func (a *App) gitAskCommit(n int, text, action string, from ui.Element, then fun
 
 // gitCommitDraft commits with the message in the panel. One that is written
 // while the commit is made stays for the next.
-func (a *App) gitCommitDraft(done func()) {
+func (a *App) gitCommitDraft(done func(), left ...func(node spacegit.CommitNode)) {
 	p := &a.gitPanel
-	title, body := p.commitMsg, p.commitBody
-	a.gitCommit(strings.TrimSpace(title), strings.TrimSpace(body), func() {
-		if p.commitMsg == title && p.commitBody == body {
+	id, title, body := p.spaceID, p.commitMsg, p.commitBody
+	used := func() {
+		if d := p.drafts[id]; d.msg == title && d.body == body {
+			delete(p.drafts, id)
+		}
+		if p.spaceID == id && p.commitMsg == title && p.commitBody == body {
 			p.commitMsg, p.commitBody, p.noteOpen = "", "", false
 		}
+	}
+	a.gitCommit(strings.TrimSpace(title), strings.TrimSpace(body), func() {
+		used()
 		done()
+	}, func(node spacegit.CommitNode) {
+		used()
+		for _, fn := range left {
+			fn(node)
+		}
 	})
 }
 
@@ -940,6 +974,8 @@ func gitKnown(err error) string {
 		return i18n.T("另一个 Git 程序在这个文件夹里还有没做完的操作，例如合并。请先在那个程序里完成或取消。")
 	case errors.Is(err, spacegit.ErrBranchMoved):
 		return i18n.T("另一个 Git 程序刚刚在这个分支上提交过。请再试一次。")
+	case errors.Is(err, spacegit.ErrDirtyWorktree):
+		return i18n.T("文件夹里的内容刚刚又变了，还没有提交。请再试一次。")
 	case errors.Is(err, spacegit.ErrMergeHeadMoved):
 		return i18n.T("合并开始以后，另一个 Git 程序换了版本，这次合并接不上了。请放弃合并，再拉取一次。")
 	case errors.Is(err, spacegit.ErrShallow):
@@ -1076,16 +1112,24 @@ func (a *App) gitClockNow() time.Time {
 }
 
 // gitCommit commits everything, a merge whose files are all decided too, and
-// runs done when that worked. An empty title is one that counts the files.
-func (a *App) gitCommit(title, body string, done func()) {
+// runs done when that worked, or left when the space was left meanwhile. An
+// empty title is one that counts the files.
+func (a *App) gitCommit(title, body string, done func(), left func(node spacegit.CommitNode)) {
 	p := &a.gitPanel
-	if a.gitReady() == nil {
+	sp := a.gitReady()
+	if sp == nil {
 		return
 	}
 	begun, merging := a.gitBegun(), p.pending
 	type result struct {
 		node spacegit.CommitNode
 		err  error
+	}
+	why := func(err error) string {
+		if name := new(spacegit.NameError); errors.As(err, &name) {
+			return fmt.Sprintf(i18n.T("Git 不能保存叫「%s」的文件，请先给它改名。"), name.Path)
+		}
+		return gitWhy(err)
 	}
 	merged := i18n.T("合并 %s")
 	gitRun(a, gitCommitting, func(_ context.Context, root string) result {
@@ -1127,11 +1171,14 @@ func (a *App) gitCommit(title, body string, done func()) {
 		case merging != nil:
 			p.failed = &gitFailure{kind: gitCommitting, why: gitWhy(r.err), final: errors.Is(r.err, spacegit.ErrMergeHeadMoved)}
 		default:
-			why := gitWhy(r.err)
-			if name := new(spacegit.NameError); errors.As(r.err, &name) {
-				why = fmt.Sprintf(i18n.T("Git 不能保存叫「%s」的文件，请先给它改名。"), name.Path)
-			}
-			a.notify("提交失败。%v", why)
+			a.notify("提交失败。%v", why(r.err))
+		}
+	}, func(r result) {
+		switch {
+		case r.err == nil:
+			left(r.node)
+		case !errors.Is(r.err, spacegit.ErrNothingToCommit):
+			a.notify("「%s」提交失败。%v", sp.Name, why(r.err))
 		}
 	})
 }
@@ -1154,11 +1201,17 @@ func (a *App) gitSubmitCommit() {
 	if !a.flush() {
 		return
 	}
-	push := p.pushAfter
+	if !p.pushAfter {
+		a.gitCommitDraft(func() {})
+		return
+	}
+	sp, act := a.gitSpace(), a.gitPushAct()
 	a.gitCommitDraft(func() {
-		if push {
-			a.gitLater(160, func() { a.gitStartPush(true) })
-		}
+		act := a.gitPushAct()
+		a.gitLater(160, func() { a.gitStartPush(true) }, func() { a.gitPushLeft(sp, act) })
+	}, func(node spacegit.CommitNode) {
+		act.Count, act.Head = act.Count+1, node.Hash
+		a.gitPushLeft(sp, act)
 	})
 }
 
@@ -1174,7 +1227,7 @@ func (a *App) gitFinishMerge() {
 	}
 	a.gitCommit("", "", func() {
 		a.gitLater(420, func() { a.gitMergedToast(n, by) })
-	})
+	}, func(spacegit.CommitNode) {})
 }
 
 func (a *App) gitMergedToast(n int, by string) {
@@ -1199,6 +1252,55 @@ func (a *App) gitNeedsBranch() bool {
 
 func (a *App) gitPush() { a.gitStartPush(false) }
 
+// gitPushAct is what the activity tells of a push that begins now.
+func (a *App) gitPushAct() spacegit.Activity {
+	p := &a.gitPanel
+	return spacegit.Activity{
+		Kind: spacegit.ActivityPush, When: a.gitNow(), Branch: p.snap.Branch, Remote: p.snap.RemoteName,
+		Count: p.timeline.Ahead, Head: p.snap.HeadHash, Author: p.author,
+	}
+}
+
+func gitPushNow(ctx context.Context, root string, cfg spacegit.RemoteConfig, act spacegit.Activity) error {
+	_, err := spacegit.Push(ctx, root, cfg)
+	switch {
+	case err == nil:
+	case errors.Is(err, context.Canceled):
+		act.Result = spacegit.ActivityCanceled
+	default:
+		act.Result = spacegit.ActivityFailed
+	}
+	_ = spacegit.LogActivity(root, act)
+	return err
+}
+
+// gitPushLeft pushes what was committed for that in a space the user left
+// before the push began.
+func (a *App) gitPushLeft(sp *space.Space, act spacegit.Activity) {
+	p := &a.gitPanel
+	if p.rested != nil {
+		return // the app is closing
+	}
+	cfg := a.loadGitRemoteConfig(sp)
+	ctx, cancel := context.WithCancel(context.Background())
+	p.running[sp.ID]++
+	if p.spaceID == sp.ID {
+		p.busy, p.op, p.cancelOp, p.left = gitPushing, &gitOp{act}, cancel, true
+	} else {
+		p.away[sp.ID] = gitAway{gitPushing, &gitOp{act}, cancel}
+	}
+	a.gitBackground(func() func() {
+		defer cancel()
+		err := gitPushNow(ctx, sp.Root, cfg, act)
+		return func() {
+			a.gitEnded(sp)
+			a.gitBack(sp)
+			a.gitFailedAway(sp, gitPushing, err, cfg)
+			a.gitRest()
+		}
+	})
+}
+
 // gitStartPush pushes the current branch. The activity tells it from the
 // start, and then how it ended.
 func (a *App) gitStartPush(committed bool) {
@@ -1212,24 +1314,12 @@ func (a *App) gitStartPush(committed bool) {
 		return
 	}
 	a.closeGitToast()
-	cfg, start := a.loadGitRemoteConfig(sp), a.gitClockNow()
-	act := spacegit.Activity{
-		Kind: spacegit.ActivityPush, When: a.gitNow(), Branch: p.snap.Branch, Remote: p.snap.RemoteName,
-		Count: p.timeline.Ahead, Head: p.snap.HeadHash, Author: p.author,
-	}
+	cfg, start, act := a.loadGitRemoteConfig(sp), a.gitClockNow(), a.gitPushAct()
 	p.op = &gitOp{act}
 	a.gitRows(gitCue{})
+	away := func(err error) { a.gitFailedAway(sp, gitPushing, err, cfg) }
 	gitRun(a, gitPushing, func(ctx context.Context, root string) error {
-		_, err := spacegit.Push(ctx, root, cfg)
-		switch {
-		case err == nil:
-		case errors.Is(err, context.Canceled):
-			act.Result = spacegit.ActivityCanceled
-		default:
-			act.Result = spacegit.ActivityFailed
-		}
-		_ = spacegit.LogActivity(root, act)
-		return err
+		return gitPushNow(ctx, root, cfg, act)
 	}, func(err error, d gitData) {
 		if errors.Is(err, context.Canceled) {
 			a.gitEnd(d, gitCue{})
@@ -1250,8 +1340,8 @@ func (a *App) gitStartPush(committed bool) {
 					a.gitToast(fmt.Sprintf(i18n.T("已提交并推送到 %s"), act.Remote), "", "", nil)
 				}
 			})
-		})
-	}, func(err error) { a.gitFailedAway(sp, gitPushing, err, cfg) })
+		}, func() { away(err) })
+	}, away)
 }
 
 // gitPull brings in what the remote has: its commits come in one after
@@ -1285,6 +1375,7 @@ func (a *App) gitPull() {
 		by    string
 		err   error
 	}
+	away := func(r result) { a.gitFailedAway(sp, gitPulling, r.err, cfg) }
 	gitRun(a, gitPulling, func(ctx context.Context, root string) result {
 		res, err := spacegit.Pull(ctx, root, cfg)
 		r := result{PullResult: res, err: err}
@@ -1353,8 +1444,8 @@ func (a *App) gitPull() {
 					a.gitToast(gitPlural("已拉取 %d 个新提交", r.count), sub, "", nil)
 				}
 			})
-		})
-	}, func(r result) { a.gitFailedAway(sp, gitPulling, r.err, cfg) })
+		}, func() { away(r) })
+	}, away)
 }
 
 // gitNoBranchToast tells that the remote has nothing for the current branch,
@@ -1486,7 +1577,7 @@ func (a *App) gitDiscardFile(rel string) {
 			a.notify("「%s」没有被删除，它现在叫「%s」。", rel, is)
 			return
 		}
-		if _, err := os.Lstat(full); err == nil { // only Git leaves it out
+		if info, err := os.Lstat(full); err == nil && !info.IsDir() { // only Git leaves it out
 			a.notify("「%s」还在文件夹里，不需要恢复。", gitFileName(rel))
 			return
 		}
@@ -1670,6 +1761,11 @@ func (a *App) gitRewindTo(node spacegit.CommitNode, from ui.Element) {
 		after int
 		err   error
 	}
+	failed := func(r result) {
+		if r.err != nil {
+			a.notify("回到旧版本失败。%v", gitWhy(r.err))
+		}
+	}
 	gitRun(a, gitWorking, func(_ context.Context, root string) result {
 		tip := head
 		if infos, err := spacegit.ListBranches(root); err == nil {
@@ -1699,7 +1795,7 @@ func (a *App) gitRewindTo(node spacegit.CommitNode, from ui.Element) {
 		a.refreshTree()
 		if r.err != nil {
 			a.gitEnd(d, gitCue{})
-			a.notify("回到旧版本失败。%v", gitWhy(r.err))
+			failed(r)
 			return
 		}
 		a.closeReviews(sp)
@@ -1721,7 +1817,7 @@ func (a *App) gitRewindTo(node spacegit.CommitNode, from ui.Element) {
 		a.gitLater(260, func() {
 			a.gitToast(gitFill(i18n.T("已回到%s的版本"), when), sub, back, func() { a.gitSwitchBranch(old) })
 		})
-	})
+	}, failed)
 }
 
 // gitCurrentBranch is the branch the open version is on, empty for none.
@@ -1755,6 +1851,11 @@ func (a *App) gitSwitchBranch(name string) {
 		kept string
 		err  error
 	}
+	failed := func(r result) {
+		if r.err != nil {
+			a.notify("切换分支失败。%v", gitWhy(r.err))
+		}
+	}
 	run := func() {
 		if a.gitReady() == nil {
 			return
@@ -1779,7 +1880,7 @@ func (a *App) gitSwitchBranch(name string) {
 			a.refreshTree()
 			if r.err != nil {
 				a.gitEnd(d, gitCue{})
-				a.notify("切换分支失败。%v", gitWhy(r.err))
+				failed(r)
 				return
 			}
 			p.expanded = ""
@@ -1794,7 +1895,7 @@ func (a *App) gitSwitchBranch(name string) {
 				a.gitToast(fmt.Sprintf(i18n.T("已切换到 %s"), name), fmt.Sprintf(i18n.T("刚才的提交不在任何分支上，已经放进新分支 %s"), r.kept), "", nil)
 			}
 			a.gitLater(420, a.gitRevealHead)
-		})
+		}, failed)
 	}
 	a.gitTab(false)
 	if p.commits.rows[gitFoldKey(name)] == nil {

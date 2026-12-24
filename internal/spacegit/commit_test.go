@@ -2,6 +2,7 @@ package spacegit
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
+	format "github.com/go-git/go-git/v5/plumbing/format/config"
 	"github.com/go-git/go-git/v5/plumbing/format/index"
 	"github.com/go-git/go-git/v5/plumbing/object"
 )
@@ -78,6 +80,8 @@ func TestFileOutOfTheIndex(t *testing.T) {
 	if got := changes(); len(got) != 0 {
 		t.Fatalf("nothing changed, got %+v", got)
 	}
+	must(t, CreateBranch(root, "idea"))
+	switchTo(t, root, "main") // there is nothing to commit first
 	writeTestFile(t, root, "a.md", "one\ntwo\n")
 	if got := changes(); len(got) != 1 || got[0] != (FileChange{Path: "a.md", Status: StatusModified, Added: 1}) {
 		t.Fatalf("got %+v", got)
@@ -96,6 +100,54 @@ func TestFileOutOfTheIndex(t *testing.T) {
 	writeTestFile(t, root, ".gitignore", "a.md\n")
 	if got := changes(); len(got) != 2 || got[1].Path != "a.md" || got[1].Status != StatusDeleted {
 		t.Fatalf("got %+v", got)
+	}
+}
+
+// A merge is committed from the index, and has all documents nevertheless.
+func TestMergeAfterAnotherProgramChangedTheIndex(t *testing.T) {
+	t.Parallel()
+	a, b := remotePair(t)
+	commitFile(t, a, "more.md", "more\n", "More")
+	push(t, a)
+	commitFile(t, b, "mine.md", "mine\n", "Mine")
+	want := readAll(t, b)
+	want["more.md"] = "more\n"
+	inTerminalIndex(t, b, func(idx *index.Index) {
+		idx.Entries = slices.DeleteFunc(idx.Entries, func(e *index.Entry) bool { return e.Name == "doc.md" })
+		e := *idx.Entries[0]
+		e.Name = "never-was.md" // added and deleted since
+		idx.Entries = append(idx.Entries, &e)
+	})
+	if st, err := Status(b); err != nil || len(st.Changes) != 0 {
+		t.Fatalf("status: %+v, %v", st.Changes, err)
+	}
+	if res := pull(t, b); !res.AutoMerged {
+		t.Fatalf("pull: %+v", res)
+	}
+	if got := filesAt(t, b, headOf(t, b)); !maps.Equal(got, want) {
+		t.Fatalf("committed %q, want %q", got, want)
+	}
+	if st, err := Status(b); err != nil || len(st.Changes) != 0 {
+		t.Fatalf("status: %+v, %v", st.Changes, err)
+	}
+}
+
+// Where files do not show who may run them, all of them may look alike.
+func TestCommitWithoutModes(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	must(t, Init(root))
+	must(t, editConfig(root, func(cfg *format.Config) { cfg.Section("core").SetOption("filemode", "false") }))
+	writeTestFile(t, root, "a.md", "a\n")
+	must(t, os.Chmod(filepath.Join(root, "a.md"), 0o755))
+	c, err := CommitAll(root, "A", "", "", "")
+	must(t, err)
+	repo, err := openRepo(root)
+	must(t, err)
+	files, err := commitFiles(repo, plumbing.NewHash(c.Hash))
+	must(t, err)
+	if got := files["a.md"].Mode; got != filemode.Regular {
+		t.Fatalf("the document is a script: %v", got)
 	}
 }
 
@@ -270,8 +322,13 @@ func TestLineEndingsOfWindows(t *testing.T) {
 	t.Parallel()
 	a, b := remotePair(t)
 	writeTestFile(t, b, "doc.md", "one\r\ntwo\r\nthree\r\nfour\r\nfive\r\n")
-	if st, err := Status(b); err != nil || len(st.Changes) != 0 {
-		t.Fatalf("status: %+v, %v", st.Changes, err)
+	for _, listed := range []bool{true, false} { // or taken out of the index alone
+		if !listed {
+			inTerminalIndex(t, b, func(idx *index.Index) { idx.Entries = nil })
+		}
+		if st, err := Status(b); err != nil || len(st.Changes) != 0 {
+			t.Fatalf("listed %v: status: %+v, %v", listed, st.Changes, err)
+		}
 	}
 	c := commitFile(t, b, "doc.md", "one\r\ntwo\r\nthree\r\nfour\r\nFIVE\r\n", "Five")
 	if got := filesAt(t, b, c)["doc.md"]; got != "one\ntwo\nthree\nfour\nFIVE\n" {
@@ -303,6 +360,12 @@ func TestLineEndingsOfWindows(t *testing.T) {
 	}
 	if got := readTestFile(t, b, "win.md"); got != "one\r\n2\r\n3\r\nfour\r\n" {
 		t.Fatalf("merged: %q", got)
+	}
+	// A renamed document is the same one.
+	must(t, os.Remove(filepath.Join(b, "doc.md")))
+	c = commitFile(t, b, "renamed.md", "ONE\r\ntwo\r\nthree\r\nfour\r\nFIVE\r\n", "Rename")
+	if got := filesAt(t, b, c)["renamed.md"]; got != "ONE\ntwo\nthree\nfour\nFIVE\n" {
+		t.Fatalf("committed %q", got)
 	}
 	// Older texts are not in UTF-8: 会议\n记录\n in GBK.
 	commitFile(t, b, "gbk.txt", "\xbb\xe1\xd2\xe9\n\xbc\xc7\xc2\xbc\n", "In GBK")

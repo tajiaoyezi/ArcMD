@@ -25,7 +25,12 @@ func (a *App) awayFiles(sp *space.Space, rels ...string) map[string]bool {
 	if sp == nil || sp.IsExternal() || len(rels) == 0 {
 		return nil
 	}
-	if a.gitPanel.running[sp.ID] == 0 {
+	p := &a.gitPanel
+	busy := p.busy
+	if p.spaceID != sp.ID {
+		busy = p.away[sp.ID].busy
+	}
+	if p.running[sp.ID] == 0 || busy == gitPushing { // which changes no files
 		return spacegit.Elsewhere(sp.Root, rels)
 	}
 	all := make(map[string]bool, len(rels))

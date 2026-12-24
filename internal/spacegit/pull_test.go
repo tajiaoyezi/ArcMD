@@ -17,6 +17,7 @@ import (
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
+	"github.com/go-git/go-git/v5/plumbing/format/index"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/go-git/go-git/v5/plumbing/protocol/packp"
 	"github.com/go-git/go-git/v5/plumbing/transport"
@@ -113,6 +114,18 @@ func TestPullIntoAnEmptySpace(t *testing.T) {
 	c := commitFile(t, root, "x.md", "x\n", "X")
 	if st, err := Status(root); err != nil || st.Branch != "draft" || st.HeadHash != c || len(st.Branches) != 1 {
 		t.Fatalf("status: %+v, %v", st, err)
+	}
+	// So may one in a space that has others, and those keep their commits.
+	root = begin("main")
+	c = commitFile(t, root, "x.md", "x\n", "X")
+	repo := inTerminalIndex(t, root, func(idx *index.Index) { idx.Entries = nil })
+	must(t, repo.Storer.SetReference(plumbing.NewSymbolicReference(plumbing.HEAD, "refs/heads/draft")))
+	must(t, os.Remove(filepath.Join(root, "x.md")))
+	if res := pull(t, root); !res.NoBranch || !slices.Equal(res.Others, []string{"main"}) {
+		t.Fatalf("pull: %+v", res)
+	}
+	if ref, err := repo.Reference("refs/heads/main", false); err != nil || ref.Hash().String() != c {
+		t.Fatalf("main is %v, %v, want %s", ref, err, c)
 	}
 }
 

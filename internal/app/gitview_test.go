@@ -506,6 +506,24 @@ func TestGitDiscardKeepsWhatWasWritten(t *testing.T) {
 			t.Fatal("the file changed")
 		}
 	})
+	t.Run("a file whose place a folder took", func(t *testing.T) {
+		d := newGitDemo(t)
+		full := filepath.Join(d.root, filepath.FromSlash(gitDemoMinutes))
+		text := d.read(gitDemoMinutes)
+		d.must(os.Remove(full))
+		d.write(gitDemoMinutes+"/一.md", "# 一\n")
+		d.show()
+		d.a.gitDiscardFile(gitDemoMinutes)
+		if !d.soon("放弃「周会纪要」的改动失败。「" + gitDemoMinutes + "」在这里是文件夹，在那个版本里是文件。") {
+			t.Errorf("told %q", d.tt.Texts())
+		}
+		d.must(os.Remove(filepath.Join(full, "一.md")))
+		d.a.refreshGitState(true)
+		d.a.gitDiscardFile(gitDemoMinutes)
+		if d.settle(); d.read(gitDemoMinutes) != text {
+			t.Fatal("it did not come back")
+		}
+	})
 
 	t.Run("no", func(t *testing.T) {
 		d := setUp(t)
