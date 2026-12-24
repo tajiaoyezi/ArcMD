@@ -20,6 +20,7 @@ import (
 	model "github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/fsutil"
+	"github.com/Ciao1019/ArcMD/internal/history"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/merge"
 	"github.com/Ciao1019/ArcMD/internal/space"
@@ -47,7 +48,8 @@ type mergeWords struct {
 	name         string
 	take         string // its text, on a button
 	rest, taken  string // its text taken wherever nothing was decided, and in one place
-	gone, cut    string // it has nothing in a place, and that was taken
+	gone, cut    string // it has nothing in a place any more, and that was taken
+	none         string // it has nothing there, and maybe never had
 	goneFile     string
 	from         string // its change was taken without asking
 	emptied      string // and that took something out
@@ -59,31 +61,31 @@ var (
 	mergeLocalWords = mergeWords{
 		icon: iconLaptop, name: "本机", take: "采用本机",
 		rest: "剩下的都采用本机的写法", taken: "已采用本机的写法",
-		gone: "本机已经没有这一段", cut: "已按本机删掉这段", goneFile: "本机已经删除这个文件",
+		gone: "本机已经没有这一段", none: "本机没有这一段", cut: "已按本机删掉这段", goneFile: "本机已经删除这个文件",
 		from: "来自本机，已自动合并", emptied: "本机删掉了这里的内容，已自动合并", auto: "本机的改动，已自动合并", autoAt: "本机%s的改动，已自动合并", undone: "已撤销本机的改动",
 	}
 	mergeSides = map[mergeSource][2]mergeWords{
 		mergeGit: {mergeLocalWords, {
 			icon: iconCloud, name: "远端", take: "采用远端",
 			rest: "剩下的都采用远端的写法", taken: "已采用远端的写法",
-			gone: "远端已经没有这一段", cut: "已按远端删掉这段", goneFile: "远端已经删除这个文件",
+			gone: "远端已经没有这一段", none: "远端没有这一段", cut: "已按远端删掉这段", goneFile: "远端已经删除这个文件",
 			from: "来自远端，已自动合并", emptied: "远端删掉了这里的内容，已自动合并", auto: "远端的改动，已自动合并", autoAt: "远端%s的改动，已自动合并", undone: "已撤销远端的改动",
 		}},
 		mergeCloud: {mergeLocalWords, {
 			icon: iconCloud, name: "云端", take: "采用云端",
 			rest: "剩下的都采用云端的写法", taken: "已采用云端的写法",
-			gone: "云端已经没有这一段", cut: "已按云端删掉这段", goneFile: "云端已经删除这个文件",
+			gone: "云端已经没有这一段", none: "云端没有这一段", cut: "已按云端删掉这段", goneFile: "云端已经删除这个文件",
 			from: "来自云端，已自动合并", emptied: "云端删掉了这里的内容，已自动合并", auto: "云端的改动，已自动合并", autoAt: "云端%s的改动，已自动合并", undone: "已撤销云端的改动",
 		}},
 		mergeDisk: {{
 			icon: iconPencil, name: "这里的修改", take: "采用这里的修改",
 			rest: "剩下的都采用这里的修改", taken: "已采用这里的修改",
-			gone: "这里已经删掉这一段", cut: "已按这里的修改删掉这段",
+			gone: "这里已经删掉这一段", none: "这里没有这一段", cut: "已按这里的修改删掉这段",
 			from: "来自这里的修改，已自动合并", emptied: "这里的修改删掉了这段内容，已自动合并", auto: "这里的改动，已自动合并", undone: "已撤销这里的改动",
 		}, {
 			icon: iconFile, name: "磁盘上的文件", take: "采用磁盘上的文件",
 			rest: "剩下的都采用磁盘上的文件", taken: "已采用磁盘上的文件",
-			gone: "磁盘上的文件已经没有这一段", cut: "已按磁盘上的文件删掉这段",
+			gone: "磁盘上的文件已经没有这一段", none: "磁盘上的文件没有这一段", cut: "已按磁盘上的文件删掉这段",
 			from: "来自磁盘上的文件，已自动合并", emptied: "磁盘上的文件删掉了这段内容，已自动合并", auto: "磁盘上的改动，已自动合并", autoAt: "磁盘上%s的改动，已自动合并", undone: "已撤销磁盘上的改动",
 		}},
 	}
@@ -212,22 +214,24 @@ type docMerge struct {
 	ed       *editor.Editor // shows page
 	page     mergePage
 	passages map[string]*passage
-	drafts   map[*mergePlace]*editor.Editor // what the user writes, used or not
-	wrote    map[*mergePlace]int            // how often it was used
+	wrote    map[*mergePlace]int // how often the user's own text was used
 	writing  *mergePlace
 	at       *mergePlace // where ↑ and ↓ went last
 	took     map[*mergePlace]time.Time
 	held     int    // how many places the strip counts while they are decided at once
+	rest     int    // grows as that begins or ends
 	failed   string // why it could not be saved
 	reads    int    // how often the versions were put together
+	lost     int    // which time something that was decided did not fit any more
 	pictures int    // grows as one of them comes in
 	gen      int    // grows as the page changes
 }
 
-// mergeAt is the merge of a file, open or not.
-func (a *App) mergeAt(source mergeSource, sp *space.Space, rel string) *docMerge {
+// mergeAt is the merge that settles c, open or not. A file can have a conflict
+// of its own and one with every copy of it.
+func (a *App) mergeAt(c conflict) *docMerge {
 	for _, m := range a.merges {
-		if m.source == source && m.space == sp && m.rel == rel {
+		if m.source == c.source && m.space == c.space && m.rel == c.rel && m.cloud.ConflictCopyPath == c.cloud.ConflictCopyPath {
 			return m
 		}
 	}
@@ -271,14 +275,77 @@ func (a *App) dropMerges() {
 	a.merges = slices.DeleteFunc(a.merges, func(m *docMerge) bool {
 		switch {
 		case a.state.Get(m.space.ID) != m.space:
+			m.gone(false)
 			return true
 		case !m.known():
 			return false // it goes on when its space shows again
 		case m.stays():
 			return a.mergeNote == nil || a.conflictsLeft(m.source) == 0
+		case m.ended || m.waits():
+			return false
 		}
-		return !m.ended && !m.waits()
+		m.gone(false)
+		return true
 	})
+}
+
+// gone tells what became of the text the user wrote for a conflict that is
+// over without it, or with say that it is over.
+func (m *docMerge) gone(say bool) {
+	title := i18n.T("「%s」的冲突已经不在了")
+	if m.hasOwn() {
+		m.keepOwn(title)
+	} else if say {
+		m.a.gitToast(fmt.Sprintf(title, vault.Title(m.rel)), "", "", nil)
+	}
+}
+
+// hasOwn reports whether the user wrote a part of m's file.
+func (m *docMerge) hasOwn() bool {
+	return m.mergeText != nil && slices.ContainsFunc(m.places, (*mergePlace).wantsOwn)
+}
+
+// recordOwn puts the file as the user wanted it into its versions.
+func (m *docMerge) recordOwn() error {
+	for _, p := range m.places {
+		if p.choice == chooseNone && p.writes() {
+			m.write(p, p.draft.Committed())
+		}
+	}
+	text, err := m.asFile(m.text())
+	if err != nil {
+		return err
+	}
+	return history.Record(m.a.historyRoot(m.space), m.rel, text, time.Now(), true)
+}
+
+// recordMerges keeps what the user wrote for conflicts that are not settled
+// yet, as ArcMD closes and forgets it.
+func (a *App) recordMerges() {
+	for _, m := range a.merges {
+		if !m.ended && m.hasOwn() {
+			_ = m.recordOwn() // nothing can be told any more
+		}
+	}
+}
+
+// keepOwn keeps the file as the user wanted it, for they wrote a part of it
+// that is not used. title says why, with a %s for the name.
+func (m *docMerge) keepOwn(title string) {
+	a, sp, rel := m.a, m.space, m.rel
+	if err := m.recordOwn(); err != nil {
+		a.notify("你写的内容没有存进版本历史。%v", saveProblem(err))
+		return
+	}
+	show, action := func() { a.openAnywhere(sp.ID, rel, func(*document) { a.openVersions() }) }, i18n.T("查看")
+	if a.state.Get(sp.ID) != sp || !vault.IsDocument(rel) {
+		show, action = nil, ""
+	}
+	a.undos = append(a.undos, ui.Toast{
+		ID: "merge-own:" + sp.ID + ":" + rel, Title: fmt.Sprintf(title, vault.Title(rel)), Description: i18n.T("你写的内容已经存进版本历史"),
+		Timeout: undoTimeout, Action: action, OnAction: show,
+	})
+	a.modelChanged()
 }
 
 // stays reports whether m, which is over, keeps the page until the user goes
@@ -311,13 +378,20 @@ func (m *docMerge) waits() bool {
 		_, ok := a.gitConflictAt(m.rel)
 		return ok && m.space == a.gitSpace()
 	case mergeDisk:
+		// It is another one when both sides began with another text.
 		d := a.residentDocument(m.space.ID, m.rel)
-		return d != nil && d.conflict
+		return d != nil && d.conflict && (m.mergeText == nil || m.mergeText.texts[0] == mergeSourceText(m.rel, d.diskText))
 	}
 	if copy := m.cloud.ConflictCopyPath; copy != "" {
 		return inSpace(m.space, copy) && inSpace(m.space, m.rel)
 	}
-	return slices.ContainsFunc(a.loadPersistedConflicts(), func(it persistedConflict) bool { return it.SpaceID == m.space.ID && it.Path == m.rel })
+	return slices.ContainsFunc(a.loadPersistedConflicts(), m.about)
+}
+
+// about reports whether it is the conflict of m, by now maybe with another
+// version of the cloud's.
+func (m *docMerge) about(it persistedConflict) bool {
+	return it.SpaceID == m.space.ID && it.Path == m.rel && it.ConflictCopyPath == m.cloud.ConflictCopyPath
 }
 
 // inSpace reports whether the folder of sp has the file rel, as far as that is
@@ -373,10 +447,13 @@ func (a *App) settle(c conflict, d *document, came bool) {
 	a.dropMerges()
 	own := d != nil && d.space == c.space && d.rel == c.rel
 	if own && c.source != mergeDisk && a.conflictLocked(c) {
+		if _, known := a.conflictOf(d); !known { // or the strip says so
+			a.notify("两边都改过，但这篇文档已锁定，解锁后才能合并")
+		}
 		a.modelChanged()
-		return // the strip says so
+		return
 	}
-	m := a.mergeAt(c.source, c.space, c.rel)
+	m := a.mergeAt(c)
 	if m == nil {
 		m = &docMerge{a: a, source: c.source, space: c.space, rel: c.rel}
 		a.merges = append(a.merges, m)
@@ -392,7 +469,7 @@ func (a *App) settle(c conflict, d *document, came bool) {
 		a.withDocument(d, a.toggleSource)
 	}
 	m.read()
-	if len(m.places) == 0 && (c.source == mergeGit || len(m.autos) == 0) {
+	if len(m.places) == 0 && (c.source == mergeGit || len(m.autos) == 0) && m.ready() {
 		m.finish()
 		return
 	}
@@ -408,7 +485,8 @@ func (m *docMerge) show() {
 			other.open = false
 		}
 	}
-	m.open, m.ended, m.at, m.writing, m.held = true, false, nil, nil, 0
+	m.open, m.ended, m.at, m.writing = true, false, nil, nil
+	m.stopRest()
 	m.begun = m.whole != nil
 	if m.own() && m.ed != nil && d != nil && d.ed != nil {
 		m.ed.SetScrollYImmediate(d.ed.Scroll.Y())
@@ -477,6 +555,11 @@ func mergeSourceText(rel, text string) string {
 			return editor.ExportMarkdown(doc)
 		}
 	}
+	if vault.IsMarkdown(rel) {
+		// Some programs put a mark before the first line. It hides the YAML, and
+		// makes two of what both sides have.
+		text = strings.TrimPrefix(text, "\ufeff")
+	}
 	return text
 }
 
@@ -495,12 +578,7 @@ func countPlaces(conflicts []spacegit.MergeConflict) map[string]int {
 			counts[cf.Path] = n.(int)
 			continue
 		}
-		blocks := blockLines
-		if !mergesText(cf.Path) {
-			blocks = nil
-		}
-		texts := mergeTexts(cf.Path, [3]string{cf.BaseText, cf.LocalText, cf.RemoteText})
-		parts, _ := merge.Places(texts[0], texts[1], texts[2], blocks)
+		parts, _ := mergeParts(fileName(cf.Path), mergeTexts(cf.Path, [3]string{cf.BaseText, cf.LocalText, cf.RemoteText}))
 		n := 0
 		for _, part := range parts {
 			if part.Conflict {
@@ -514,33 +592,50 @@ func countPlaces(conflicts []spacegit.MergeConflict) map[string]int {
 }
 
 // read puts the versions together, unless they are as they were. What the user
-// decided stays wherever the texts did.
-func (m *docMerge) read() (changed bool) {
+// decided stays. Where it is about something else by now, they are told.
+func (m *docMerge) read() {
 	texts := m.texts()
 	if m.mergeText != nil && texts == m.from {
-		return false
+		return
 	}
-	name := ""
-	if !mergesText(m.rel) {
-		name = path.Base(m.rel)
+	var next mergeAgain
+	if m.mergeText != nil {
+		next = m.again(texts)
+	} else {
+		next.mergeText = newMergeText(texts[0], texts[1], texts[2], fileName(m.rel))
 	}
-	next := newMergeText(texts[0], texts[1], texts[2], name)
-	drafts := map[*mergePlace]*editor.Editor{}
-	if was := m.mergeText; was != nil {
-		next.carry(was)
-		for _, p := range next.places {
-			if ed := m.drafts[was.same(p)]; ed != nil {
-				drafts[p] = ed
-			}
-		}
+	m.reads++
+	if len(next.lost)+next.redone > 0 {
+		m.lost = m.reads
+		m.tellLost(next)
 	}
-	m.mergeText, m.from, m.at, m.writing = next, texts, nil, nil
-	m.passages, m.drafts = map[string]*passage{}, drafts
+	typing := m.writing != nil && m.writing.draft.Focused()
+	m.mergeText, m.from, m.at, m.writing = next.mergeText, texts, next.now[m.at], next.now[m.writing]
+	m.passages = map[string]*passage{}
 	m.wrote, m.took = map[*mergePlace]int{}, map[*mergePlace]time.Time{}
 	m.files = &document{space: m.space, rel: m.rel, onImageChange: m.pictureCame}
-	m.reads++
+	m.changed = m.by()
 	m.put()
-	return true
+	if typing && m.writing != nil {
+		m.writing.draft.Focus()
+	}
+}
+
+// tellLost says that the file was changed under what the user decided, and
+// where the text is that they wrote.
+func (m *docMerge) tellLost(next mergeAgain) {
+	title, own := i18n.T("「%s」刚才又被改过，请再看一遍"), ""
+	for _, p := range next.lost {
+		switch {
+		case !p.wantsOwn() || p == m.writing && next.now[p] != nil:
+		case next.now[p] == nil:
+			m.keepOwn(title)
+			return
+		default:
+			own = i18n.T("你写的内容还在，点「自己改」就能看到")
+		}
+	}
+	m.a.gitToast(fmt.Sprintf(title, vault.Title(m.rel)), own, "", nil)
 }
 
 func (m *docMerge) pictureCame() {
@@ -631,13 +726,17 @@ func (m *docMerge) goOn(part float32) {
 }
 
 // chooseRest takes the text of a side wherever nothing was decided, one place
-// after another. The strip counts them when that is done.
+// after another. The strip counts them when that is done, within 3 seconds
+// however many there are.
 func (m *docMerge) chooseRest(side int) {
 	left := m.left()
+	m.stopRest()
 	m.writing, m.held = nil, len(left)
+	run := m.rest
+	step := min(170, 3000/float32(max(len(left), 1)))
 	for i, p := range left {
-		m.a.after(float32(i)*170, func() {
-			if m.held == 0 {
+		m.a.after(float32(i)*step, func() {
+			if m.rest != run {
 				return
 			}
 			if i == len(left)-1 {
@@ -651,6 +750,11 @@ func (m *docMerge) chooseRest(side int) {
 			}
 		})
 	}
+}
+
+func (m *docMerge) stopRest() {
+	m.held = 0
+	m.rest++
 }
 
 func (a *App) clockNow() time.Time {
@@ -710,13 +814,25 @@ func (m *docMerge) visit(p *mergePlace) {
 	a.openAnywhere(d.space.ID, d.rel, func(*document) { m.goTo(p) })
 }
 
+// leavesOut reports whether to take side k where it has nothing leaves out what
+// this device may never have had, and does not delete it.
+func (m *docMerge) leavesOut(k int) bool { return k == 0 && m.apart() }
+
+// cutName says what it is to take side k where it has nothing.
+func (m *docMerge) cutName(k int) string {
+	if m.leavesOut(k) {
+		return i18n.T("不要这段")
+	}
+	return i18n.T("删掉这段")
+}
+
 // choiceName says in few words what was decided in p.
 func (m *docMerge) choiceName(p *mergePlace) string {
 	switch p.choice {
 	case chooseLocal, chooseRemote:
 		k := int(p.choice - chooseLocal)
 		if p.sides[k].gone() {
-			return i18n.T("删掉这段")
+			return m.cutName(k)
 		}
 		return i18n.T(m.words()[k].take)
 	case chooseBoth:
@@ -763,7 +879,8 @@ func (m *docMerge) close() {
 			d.ed.LocateAnchorAt(editor.SourceAnchor{BlockID: id}, 0, y, false)
 		}
 	}
-	m.open, m.held = false, 0
+	m.open = false
+	m.stopRest()
 	m.a.modelChanged()
 }
 
@@ -857,16 +974,17 @@ func (m *docMerge) strip() docStrip {
 func (m *docMerge) says() docStrip {
 	later := stripButton{do: stripDoLater, label: i18n.T("以后再说")}
 	finish := stripButton{do: stripDoFinish, label: i18n.T("完成合并"), primary: true, off: !m.ready()}
-	if m.whole != nil {
+	switch {
+	case m.whole == nil && m.failed != "":
+		return docStrip{tone: stripFailed, icon: iconAlert, text: fmt.Sprintf(i18n.T("没有保存成功：%s。你的选择都还在"), m.failed),
+			buttons: [3]stripButton{{do: stripDoFinish, label: i18n.T("重试"), primary: true, off: !m.ready()}}}
+	case m.locked():
+		return lockedStrip()
+	case m.whole != nil:
 		return docStrip{tone: stripWarn, icon: iconAlert, text: m.whole.text(m), buttons: [3]stripButton{later}}
 	}
 	left := max(m.held, len(m.left()))
 	switch {
-	case m.failed != "":
-		return docStrip{tone: stripFailed, icon: iconAlert, text: fmt.Sprintf(i18n.T("没有保存成功：%s。你的选择都还在"), m.failed),
-			buttons: [3]stripButton{{do: stripDoFinish, label: i18n.T("重试"), primary: true, off: !m.ready()}}}
-	case m.own() && !m.ended && m.a.conflictLocked(m.conflict()):
-		return lockedStrip()
 	case left > 0:
 		finish.off = true
 		return docStrip{tone: stripWarn, icon: iconAlert, text: gitPlural("还有 **%d** 处需要你决定", left), steps: true,
@@ -880,6 +998,10 @@ func (m *docMerge) says() docStrip {
 	}
 	return docStrip{tone: stripOK, icon: iconCheck, text: text, buttons: [3]stripButton{later, finish}}
 }
+
+// locked reports whether m is to change the document of the page, and that is
+// locked.
+func (m *docMerge) locked() bool { return m.own() && !m.ended && m.a.conflictLocked(m.conflict()) }
 
 func lockedStrip() docStrip {
 	return docStrip{tone: stripWarn, icon: iconLock, text: i18n.T("两边都改过，但这篇文档已锁定，解锁后才能合并"),
@@ -934,7 +1056,7 @@ func (a *App) offerStrip(d *document) docStrip {
 		return docStrip{}
 	case c.source == mergeDisk:
 		st := docStrip{tone: stripWarn, icon: iconAlert, text: i18n.T("文件在别处改过，这里还有没保存的修改")}
-		if a.mergeAt(c.source, c.space, c.rel) != nil {
+		if a.mergeAt(c) != nil {
 			st.buttons[0] = settle // the user put it off
 			return st
 		}
@@ -1067,7 +1189,7 @@ func (m *docMerge) ready() bool { return m.source != mergeGit || m.ended || m.a.
 // finish saves what was decided.
 func (m *docMerge) finish() {
 	a := m.a
-	if m.mergeText == nil || m.ended || !m.waits() || a.conflictLocked(m.conflict()) || len(m.left()) > 0 || !m.ready() {
+	if m.mergeText == nil || m.ended || a.conflictLocked(m.conflict()) || len(m.left()) > 0 || !m.ready() {
 		return
 	}
 	for tries := 0; ; tries++ {
@@ -1123,11 +1245,16 @@ func (m *docMerge) outdated() bool {
 	if d := a.residentDocument(m.space.ID, m.rel); d != nil {
 		a.withDocument(d, a.checkDisk)
 	}
-	if d := a.residentDocument(m.space.ID, m.rel); !m.waits() || d != nil && d.conflict && m.source != mergeDisk {
+	if !m.waits() {
+		a.merges = slices.DeleteFunc(a.merges, func(other *docMerge) bool { return other == m })
+		m.gone(true)
+		return true
+	}
+	if d := a.residentDocument(m.space.ID, m.rel); d != nil && d.conflict && m.source != mergeDisk {
 		a.modelChanged()
 		return true // the strip of the document tells what happened
 	}
-	if m.read(); m.reads == reads || m.open && len(m.left()) == 0 {
+	if m.read(); m.lost <= reads && (m.reads == reads || m.open && len(m.left()) == 0) {
 		return false
 	}
 	m.show()
@@ -1142,25 +1269,27 @@ func (m *docMerge) save(text string) error {
 		a.withDocument(d, func() { err = d.saveMerged(text) })
 		return err
 	}
-	if isArcmdFile(m.rel) {
-		var err error
-		if text, err = editor.ImportMarkdown(text).EncodeFile(); err != nil {
-			return err
-		}
-	} else if vault.IsDatabase(m.rel) {
-		var err error
-		if text, err = database.RefreshSnapshot(m.space.Root, m.rel, text, time.Now()); err != nil {
-			return err
-		}
-	} else {
-		was, _ := vault.Read(m.space.Root, m.rel)
-		text = editor.NormalizeLineEndings(text, editor.ResolveLineEnding(a.lineEndingPref(), was))
+	text, err := m.asFile(text)
+	if err != nil {
+		return err
 	}
 	defer fsutil.Exclusive()()
 	if m.texts() != m.from {
 		return errConflict
 	}
 	return vault.Write(m.space.Root, m.rel, text)
+}
+
+// asFile is text as the file has it.
+func (m *docMerge) asFile(text string) (string, error) {
+	switch {
+	case isArcmdFile(m.rel):
+		return editor.ImportMarkdown(text).EncodeFile()
+	case vault.IsDatabase(m.rel):
+		return database.RefreshSnapshot(m.space.Root, m.rel, text, time.Now())
+	}
+	was, _ := vault.Read(m.space.Root, m.rel)
+	return editor.NormalizeLineEndings(text, editor.ResolveLineEnding(m.a.lineEndingPref(), was)), nil
 }
 
 // saveProblem says why a file could not be written. The strip is over the
@@ -1330,7 +1459,7 @@ func (a *App) refreshMerges() {
 		}
 		if m.source == mergeCloud {
 			for _, cf := range a.loadPersistedConflicts() {
-				if cf.SpaceID == m.space.ID && cf.Path == m.rel {
+				if m.about(cf) {
 					m.cloud = cf
 				}
 			}
@@ -1423,14 +1552,15 @@ func (m *docMerge) readWhole(done func()) {
 // take takes a side whole.
 func (m *docMerge) take(side int) {
 	a := m.a
-	if m.whole == nil || m.whole.chosen != 0 || a.gitReady() == nil {
+	if m.whole == nil || m.whole.chosen != 0 || a.gitReady() == nil || m.locked() {
 		return
 	}
-	m.whole.chosen = side + 1
+	whole := m.whole
+	whole.chosen = side + 1
 	m.a.modelChanged()
 	a.after(700, func() {
-		if a.gitReady() == nil || !m.waits() {
-			m.whole.chosen = 0
+		if !m.open || m.whole != whole || a.gitReady() == nil || !m.waits() || m.locked() {
+			whole.chosen = 0
 			a.modelChanged()
 			return
 		}

@@ -100,6 +100,27 @@ func TestThreeWayBaselessSyntheticAnchors(t *testing.T) {
 	}
 }
 
+// Blank lines are no reason to take one paragraph for another.
+func TestThreeWayMatchesTextBeforeBlankLines(t *testing.T) {
+	const above, below = "Added above.\n\n", "\nAdded below.\n"
+	s := NewSession("", "# T\n\n"+above+"Shared.\n", "# T\n\nShared.\n"+below)
+	var got []string
+	for _, ch := range s.Chunks {
+		if ch.Kind == ChunkConflict {
+			got = append(got, JoinLines(ch.LeftLines, true)+"|"+JoinLines(ch.RightLines, true))
+		}
+	}
+	if want := []string{above + "|", "|" + below}; !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	// One side put a paragraph elsewhere, the other one changed it.
+	s = NewSession("A\n\nB\n\nC\n", "A\n\nC\n\nD\n", "A\n\nB\n\nC, changed\n")
+	s.ApplyNonConflicting()
+	if got := s.ResultText(); s.UnresolvedConflicts() > 1 || strings.Contains(sideText(s, true), "C\n") {
+		t.Fatalf("%d conflicts, %q", s.UnresolvedConflicts(), got)
+	}
+}
+
 // Changes far apart in a long text are places of their own.
 func TestThreeWayLongText(t *testing.T) {
 	text := func(changed map[int]string) string {

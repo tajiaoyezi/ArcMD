@@ -47,7 +47,11 @@ func NewSession(baseText, localText, remoteText string) *Session {
 	remote := SplitLines(remoteText)
 
 	// What a document says about itself at its top is not compared with its text.
+	// The blank line below comes and goes with it.
 	b, l, r := FrontMatter(base), FrontMatter(local), FrontMatter(remote)
+	if (l == 0) != (r == 0) {
+		b, l, r = b+blankAfter(base, b), l+blankAfter(local, l), r+blankAfter(remote, r)
+	}
 
 	marks := [2][]mark{marksOf(local[l:]), marksOf(remote[r:])}
 	texts := [3]passage{
@@ -60,22 +64,41 @@ func NewSession(baseText, localText, remoteText string) *Session {
 	// same filename before their first sync), synthesize common LCS lines of
 	// local and remote as the anchor spine so unchanged paragraphs are not
 	// painted as one monolithic conflict block.
-	if len(base) == 0 && len(local) > 0 && len(remote) > 0 {
+	apart := len(base) == 0 && len(local) > 0 && len(remote) > 0
+	if apart {
 		base = sameProperties(local[:l], remote[:r])
 		b = len(base)
 		texts[0] = common(texts[1], texts[2])
 		base = append(base, texts[0].lines...)
 	}
 
-	chunks := alignLines(texts[0], texts[1], texts[2])
+	chunks, yaml := alignLines(texts[0], texts[1], texts[2]), alignProperties(base[:b], local[:l], remote[:r])
+	if apart {
+		leaveOpen(chunks)
+		leaveOpen(yaml)
+	}
 	tie(chunks, marks)
-	chunks = append(alignProperties(base[:b], local[:l], remote[:r]), chunks...)
+	chunks = append(yaml, chunks...)
 	left := 0
 	for i := range chunks {
 		chunks[i].LeftStart = left
 		left += len(chunks[i].LeftLines)
 	}
 	return &Session{BaseLines: base, Chunks: chunks, TrailingNewline: trailingNL}
+}
+
+// leaveOpen makes conflicts of what only one of two versions has. Without the
+// one they began with, nobody knows whether it was added there or deleted on
+// the other side.
+func leaveOpen(chunks []Chunk) {
+	blank := func(lines []string) bool {
+		return !slices.ContainsFunc(lines, func(l string) bool { return strings.TrimSpace(l) != "" })
+	}
+	for i := range chunks {
+		if ch := &chunks[i]; (ch.Kind == ChunkLeftOnly || ch.Kind == ChunkRightOnly) && !(blank(ch.LeftLines) && blank(ch.RightLines)) {
+			ch.Kind = ChunkConflict
+		}
+	}
 }
 
 // newChunk is a region where three versions have these lines.
@@ -262,14 +285,21 @@ func matchAnchors(a, b []string) []int {
 		return m
 	}
 
+	// Any line with text counts more than all blank ones: otherwise what one
+	// side added above a paragraph meets what the other one added below it.
+	text := int32(min(len(ma), len(mb)) + 1)
 	dp := make([][]int32, len(ma)+1)
 	for i := range dp {
 		dp[i] = make([]int32, len(mb)+1)
 	}
 	for i := len(ma) - 1; i >= 0; i-- {
+		weight := text
+		if strings.TrimSpace(ma[i]) == "" {
+			weight = 1
+		}
 		for j := len(mb) - 1; j >= 0; j-- {
 			if ma[i] == mb[j] {
-				dp[i][j] = dp[i+1][j+1] + 1
+				dp[i][j] = dp[i+1][j+1] + weight
 			} else {
 				dp[i][j] = max(dp[i+1][j], dp[i][j+1])
 			}

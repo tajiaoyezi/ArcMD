@@ -2,13 +2,16 @@ package app
 
 import (
 	"cmp"
+	"encoding/json"
 	"maps"
 	"math"
+	"path"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
+	"github.com/Ciao1019/ArcMD/internal/database"
 	model "github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
@@ -19,7 +22,8 @@ import (
 // mergeText is a text that two sides changed, put together as far as their
 // changes do not meet. The rest are its places, where the user has to choose.
 type mergeText struct {
-	name    string // of a file that is no document: it shows as lines of code
+	name    string    // of a file that is no document: it shows as lines of code
+	texts   [3]string // what it was read from: what both began with, this device's and the other one
 	parts   []merge.Part
 	newline bool // the text ends with one
 	places  []*mergePlace
@@ -68,14 +72,24 @@ const (
 type mergePlace struct {
 	part   int
 	key    mergeKey        // of all its texts, so that a choice outlives them being read again
-	name   string          // the heading it stands under
+	name   string          // the heading it stands under, or what of a database it is about
 	page   bool            // it is about the page itself, in the YAML at the top
 	before mergeVersion    // what stood there before both changed it
 	old    mergeVersion    // before, with what only one side changed about it
 	sides  [2]mergeVersion // this device's and the other one
 	choice mergeChoice
-	own    mergeVersion // what the user wrote instead
-	both   []string     // the lines of both sides once they were put together
+	own    mergeVersion   // what the user wrote instead
+	draft  *editor.Editor // where they write that, used or not
+	both   []string       // the lines of both sides once they were put together
+}
+
+// writes reports whether the user began to write a text for p.
+func (p *mergePlace) writes() bool { return p.draft != nil && writesText(p.draft) }
+
+// wantsOwn reports whether p is to have the text the user wrote, as far as
+// they decided.
+func (p *mergePlace) wantsOwn() bool {
+	return p.choice == chooseOwn || p.choice == chooseNone && p.writes()
 }
 
 // shown is the version that shows best what p is about, nil when none has a
@@ -93,12 +107,14 @@ func (p *mergePlace) shown() *mergeVersion {
 }
 
 // order is how the texts of the sides follow each other. What stands below an
-// item before the place comes first, or it would end up below another one.
+// item before the place comes first, or it would end up below another one. And
+// an item with more of it after the place comes last.
 func (p *mergePlace) order() [2]int {
-	takes := func(a, b []*model.Block) bool {
-		return len(b) > 0 && slices.ContainsFunc(a, func(x *model.Block) bool { return x.Indent < b[0].Indent })
+	takes := func(a, b *mergeVersion) bool {
+		return len(b.blocks) > 0 && slices.ContainsFunc(a.blocks, func(x *model.Block) bool { return x.Indent < b.blocks[0].Indent })
 	}
-	if a, b := p.sides[0].blocks, p.sides[1].blocks; takes(a, b) && !takes(b, a) {
+	a, b := &p.sides[0], &p.sides[1]
+	if last, first := takes(a, b), takes(b, a); last && !first || last == first && a.goesOn && !b.goesOn {
 		return [2]int{1, 0}
 	}
 	return [2]int{0, 1}
@@ -110,6 +126,7 @@ type mergeVersion struct {
 	first  int // the number of its first line in the whole text
 	blocks []*model.Block
 	starts []int               // the numbers its list items begin a list with, 0 to go on counting
+	goesOn bool                // what follows the place stands below its last block
 	source bool                // it has nothing that shows on a page: its block is the lines themselves
 	page   []editor.PageChange // what it says about the page itself, as New, where the sides differ
 	marks  editor.Changes      // what is new in it
@@ -156,6 +173,9 @@ type mergeAuto struct {
 // mergeChange is one of the changes of a part, by its number.
 type mergeChange struct{ part, at int }
 
+// apart reports whether nothing is known that both sides began with.
+func (m *mergeText) apart() bool { return m.texts[0] == "" }
+
 func (m *mergeText) undone(c mergeChange) bool {
 	auto := m.autoOf[c]
 	return auto != nil && auto.undone
@@ -177,12 +197,8 @@ func (m *mergeText) decided() int {
 // newMergeText puts base, local and remote together. A name is that of a file
 // that is no document.
 func newMergeText(base, local, remote, name string) *mergeText {
-	m := &mergeText{name: name}
-	blocks := blockLines
-	if name != "" {
-		blocks = nil
-	}
-	m.parts, m.newline = merge.Places(base, local, remote, blocks)
+	m := &mergeText{name: name, texts: [3]string{base, local, remote}}
+	m.parts, m.newline = mergeParts(name, m.texts)
 	var keys []*mergeKey
 	for i, part := range m.parts {
 		if part.Conflict {
@@ -200,12 +216,107 @@ func newMergeText(base, local, remote, name string) *mergeText {
 	return m
 }
 
-// blockLines are the lines of each block of a document.
+// fileName is what newMergeText has to know of the file rel.
+func fileName(rel string) string {
+	if mergesText(rel) {
+		return ""
+	}
+	return path.Base(rel)
+}
+
+// mergeParts merges three versions, as newMergeText does.
+func mergeParts(name string, texts [3]string) (parts []merge.Part, newline bool) {
+	blocks := blockLines
+	if name != "" {
+		blocks = nil
+	}
+	parts, newline = merge.Places(texts[0], texts[1], texts[2], blocks)
+	if texts[0] != "" {
+		return parts, newline
+	}
+	for i := range parts {
+		parts[i].Base, parts[i].Before = nil, nil // what both sides have is not what stood there before
+	}
+	if vault.IsDatabase(name) {
+		parts = askForItems(parts)
+	}
+	return parts, newline
+}
+
+// askForItems makes a place of each of the records, columns and views that
+// only one version of a database has, where several follow each other.
+func askForItems(parts []merge.Part) []merge.Part {
+	var out []merge.Part
+	for _, part := range parts {
+		local, mine := itemsOf(part.Local)
+		remote, theirs := itemsOf(part.Remote)
+		if !mine || !theirs || len(local)+len(remote) < 2 {
+			out = append(out, part)
+			continue
+		}
+		for _, item := range local {
+			out = append(out, merge.Part{Conflict: true, Local: item})
+		}
+		for _, item := range remote {
+			out = append(out, merge.Part{Conflict: true, Remote: item})
+		}
+	}
+	return out
+}
+
+// itemsOf cuts lines of the schema of a database into the records, columns or
+// views they are. It reports false when they are none.
+func itemsOf(lines []string) (items [][]string, ok bool) {
+	for from := 0; from < len(lines); {
+		size := slices.IndexFunc(lines[from:], func(l string) bool { return strings.HasPrefix(l, lineIndent(lines[from])+"}") })
+		if strings.TrimSpace(lines[from]) != "{" || size < 0 {
+			return nil, false
+		}
+		items = append(items, lines[from:from+size+1])
+		from += size + 1
+	}
+	return items, true
+}
+
+func lineIndent(line string) string { return line[:len(line)-len(strings.TrimLeft(line, " "))] }
+
+// itemName is the title of the record, or the name of the column or view, that
+// line at of a database is about. It is "" for the database itself.
+func itemName(lines []string, at int) string {
+	for i := at; i >= 0; i-- {
+		in := lineIndent(lines[i])
+		if in == "" || !strings.HasSuffix(lines[i], "{") || i < at && len(in) >= len(lineIndent(lines[at])) {
+			continue
+		}
+		for _, l := range lines[i+1:] {
+			if !strings.HasPrefix(l, in+"  ") {
+				break
+			}
+			for _, field := range []string{`"title": `, `"name": `} {
+				var name string
+				if value, ok := strings.CutPrefix(l, in+"  "+field); ok && json.Unmarshal([]byte(strings.TrimSuffix(value, ",")), &name) == nil && name != "" {
+					return name
+				}
+			}
+		}
+		at = i
+	}
+	return ""
+}
+
+// blockLines are the lines of each block of a document. A quote or callout has
+// the lines above its text, too, such as the one that tells its color.
 func blockLines(text string) []merge.LineRange {
-	source := editor.BuildMarkdownSourceMap(text)
+	source, lines := editor.BuildMarkdownSourceMap(text), merge.SplitLines(text)
 	var out []merge.LineRange
+	end := 0
 	for _, sp := range source.BlockLineSpans(source.Document()) {
-		out = append(out, merge.LineRange{From: sp.StartLine, To: sp.EndLine + 1})
+		from := sp.StartLine
+		for end < from && from <= len(lines) && strings.HasPrefix(strings.TrimLeft(lines[from-1], " "), ">") {
+			from--
+		}
+		end = sp.EndLine + 1
+		out = append(out, merge.LineRange{From: from, To: end})
 	}
 	return out
 }
@@ -225,7 +336,7 @@ type mergeParse struct {
 	from    []mergeLine
 	start   []int
 	end     []int
-	yaml    int                    // how many lines the YAML has
+	yaml    int                    // how many lines the YAML has, and the blank ones below
 	at      map[int][2]int         // the lines of each part
 	changes map[mergeChange][2]int // and of what was changed in it
 }
@@ -302,6 +413,9 @@ func (p *mergeParse) read(m *mergeText) {
 	}
 	source := editor.BuildMarkdownSourceMap(merge.JoinLines(lines, m.newline))
 	p.doc, p.yaml = source.Document(), merge.FrontMatter(lines)
+	for p.yaml > 0 && p.yaml < len(lines) && lines[p.yaml] == "" {
+		p.yaml++
+	}
 	spans := map[string][2]int{}
 	for _, sp := range source.BlockLineSpans(p.doc) {
 		spans[sp.BlockID] = [2]int{sp.StartLine, sp.EndLine + 1}
@@ -361,6 +475,11 @@ func (m *mergeText) readPlaces() {
 				heading = b.VisibleText()
 			}
 			p := placeOf[whole.part(i)]
+			if i > 0 && b.Indent > whole.doc.Blocks[i-1].Indent {
+				if before := placeOf[whole.part(i-1)]; before != nil && before != p {
+					of(before).goesOn = true
+				}
+			}
 			if p == nil {
 				continue
 			}
@@ -387,6 +506,13 @@ func (m *mergeText) readPlaces() {
 	remote := fill("b", func(p *mergePlace) *mergeVersion { return &p.sides[1] })
 	fill("o", func(p *mergePlace) *mergeVersion { return &p.old })
 	for _, p := range m.places {
+		if vault.IsDatabase(m.name) {
+			whole := local
+			if p.sides[0].gone() {
+				whole = remote
+			}
+			p.name = itemName(whole.lines, whole.at[p.part][0])
+		}
 		if m.name == "" && max(local.yaml, remote.yaml) > 0 && local.at[p.part][1] <= local.yaml && remote.at[p.part][1] <= remote.yaml {
 			m.readPage(p, &local)
 		}
@@ -452,26 +578,40 @@ func pageChanges(old, new *model.Document) []editor.PageChange {
 	if !ok || !also {
 		before, after = []merge.Property{{Lines: merge.SplitLines(old.Frontmatter)}}, []merge.Property{{Lines: merge.SplitLines(new.Frontmatter)}}
 	}
-	value := func(props []merge.Property, name string) string {
-		i := slices.IndexFunc(props, func(p merge.Property) bool { return p.Name == name })
-		if i < 0 {
+	// What has no name of its own, such as the comments, shows as one.
+	name := func(p merge.Property) string {
+		if p.Comment {
+			return ""
+		}
+		return p.Name
+	}
+	value := func(props []merge.Property, of string) string {
+		var lines []string
+		for _, p := range props {
+			if name(p) == of {
+				lines = append(lines, p.Lines...)
+			}
+		}
+		if len(lines) == 0 {
 			return i18n.T("无")
 		}
-		lines := slices.Clone(props[i].Lines)
-		if name != "" {
-			lines[0] = lines[0][len(name)+1:]
+		if of != "" {
+			_, lines[0], _ = strings.Cut(lines[0], ":")
 		}
 		for k := range lines {
 			lines[k] = strings.TrimSpace(lines[k])
 		}
 		return strings.TrimSpace(strings.Join(lines, "\n"))
 	}
-	for i, p := range slices.Concat(before, after) {
-		if i >= len(before) && slices.ContainsFunc(before, func(q merge.Property) bool { return q.Name == p.Name }) {
+	told := map[string]bool{}
+	for _, p := range slices.Concat(before, after) {
+		of := name(p)
+		if told[of] {
 			continue
 		}
-		row := editor.PageChange{Name: p.Name, Old: value(before, p.Name), New: value(after, p.Name)}
-		if row.Name == "" {
+		told[of] = true
+		row := editor.PageChange{Name: of, Old: value(before, of), New: value(after, of)}
+		if of == "" {
 			row.Name = i18n.T("元数据")
 		}
 		if row.Old != row.New {
@@ -644,7 +784,11 @@ func (m *mergeText) text() string {
 		}
 		lines = append(lines, part.Lines[at:]...)
 	}
-	return merge.JoinLines(lines, m.newline)
+	text := merge.JoinLines(lines, m.newline)
+	if vault.IsDatabase(m.name) {
+		text = database.MergedText(text, m.texts[1], m.texts[2])
+	}
+	return text
 }
 
 // bothLines are the lines of both sides, one after the other.
@@ -942,30 +1086,31 @@ func (m *mergeText) page() mergePage {
 
 	type slot struct {
 		mergeSlot
-		at int
+		at, part int
 	}
 	var slots []slot
 	for i, p := range m.places {
-		slots = append(slots, slot{mergeSlot{key: "place:" + strconv.Itoa(i), place: p}, whole.at[p.part][1]})
+		slots = append(slots, slot{mergeSlot{key: "place:" + strconv.Itoa(i), place: p}, whole.at[p.part][1], p.part})
 	}
 	for i, auto := range m.autos {
-		at := whole.changes[auto.changes[0]][0]
+		at, part := whole.changes[auto.changes[0]][0], auto.changes[0].part
 		s := mergeSlot{key: "auto:" + strconv.Itoa(i), auto: auto}
 		if !auto.undone && auto.block != "" {
 			s.beside, s.before = true, auto.block
 			if !slices.ContainsFunc(blocks, func(b *model.Block) bool { return b.ID == s.before }) {
 				s.before = cmp.Or(next(at), blocks[len(blocks)-1].ID) // it is part of another one by now
 			}
-			slots = append(slots, slot{s, at})
+			slots = append(slots, slot{s, at, part})
 			continue
 		}
 		if auto.undone {
 			s.key = "undone:" + strconv.Itoa(i)
-			at = whole.changes[auto.changes[len(auto.changes)-1]][1]
+			last := auto.changes[len(auto.changes)-1]
+			at, part = whole.changes[last][1], last.part
 		}
-		slots = append(slots, slot{s, at})
+		slots = append(slots, slot{s, at, part})
 	}
-	slices.SortStableFunc(slots, func(a, b slot) int { return a.at - b.at })
+	slices.SortStableFunc(slots, func(a, b slot) int { return cmp.Or(a.at-b.at, a.part-b.part) })
 	for _, s := range slots {
 		if !s.beside {
 			s.before = next(s.at)
@@ -984,19 +1129,111 @@ func (m *mergeText) same(p *mergePlace) *mergePlace {
 	return nil
 }
 
-// carry takes over what the user decided in was, for the places and changes
-// that are the same.
-func (m *mergeText) carry(was *mergeText) {
-	for _, p := range m.places {
-		if q := was.same(p); q != nil {
-			p.choice, p.own = q.choice, q.own
+// like is the place of m without a text of the user's that has most of the
+// lines of p. It is nil when none has any.
+func (m *mergeText) like(p *mergePlace) *mergePlace {
+	lines := func(p *mergePlace) []string {
+		return slices.DeleteFunc(slices.Concat(p.old.lines, p.sides[0].lines, p.sides[1].lines), func(l string) bool { return strings.TrimSpace(l) == "" })
+	}
+	has := map[string]bool{}
+	for _, l := range lines(p) {
+		has[l] = true
+	}
+	var like *mergePlace
+	most := 0
+	for _, q := range m.places {
+		n := 0
+		for _, l := range lines(q) {
+			if has[l] {
+				n++
+			}
+		}
+		if n > most && q.draft == nil {
+			like, most = q, n
 		}
 	}
-	for _, a := range m.autos {
-		for _, b := range was.autos {
-			if a.key == b.key {
-				a.undone = b.undone
+	return like
+}
+
+// mergeAgain is a text that was read again.
+type mergeAgain struct {
+	*mergeText
+	now    map[*mergePlace]*mergePlace // the places as they are by now
+	lost   []*mergePlace               // where the user decided, and there is something else now
+	redone int                         // how many changes the user had undone that are another by now
+}
+
+// carry takes over what the user decided in was, for the places and changes
+// that are the same. A text of the user's goes to the place that is most like
+// the one they wrote it for, for them to use it there.
+func (m *mergeText) carry(was *mergeText) mergeAgain {
+	out := mergeAgain{mergeText: m, now: map[*mergePlace]*mergePlace{}}
+	for _, p := range was.places {
+		if q := m.same(p); q != nil {
+			q.choice, q.own, q.draft = p.choice, p.own, p.draft
+			out.now[p] = q
+		} else if p.choice != chooseNone || p.writes() {
+			out.lost = append(out.lost, p)
+		}
+	}
+	for _, p := range out.lost {
+		if p.writes() {
+			if q := m.like(p); q != nil {
+				q.draft = p.draft
+				out.now[p] = q
 			}
 		}
 	}
+	for _, a := range was.autos {
+		if !a.undone {
+			continue
+		}
+		if i := slices.IndexFunc(m.autos, func(b *mergeAuto) bool { return b.key == a.key }); i >= 0 {
+			m.autos[i].undone = true
+		} else {
+			out.redone++
+		}
+	}
+	return out
+}
+
+// again reads m from texts, which is what the versions say by now. As the
+// lines around a place tell where it ends, a change far away can make it
+// another one. What the user decided there stays: such a change is then read
+// as if it had always been in the text.
+func (m *mergeText) again(texts [3]string) mergeAgain {
+	read := func(texts [3]string) mergeAgain { return newMergeText(texts[0], texts[1], texts[2], m.name).carry(m) }
+	next := read(texts)
+	if missed := len(next.lost) + next.redone; missed > 0 {
+		if along, ok := m.along(texts); ok {
+			if other := read(along); len(other.lost)+other.redone < missed {
+				other.texts = m.texts
+				return other
+			}
+		}
+	}
+	return next
+}
+
+// along puts what one side has changed since m was read into the other texts,
+// too. It reports false when that cannot be.
+func (m *mergeText) along(texts [3]string) ([3]string, bool) {
+	side := 1
+	if texts[1] == m.texts[1] {
+		side = 2
+	}
+	other := 3 - side
+	if texts[0] != m.texts[0] || texts[other] != m.texts[other] {
+		return texts, false
+	}
+	others := []string{m.texts[other]}
+	if m.texts[0] != "" {
+		others = append(others, m.texts[0])
+	}
+	with := merge.Along(m.texts[side], texts[side], others...)
+	texts[other] = with[0]
+	if len(with) > 1 {
+		texts[0] = with[1]
+	}
+	return texts, true
 }

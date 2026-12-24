@@ -463,6 +463,26 @@ func TestMergeOfAPicture(t *testing.T) {
 	}
 }
 
+// The user takes a side, and thinks again before it is written.
+func TestMergeOfAPictureThatIsPutOff(t *testing.T) {
+	d := newMergeDemo(t, gitDemoPicture)
+	d.a.gitResolve(gitDemoPicture)
+	settleMerge(d.tt)
+	d.must(d.tt.Click("采用远端"))
+	d.tt.Advance(300 * time.Millisecond)
+	d.must(d.tt.Click("以后再说"))
+	settleGit(d.tt)
+	if d.read(gitDemoPicture) != mergeDemoText(t, gitDemoPicture)[1] || d.a.gitPanelConflictCount() != 1 {
+		t.Fatal("it was written")
+	}
+	d.a.gitResolve(gitDemoPicture)
+	settleMerge(d.tt)
+	d.lacks("已采用")
+	d.tap("采用本机")
+	settleGit(d.tt)
+	d.noMerge()
+}
+
 // A name that only this device wrote in another way is no other picture.
 func TestMergeOfAPictureUnderAnotherName(t *testing.T) {
 	sides := mergeDemoText(t, gitDemoPicture)
@@ -759,7 +779,7 @@ func TestMergeOfADatabaseWithOwnText(t *testing.T) {
 	d.has("第 7 行")
 	d.lacks("两段都保留") // it has one name
 	d.tap("自己改")
-	ed := m.drafts[m.places[0]]
+	ed := m.places[0].draft
 	before, _, ok := strings.Cut(ed.Text(), "本周任务")
 	if !ok {
 		t.Fatalf("the text to change is %q", ed.Text())
@@ -1014,6 +1034,24 @@ func TestMergeOfAFirstSync(t *testing.T) {
 	d.tap("采用云端")
 	d.tap("完成合并")
 	if got := d.read("Journal/例会安排.md"); got != "# 例会安排\n\n每周一上午九点半开例会，会前把进度写进周报。\n\n每次不超过半小时，决定写进当周的「周会纪要」。\n" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// What only one side has may have been added there or deleted on the other one,
+// so that is asked about too.
+func TestMergeOfAFirstSyncAsksAboutEverything(t *testing.T) {
+	const rel, text = "Journal/例会安排.md", "# 例会安排\n\n每周一上午十点开。\n\n会前写周报。\n"
+	d := newSyncDemo(t, rel, [3]string{"", strings.Replace(text, "会前", "会议室在三楼。\n\n会前", 1), text + "\n每次不超过半小时。\n"}, persistedConflict{})
+	d.tap("解决冲突")
+	d.has("还有 2 处需要你决定", "云端没有这一段", "本机没有这一段")
+	d.lacks("已自动合并")
+	d.tap("删掉这段")
+	d.has("已按云端删掉这段")
+	d.tap("不要这段")
+	d.has("没有加上这一段", "2 处都决定好了")
+	d.tap("完成合并")
+	if got := d.read(rel); got != text {
 		t.Fatalf("got %q", got)
 	}
 }
@@ -1358,7 +1396,7 @@ func TestMergeFollowsTheWidth(t *testing.T) {
 		t.Fatalf("a text of %v is %v high on a narrow page", wide, narrow)
 	}
 	d.tt.Type("再给大家用。")
-	if got := m.drafts[m.places[0]].Text(); !strings.Contains(got, first+"再给大家用。") {
+	if got := m.places[0].draft.Text(); !strings.Contains(got, first+"再给大家用。") {
 		t.Fatalf("the text is now %q", got)
 	}
 }

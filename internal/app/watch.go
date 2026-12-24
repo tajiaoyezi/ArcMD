@@ -535,6 +535,7 @@ func (a *App) useDisk() {
 	}
 	if d.conflict {
 		a.replaceDoc(d.diskNow)
+		a.dropMerges()
 	}
 }
 
@@ -549,6 +550,7 @@ func (a *App) keepMine() {
 		a.notify("保存 %s 失败。%v", d.title(), err)
 		return
 	}
+	a.dropMerges()
 	if d.isMDZ() {
 		if full, err := resolveFile(d.space, d.rel); err == nil {
 			a.markSelfWrite(full)

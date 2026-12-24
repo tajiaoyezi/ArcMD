@@ -614,14 +614,17 @@ func mergeFile(repo *git.Repository, rel string, b, l, r object.TreeEntry) (obje
 		sess := merge.NewSession(texts[0], texts[1], texts[2])
 		sess.ApplyNonConflicting()
 		if sess.UnresolvedConflicts() == 0 {
+			text := sess.ResultText()
 			var opens error
 			if strings.EqualFold(filepath.Ext(rel), ".arcmd") {
 				// An old .arcmd document cannot be opened with a block in it
 				// twice, which both moved.
-				_, opens = document.Decode(sess.ResultText())
+				_, opens = document.Decode(text)
+			} else if vault.IsDatabase(rel) {
+				text = database.MergedText(text, texts[1], texts[2])
 			}
 			if opens == nil {
-				to.Hash, err = writeBlob(repo, []byte(merge.WithLineEndingsOf(sess.ResultText(), sides[1])))
+				to.Hash, err = writeBlob(repo, []byte(merge.WithLineEndingsOf(text, sides[1])))
 				return to, nil, err
 			}
 		}

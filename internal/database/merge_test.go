@@ -45,6 +45,12 @@ func encoded(t *testing.T, db *Database) string {
 	return text
 }
 
+// mergeTexts returns the three versions as files.
+func mergeTexts(base, local, remote string) (_, _, _ string, ok bool) {
+	base, local, remote, ok = MergeTexts(base, local, remote)
+	return MergedText(base, "", ""), MergedText(local, "", ""), MergedText(remote, "", ""), ok
+}
+
 func TestMergeTexts(t *testing.T) {
 	version := func(status string, order ...string) string {
 		t.Helper()
@@ -60,7 +66,7 @@ func TestMergeTexts(t *testing.T) {
 	want := version("Doing", "a", "b", "c")
 	nothingLeft := func(was, base, local, remote string) {
 		t.Helper()
-		base, local, remote, ok := MergeTexts(base, local, remote)
+		base, local, remote, ok := mergeTexts(base, local, remote)
 		if !ok || base != was || strings.ReplaceAll(local, "\r\n", "\n") != want || remote != local {
 			t.Fatalf("something is left to merge: %v\n%s\n---\n%s\n---\n%s", ok, base, local, remote)
 		}
@@ -80,7 +86,7 @@ func TestMergeTexts(t *testing.T) {
 	here := version("Doing", "a", "b")
 	for _, other := range []string{"", "# Tasks\n"} {
 		for _, sides := range [][2]string{{here, other}, {other, here}} {
-			if _, local, remote, ok := MergeTexts(version("Todo", "a"), sides[0], sides[1]); ok || local != sides[0] || remote != sides[1] {
+			if _, local, remote, ok := mergeTexts(version("Todo", "a"), sides[0], sides[1]); ok || local != sides[0] || remote != sides[1] {
 				t.Fatalf("%q became %v\n%s\n---\n%s", sides, ok, local, remote)
 			}
 		}
@@ -121,10 +127,80 @@ func TestMergeTextsOfRecords(t *testing.T) {
 		"one deletes what changed": {[]*Record{report, shop}, []*Record{report, wash}, []*Record{report, record("2", "Shop", "Cy", 1)}, "Report Ann, Shop Ann, Wash Ann", "Report Ann, Wash Ann", "Report Ann, Shop Cy, Wash Ann"},
 		"both change the same":     {[]*Record{report, shop}, []*Record{report, record("2", "Shop", "Bob", 1)}, []*Record{report, record("2", "Shopping", "Cy", 2)}, "Report Ann, Shopping Ann", "Report Ann, Shopping Bob", "Report Ann, Shopping Cy"},
 	} {
-		base, local, remote, _ := MergeTexts(version(c.base...), version(c.local...), version(c.remote...))
+		base, local, remote, _ := mergeTexts(version(c.base...), version(c.local...), version(c.remote...))
 		if got := [3]string{rows(base), rows(local), rows(remote)}; got != [3]string{c.wasRows, c.mine, c.theirs} {
 			t.Errorf("%s: got %q", name, got)
 		}
+	}
+
+	// Without a version both began with, what only one side has may have been
+	// deleted on the other one. It stays apart, by itself.
+	was, local, remote, ok := MergeTexts("", version(report, shop), version(report, wash))
+	if !ok || was != "" || rows(MergedText(local, local, remote)) != "Report Ann, Shop Ann" || rows(MergedText(remote, local, remote)) != "Report Ann, Wash Ann" {
+		t.Fatalf("got %v, %q\n%s\n---\n%s", ok, was, local, remote)
+	}
+	if withoutItem(remote, "    ", "3") != withoutItem(local, "    ", "2") {
+		t.Fatalf("they differ in more than two records:\n%s\n---\n%s", local, remote)
+	}
+	// So does what only one side says about a record.
+	bare := record("1", "", "", 0)
+	delete(bare.Props, "prop_owner")
+	_, local, remote, ok = MergeTexts("", version(bare), version(report))
+	if mine, theirs := rows(MergedText(local, local, remote)), rows(MergedText(remote, local, remote)); !ok || mine != " " || theirs != "Report Ann" {
+		t.Fatalf("got %v, %q and %q", ok, mine, theirs)
+	}
+}
+
+// withoutItem returns text, which MergeTexts returned, without the item id that
+// stands as far in as in.
+func withoutItem(text, in, id string) string {
+	from := strings.Index(text, in+"{\n"+in+"  \"id\": \""+id+"\"")
+	size := strings.Index(text[max(from, 0):], "\n"+in+"},\n") + len("\n"+in+"},\n")
+	return text[:max(from, 0)] + text[max(from, 0)+size:]
+}
+
+// A column that may have been added there or deleted here is one question. What
+// the views and the records say about it goes with it.
+func TestMergeTextsOfAColumn(t *testing.T) {
+	version := func(column bool, value string) string {
+		store := NewStore(t.TempDir(), "Tasks.db.md", NewDefault("Tasks", SourceConfig{Type: SourceInline}))
+		store.db.ID = "db"
+		store.db.Views = append(store.db.Views, ViewConfig{ID: "view_list", Name: "List", Type: ViewList})
+		for _, id := range []string{"1", "2", "3"} {
+			store.db.InlineRows = append(store.db.InlineRows, &Record{ID: id, Title: "Row " + id, Props: map[string]Value{"left": TextValue("over")}})
+		}
+		store.db.InlineRows[0].Props["prop_status"] = TextValue(value)
+		if column {
+			if err := store.AddProperty(Property{ID: "prop_owner", Key: "owner", Name: "Owner", Type: PropText}); err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range store.db.InlineRows {
+				r.Props["prop_owner"] = TextValue("Ann")
+			}
+		}
+		return encoded(t, store.db)
+	}
+	for _, here := range []bool{false, true} {
+		_, local, remote, ok := MergeTexts("", version(here, "Todo"), version(!here, "Todo"))
+		without, with := local, remote
+		if here {
+			without, with = remote, local
+		}
+		if !ok || withoutItem(with, "    ", "prop_owner") != without {
+			t.Fatalf("got %v, they differ in more than a column:\n%s\n---\n%s", ok, local, remote)
+		}
+		if got := MergedText(without, local, remote); got != withSnapshotOf(version(false, "Todo"), version(here, "Todo")) {
+			t.Errorf("without the column it is\n%s", got)
+		}
+		if got := MergedText(with, local, remote); got != withSnapshotOf(version(true, "Todo"), version(here, "Todo")) {
+			t.Errorf("with the column it is\n%s", got)
+		}
+	}
+
+	// A value there can be chosen though the column was deleted here.
+	_, _, remote, _ := MergeTexts(version(true, "Todo"), version(false, "Todo"), strings.Replace(version(true, "Todo"), `"text": "Ann"`, `"text": "Bob"`, 1))
+	if !strings.Contains(remote, "Bob") || strings.Contains(MergedText(remote, version(true, "Todo"), remote), "Bob") {
+		t.Errorf("the value stays without its column:\n%s", remote)
 	}
 }
 
@@ -153,7 +229,7 @@ func TestMergeTextsKeepAViewOpen(t *testing.T) {
 		"another one is open on each":          {version("view_board", nil), version("view_list", nil), [2]int{3, 3}, "view_board"},
 		"open there":                           {version("view_table", nil), version("view_list", nil), [2]int{3, 3}, "view_list"},
 	} {
-		_, local, remote, _ := MergeTexts(version("view_table", nil), c.local, c.remote)
+		_, local, remote, _ := mergeTexts(version("view_table", nil), c.local, c.remote)
 		for k, text := range []string{local, remote} {
 			db, err := DecodeDatabaseMarkdown(text)
 			if err != nil || len(db.Views) != c.views[k] || db.ActiveView != c.open {
@@ -173,7 +249,7 @@ func TestMergeTextsThatDoNotGoTogether(t *testing.T) {
 		}
 		return encoded(t, db)
 	}
-	if _, local, remote, ok := MergeTexts(version(), version("a"), version("b")); ok || local != version("a") || remote != version("b") {
+	if _, local, remote, ok := mergeTexts(version(), version("a"), version("b")); ok || local != version("a") || remote != version("b") {
 		t.Fatalf("got %v\n%s\n---\n%s", ok, local, remote)
 	}
 }
@@ -222,7 +298,7 @@ func TestRandomMergesOfDatabases(t *testing.T) {
 			return db
 		}
 		mine, theirs := edit(0), edit(1)
-		_, local, remote, _ := MergeTexts(encoded(t, base), encoded(t, mine), encoded(t, theirs))
+		_, local, remote, _ := mergeTexts(encoded(t, base), encoded(t, mine), encoded(t, theirs))
 		for k, text := range []string{local, remote} {
 			db, err := DecodeDatabaseMarkdown(text)
 			if err != nil {

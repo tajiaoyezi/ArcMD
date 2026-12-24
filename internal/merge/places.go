@@ -62,13 +62,10 @@ type Part struct {
 // that fall wholly or partially into a conflict are omitted because they cannot
 // be undone independently. A pure deletion sitting on the boundary between a
 // non-conflict Part and a conflict attaches to that adjacent non-conflict Part,
-// unless it took its lines out of the block in conflict; a pure deletion with no
-// adjacent non-conflict Part (for example, between two adjacent conflicts, or at
-// the start or end of the document next to a conflict) is omitted because there
-// is no non-conflict Part to attach it to.
-// When all content is automatically deleted without conflicts, Places still
-// returns a single non-conflict Part with empty Lines and non-empty Merged so
-// the deletion can be undone.
+// unless it took its lines out of the block in conflict. A pure deletion with no
+// adjacent non-conflict Part, such as one between two conflicts or of the whole
+// document, gets one with empty Lines and non-empty Merged so that it can be
+// undone.
 //
 // Lines are split with SplitLines and can be reassembled with JoinLines using
 // the returned trailingNewline, which follows the same rule as Session.
@@ -248,9 +245,7 @@ func placesFromSession(s *Session, blocks func(text string) []LineRange) []Part 
 	agreedEnd := -1
 	autoIdx := 0
 	flushAgreed := func() {
-		if agreedStart < 0 || agreedEnd <= agreedStart {
-			agreedStart = -1
-			agreedEnd = -1
+		if agreedStart < 0 {
 			return
 		}
 		baseL := atomL[agreedStart]
@@ -290,6 +285,13 @@ func placesFromSession(s *Session, blocks func(text string) []LineRange) []Part 
 		agreedEnd = -1
 	}
 
+	// tell begins a part without lines for what was deleted at cut x, when no
+	// other part is there to tell of it.
+	tell := func(x int) {
+		if agreedStart < 0 && len(deleted[x]) > 0 && taken[x] == 0 {
+			agreedStart, agreedEnd = x, x
+		}
+	}
 	for start := 0; start < atomCount; {
 		end := start + 1
 		regionConflict := isConflict[start]
@@ -301,6 +303,7 @@ func placesFromSession(s *Session, blocks func(text string) []LineRange) []Part 
 		}
 
 		if regionConflict {
+			tell(start)
 			flushAgreed()
 			part := Part{
 				Conflict: true,
@@ -311,12 +314,12 @@ func placesFromSession(s *Session, blocks func(text string) []LineRange) []Part 
 			before := []string{}
 			for x := start; x < end; x++ {
 				// A deletion on the boundary is of the non-conflict Part there.
-				if x > start || taken[x] > 0 || taken[x] == 0 && (len(parts) == 0 || parts[len(parts)-1].Conflict) {
+				if x > start || taken[x] > 0 {
 					before = append(before, deleted[x]...)
 				}
 				before = append(before, was[x]...)
 			}
-			if taken[end] < 0 || end == atomCount {
+			if taken[end] < 0 {
 				before = append(before, deleted[end]...)
 			}
 			if !slices.Equal(before, part.Base) {
@@ -331,6 +334,7 @@ func placesFromSession(s *Session, blocks func(text string) []LineRange) []Part 
 		}
 		start = end
 	}
+	tell(atomCount)
 	flushAgreed()
 	return dropHalves(parts, autoChunks)
 }
@@ -441,7 +445,7 @@ func dropHalves(parts []Part, autos []autoChunk) []Part {
 	for i := range parts {
 		parts[i].Merged = slices.DeleteFunc(parts[i].Merged, func(c MergedChange) bool { return c.Tie != 0 && missing[c.Tie] > 0 })
 	}
-	return parts
+	return slices.DeleteFunc(parts, func(p Part) bool { return !p.Conflict && len(p.Lines)+len(p.Merged) == 0 })
 }
 
 // replacedBy is what line k of an agreed chunk replaced. The lines are taken

@@ -290,7 +290,7 @@ func (m *docMerge) sideCard(p *mergePlace, k int, state func() placeState, width
 				ui.Text(m.changed[k].String(a.gitNow())).Style(s.SingleLine(true), s.MinWidth(0), s.Shrink(1), s.MarginRight(s.AutoMargin))
 				label, name := i18n.T("采用"), i18n.T(w.take)
 				if side.gone() {
-					label = i18n.T("删掉这段")
+					label = m.cutName(k)
 					name = label
 				}
 				a.button("merge-take-"+strconv.Itoa(k), label, sbtnSecondary, false).Label(name).OnClick(func() { m.choose(p, chooseLocal+mergeChoice(k)) })
@@ -298,8 +298,13 @@ func (m *docMerge) sideCard(p *mergePlace, k int, state func() placeState, width
 		})
 		if side.gone() {
 			folds(func() bool { return state().text[k] }, func() {
+				row := ui.Row().Style(s.Gap(8), s.Align(s.Center), s.PaddingBottom(12), s.FontSize(14.5), s.FixedLineHeight(26))
+				if m.apart() {
+					row.Style(s.TextColor(s.Palette.TextMuted)).Children(func() { ui.Text(i18n.T(w.none)) })
+					return
+				}
 				ink := func() s.Color { return stripColors(ui.Current().Theme().Dark).removed }
-				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.PaddingBottom(12), s.FontSize(14.5), s.FixedLineHeight(26), s.TextColor(m.removedInk)).Children(func() {
+				row.Style(s.TextColor(m.removedInk)).Children(func() {
 					ui.Icon(iconTrash).Style(s.FontSize(15), s.TextColor(ink))
 					ui.Text(i18n.T(w.gone))
 				})
@@ -388,8 +393,11 @@ func (m *docMerge) sideLines(p *mergePlace) {
 			ui.Icon(w.icon).Style(s.FontSize(15), s.NoShrink(true), s.AlignSelf(s.Start), s.MarginTop(2.5))
 			even(ui.Text(i18n.T(w.name)).Style(s.FontWeight(600), s.TextColor(s.Palette.Text), s.NoWrap(true), s.NoShrink(true)))
 			text := i18n.T(w.gone)
-			if !p.sides[k].gone() {
+			switch {
+			case !p.sides[k].gone():
 				text = plainText(p.sides[k])
+			case m.apart():
+				text = i18n.T(w.none)
 			}
 			ui.Text(text).Style(s.MinWidth(0), s.Shrink(1))
 		})
@@ -420,6 +428,9 @@ func (m *docMerge) decision(p *mergePlace) string {
 	case chooseLocal, chooseRemote:
 		k := int(p.choice - chooseLocal)
 		if p.sides[k].gone() {
+			if m.leavesOut(k) {
+				return i18n.T("没有加上这一段")
+			}
 			return i18n.T(m.words()[k].cut)
 		}
 		return i18n.T(m.words()[k].taken)
@@ -609,15 +620,14 @@ func (m *docMerge) passageView(p *mergePlace, name string, v *mergeVersion, card
 // writeOwn has the user write the text of p.
 func (m *docMerge) writeOwn(p *mergePlace) {
 	m.writing, p.choice = p, chooseNone
-	if m.drafts[p] == nil {
-		m.drafts[p] = m.draft(p)
+	if p.draft == nil {
+		p.draft = m.draft(p)
 	}
 	m.put()
 	m.a.modelChanged()
-	ed := m.drafts[p]
 	m.a.after(180, func() {
-		if m.writing == p {
-			ed.Focus()
+		if m.writing != nil && m.writing.draft == p.draft {
+			p.draft.Focus()
 		}
 	})
 }
@@ -659,11 +669,10 @@ func renewIDs(b *model.Block) {
 
 // takeOwn takes what the user wrote, unless that is nothing.
 func (m *docMerge) takeOwn(p *mergePlace) {
-	ed := m.drafts[p]
-	if ed == nil || !writesText(ed) {
+	if !p.writes() {
 		return
 	}
-	m.mergeText.write(p, ed.Committed())
+	m.mergeText.write(p, p.draft.Committed())
 	m.wrote[p]++
 	m.choose(p, chooseOwn)
 }
@@ -677,7 +686,7 @@ func writesText(ed *editor.Editor) bool {
 }
 
 func (m *docMerge) writeBox(p *mergePlace, width func() float32) {
-	a, ed := m.a, m.drafts[p]
+	a, ed := m.a, p.draft
 	if ed == nil {
 		return
 	}
@@ -905,7 +914,7 @@ func (m *docMerge) half(k int, room float32) {
 				at    int
 				ready bool
 			}
-			ui.DynamicOn(func() state { return state{chosen(), m.ready()} }, func(st state) {
+			ui.DynamicOn(func() state { return state{chosen(), m.ready() && !m.locked()} }, func(st state) {
 				switch st.at {
 				case -1:
 					a.button("merge-take-"+strconv.Itoa(k), take, sbtnSecondary, !st.ready).Label(name).OnClick(func() { m.take(k) })

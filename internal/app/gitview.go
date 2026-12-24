@@ -1853,7 +1853,7 @@ func (v *gitView) conflictCard(rel string) {
 				st.gitConflict = c
 			}
 		}
-		if m := a.mergeAt(mergeGit, a.gitSpace(), rel); m != nil && m.mergeText != nil && !st.done {
+		if m := a.mergeAt(conflict{source: mergeGit, space: a.gitSpace(), rel: rel}); m != nil && m.mergeText != nil && !st.done {
 			st.places, st.left, st.reads = len(m.places), len(m.left()), m.reads
 			st.begun = st.left < st.places
 			if m.open && !m.ended {
@@ -1940,12 +1940,12 @@ func (v *gitView) placeRow(m *docMerge, p *mergePlace) ui.Element {
 	name := func() string {
 		a.watchModel()
 		switch {
+		case p.name != "":
+			return p.name
 		case m.name != "":
 			return fmt.Sprintf(i18n.T("第 %d 行"), p.sides[0].first)
-		case p.name == "":
-			return gitFileName(m.rel)
 		}
-		return p.name
+		return gitFileName(m.rel)
 	}
 	row := ui.ButtonBase().Style(s.Height(30), s.Margin(0, 5), s.Padding(0, 9, 0, 10), s.Gap(9), s.Align(s.Center), s.Radius(7), s.Cursor(s.CursorPointer),
 		s.MinWidth(0), s.Hover(s.Background(pal.hover)), fades(100))

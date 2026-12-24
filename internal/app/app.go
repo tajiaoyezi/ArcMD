@@ -1003,6 +1003,7 @@ func (a *App) closeMain(w mainWindow, goos string) bool {
 		a.saveState()
 	}
 	a.flushReadingPositions()
+	a.recordMerges()
 	// This comes after everything is saved: when the user logs out, the window
 	// closes whatever the answer is.
 	if a.waitForGit(again) {
