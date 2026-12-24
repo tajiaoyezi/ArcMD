@@ -133,19 +133,23 @@ func (slowly) RoundTrip(*stdhttp.Request) (*stdhttp.Response, error) {
 }
 
 func TestSilentRemote(t *testing.T) {
-	defer func(was time.Duration) { linkSilence = was }(linkSilence)
-	linkSilence = 200 * time.Millisecond
 	a, b := remotePair(t)
 	overHTTP(t, b, func(r *stdhttp.Request) { <-r.Context().Done() })
-	commitFile(t, b, "mine.md", "mine\n", "Mine")
-	if _, err := Push(t.Context(), b, RemoteConfig{}); ProblemOf(err) != ProblemTimeout {
-		t.Fatalf("push: %v", err)
+	// Only what has to give up gets so little time. A busy computer may need
+	// more for the rest.
+	givesUp := func(what string, work func() error) {
+		t.Helper()
+		defer func(was time.Duration) { linkSilence = was }(linkSilence)
+		linkSilence = 200 * time.Millisecond
+		if err := work(); ProblemOf(err) != ProblemTimeout {
+			t.Fatalf("%s: %v", what, err)
+		}
 	}
+	commitFile(t, b, "mine.md", "mine\n", "Mine")
+	givesUp("push", func() error { _, err := Push(t.Context(), b, RemoteConfig{}); return err })
 	commitFile(t, a, "new.md", "new\n", "New")
 	push(t, a)
-	if _, err := Pull(t.Context(), b, RemoteConfig{}); ProblemOf(err) != ProblemTimeout {
-		t.Fatalf("pull: %v", err)
-	}
+	givesUp("pull", func() error { _, err := Pull(t.Context(), b, RemoteConfig{}); return err })
 }
 
 // A slow remote is no reason to wait with anything else.
