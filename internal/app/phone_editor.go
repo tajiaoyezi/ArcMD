@@ -60,11 +60,11 @@ func (p *phoneUI) page(d *document) {
 			paper := ui.Themed(func() *ui.Theme { p.watchModel(); return p.documentTheme(p.paperDark) }).
 				Key("phone-paper").Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip), s.Radius(21), s.Background(s.Palette.Background))
 			paper.Children(func() {
+				p.conflict(d)
 				if d.loadErr != nil || d.source || !phoneTextDocument(d.rel) {
 					p.documentContent(d, ui.Current().Size().Peek().Width)
 					return
 				}
-				p.conflict(d)
 				// Keep the same editor mounted through IME insets, rotation and
 				// theme changes so its composition and selection survive.
 				config := func() editor.Options {

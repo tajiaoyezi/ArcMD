@@ -140,7 +140,7 @@ func (a *App) gitConflictAt(rel string) (conflict, bool) {
 	}
 	for _, cf := range pm.Conflicts {
 		if cf.Path == rel {
-			return conflict{source: mergeGit, space: sp, rel: rel, whole: takenWhole(cf)}, true
+			return conflict{source: mergeGit, space: sp, rel: rel, whole: a.gitTakenWhole(cf)}, true
 		}
 	}
 	return conflict{}, false
@@ -150,6 +150,12 @@ func (a *App) gitConflictAt(rel string) (conflict, bool) {
 // text would not be the drawing or the picture of either of them.
 func takenWhole(cf spacegit.MergeConflict) bool {
 	return cf.Binary || !cf.LocalExists || !cf.RemoteExists || vault.IsWhiteboard(cf.Path)
+}
+
+// gitTakenWhole is takenWhole for a conflict that waits. Its file may have
+// gone since the pull.
+func (a *App) gitTakenWhole(cf spacegit.MergeConflict) bool {
+	return takenWhole(cf) || a.gitPanel.pending != nil && a.gitPanel.pending.Gone[cf.Path]
 }
 
 // cloudConflictOf is what the cloud sync left to decide about d: it changed on
@@ -239,8 +245,8 @@ func (a *App) openMerge(d *document) *docMerge {
 			if m.space == a.state.ActiveSpace() {
 				return m
 			}
-		case !d.missing && (m.ended || d.conflict == (m.source == mergeDisk)):
-			return m // else the strip says what happened to the file
+		case !m.own() || !d.missing && (m.ended || d.conflict == (m.source == mergeDisk)):
+			return m // else the strip says what happened to the file of d
 		}
 	}
 	return nil
@@ -254,14 +260,19 @@ func placeOfDoc(d *document) place {
 	return place{d.space.ID, d.rel}
 }
 
-// dropMerges forgets the merges that have nothing left to decide. What a pull
-// left in a space that is not the current one is not known.
+// known reports whether the app knows what is left to decide about the file.
+// What a pull left is known once the current space was read.
+func (m *docMerge) known() bool {
+	return m.source != mergeGit || m.space == m.a.gitSpace() && m.a.gitPanel.snap.IsRepo
+}
+
+// dropMerges forgets the merges that have nothing left to decide.
 func (a *App) dropMerges() {
 	a.merges = slices.DeleteFunc(a.merges, func(m *docMerge) bool {
 		switch {
 		case a.state.Get(m.space.ID) != m.space:
 			return true
-		case m.source == mergeGit && m.space != a.gitSpace():
+		case !m.known():
 			return false // it goes on when its space shows again
 		case m.stays():
 			return a.mergeNote == nil || a.conflictsLeft(m.source) == 0
@@ -304,14 +315,20 @@ func (m *docMerge) waits() bool {
 		return d != nil && d.conflict
 	}
 	if copy := m.cloud.ConflictCopyPath; copy != "" {
-		full, err := vault.Resolve(m.space.Root, copy)
-		if err != nil {
-			return false
-		}
-		_, err = os.Stat(full)
-		return err == nil
+		return inSpace(m.space, copy) && inSpace(m.space, m.rel)
 	}
 	return slices.ContainsFunc(a.loadPersistedConflicts(), func(it persistedConflict) bool { return it.SpaceID == m.space.ID && it.Path == m.rel })
+}
+
+// inSpace reports whether the folder of sp has the file rel, as far as that is
+// known.
+func inSpace(sp *space.Space, rel string) bool {
+	full, err := vault.Resolve(sp.Root, rel)
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(full)
+	return !os.IsNotExist(err)
 }
 
 // settleOn has the user settle the conflict the strip over d offers to.
@@ -327,13 +344,21 @@ func (a *App) settleOn(d *document) {
 
 // openConflict opens the file of c and has the user settle it.
 func (a *App) openConflict(c conflict) {
-	if vault.IsDocument(c.rel) {
-		if full, err := vault.Resolve(c.space.Root, c.rel); err == nil {
-			if _, err := os.Stat(full); err == nil {
-				was := a.doc
-				a.openAnywhere(c.space.ID, c.rel, func(d *document) { a.settle(c, d, d != was) })
-				return
-			}
+	switch {
+	case inSpace(c.space, c.rel):
+		if vault.IsDocument(c.rel) {
+			was := a.doc
+			a.openAnywhere(c.space.ID, c.rel, func(d *document) { a.settle(c, d, d != was) })
+			return
+		}
+	case c.source == mergeGit:
+		c.whole = true
+	}
+	if a.doc == nil && c.space != a.state.ActiveSpace() {
+		// It takes the place of a page, and there is none but the home of
+		// its own space.
+		if a.switchSpace(c.space.ID); c.space != a.state.ActiveSpace() {
+			return
 		}
 	}
 	a.closeWhatsNew()
@@ -344,6 +369,7 @@ func (a *App) openConflict(c conflict) {
 // another page showed there.
 func (a *App) settle(c conflict, d *document, came bool) {
 	a.mergeNote = nil
+	a.reviewAsked++ // what is still being read does not come over it
 	a.dropMerges()
 	own := d != nil && d.space == c.space && d.rel == c.rel
 	if own && c.source != mergeDisk && a.conflictLocked(c) {
@@ -361,6 +387,7 @@ func (a *App) settle(c conflict, d *document, came bool) {
 		m.readWhole(m.show)
 		return
 	}
+	m.whole = nil
 	if own && d.source {
 		a.withDocument(d, a.toggleSource)
 	}
@@ -386,7 +413,7 @@ func (m *docMerge) show() {
 	if m.own() && m.ed != nil && d != nil && d.ed != nil {
 		m.ed.SetScrollYImmediate(d.ed.Scroll.Y())
 	}
-	a.modelChanged()
+	a.setReview(d, nil)
 	if m.begun {
 		return
 	}
@@ -498,11 +525,17 @@ func (m *docMerge) read() (changed bool) {
 		name = path.Base(m.rel)
 	}
 	next := newMergeText(texts[0], texts[1], texts[2], name)
-	if m.mergeText != nil {
-		next.carry(m.mergeText)
+	drafts := map[*mergePlace]*editor.Editor{}
+	if was := m.mergeText; was != nil {
+		next.carry(was)
+		for _, p := range next.places {
+			if ed := m.drafts[was.same(p)]; ed != nil {
+				drafts[p] = ed
+			}
+		}
 	}
 	m.mergeText, m.from, m.at, m.writing = next, texts, nil, nil
-	m.passages, m.drafts = map[string]*passage{}, map[*mergePlace]*editor.Editor{}
+	m.passages, m.drafts = map[string]*passage{}, drafts
 	m.wrote, m.took = map[*mergePlace]int{}, map[*mergePlace]time.Time{}
 	m.files = &document{space: m.space, rel: m.rel, onImageChange: m.pictureCame}
 	m.reads++
@@ -601,14 +634,18 @@ func (m *docMerge) chooseRest(side int) {
 	m.writing, m.held = nil, len(left)
 	for i, p := range left {
 		m.a.after(float32(i)*170, func() {
-			if m.held == 0 || p.choice != chooseNone || !slices.Contains(m.places, p) {
+			if m.held == 0 {
 				return
 			}
 			if i == len(left)-1 {
 				m.held = 0
+				m.a.modelChanged()
 			}
-			m.ed.GlideToPlace(m.placeOf(p))
-			m.decide(p, chooseLocal+mergeChoice(side))
+			// The texts may have been read again, or the user was faster.
+			if p := m.same(p); p != nil && p.choice == chooseNone {
+				m.ed.GlideToPlace(m.placeOf(p))
+				m.decide(p, chooseLocal+mergeChoice(side))
+			}
 		})
 	}
 }
@@ -816,7 +853,7 @@ func (m *docMerge) strip() docStrip {
 
 func (m *docMerge) says() docStrip {
 	later := stripButton{do: stripDoLater, label: i18n.T("以后再说")}
-	finish := stripButton{do: stripDoFinish, label: i18n.T("完成合并"), primary: true}
+	finish := stripButton{do: stripDoFinish, label: i18n.T("完成合并"), primary: true, off: !m.ready()}
 	if m.whole != nil {
 		return docStrip{tone: stripWarn, icon: iconAlert, text: m.whole.text(m), buttons: [3]stripButton{later}}
 	}
@@ -824,7 +861,7 @@ func (m *docMerge) says() docStrip {
 	switch {
 	case m.failed != "":
 		return docStrip{tone: stripFailed, icon: iconAlert, text: fmt.Sprintf(i18n.T("没有保存成功：%s。你的选择都还在"), m.failed),
-			buttons: [3]stripButton{{do: stripDoFinish, label: i18n.T("重试"), primary: true}}}
+			buttons: [3]stripButton{{do: stripDoFinish, label: i18n.T("重试"), primary: true, off: !m.ready()}}}
 	case m.own() && !m.ended && m.a.conflictLocked(m.conflict()):
 		return lockedStrip()
 	case left > 0:
@@ -877,7 +914,7 @@ func (m *docMerge) commands(cmd func(title, hint string, run func())) {
 			for side, w := range m.words() {
 				cmd(i18n.T(w.rest), "", func() { m.chooseRest(side) })
 			}
-		} else {
+		} else if m.ready() {
 			cmd(i18n.T("完成合并"), "", m.finish)
 		}
 		cmd(i18n.T("查找"), m.a.keyLabel("find"), func() { m.ed.OpenFind(false) })
@@ -1020,10 +1057,14 @@ func (a *App) settleNext(source mergeSource) {
 	}
 }
 
+// ready reports whether nothing else that is done with the repository keeps
+// what was decided from being saved.
+func (m *docMerge) ready() bool { return m.source != mergeGit || m.ended || m.a.gitReady() != nil }
+
 // finish saves what was decided.
 func (m *docMerge) finish() {
 	a := m.a
-	if m.mergeText == nil || m.ended || !m.waits() || a.conflictLocked(m.conflict()) || len(m.left()) > 0 || m.source == mergeGit && a.gitReady() == nil {
+	if m.mergeText == nil || m.ended || !m.waits() || a.conflictLocked(m.conflict()) || len(m.left()) > 0 || !m.ready() {
 		return
 	}
 	for tries := 0; ; tries++ {
@@ -1055,7 +1096,7 @@ func (m *docMerge) finish() {
 		m.settled(left)
 		if left == 0 {
 			a.gitToast(fmt.Sprintf(i18n.T("「%s」已合并并保存"), vault.Title(m.rel)), "", "", nil)
-			if p := a.findInstalledPlugin(cloudSyncPluginID); m.remoteKnown() && p != nil && p.Enabled {
+			if p := a.findInstalledPlugin(cloudSyncPluginID); m.cloud.remoteKnown() && p != nil && p.Enabled {
 				// The other devices get the merged text at once.
 				a.runPluginCommand(p, "sync-now", map[string]any{"trigger": "post-merge"}, true)
 			}
@@ -1160,6 +1201,9 @@ func (m *docMerge) settled(left int) {
 		if m.open && !(m.stays() && left > 0) {
 			m.close()
 			a.merges = slices.DeleteFunc(a.merges, func(other *docMerge) bool { return other == m })
+			if !a.sideHasFocus() {
+				a.focusUncovered(m.host())
+			}
 		}
 		a.modelChanged()
 	}
@@ -1208,11 +1252,6 @@ func (m *docMerge) tellGit(resolve func(root string) ([]spacegit.MergeConflict, 
 	})
 }
 
-// remoteKnown reports whether the sync told which version the cloud has.
-func (m *docMerge) remoteKnown() bool {
-	return m.cloud.RemoteETag != "" || m.cloud.RemoteSize > 0 || m.cloud.RemoteModUnix > 0
-}
-
 // tellCloud has the next sync take the merged text for the newer one, and
 // takes the copy of the other side away.
 func (m *docMerge) tellCloud() {
@@ -1228,8 +1267,11 @@ func (m *docMerge) tellCloud() {
 		if full, err := vault.Resolve(sp.Root, copy); err == nil {
 			if _, err := os.Stat(full); err == nil {
 				kept, err := a.bin.Add(sp.ID, sp.Name, sp.Root, copy, time.Now())
-				if a.trashItem(full) != nil && err == nil {
-					_ = a.bin.Forget(kept)
+				if failed := a.trashItem(full); failed != nil {
+					if err == nil {
+						_ = a.bin.Forget(kept)
+					}
+					a.notify("将 %s 移到废纸篓失败。%v", path.Base(copy), failed)
 				}
 			}
 		}
@@ -1237,18 +1279,35 @@ func (m *docMerge) tellCloud() {
 			a.openIn(sp, m.rel)
 		}
 	}
-	a.removePersistedConflict(sp.ID, m.rel)
-	dir := a.cloudSyncStateDir()
-	if m.remoteKnown() {
-		markBaselineResolvedAgainstRemote(dir, sp.ID, m.rel, m.cloud.RemoteSize, m.cloud.RemoteETag, m.cloud.RemoteModUnix)
-	} else {
-		text, _ := a.currentDocumentText(sp, m.rel)
-		writeCloudBaseSnapshot(dir, sp.ID, m.rel, text)
-	}
+	a.settledUntold = append(a.settledUntold, m.cloud)
+	a.tellSettled()
 	delete(a.pageTrees, sp.ID)
 	a.saveState()
 	a.refreshTree()
 	a.refreshSearch()
+}
+
+// tellSettled takes what was merged off the records of the cloud sync. A sync
+// on its way read them before and writes them once more at its end, so it
+// waits for that.
+func (a *App) tellSettled() {
+	a.invalidateConflictsCache()
+	if a.pluginRunState(cloudSyncPluginID).busy {
+		return
+	}
+	settled := a.settledUntold
+	a.settledUntold = nil
+	for _, cf := range settled {
+		if slices.ContainsFunc(a.loadPersistedConflicts(), func(it persistedConflict) bool {
+			return it.SpaceID == cf.SpaceID && it.Path == cf.Path && !it.sameAs(cf)
+		}) {
+			continue // the cloud has another version by now
+		}
+		a.removePersistedConflict(cf.SpaceID, cf.Path)
+		if cf.remoteKnown() {
+			markBaselineResolvedAgainstRemote(a.cloudSyncStateDir(), cf.SpaceID, cf.Path, cf.RemoteSize, cf.RemoteETag, cf.RemoteModUnix)
+		}
+	}
 }
 
 // refreshMerges reads the texts of the open merges again after something wrote
@@ -1259,7 +1318,11 @@ func (a *App) refreshMerges() {
 	}
 	a.dropMerges()
 	for _, m := range a.merges {
-		if !m.open || m.ended || m.mergeText == nil || m.writing != nil || m.source == mergeGit && m.space != a.gitSpace() {
+		if !m.open || m.ended || m.whole != nil || m.mergeText == nil || m.writing != nil || !m.known() {
+			continue
+		}
+		if m.source == mergeGit && !inSpace(m.space, m.rel) {
+			m.open = false // what is left to decide is another question by now
 			continue
 		}
 		if m.source == mergeCloud {

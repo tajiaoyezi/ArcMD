@@ -527,7 +527,7 @@ func (a *App) shortcuts() {
 			} else if len(a.picks) > 0 {
 				a.clearPicks("")
 			} else {
-				a.leaveCover(a.doc)
+				a.escapeCover(a.doc)
 			}
 		})
 		a.commandShortcut("change-prev", func() { a.stepPlace(a.doc, -1) })

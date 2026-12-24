@@ -246,7 +246,8 @@ type App struct {
 	merges      []*docMerge // what two sides changed and the user settles (docmerge.go)
 	mergeNote   *mergeNote
 	homeReview  *docReview // shows in the place of the space's home
-	reviewAsked int        // the last review asked for
+	reviewAsked int        // grows as a review is asked for, and as the user goes elsewhere
+	reviewReads int        // how often versions were read for a review
 	side        sideDock
 	// rightPanelShown is the animated width of what is right of the document:
 	// the assistant, the comments or the side panel. lowerPanelShown is the
@@ -450,6 +451,7 @@ type App struct {
 
 	conflictsCache []persistedConflict
 	conflictsValid bool
+	settledUntold  []persistedConflict // merged while a sync ran, which does not know it
 	docConflictGen uint64
 	docConflict    docConflictSyncCache
 
@@ -1465,6 +1467,7 @@ func (a *App) showIn(sp *space.Space, rel string, shown ...func(*document)) bool
 		return false
 	}
 	then := func(d *document) {
+		a.reviewAsked++
 		d.review, a.homeReview = nil, nil // opened again, it is there to be written
 		a.closeVisitors(d)
 		if len(shown) > 0 {

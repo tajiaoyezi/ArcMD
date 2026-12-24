@@ -955,14 +955,21 @@ func (m *mergeText) page() mergePage {
 	return out
 }
 
+// same is the place of m that is about the same as p, which may be one of
+// another text. It is nil when there is none.
+func (m *mergeText) same(p *mergePlace) *mergePlace {
+	if i := slices.IndexFunc(m.places, func(q *mergePlace) bool { return q.key == p.key }); i >= 0 {
+		return m.places[i]
+	}
+	return nil
+}
+
 // carry takes over what the user decided in was, for the places and changes
 // that are the same.
 func (m *mergeText) carry(was *mergeText) {
 	for _, p := range m.places {
-		for _, q := range was.places {
-			if p.key == q.key {
-				p.choice, p.own = q.choice, q.own
-			}
+		if q := was.same(p); q != nil {
+			p.choice, p.own = q.choice, q.own
 		}
 	}
 	for _, a := range m.autos {

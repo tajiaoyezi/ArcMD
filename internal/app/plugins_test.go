@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/md5"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
@@ -32,6 +33,14 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/update"
 	"github.com/egoist/mygo/ui"
 )
+
+// writeCloudBaseSnapshot keeps what both sides of a file have after a sync, as
+// the plugin does.
+func writeCloudBaseSnapshot(stateDir, spaceID, rel, content string) {
+	sum := sha256.Sum256([]byte(spaceID + "\x00" + rel))
+	_ = os.MkdirAll(stateDir, 0o700)
+	_ = os.WriteFile(filepath.Join(stateDir, "base_"+hex.EncodeToString(sum[:])[:32]+".txt"), []byte(content), 0o600)
+}
 
 const testCloudSyncManifestJSON = `{
   "id": "dev.arcmd.cloud-sync",

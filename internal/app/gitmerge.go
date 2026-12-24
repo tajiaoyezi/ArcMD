@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -46,6 +47,17 @@ type persistedConflict struct {
 	RemoteETag       string `json:"remoteEtag,omitempty"`
 	RemoteModUnix    int64  `json:"remoteModUnix,omitempty"`
 	CreatedUnix      int64  `json:"createdUnix"`
+}
+
+// remoteKnown reports whether the sync told which version the cloud has.
+func (c persistedConflict) remoteKnown() bool {
+	return c.RemoteETag != "" || c.RemoteSize > 0 || c.RemoteModUnix > 0
+}
+
+// sameAs reports whether both are about the same versions of a file.
+func (c persistedConflict) sameAs(o persistedConflict) bool {
+	return c.SpaceID == o.SpaceID && c.Path == o.Path && c.ConflictCopyPath == o.ConflictCopyPath &&
+		c.RemoteETag == o.RemoteETag && c.RemoteModUnix == o.RemoteModUnix && c.RemoteText == o.RemoteText
 }
 
 type persistedBaseline struct {
@@ -170,30 +182,16 @@ func (a *App) loadPersistedConflicts() []persistedConflict {
 		a.conflictsValid = true
 		return nil
 	}
-	// Filter out entries whose conflict copy was already deleted manually and
-	// whose main file is clean.
+	// Filter out entries whose file or conflict copy is gone: nothing is left
+	// to put together.
 	var valid []persistedConflict
 	for _, it := range items {
 		sp := a.state.Get(it.SpaceID)
-		if sp == nil || sp.Root == "" {
+		if sp == nil || sp.Root == "" || !inSpace(sp, it.Path) || it.ConflictCopyPath != "" && !inSpace(sp, it.ConflictCopyPath) {
 			continue
 		}
-		if it.ConflictCopyPath != "" {
-			cfFull, err := vault.Resolve(sp.Root, it.ConflictCopyPath)
-			if err != nil {
-				continue
-			}
-			if _, statErr := os.Stat(cfFull); os.IsNotExist(statErr) {
-				continue
-			}
-		} else {
-			mainFull, err := vault.Resolve(sp.Root, it.Path)
-			if err != nil {
-				continue
-			}
-			if _, statErr := os.Stat(mainFull); os.IsNotExist(statErr) {
-				continue
-			}
+		if slices.ContainsFunc(a.settledUntold, it.sameAs) {
+			continue
 		}
 		valid = append(valid, it)
 	}
@@ -254,18 +252,6 @@ func readCloudBaseSnapshot(stateDir, spaceID, rel string) (string, bool) {
 		return "", false
 	}
 	return string(b), true
-}
-
-func writeCloudBaseSnapshot(stateDir, spaceID, rel, content string) {
-	if stateDir == "" {
-		return
-	}
-	if err := os.MkdirAll(stateDir, 0o700); err != nil {
-		return
-	}
-	sum := sha256.Sum256([]byte(spaceID + "\x00" + rel))
-	key := "base_" + hex.EncodeToString(sum[:])[:32] + ".txt"
-	_ = fsutil.WriteFileAtomic(filepath.Join(stateDir, key), []byte(content), 0o600)
 }
 
 func readCloudBaseline(stateDir, spaceID string) (persistedBaseline, bool) {

@@ -638,12 +638,20 @@ func renewIDs(b *model.Block) {
 // takeOwn takes what the user wrote, unless that is nothing.
 func (m *docMerge) takeOwn(p *mergePlace) {
 	ed := m.drafts[p]
-	if ed == nil || !slices.ContainsFunc(plainLines(ed.Committed().Blocks), func(l string) bool { return strings.TrimSpace(l) != "" }) {
+	if ed == nil || !writesText(ed) {
 		return
 	}
 	m.mergeText.write(p, ed.Committed())
 	m.wrote[p]++
 	m.choose(p, chooseOwn)
+}
+
+// writesText reports whether there is more in ed than the empty block that the
+// user began with.
+func writesText(ed *editor.Editor) bool {
+	doc := ed.Committed()
+	return strings.TrimSpace(doc.PlainText()) != "" ||
+		slices.ContainsFunc(doc.Blocks, func(b *model.Block) bool { return b.Kind == "image" || b.Kind == "rule" })
 }
 
 func (m *docMerge) writeBox(p *mergePlace, width func() float32) {
@@ -691,7 +699,9 @@ func (m *docMerge) writeBox(p *mergePlace, width func() float32) {
 	box.Children(func() { editor.View(ed, first) })
 	a.inSpaceColor(func() {
 		ui.Row().Style(s.Gap(6), s.Padding(0, 2, 6)).Children(func() {
-			a.button("merge-own", i18n.T("用这段"), sbtnPrimary, false).OnClick(func() { m.takeOwn(p) })
+			ui.DynamicOn(func() bool { changed.Get(); return writesText(ed) }, func(some bool) {
+				a.button("merge-own", i18n.T("用这段"), sbtnPrimary, !some).OnClick(func() { m.takeOwn(p) })
+			})
 			a.button("merge-back", i18n.T("返回选择"), sbtnGhost, false).OnClick(func() { m.choose(p, chooseNone) })
 		})
 	})
@@ -869,10 +879,14 @@ func (m *docMerge) half(k int, room float32) {
 		}
 		ui.Row().Style(s.Height(30), s.MarginTop(10), s.Align(s.Center), s.Gap(8), s.FontSize(12), s.TextColor(s.Palette.TextMuted)).Children(func() {
 			ui.Text(note).Style(s.SingleLine(true), s.MinWidth(0), s.Shrink(1), s.MarginRight(s.AutoMargin))
-			ui.DynamicOn(chosen, func(at int) {
-				switch at {
+			type state struct {
+				at    int
+				ready bool
+			}
+			ui.DynamicOn(func() state { return state{chosen(), m.ready()} }, func(st state) {
+				switch st.at {
 				case -1:
-					a.button("merge-take-"+strconv.Itoa(k), take, sbtnSecondary, false).Label(name).OnClick(func() { m.take(k) })
+					a.button("merge-take-"+strconv.Itoa(k), take, sbtnSecondary, !st.ready).Label(name).OnClick(func() { m.take(k) })
 				case k:
 					ui.Row().Style(s.Gap(5), s.Align(s.Center), s.FontSize(12.5), s.TextColor(ok)).Children(func() {
 						ui.Icon(iconCheck).Style(s.FontSize(15))

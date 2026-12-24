@@ -74,6 +74,7 @@ type gitPending struct {
 	Count int // the commits it brings
 	// Places counts where the user has to decide in each file.
 	Places map[string]int
+	Gone   map[string]bool // the files to decide about that the folder no longer has
 }
 
 // gitOp is a push on its way, as the activity tells it.
@@ -262,7 +263,13 @@ func readGit(root string, limit int) gitData {
 	if pm := d.snap.PendingMerge; pm != nil {
 		d.pending = &gitPending{PendingMerge: pm, Since: spacegit.MergeSince(root)}
 		d.pending.Count, _ = spacegit.CommitsAfter(root, pm.LocalHash, pm.RemoteHash)
-		d.pending.Places = countPlaces(pm.Conflicts)
+		d.pending.Places, d.pending.Gone = countPlaces(pm.Conflicts), map[string]bool{}
+		for _, cf := range pm.Conflicts {
+			if full, err := vault.Resolve(root, cf.Path); err == nil {
+				_, err = os.Lstat(full)
+				d.pending.Gone[cf.Path] = fsutil.IsMissingFile(full, err)
+			}
+		}
 	}
 	d.author, _ = spacegit.Author(root)
 	d.log = spacegit.ReadActivity(root)

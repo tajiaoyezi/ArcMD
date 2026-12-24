@@ -1726,13 +1726,13 @@ func (a *App) gitConflicts() []gitConflict {
 	}
 	var all []gitConflict
 	for _, cf := range pm.Conflicts {
-		c := gitConflict{path: cf.Path, whole: takenWhole(cf), places: max(1, len(cf.Snippets))}
+		c := gitConflict{path: cf.Path, whole: a.gitTakenWhole(cf), places: max(1, len(cf.Snippets))}
 		if p.pending != nil && p.pending.Places[cf.Path] > 0 {
 			c.places = p.pending.Places[cf.Path]
 		}
 		switch {
 		case !c.whole:
-		case !cf.LocalExists:
+		case !cf.LocalExists, p.pending != nil && p.pending.Gone[cf.Path]:
 			c.says = "本机已经删除，远端改过"
 		case !cf.RemoteExists:
 			c.says = "远端已经删除，本机改过"

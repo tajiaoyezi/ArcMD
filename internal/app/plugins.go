@@ -2251,6 +2251,9 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 		st.busyCmd = ""
 		st.busyLabel = ""
 		defer a.runQueuedPluginSync(p.Manifest.ID, st)
+		if p.Manifest.ID == cloudSyncPluginID {
+			a.tellSettled()
+		}
 		showDiscovery := p.Manifest.ID == cloudSyncPluginID && cmdID == "test-connection" && a.cloudDiscoveryCurrent(discoveryGen)
 		if err != nil {
 			st.err = err.Error()

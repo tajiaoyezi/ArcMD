@@ -305,6 +305,17 @@ func TestReviewMakesRoomForAConflict(t *testing.T) {
 		t.Fatal("expected the document with what was typed")
 	}
 	d.has("保留我的修改")
+
+	// What changed about another file still shows when the user asks for it.
+	d.a.gitReview(gitDemoPicture, "")
+	d.settle()
+	if r := d.review(); r.rel != gitDemoPicture {
+		t.Fatalf("expected the picture, got %q", r.rel)
+	}
+	d.lacks("保留我的修改")
+	d.press("关闭")
+	d.noReview()
+	d.has("保留我的修改")
 }
 
 // Only the way it is written changed.
@@ -568,4 +579,161 @@ func TestReadableLinks(t *testing.T) {
 	if page := blockTexts(v.cmp.Doc.Blocks); !strings.Contains(page, "(任.md)") || !strings.Contains(page, "%E4%BB%BB") {
 		t.Fatalf("the page is %q", page)
 	}
+}
+
+// The page is up to date again without the places it showed.
+func TestReviewWhosePlacesWent(t *testing.T) {
+	d := newDocDemo(t)
+	d.tt.Resize(1360, 250) // the page goes to the first place by itself
+	d.settle()
+	d.a.gitReview(gitDemoMinutes, "")
+	d.settle()
+	if r := d.review(); !r.glided || r.ed.Scroll.Y() == 0 {
+		t.Fatal("setup: the first place shows at the top")
+	}
+	d.write(gitDemoMinutes, strings.ReplaceAll(docDemoMinutesOld, "\n- 周", "\n* 周"))
+	d.a.checkDisk()
+	d.a.refreshGitState(true)
+	d.settle()
+	if n := len(d.review().cmp.Places); n != 0 {
+		t.Fatalf("setup: %d places", n)
+	}
+	d.press("返回编辑")
+	d.settle()
+	d.noReview()
+}
+
+// The user looks at an older version while there is something to decide, and
+// goes on where they were.
+func TestReviewWhileAMergeShows(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes)
+	d.tap("解决冲突")
+	d.tap("采用远端")
+	d.a.gitReview(gitDemoMinutes, d.at("十月第二周周会纪要"))
+	d.settle()
+	d.noMerge()
+	if r := d.review(); r.rel != gitDemoMinutes || r.hash == "" {
+		t.Fatalf("expected the older version, got %q of %q", r.rel, r.hash)
+	}
+	d.lacks("需要你决定的地方")
+	d.tap("返回编辑")
+	d.has("这篇文档在本机和远端都改过")
+	d.tap("解决冲突")
+	d.noReview()
+	if m := d.merge(); len(m.left()) != 1 {
+		t.Fatalf("the decision is gone, %d left", len(m.left()))
+	}
+	// Another file over the same page, and then the conflict again.
+	d.a.gitReview(gitDemoPicture, d.at("换一张首页截图"))
+	d.settle()
+	d.noMerge()
+	d.a.gitResolve(gitDemoMinutes)
+	settleMerge(d.tt)
+	d.noReview()
+	d.merge()
+}
+
+// A row the user opens stays open when the file is read at the same time.
+func TestReviewUnfoldsWhileItIsRead(t *testing.T) {
+	d := newDocDemo(t)
+	d.a.gitReview(gitDemoMinutes, "")
+	d.settle()
+	r := d.review()
+	key := ""
+	for _, f := range r.cmp.Slots {
+		if f.New == nil && f.Old == nil {
+			key = f.Key
+		}
+	}
+	if key == "" {
+		t.Fatal("setup: nothing is folded")
+	}
+	var ends []func()
+	d.a.gitPanel.background = func(work func() func()) { ends = append(ends, work()) }
+	d.add(gitDemoMinutes, "\n又一段。\n")
+	d.a.checkDisk()
+	d.a.refreshReviews()
+	r.unfold(key)
+	for _, end := range ends {
+		end()
+	}
+	d.a.gitPanel.background = nil
+	d.settle()
+	now := d.review()
+	if !strings.Contains(d.page(), "又一段。") {
+		t.Fatal("setup: the page is not up to date")
+	}
+	for _, f := range now.cmp.Slots {
+		if f.Key == key && f.New == nil && f.Old == nil {
+			t.Fatal("the row is closed again")
+		}
+	}
+}
+
+// Two readings at the same time: the later one counts, whichever ends first.
+func TestReviewShowsTheLastReading(t *testing.T) {
+	for _, order := range [][2]int{{0, 1}, {1, 0}} {
+		d := newDocDemo(t)
+		d.a.gitReview(gitDemoMinutes, "")
+		d.settle()
+		var ends []func()
+		d.a.gitPanel.background = func(work func() func()) { ends = append(ends, work()) }
+		for _, text := range []string{"\n第一次加的。\n", "\n第二次加的。\n"} {
+			d.add(gitDemoMinutes, text)
+			d.a.checkDisk()
+			d.a.refreshReviews()
+		}
+		if len(ends) != 2 {
+			t.Fatalf("setup: read %d times", len(ends))
+		}
+		for _, i := range order {
+			ends[i]()
+		}
+		d.a.gitPanel.background = nil
+		d.settle()
+		if page := d.page(); !strings.Contains(page, "第一次加的。") || !strings.Contains(page, "第二次加的。") {
+			t.Fatalf("%v: the page shows an older text", order)
+		}
+	}
+}
+
+// The versions of a file come while the user is somewhere else already.
+func TestReviewThatComesTooLate(t *testing.T) {
+	for name, meanwhile := range map[string]func(d *gitDemo){
+		"another document": func(d *gitDemo) { d.a.open("Welcome.md") },
+		"a conflict":       func(d *gitDemo) { d.a.gitResolve(gitDemoMinutes) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newMergeDemo(t, gitDemoMinutes)
+			release := d.held()
+			d.a.gitReview(gitDemoRoadmap, d.at("更新灰度范围"))
+			meanwhile(d)
+			settleMerge(d.tt)
+			was, merges := d.a.doc, d.a.openMerge(d.a.doc)
+			release()
+			d.noReview()
+			if d.a.doc != was || d.a.openMerge(was) != merges {
+				t.Fatalf("the page went to %q", d.a.doc.rel)
+			}
+		})
+	}
+}
+
+// Nobody writes in a PDF.
+func TestReviewOfAPDFCloses(t *testing.T) {
+	d := newDocDemo(t)
+	const rel = "说明.pdf"
+	d.write(rel, "%PDF-1.4\n\x00\x01old\n%%EOF\n")
+	d.commit("加一份说明", "", "林夏", d.now)
+	d.write(rel, "%PDF-1.4\n\x00\x01new new\n%%EOF\n")
+	d.a.refreshTree()
+	d.a.open(rel)
+	d.a.refreshGitState(true)
+	d.a.gitReview(rel, "")
+	d.settle()
+	if r := d.review(); !r.own() {
+		t.Fatal("setup: expected the page of the file itself")
+	}
+	d.has("关闭")
+	d.lacks("返回编辑")
 }

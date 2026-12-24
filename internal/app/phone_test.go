@@ -1022,3 +1022,80 @@ func TestPhoneCompactToTallSheetSwitchAndCleanup(t *testing.T) {
 		t.Fatal("expected spaceForm to be canceled when tall icon sheet closes")
 	}
 }
+
+// Whatever the page is, the user can say which version stays.
+func TestPhoneConflictOfEveryKind(t *testing.T) {
+	for _, kind := range []string{"新建白板", "新建数据库", "源码", "文档"} {
+		for _, press := range []string{"保留我的修改", "使用磁盘上的版本"} {
+			t.Run(kind+" "+press, func(t *testing.T) {
+				a, tt := phoneTest(t, 390, 820)
+				if kind == "源码" || kind == "文档" {
+					phoneTap(t, tt, "新建文档")
+					tt.Type("芦苇")
+					tt.Frame()
+				} else {
+					phoneTap(t, tt, "空间菜单")
+					phoneTap(t, tt, kind)
+				}
+				if kind == "源码" {
+					phoneTap(t, tt, "文档操作")
+					phoneTap(t, tt, "源码")
+				}
+				if !a.savePhoneSession() {
+					t.Fatal("setup: not saved")
+				}
+				d := a.doc
+				full := filepath.Join(d.space.Root, filepath.FromSlash(d.rel))
+				was, err := os.ReadFile(full)
+				if err != nil {
+					t.Fatal(err)
+				}
+				a.prefs.NoAutosave = true
+				switch {
+				case d.isWhiteboard():
+					d.board.InsertDocCardAt(40, 40, "卡片", "还没保存")
+				case d.isDatabase():
+					if err := d.dbView.Store.SetTitle("还没保存"); err != nil {
+						t.Fatal(err)
+					}
+				default:
+					caretAtEnd(a, tt)
+					tt.Type("还没保存")
+				}
+				tt.Frame()
+				theirs := string(was) + "\n"
+				if err := os.WriteFile(full, []byte(theirs), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				later := time.Now().Add(time.Hour)
+				if err := os.Chtimes(full, later, later); err != nil {
+					t.Fatal(err)
+				}
+				a.checkDisk()
+				settle(tt)
+				if !d.conflict {
+					t.Fatal("setup: no conflict")
+				}
+				if b, ok := tt.AccessNamed(press); !ok || !tt.HasText("文件已在其他地方修改") || b.Bounds.W < 300 || b.Bounds.H < 44 || b.Bounds.Y+b.Bounds.H > 260 {
+					t.Fatalf("nothing asks which version stays: %+v %q", b.Bounds, tt.Texts())
+				}
+				if dir := os.Getenv("ARCMD_SNAPSHOT"); dir != "" && press == "保留我的修改" {
+					savePNG(t, filepath.Join(dir, "phone-conflict-"+kind+".png"), tt)
+				}
+				phoneTap(t, tt, press)
+				settle(tt)
+				if a.doc.conflict || tt.HasText("文件已在其他地方修改") {
+					t.Fatal("the question stays")
+				}
+				// The file has the name of its title, which may be another now.
+				b, err := os.ReadFile(filepath.Join(d.space.Root, filepath.FromSlash(a.doc.rel)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if kept := string(b) != theirs && strings.Contains(string(b), "还没保存"); kept != (press == "保留我的修改") {
+					t.Fatalf("got %.200q", b)
+				}
+			})
+		}
+	}
+}

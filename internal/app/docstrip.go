@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -84,7 +85,7 @@ const (
 
 // docStripFor is the strip over the page of d.
 func (a *App) docStripFor(d *document) docStrip {
-	if a.pageHidden() {
+	if a.pageHidden() && !a.inWindow(d) {
 		return docStrip{}
 	}
 	if c := a.coverFor(d); c != nil {
@@ -126,7 +127,24 @@ func (a *App) docStripDo(d *document, do string, from ui.Element) {
 			c.do(do, from)
 		}
 	}
+	a.focusUncovered(d)
 	a.modelChanged()
+}
+
+// escapeCover leaves what shows in the place of the page of d.
+func (a *App) escapeCover(d *document) {
+	if c := a.coverFor(d); c != nil {
+		c.leave()
+		a.focusUncovered(d)
+	}
+}
+
+// focusUncovered gives d the keyboard, which went with what showed in the
+// place of its page, or with a button of the strip.
+func (a *App) focusUncovered(d *document) {
+	if d != nil && a.coverFor(d) == nil && slices.Contains(a.residentDocuments(), d) {
+		a.onPage(d, func() { a.focusActiveDocument(true) })
+	}
 }
 
 // documentStrip is the strip over the page of the document doc returns. It
@@ -149,6 +167,7 @@ func (a *App) stripRow(doc func() *document, strip func() docStrip, fx *gitFX) {
 	// What does not fit goes to a second line, at its end. The steps stand
 	// with the buttons, but right after the text when that counts them.
 	follows := func() bool { st := strip(); return st.steps && st.tone == stripWarn }
+	steps := func() bool { st := strip(); return st.place != "" || st.steps }
 	row := ui.Row().Key("strip").Role(ui.RoleStatus).Style(
 		s.Wrap(true), s.Justify(s.End), s.Align(s.Center), s.Gap(8), s.MinHeight(47), s.Padding(8, 16), s.NoShrink(true),
 		s.FontSize(13), s.BorderWidth(0, 0, 1, 0),
@@ -176,64 +195,64 @@ func (a *App) stripRow(doc func() *document, strip func() docStrip, fx *gitFX) {
 		return fx.comes(delay, 140, y, 4)
 	}
 	row.Children(func() {
-		ui.Row().Key("strip-says").Style(s.Gap(9), s.Align(s.Start), s.Shrink(1), s.MinWidth(0), s.Dynamic(func() s.Attr {
-			if follows() {
-				return s.MarginRight(0)
-			}
-			return s.MarginRight(s.AutoMargin)
-		})).Children(func() {
-			type mark struct {
-				icon *ui.SVG
-				tone stripTone
-			}
-			ui.DynamicOn(func() mark { return mark{strip().icon, tone()} }, func(m mark) {
-				if m.icon == nil {
-					return
+		ui.Row().Style(s.Gap(14), s.Align(s.Center), s.Shrink(1), s.MinWidth(0), s.MarginRight(s.AutoMargin)).Children(func() {
+			ui.Row().Key("strip-says").Style(s.Gap(9), s.Align(s.Start), s.Shrink(1), s.MinWidth(0)).Children(func() {
+				type mark struct {
+					icon *ui.SVG
+					tone stripTone
 				}
-				ui.Icon(m.icon).Style(s.FontSize(16), s.NoShrink(true), s.AlignSelf(s.Start), s.MarginTop(7), s.TextColor(func() s.Color {
-					pal := stripColors(dark())
-					switch m.tone {
-					case stripWarn:
-						return pal.warn
-					case stripOK:
-						return pal.ok
-					case stripFailed:
-						return pal.failed
-					case stripGone:
-						return pal.removed
-					default:
-						return s.Palette.TextMuted
+				ui.DynamicOn(func() mark { return mark{strip().icon, tone()} }, func(m mark) {
+					if m.icon == nil {
+						return
 					}
-				}), comes(0, 0, 0))
-			})
-			type words struct {
-				text           string
-				added, removed int
-			}
-			ui.DynamicOn(func() words { st := strip(); return words{st.text, st.added, st.removed} }, func(w words) {
-				ui.RichText(func() {
-					for i, part := range strings.Split(w.text, "**") {
-						run := ui.Text(part)
-						if i%2 == 1 {
-							run.Style(s.FontWeight(700))
+					ui.Icon(m.icon).Style(s.FontSize(16), s.NoShrink(true), s.AlignSelf(s.Start), s.MarginTop(7), s.TextColor(func() s.Color {
+						pal := stripColors(dark())
+						switch m.tone {
+						case stripWarn:
+							return pal.warn
+						case stripOK:
+							return pal.ok
+						case stripFailed:
+							return pal.failed
+						case stripGone:
+							return pal.removed
+						default:
+							return s.Palette.TextMuted
 						}
-					}
-					if w.added > 0 {
-						ui.Text(fmt.Sprintf(" +%d", w.added)).Style(s.FontWeight(600), s.TextColor(func() s.Color { return stripColors(dark()).added }))
-					}
-					if w.removed > 0 {
-						ui.Text(fmt.Sprintf(" −%d", w.removed)).Style(s.FontWeight(600), s.TextColor(func() s.Color { return stripColors(dark()).removed }))
-					}
-				}).Style(s.Shrink(1), s.MinWidth(0), s.Padding(5, 0), s.FixedLineHeight(20), comes(1, 0, 4))
+					}), comes(0, 0, 0))
+				})
+				type words struct {
+					text           string
+					added, removed int
+				}
+				ui.DynamicOn(func() words { st := strip(); return words{st.text, st.added, st.removed} }, func(w words) {
+					ui.RichText(func() {
+						for i, part := range strings.Split(w.text, "**") {
+							run := ui.Text(part)
+							if i%2 == 1 {
+								run.Style(s.FontWeight(700))
+							}
+						}
+						if w.added > 0 {
+							ui.Text(fmt.Sprintf(" +%d", w.added)).Style(s.FontWeight(600), s.TextColor(func() s.Color { return stripColors(dark()).added }))
+						}
+						if w.removed > 0 {
+							ui.Text(fmt.Sprintf(" −%d", w.removed)).Style(s.FontWeight(600), s.TextColor(func() s.Color { return stripColors(dark()).removed }))
+						}
+					}).Style(s.Shrink(1), s.MinWidth(0), s.Padding(5, 0), s.FixedLineHeight(20), comes(1, 0, 4))
+				})
+			})
+			ui.Show(func() bool { return steps() && follows() }, func() {
+				a.stripSteps(doc, strip).Style(comes(2, 30, 4))
 			})
 		})
-		ui.Show(func() bool { st := strip(); return st.place != "" || st.steps }, func() {
+		ui.Show(func() bool { return steps() && !follows() }, func() {
 			a.stripSteps(doc, strip).Style(comes(2, 30, 4))
 		})
 		ui.DynamicOn(func() [3]stripButton { return strip().buttons }, func(buttons [3]stripButton) {
 			in := comes(3, 30, 4)
 			a.inSpaceColor(func() {
-				ui.Row().Style(s.Gap(8), s.NoShrink(true), s.Dynamic(func() s.Attr {
+				ui.Row().Style(s.Gap(8), s.Shrink(1), s.MinWidth(0), s.Wrap(true), s.Justify(s.End), s.Dynamic(func() s.Attr {
 					if st := strip(); st.place != "" && !follows() {
 						return s.PaddingLeft(8)
 					}
@@ -272,13 +291,7 @@ func (a *App) stripButton(doc func() *document, b stripButton) {
 
 // stripSteps says which place shows and goes to the ones before and after it.
 func (a *App) stripSteps(doc func() *document, strip func() docStrip) ui.Element {
-	row := ui.Row().Key("strip-steps").Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true), s.FontSize(12.5), s.TextColor(s.Palette.TextMuted),
-		s.Dynamic(func() s.Attr {
-			if strip().tone == stripWarn {
-				return s.Of(s.MarginLeft(6), s.MarginRight(s.AutoMargin))
-			}
-			return s.Of(s.MarginLeft(0), s.MarginRight(0))
-		}))
+	row := ui.Row().Key("strip-steps").Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true), s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
 	step := func(do, label, key string, icon *ui.SVG) {
 		btn := ui.ButtonBase().Key("strip-"+do).Style(s.Width(28), s.Height(28), s.Radius(7), s.Align(s.Center), s.Justify(s.Center),
 			s.Cursor(s.CursorPointer), s.Hover(s.Background(s.Palette.Text.Alpha(.06)))).Label(label)
