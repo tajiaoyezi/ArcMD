@@ -16,23 +16,31 @@ import (
 // file has changes that no commit has, from before or from while they ran.
 var ErrDirtyWorktree = errors.New("working tree has uncommitted changes")
 
-func isWorktreeDirty(root string, repo *git.Repository, wt *git.Worktree) (bool, error) {
+// isWorktreeDirty also returns what the index lists otherwise than the last
+// commit, although the files are as they were committed.
+func isWorktreeDirty(root string, repo *git.Repository, wt *git.Worktree) (dirty bool, listed []fileChange, err error) {
 	if pm, _ := loadPendingMergeUnlocked(root); pm != nil && len(pm.Conflicts) > 0 {
-		return true, nil
+		return true, nil, nil
 	}
 	st, err := workingStatus(root, repo, wt)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
-	for rawPath, fs := range st {
-		if isIgnoredPath(rawPath) {
-			continue
-		}
-		if fs.Worktree != git.Unmodified || fs.Staging != git.Unmodified {
-			return true, nil
+	head, err := lastTree(repo)
+	if err != nil {
+		return false, nil, err
+	}
+	modes := tellsModes(repo)
+	for rel, fs := range st {
+		switch {
+		case isIgnoredPath(rel), fs.Worktree == git.Unmodified && fs.Staging == git.Unmodified:
+		case !asCommitted(root, head, rel, fs, modes):
+			return true, nil, nil
+		default:
+			listed = append(listed, fileChange{rel: rel, to: entryOf(head, rel)})
 		}
 	}
-	return false, nil
+	return false, listed, nil
 }
 
 // RewindToCommit creates a new branch (checkpoint-2, checkpoint-3, ...) pointing
@@ -54,7 +62,7 @@ func RewindToCommit(root, commitHash string) (newBranch, kept string, err error)
 		return "", "", fmt.Errorf("commit not found: %w", err)
 	}
 	newBranch = freeCheckpoint(repo)
-	if kept, err = moveTo(root, repo, wt, plumbing.NewBranchReferenceName(newBranch), targetHash); err != nil {
+	if kept, err = moveTo(root, repo, wt, plumbing.NewBranchReferenceName(newBranch), plumbing.ZeroHash, targetHash); err != nil {
 		return "", "", fmt.Errorf("rewind checkout: %w", err)
 	}
 	_ = savePendingMerge(root, nil)
@@ -80,14 +88,15 @@ func SwitchBranch(root, name string) (kept string, err error) {
 	if err != nil {
 		return "", fmt.Errorf("switch branch: %w", err)
 	}
-	if kept, err = moveTo(root, repo, wt, branch.Name(), branch.Hash()); err != nil {
+	if kept, err = moveTo(root, repo, wt, branch.Name(), branch.Hash(), branch.Hash()); err != nil {
 		return "", fmt.Errorf("switch branch: %w", err)
 	}
 	return kept, nil
 }
 
 // openClean opens a repository whose files are all committed, or answers with
-// ErrDirtyWorktree. The caller holds it.
+// ErrDirtyWorktree. A merge is committed from the index, so that lists them
+// then, whatever another program made of it. The caller holds the repository.
 func openClean(root string) (*git.Repository, *git.Worktree, error) {
 	if err := unfinished(root); err != nil {
 		return nil, nil, err
@@ -96,9 +105,13 @@ func openClean(root string) (*git.Repository, *git.Worktree, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	dirty, err := isWorktreeDirty(root, repo, wt)
-	if err == nil && dirty {
+	dirty, listed, err := isWorktreeDirty(root, repo, wt)
+	switch {
+	case err != nil:
+	case dirty:
 		err = ErrDirtyWorktree
+	case len(listed) > 0:
+		err = indexChanges(repo, listed)
 	}
 	return repo, wt, err
 }

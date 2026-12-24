@@ -419,10 +419,15 @@ func DiscardFile(root, rel string, was []byte) (undo func() error, err error) {
 	if err := ch.apply(root, repo); err != nil {
 		return nil, err
 	}
-	return func() error {
+	undo = func() error {
 		back := fileChange{rel: rel, from: ch.to, to: ch.from}
 		return back.apply(root, repo)
-	}, indexChanges(repo, []fileChange{ch})
+	}
+	if err := indexChanges(repo, []fileChange{ch}); err != nil {
+		_ = undo()
+		return nil, err
+	}
+	return undo, nil
 }
 
 // ReadFile returns what a file at path holds for Git. Of a link that is where
