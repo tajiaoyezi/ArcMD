@@ -110,8 +110,11 @@ spans and cell backgrounds) and multi-column layouts (`<div class="arcmd-columns
 round-trip losslessly through `internal/editor/markdown.go` while degrading
 cleanly in other Markdown readers. Unmodified top-level blocks retain their
 original author Markdown bytes via `ImportSource` chunk matching. Legacy
-`.arcmd` JSON files (format `"arcmd"`, version `20` with v1–v19 migration and
+`.arcmd` JSON files (format `"arcmd"`, version `21` with v1–v20 migration and
 stable block IDs) remain supported in place for backwards compatibility.
+Saving a file with structured callouts requires at least v20. Link cards and
+custom labels retained while displaying a URL require v21, even inside a
+callout. Ordinary links do not raise the file version.
 `internal/document` contains
 the model, validation, cloning, structural editing and one shared undo history.
 It uses the standard library and can be tested without the UI toolkit.

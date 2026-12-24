@@ -83,6 +83,12 @@ func (e *Editor) Undo() {
 	// OnChange compacts the live offsets in place.
 	s.offsets = slices.Clone(s.offsets)
 	e.Buffer.Undo()
+	if e.tableHint.ok && rev != e.Revision() {
+		e.tableHint = tableSelection{}
+	}
+	if e.tableCellSel.focusOnly && rev != e.Revision() {
+		e.clearTableCellSel()
+	}
 	c, ok := e.TextChangeSince(rev)
 	if !ok || c.ID != s.blockID || len(c.Before) != len(c.After) || e.Caret <= c.Start {
 		return
@@ -95,7 +101,13 @@ func (e *Editor) Undo() {
 
 func (e *Editor) Redo() {
 	rev, pending := e.Revision(), e.escapes.pending
+	before := e.Doc
+	owner := e.Engine.LeafAt(e.Caret).Owner
+	original, visible := e.tableDeleteOrigin(owner)
 	e.Buffer.Redo()
+	if before != e.Doc {
+		e.restoreTableDeleteFocus(before, original, visible && owner == e.Engine.LeafAt(e.Caret).Owner)
+	}
 	c, ok := e.TextChangeSince(rev)
 	if !ok || pending <= c.Start || pending != e.Caret || len(c.Before) != len(c.After) || c.ID != e.escapes.blockID {
 		return

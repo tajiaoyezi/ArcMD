@@ -1,6 +1,9 @@
 package document
 
-import "strings"
+import (
+	"iter"
+	"strings"
+)
 
 // Cell styles and merged cells. A merged cell keeps every cell of the grid: the top left one spans the
 // others, which stay empty and out of the text, so rows stay rectangular.
@@ -8,6 +11,68 @@ import "strings"
 // CellRange is a rectangle of a table's cells, inclusive.
 type CellRange struct {
 	Row0, Col0, Row1, Col1 int
+}
+
+// CellSelection enumerates the cells affected by one formatting command.
+// Structural operations such as merging still require a rectangle.
+type CellSelection interface {
+	Cells(table *Block) iter.Seq[*Block]
+}
+
+func (r CellRange) Cells(table *Block) iter.Seq[*Block] {
+	return func(yield func(*Block) bool) {
+		for ri := max(0, r.Row0); ri <= min(r.Row1, len(table.Children)-1); ri++ {
+			row := table.Children[ri]
+			for ci := max(0, r.Col0); ci <= min(r.Col1, len(row.Children)-1); ci++ {
+				if !yield(row.Children[ci]) {
+					return
+				}
+			}
+		}
+	}
+}
+
+// TableLines selects whole rows or columns, including disjoint ones.
+type TableLines struct {
+	Rows    bool
+	Indices []int
+}
+
+func (s TableLines) Cells(table *Block) iter.Seq[*Block] {
+	return func(yield func(*Block) bool) {
+		if len(table.Children) == 0 {
+			return
+		}
+		n := len(table.Children)
+		if !s.Rows {
+			n = len(table.Children[0].Children)
+		}
+		selected := make([]bool, n)
+		for _, i := range s.Indices {
+			if i < 0 || i >= n {
+				return
+			}
+			selected[i] = true
+		}
+		// Visit a merged anchor once if any selected line intersects it,
+		// without expanding unrelated cells in the intervening lines.
+		for ri, row := range table.Children {
+			for ci, cell := range row.Children {
+				start, length := ci, cell.ColSpan
+				if s.Rows {
+					start, length = ri, cell.RowSpan
+				}
+				for i := start; i < min(n, start+max(1, length)); i++ {
+					if selected[i] {
+						if !yield(cell) {
+							return
+						}
+						break
+					}
+				}
+			}
+		}
+	}
 }
 
 // table is block id when it is a table.
@@ -19,27 +84,23 @@ func (e *Engine) table(id string) *Block {
 }
 
 // formatCells styles nonempty, uncovered cells in one edit.
-func (e *Engine) formatCells(id string, r CellRange, change func(*Style)) {
+func (e *Engine) formatCells(id string, r CellSelection, change func(*Style)) {
 	e.Edit(func() {
 		table := e.table(id)
 		if table == nil {
 			return
 		}
 		covered := CoveredCells(table)
-		for ri := max(0, r.Row0); ri <= min(r.Row1, len(table.Children)-1); ri++ {
-			row := table.Children[ri]
-			for ci := max(0, r.Col0); ci <= min(r.Col1, len(row.Children)-1); ci++ {
-				cell := row.Children[ci]
-				if covered[cell] || len(cell.Runs) == 0 {
-					continue
-				}
-				runs := make([]Run, len(cell.Runs))
-				for i, run := range cell.Runs {
-					change(&run.Style)
-					runs[i] = run
-				}
-				cell.Runs = Compact(runs)
+		for cell := range r.Cells(table) {
+			if covered[cell] || len(cell.Runs) == 0 {
+				continue
 			}
+			runs := make([]Run, len(cell.Runs))
+			for i, run := range cell.Runs {
+				change(&run.Style)
+				runs[i] = run
+			}
+			cell.Runs = Compact(runs)
 		}
 	})
 }
@@ -92,24 +153,21 @@ func Expand(table *Block, r CellRange) CellRange {
 }
 
 // SetCellBackground fills the cells of r in table id; "" clears.
-func (e *Engine) SetCellBackground(id string, r CellRange, name string) {
+func (e *Engine) SetCellBackground(id string, r CellSelection, name string) {
 	e.Edit(func() {
 		table := e.table(id)
 		if table == nil {
 			return
 		}
-		for ri := max(0, r.Row0); ri <= min(r.Row1, len(table.Children)-1); ri++ {
-			row := table.Children[ri]
-			for ci := max(0, r.Col0); ci <= min(r.Col1, len(row.Children)-1); ci++ {
-				row.Children[ci].Background = name
-			}
+		for cell := range r.Cells(table) {
+			cell.Background = name
 		}
 	})
 }
 
 // SetCellAlign sets horizontal alignment ("", "left", "center", "right")
 // for all cells in r of table id.
-func (e *Engine) SetCellAlign(id string, r CellRange, align string) {
+func (e *Engine) SetCellAlign(id string, r CellSelection, align string) {
 	if align == "left" {
 		align = ""
 	}
@@ -121,18 +179,15 @@ func (e *Engine) SetCellAlign(id string, r CellRange, align string) {
 		if table == nil {
 			return
 		}
-		for ri := max(0, r.Row0); ri <= min(r.Row1, len(table.Children)-1); ri++ {
-			row := table.Children[ri]
-			for ci := max(0, r.Col0); ci <= min(r.Col1, len(row.Children)-1); ci++ {
-				row.Children[ci].Align = align
-			}
+		for cell := range r.Cells(table) {
+			cell.Align = align
 		}
 	})
 }
 
 // SetCellVAlign sets vertical alignment ("", "top", "middle", "bottom")
 // for all cells in r of table id.
-func (e *Engine) SetCellVAlign(id string, r CellRange, valign string) {
+func (e *Engine) SetCellVAlign(id string, r CellSelection, valign string) {
 	if valign == "top" {
 		valign = ""
 	}
@@ -144,18 +199,15 @@ func (e *Engine) SetCellVAlign(id string, r CellRange, valign string) {
 		if table == nil {
 			return
 		}
-		for ri := max(0, r.Row0); ri <= min(r.Row1, len(table.Children)-1); ri++ {
-			row := table.Children[ri]
-			for ci := max(0, r.Col0); ci <= min(r.Col1, len(row.Children)-1); ci++ {
-				row.Children[ci].VAlign = valign
-			}
+		for cell := range r.Cells(table) {
+			cell.VAlign = valign
 		}
 	})
 }
 
 // CellsStyle returns the common inline styles shared across all non-empty
 // uncovered cells in r of table id.
-func (e *Engine) CellsStyle(id string, r CellRange) Style {
+func (e *Engine) CellsStyle(id string, r CellSelection) Style {
 	table := e.table(id)
 	if table == nil {
 		return Style{}
@@ -163,37 +215,33 @@ func (e *Engine) CellsStyle(id string, r CellRange) Style {
 	covered := CoveredCells(table)
 	var common Style
 	seen := false
-	for ri := max(0, r.Row0); ri <= min(r.Row1, len(table.Children)-1); ri++ {
-		row := table.Children[ri]
-		for ci := max(0, r.Col0); ci <= min(r.Col1, len(row.Children)-1); ci++ {
-			cell := row.Children[ci]
-			if covered[cell] {
+	for cell := range r.Cells(table) {
+		if covered[cell] {
+			continue
+		}
+		for _, run := range cell.Runs {
+			if run.Text == "" && !run.IsImage() {
 				continue
 			}
-			for _, run := range cell.Runs {
-				if run.Text == "" && !run.IsImage() {
-					continue
-				}
-				if !seen {
-					common = run.Style
-					seen = true
-					continue
-				}
-				common.Bold = common.Bold && run.Style.Bold
-				common.Italic = common.Italic && run.Style.Italic
-				common.Underline = common.Underline && run.Style.Underline
-				common.Strike = common.Strike && run.Style.Strike
-				common.Code = common.Code && run.Style.Code
-				common.Kbd = common.Kbd && run.Style.Kbd
-				if common.Color != run.Style.Color {
-					common.Color = ""
-				}
-				if common.Background != run.Style.Background {
-					common.Background = ""
-				}
-				if common.Highlight != run.Style.Highlight {
-					common.Highlight = ""
-				}
+			if !seen {
+				common = run.Style
+				seen = true
+				continue
+			}
+			common.Bold = common.Bold && run.Style.Bold
+			common.Italic = common.Italic && run.Style.Italic
+			common.Underline = common.Underline && run.Style.Underline
+			common.Strike = common.Strike && run.Style.Strike
+			common.Code = common.Code && run.Style.Code
+			common.Kbd = common.Kbd && run.Style.Kbd
+			if common.Color != run.Style.Color {
+				common.Color = ""
+			}
+			if common.Background != run.Style.Background {
+				common.Background = ""
+			}
+			if common.Highlight != run.Style.Highlight {
+				common.Highlight = ""
 			}
 		}
 	}
@@ -201,7 +249,7 @@ func (e *Engine) CellsStyle(id string, r CellRange) Style {
 }
 
 // ToggleCells toggles an inline style mark across all uncovered cells in r.
-func (e *Engine) ToggleCells(id string, r CellRange, mark string) {
+func (e *Engine) ToggleCells(id string, r CellSelection, mark string) {
 	if e.ReadOnly {
 		return
 	}
@@ -250,7 +298,7 @@ func (e *Engine) ToggleCells(id string, r CellRange, mark string) {
 }
 
 // SetCellsTextColor sets text and background colors without changing cell fills.
-func (e *Engine) SetCellsTextColor(id string, r CellRange, color, background *string) {
+func (e *Engine) SetCellsTextColor(id string, r CellSelection, color, background *string) {
 	if e.ReadOnly {
 		return
 	}
@@ -265,32 +313,8 @@ func (e *Engine) SetCellsTextColor(id string, r CellRange, color, background *st
 }
 
 // ClearCellsFormatting clears inline styles across all uncovered cells in r.
-func (e *Engine) ClearCellsFormatting(id string, r CellRange) {
-	if e.ReadOnly {
-		return
-	}
-	e.Edit(func() {
-		table := e.table(id)
-		if table == nil {
-			return
-		}
-		covered := CoveredCells(table)
-		for ri := max(0, r.Row0); ri <= min(r.Row1, len(table.Children)-1); ri++ {
-			row := table.Children[ri]
-			for ci := max(0, r.Col0); ci <= min(r.Col1, len(row.Children)-1); ci++ {
-				cell := row.Children[ci]
-				if covered[cell] || len(cell.Runs) == 0 {
-					continue
-				}
-				runs := make([]Run, len(cell.Runs))
-				for i, run := range cell.Runs {
-					run.Style = Style{NoMath: run.Style.NoMath}
-					runs[i] = run
-				}
-				cell.Runs = Compact(runs)
-			}
-		}
-	})
+func (e *Engine) ClearCellsFormatting(id string, r CellSelection) {
+	e.formatCells(id, r, func(st *Style) { *st = Style{NoMath: st.NoMath} })
 }
 
 // MergeCells merges r, grown over merged cells it crosses, into its top
@@ -459,6 +483,66 @@ func shiftSpans(table *Block, rows bool, at, delta int) {
 			}
 		}
 	}
+}
+
+// shrinkSpans visits each merge once, before compacting the grid. Walk
+// backwards so a promoted anchor is never processed a second time.
+func shrinkSpans(table *Block, rows bool, removed []bool) {
+	for ri := len(table.Children) - 1; ri >= 0; ri-- {
+		row := table.Children[ri]
+		for ci := len(row.Children) - 1; ci >= 0; ci-- {
+			cell := row.Children[ci]
+			start, length := ci, cell.ColSpan
+			if rows {
+				start, length = ri, cell.RowSpan
+			}
+			if length <= 1 {
+				continue
+			}
+			first, remaining := -1, 0
+			for i := start; i < min(len(removed), start+length); i++ {
+				if !removed[i] {
+					if first < 0 {
+						first = i
+					}
+					remaining++
+				}
+			}
+			if remaining == 0 || remaining == length {
+				continue
+			}
+			if first != start {
+				// Keep the surviving cell's ID so history can identify the deleted lines.
+				var next *Block
+				if rows {
+					next = table.Children[first].Children[ci]
+				} else {
+					next = row.Children[first]
+				}
+				id := next.ID
+				*next = *cell
+				next.ID = id
+				cell = next
+			}
+			if rows {
+				cell.RowSpan = remaining
+			} else {
+				cell.ColSpan = remaining
+			}
+		}
+	}
+}
+
+// keepTableLines compacts rows, cells or explicit widths in original order.
+func keepTableLines[T any](lines []T, removed []bool) []T {
+	kept := lines[:0]
+	for i, line := range lines {
+		if i >= len(removed) || !removed[i] {
+			kept = append(kept, line)
+		}
+	}
+	clear(lines[len(kept):])
+	return kept
 }
 
 // normalizeSpans makes merged cells valid after any reshaping: inside the

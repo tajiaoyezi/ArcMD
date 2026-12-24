@@ -398,6 +398,7 @@ func styleAtRange(runs []Run, start, a, z int) Style {
 				atLinkEnd := at == position && (i+1 >= len(runs) || runs[i+1].Style.Link != s.Link)
 				if !run.Image.IsZero() || atLinkStart || atLinkEnd {
 					s.Link = ""
+					s.Web = WebLink{}
 				}
 			}
 			return s
@@ -421,6 +422,9 @@ func intersectStyle(a, b Style) Style {
 	}
 	if a.Link == b.Link {
 		out.Link = a.Link
+		if a.Web == b.Web {
+			out.Web = a.Web
+		}
 	}
 	if a.Color == b.Color {
 		out.Color = a.Color
@@ -662,6 +666,7 @@ func exitCapsuleStyle(s Style) Style {
 	s.Code = false
 	s.Script = ""
 	s.Link = ""
+	s.Web = WebLink{}
 	return s
 }
 
@@ -1168,13 +1173,15 @@ func (e *Engine) Paste(fragment *Document) {
 			}
 			replaceWhole := leaf.Block.Kind == "paragraph" && a == leaf.Start && z == leaf.End
 			e.replace(a, z, insert.Text())
+			insertLen := Len(insert.Text())
+			insertAt := max(0, e.Caret-insertLen)
 			for _, target := range e.Doc.Leaves() {
-				start, end := max(a, target.Start), min(a+Len(insert.Text()), target.End)
+				start, end := max(insertAt, target.Start), min(insertAt+insertLen, target.End)
 				if end <= start {
 					continue
 				}
 				runs := target.Block.Runs
-				middle := SliceRuns(insert.Runs, start-a, end-a)
+				middle := SliceRuns(insert.Runs, start-insertAt, end-insertAt)
 				target.Block.Runs = Compact(append(append(SliceRuns(runs, 0, start-target.Start), middle...), SliceRuns(runs, end-target.Start, target.End-target.Start)...))
 				if replaceWhole && insert.Align != "" && target.Block.Kind == "paragraph" {
 					target.Block.Align = insert.Align
@@ -1183,7 +1190,7 @@ func (e *Engine) Paste(fragment *Document) {
 					target.Block.Background = insert.Background
 				}
 				if len(insert.Comments) > 0 {
-					midC := SliceComments(insert.Comments, start-a, end-a)
+					midC := SliceComments(insert.Comments, start-insertAt, end-insertAt)
 					if len(midC) > 0 {
 						target.Block.Comments = insertCommentsAt(target.Block.Comments, start-target.Start, midC)
 					}
@@ -1193,7 +1200,18 @@ func (e *Engine) Paste(fragment *Document) {
 		}
 		if leaf.Block.Kind == "cell" {
 			if len(fragment.Blocks) == 1 && fragment.Blocks[0].Kind == "table" {
-				if e.pasteTableIntoCell(leaf.Block.ID, fragment.Blocks[0]) {
+				dst := leaf.Block.ID
+				// The first leaf of a cell rectangle is its top-right cell when it was
+				// dragged along the other diagonal, so anchor at the top-left instead.
+				if endLeaf := e.LeafAt(z); endLeaf.Block != leaf.Block {
+					if table, r0, c0, ok := e.Doc.CellAt(dst); ok {
+						if other, r1, c1, ok := e.Doc.CellAt(endLeaf.Block.ID); ok && other == table {
+							cr := Expand(table, CellRange{Row0: min(r0, r1), Col0: min(c0, c1), Row1: max(r0, r1), Col1: max(c0, c1)})
+							dst = table.Children[cr.Row0].Children[cr.Col0].ID
+						}
+					}
+				}
+				if e.pasteTableIntoCell(dst, fragment.Blocks[0]) {
 					return
 				}
 			}
@@ -1412,7 +1430,12 @@ func (e *Engine) SetAnnotation(variant, color string) {
 }
 
 func (e *Engine) SetLink(url string) {
-	e.applyFormat(func(s *Style) { s.Link = url })
+	e.applyFormat(func(s *Style) {
+		if s.Link != url {
+			s.Web = WebLink{}
+		}
+		s.Link = url
+	})
 }
 
 func clearInlineStyle(s *Style) {
@@ -1991,8 +2014,21 @@ func (e *Engine) TableDelete(id string, rows bool, at int) {
 			return
 		}
 		if count == 1 {
-			e.removeTop(index, true)
+			e.removeLeaf(Leaf{Block: table}, true)
 			return
+		}
+		// A handle can target a different line. Track the original cell by
+		// ID because deleting an earlier line changes its coordinates.
+		prev := e.LeafAt(e.Caret)
+		original, offset := prev.Block.ID, e.Caret-prev.Start
+		owner, row, col, _ := e.Doc.CellAt(original)
+		if owner != table {
+			row, col = 0, 0
+		}
+		if rows {
+			row = min(at, count-2)
+		} else {
+			col = min(at, count-2)
 		}
 		shiftSpans(table, rows, at, -1)
 		if rows {
@@ -2013,7 +2049,19 @@ func (e *Engine) TableDelete(id string, rows bool, at int) {
 				}
 			}
 		}
-		e.FocusBlock(table.ID)
+		if owner == table {
+			if leaf, ok := e.LeafByID(original); ok {
+				pos := min(leaf.Start+offset, leaf.End)
+				e.SetSelection(pos, pos)
+				return
+			}
+		}
+		// Resolve merged cells after their anchors have shifted.
+		if cell := tableCellAnchor(table, row, col); cell != nil {
+			if leaf, ok := e.LeafByID(cell.ID); ok {
+				e.SetSelection(leaf.End, leaf.End)
+			}
+		}
 	})
 }
 

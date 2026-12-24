@@ -1,14 +1,18 @@
 package app
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/prefs"
 	"github.com/Ciao1019/ArcMD/internal/space"
+	"github.com/Ciao1019/ArcMD/internal/uiscroll"
 	"github.com/Ciao1019/ArcMD/internal/vault"
+	"github.com/egoist/mygo/ui"
 )
 
 func TestExternalDefaultTemporaryOpenAndPromoteOrClose(t *testing.T) {
@@ -333,6 +337,122 @@ func mustEvalSymlinks(t testing.TB, p string) string {
 	return r
 }
 
+func TestSidebarScrollbarClearsSelectedRowHighlightAndShadow(t *testing.T) {
+	// 1. External sibling folder sidebar (ui.List + uiscroll.AttachHost).
+	t.Run("external-sibling-folder", func(t *testing.T) {
+		a, tt := newTestApp(t)
+		tt.Resize(1200, 560)
+		folder := t.TempDir()
+		var first string
+		for i := range 30 {
+			p := filepath.Join(folder, fmt.Sprintf("Doc %02d.md", i))
+			if err := os.WriteFile(p, []byte(fmt.Sprintf("# Doc %02d\n", i)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if i == 0 {
+				first = p
+			}
+		}
+		a.prefs.ExternalSiblingFolder = true
+		if !a.openSystemFile(first) {
+			t.Fatal("openSystemFile")
+		}
+		settle(tt)
+
+		if a.externalFolder == nil || a.externalFolder.scroll.MaxY() <= 0 {
+			t.Fatalf("expected external folder list to overflow: folder=%v maxY=%v", a.externalFolder, func() float32 {
+				if a.externalFolder == nil {
+					return 0
+				}
+				return a.externalFolder.scroll.MaxY()
+			}())
+		}
+
+		sideW := a.sidebarPaneWidth()
+		rowBounds, ok := tt.Find("Doc 00")
+		if !ok {
+			t.Fatalf("selected row Doc 00 not found: %q", tt.Texts())
+		}
+		rowRight := rowBounds.X + rowBounds.W
+		if rowRight > sideW-rowEndInset+0.5 {
+			t.Fatalf("external selected row right=%v overlaps reserved end inset=%v (sideW=%v)", rowRight, sideW-rowEndInset, sideW)
+		}
+		// Hovered 6 DIP scrollbar occupies [sideW-10, sideW-4] (shifted left by
+		// sidebarScrollInset to stay clear of sidebar-resize [sideW-4, sideW+4]);
+		// selected row's 3 DIP shadow extends to rowRight+3 and must stay clear of it.
+		scrollbarLeft := sideW - sidebarScrollInset - 2 - uiscroll.ThickWidth
+		if rowRight+3 > scrollbarLeft+0.5 {
+			t.Fatalf("external selected row shadow reaches %v, collides with hovered scrollbar left=%v", rowRight+3, scrollbarLeft)
+		}
+
+		// Scroll and hover the scrollbar gutter, then drag to scroll further.
+		// Press inside the list area (below the "同目录文档" header).
+		tt.Scroll(ui.Point{X: 80, Y: 280}, 0, 80)
+		tt.Advance(150 * time.Millisecond)
+		tt.MoveTo(ui.Point{X: sideW - 6, Y: 280})
+		tt.Advance(200 * time.Millisecond)
+		tt.Frame()
+		beforeDrag := a.externalFolder.scroll.Y()
+		tt.Press(ui.Point{X: sideW - 6, Y: 220}, 0)
+		tt.MoveTo(ui.Point{X: sideW - 6, Y: 400})
+		tt.Release(ui.Point{X: sideW - 6, Y: 400})
+		tt.Frame()
+		if a.externalFolder.scroll.Y() <= beforeDrag+40 {
+			t.Fatalf("expected dragging external folder scrollbar thumb to scroll: before=%v after=%v", beforeDrag, a.externalFolder.scroll.Y())
+		}
+	})
+
+	// 2. Regular space sidebar (ui.ScrollView + uiscroll.Attach).
+	t.Run("regular-space", func(t *testing.T) {
+		a, tt := newTestApp(t)
+		tt.Resize(1200, 560)
+		sp := a.state.ActiveSpace()
+		for i := range 30 {
+			p := filepath.Join(sp.Root, fmt.Sprintf("Note %02d.md", i))
+			if err := os.WriteFile(p, []byte(fmt.Sprintf("# Note %02d\n", i)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		a.refreshTree()
+		a.open("Note 00.md")
+		settle(tt)
+
+		sess := a.session(sp.ID)
+		if sess.tree.MaxY() <= 0 {
+			t.Fatalf("expected regular sidebar tree to overflow: maxY=%v", sess.tree.MaxY())
+		}
+
+		sideW := a.sidebarPaneWidth()
+		rowBounds, ok := tt.Find("Note 00")
+		if !ok {
+			t.Fatalf("selected row Note 00 not found: %q", tt.Texts())
+		}
+		rowRight := rowBounds.X + rowBounds.W
+		if rowRight > sideW-rowEndInset+0.5 {
+			t.Fatalf("regular selected row right=%v overlaps reserved end inset=%v (sideW=%v)", rowRight, sideW-rowEndInset, sideW)
+		}
+		scrollbarLeft := sideW - sidebarScrollInset - 2 - uiscroll.ThickWidth
+		if rowRight+3 > scrollbarLeft+0.5 {
+			t.Fatalf("regular selected row shadow reaches %v, collides with hovered scrollbar left=%v", rowRight+3, scrollbarLeft)
+		}
+
+		// Ensure hovering the scrollbar gutter thickens/reveals and drags properly.
+		tt.Scroll(ui.Point{X: 80, Y: 220}, 0, 80)
+		tt.Advance(150 * time.Millisecond)
+		tt.MoveTo(ui.Point{X: sideW - 6, Y: 220})
+		tt.Advance(200 * time.Millisecond)
+		tt.Frame()
+		beforeDrag := sess.tree.Y()
+		tt.Press(ui.Point{X: sideW - 6, Y: 180}, 0)
+		tt.MoveTo(ui.Point{X: sideW - 6, Y: 360})
+		tt.Release(ui.Point{X: sideW - 6, Y: 360})
+		tt.Frame()
+		if sess.tree.Y() <= beforeDrag+40 {
+			t.Fatalf("expected dragging regular sidebar scrollbar thumb to scroll: before=%v after=%v", beforeDrag, sess.tree.Y())
+		}
+	})
+}
+
 func TestExternalTempAndFolderSnapshot(t *testing.T) {
 	dir := snapshotDir(t, "set ARCMD_SNAPSHOT to render external temp and folder snapshots")
 	for _, tc := range []struct {
@@ -356,12 +476,22 @@ func TestExternalTempAndFolderSnapshot(t *testing.T) {
 			_ = os.WriteFile(filepath.Join(folder, "API 文档.md"), []byte("# API\n"), 0o600)
 			_ = os.WriteFile(filepath.Join(folder, "设计规范.html"), []byte("<h1>Design</h1>"), 0o600)
 			_ = os.WriteFile(filepath.Join(folder, "sub", "Guide.md"), []byte("# Guide\n"), 0o600)
+			for i := range 24 {
+				_ = os.WriteFile(filepath.Join(folder, fmt.Sprintf("参考文档_%02d_长标题测试.md", i)), []byte("# Ref\n"), 0o600)
+			}
 
 			a.prefs.ExternalSiblingFolder = true
 			if !a.openSystemFile(readme) {
 				t.Fatal("openSystemFile")
 			}
 			settle(tt)
+			sideW := a.sidebarPaneWidth()
+			// Reveal and thicken the scrollbar next to the selected row for inspection.
+			tt.Scroll(ui.Point{X: 80, Y: 220}, 0, 20)
+			tt.Advance(150 * time.Millisecond)
+			tt.MoveTo(ui.Point{X: sideW - 6, Y: 220})
+			tt.Advance(200 * time.Millisecond)
+			tt.Frame()
 			savePNG(t, filepath.Join(dir, tc.name+".png"), tt)
 		})
 	}

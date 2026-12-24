@@ -66,6 +66,7 @@ func (e *Editor) handleZoomInput(ev canvasinput.Event) bool {
 }
 
 func (e *Editor) handleContextMenuPress(x, y float32) {
+	e.tableHint = tableSelection{}
 	e.pointer = ui.Point{X: x, Y: y}
 	if _, composing := e.MarkedRange(); composing {
 		DismissNativeIME()
@@ -98,6 +99,16 @@ func (e *Editor) handleContextMenuPress(x, y float32) {
 
 func (e *Editor) input(ev canvasinput.Event, read func() string, write func(string), open func(string)) bool {
 	e.lastInput = ev.Time
+	if ev.Kind == canvasinput.PointerDown && e.tableHint.ok {
+		// A handle press needs to know if it followed a passive marker.
+		passive := !e.tableCellSel.focusOnly
+		defer func() {
+			if e.tableSel.ok && passive {
+				e.tableSel.withoutCaret = true
+			}
+			e.tableHint = tableSelection{}
+		}()
+	}
 	if e.handleZoomInput(ev) || e.scrollInlineMathSource(ev) {
 		return true
 	}
@@ -126,6 +137,12 @@ func (e *Editor) input(ev canvasinput.Event, read func() string, write func(stri
 		case ev.Clicks >= 3:
 			e.SetSelection(start, end)
 		}
+		return true
+	}
+	if ev.Kind == canvasinput.PointerDown && e.web.hover.target.id != "" {
+		e.dismissWebHover()
+	}
+	if e.webCardPointer(ev, open) {
 		return true
 	}
 	if e.blockPointer(ev) {
@@ -210,8 +227,8 @@ func (e *Editor) input(ev canvasinput.Event, read func() string, write func(stri
 		if e.clickNumberedMarker(ev.X, ev.Y) {
 			return true
 		}
-		if (!e.ReadOnly || e.directLinks || e.isLinkedInlineImagePoint(ev.X, ev.Y)) && ev.Mods == 0 && ev.Clicks < 2 {
-			if span, ok := e.linkAtPoint(ev.X, ev.Y, !e.directLinks); ok {
+		if ev.Mods == 0 && ev.Clicks < 2 {
+			if span, ok := e.linkAtPoint(ev.X, ev.Y, !e.directLinks); ok && (!e.ReadOnly || e.directLinks || webURL(span.url) || e.isLinkedInlineImagePoint(ev.X, ev.Y)) {
 				e.pendingLink = span
 				e.pendingLinkDown = ui.Point{X: ev.X, Y: ev.Y}
 			}
@@ -297,8 +314,14 @@ func (e *Editor) input(ev canvasinput.Event, read func() string, write func(stri
 			e.pendingLink = linkSpan{}
 			if e.Anchor == e.Caret {
 				if hit, ok := e.linkAtPoint(ev.X, ev.Y, !e.directLinks); ok && hit == span {
-					if e.ReadOnly && (e.directLinks || e.isLinkedInlineImagePoint(ev.X, ev.Y)) && open != nil && safeLinkURL(span.url) {
-						open(strings.TrimSpace(span.url))
+					// Only plain web links use direct navigation in the editor.
+					// Image links and local attachments keep their own actions.
+					web := webTargetAt(e.Engine.LeafAt(span.start), span)
+					direct := web.id != "" || e.ReadOnly && (e.directLinks || e.isLinkedInlineImagePoint(ev.X, ev.Y))
+					if direct {
+						if open != nil && safeLinkURL(span.url) {
+							open(strings.TrimSpace(span.url))
+						}
 					} else if !e.ReadOnly {
 						e.openLinkSpan(span)
 					}
@@ -335,7 +358,7 @@ func (e *Editor) Wrap(marker string) {
 	}
 	marks := map[string]string{"**": "bold", "*": "italic", "~~": "strike", "`": "code", "_": "underline", "==": "highlight", "<kbd>": "kbd"}
 	if mark, ok := marks[marker]; ok {
-		if id, r, ok := e.cellRange(); ok {
+		if id, r, ok := e.formattingCellRange(); ok {
 			e.UnmarkText()
 			e.Engine.ToggleCells(id, r, mark)
 			e.sync()
@@ -348,7 +371,8 @@ func (e *Editor) Wrap(marker string) {
 				r = document.CellRange{Row0: sel.index, Col0: 0, Row1: sel.index, Col1: len(d.cols) - 2}
 			}
 			e.UnmarkText()
-			e.Engine.ToggleCells(sel.id, r, mark)
+			e.Engine.ToggleCells(sel.id, sel.formatTarget(r), mark)
+			e.reveal = false
 			e.sync()
 			return
 		}
@@ -367,7 +391,7 @@ func (e *Editor) ClearFormatting() {
 	e.UnmarkText()
 	if len(e.blocks.ids) > 0 {
 		e.Engine.ClearBlocksFormatting(e.BlockSelection())
-	} else if id, r, ok := e.cellRange(); ok {
+	} else if id, r, ok := e.formattingCellRange(); ok {
 		e.Engine.ClearCellsFormatting(id, r)
 	} else if d, ok := e.selectedLine(); ok {
 		sel := e.tableSel
@@ -375,7 +399,7 @@ func (e *Editor) ClearFormatting() {
 		if sel.rows {
 			r = document.CellRange{Row0: sel.index, Col0: 0, Row1: sel.index, Col1: len(d.cols) - 2}
 		}
-		e.Engine.ClearCellsFormatting(sel.id, r)
+		e.Engine.ClearCellsFormatting(sel.id, sel.formatTarget(r))
 	} else {
 		e.Engine.ClearFormatting()
 	}
@@ -383,7 +407,7 @@ func (e *Editor) ClearFormatting() {
 	e.markPop.open = false
 	e.drawIn = annotationReveal{}
 	e.sync()
-	e.reveal = true
+	e.reveal = !e.tableSel.ok
 	e.Focus()
 }
 
@@ -399,6 +423,37 @@ func (e *Editor) CopyPlainText() {
 }
 
 func (e *Editor) command(command string, read func() string, write func(string)) bool {
+	if e.tableSel.ok {
+		switch command {
+		case "copy", "copyPlain", "cut", "paste", "pasteAndMatchStyle":
+			// Clipboard commands have no row or column representation yet.
+			return true
+		case "undo", "redo":
+			if e.ReadOnly || (command == "undo" && !e.Engine.CanUndo()) || (command == "redo" && !e.Engine.CanRedo()) {
+				return true
+			}
+			e.tableSel = tableSelection{}
+		}
+	}
+	if e.tableHint.ok && command != "undo" && command != "redo" {
+		if command != "selectAll" && e.passiveTableHint() {
+			return true
+		}
+		e.tableHint = tableSelection{}
+	}
+	// A focus border preserves an insertion point, not a cell selection.
+	// Pasting resumes text editing. Empty copy and cut leave focus intact.
+	if e.tableCellSel.focusOnly {
+		switch command {
+		case "copy", "copyPlain", "cut":
+			if e.Anchor == e.Caret {
+				return true
+			}
+			e.clearTableCellSel()
+		case "paste", "pasteAndMatchStyle":
+			e.clearTableCellSel()
+		}
+	}
 	// Copy leaves the page where the reader scrolled, even when the
 	// selected text is now offscreen.
 	if command == "copy" {
@@ -471,8 +526,13 @@ func (e *Editor) command(command string, read func() string, write func(string))
 			e.SelectAllBlocks()
 			return true
 		}
-		e.selectAll()
-		e.vertical = false
+		if e.tableSel.ok {
+			// A handle selection has no active text leaf to expand.
+			e.selectDocumentText()
+		} else {
+			e.selectAll()
+			e.vertical = false
+		}
 		return true
 	}
 	e.reveal, e.vertical = true, false
@@ -521,6 +581,10 @@ func (e *Editor) command(command string, read func() string, write func(string))
 	case "clearFormatting":
 		e.ClearFormatting()
 	case "delete":
+		if e.tableCellSel.focusOnly {
+			e.reveal = false
+			return true
+		}
 		e.delete(-1, false, false)
 	default:
 		return false
@@ -554,6 +618,35 @@ func (e *Editor) key(ev canvasinput.Event, read func() string, write func(string
 			return false
 		}
 	}
+	if e.webLinkKey(ev) {
+		return true
+	}
+	if e.tableHint.ok && !e.passiveTableHint() && (key != ui.KeyZ || mods&ui.Cmd == 0) {
+		e.tableHint = tableSelection{}
+	}
+	if e.tableHint.ok && mods&^ui.Shift == 0 {
+		switch key {
+		case ui.KeyEscape:
+			e.blur()
+			return true
+		case ui.KeyTab, ui.KeyLeft, ui.KeyRight, ui.KeyUp, ui.KeyDown, ui.KeyEnter, ui.KeyF2:
+			backward := key == ui.KeyLeft || key == ui.KeyUp || (key == ui.KeyTab && mods == ui.Shift)
+			if !e.enterTableHint(backward) {
+				e.blur()
+				return false
+			}
+			if key != ui.KeyEnter && key != ui.KeyF2 {
+				return true
+			}
+			// Enter and F2 use the normal focused-cell editing path below.
+		case ui.KeyDelete, ui.KeyBackspace:
+			return true
+		default:
+			return false
+		}
+	} else if e.tableHint.ok && key != ui.KeyZ && key != ui.KeyA {
+		return false
+	}
 	if e.inlineColorKey(mods, key) || e.slashKeys(ev) || e.wikiKeys(ev) || e.completeKeys(ev) || e.calcKeys(ev) {
 		return true
 	}
@@ -574,15 +667,16 @@ func (e *Editor) key(ev canvasinput.Event, read func() string, write func(string
 		return false
 	}
 	cmd := e.boundCommand(mods, key)
+	// Single-line commands must not silently act on just the last handle.
+	if e.tableSel.multi != nil && (cmd == "move-line-up" || cmd == "move-line-down") {
+		return true
+	}
 	if e.tableSel.ok && !isTableLineCommand(cmd) {
-		// A selected row or column takes Backspace, Delete, line moves, and
-		// inline formatting commands; standard Cmd edit commands fall through
-		// to editor command dispatch, while other Cmd/Ctrl/Alt shortcuts pass
-		// through to the window without dropping the selection.
+		// Keep the handles active through clipboard dispatch. The same
+		// commands can also arrive directly from a menu.
 		if mods&ui.Cmd != 0 {
 			switch key {
-			case ui.KeyZ, ui.KeyC, ui.KeyX, ui.KeyV:
-				e.tableSel = tableSelection{}
+			case ui.KeyA, ui.KeyC, ui.KeyX, ui.KeyV, ui.KeyZ:
 				goto handleTableSelPassedThrough
 			}
 		}
@@ -591,16 +685,26 @@ func (e *Editor) key(ev canvasinput.Event, read func() string, write func(string
 			if !validNavMods(mods) {
 				return false
 			}
-			e.deleteTableLine()
+			if !e.ReadOnly {
+				e.deleteTableLine()
+			}
 			return true
 		case ui.KeyEscape:
-			e.tableSel = tableSelection{}
+			e.enterSelectedLine(false)
 			return true
 		}
 		if mods&(ui.Cmd|ui.Ctrl|ui.Alt) != 0 {
 			return false
 		}
-		e.tableSel = tableSelection{}
+		switch key {
+		case ui.KeyLeft, ui.KeyRight, ui.KeyUp, ui.KeyDown, ui.KeyHome, ui.KeyEnd, ui.KeyPageUp, ui.KeyPageDown, ui.KeyTab:
+			backward := key == ui.KeyLeft || key == ui.KeyUp || key == ui.KeyHome || key == ui.KeyPageUp || key == ui.KeyTab && mods&ui.Shift != 0
+			e.enterSelectedLine(backward)
+			return true
+		default:
+			// A printable key can be followed by a separate text event.
+			return true
+		}
 	}
 handleTableSelPassedThrough:
 	if e.tableCellSel.ok && !isTableLineCommand(cmd) {
@@ -620,14 +724,20 @@ handleTableSelPassedThrough:
 		}
 		switch key {
 		case ui.KeyEscape:
+			if e.tableCellSel.focusOnly {
+				e.blur()
+				return true
+			}
 			e.clearTableCellSel()
 			e.SelectCaretBlock()
 			return true
 		case ui.KeyEnter, ui.KeyF2:
 			if _, _, cell, ok := e.selectedTableCell(); ok && cell != nil {
 				if leaf, ok := e.Engine.LeafByID(cell.ID); ok {
+					if !e.tableCellSel.focusOnly {
+						e.SetSelection(leaf.End, leaf.End)
+					}
 					e.clearTableCellSel()
-					e.SetSelection(leaf.End, leaf.End)
 					e.reveal = true
 					return true
 				}
@@ -637,6 +747,10 @@ handleTableSelPassedThrough:
 		case ui.KeyBackspace, ui.KeyDelete:
 			if !validNavMods(mods) {
 				return false
+			}
+			// A repeated delete must not erase the newly focused neighbor.
+			if e.tableCellSel.focusOnly {
+				return true
 			}
 			return e.clearSelectedTableCellText()
 		case ui.KeyLeft:
@@ -760,11 +874,11 @@ handleTableCellPassedThrough:
 		return true
 	case "highlight":
 		e.Wrap("==")
-		e.reveal = true
+		e.reveal = !e.tableSel.ok
 		return true
 	case "code":
 		e.Wrap("`")
-		e.reveal = true
+		e.reveal = !e.tableSel.ok
 		return true
 	case "clear-format":
 		e.ClearFormatting()
@@ -1123,6 +1237,14 @@ func blockContainsID(b *document.Block, id string) bool {
 	return false
 }
 
+func (e *Editor) selectDocumentText() {
+	e.tableSel = tableSelection{}
+	e.tableHint = tableSelection{}
+	e.clearTableCellSel()
+	e.SetSelection(0, e.Len())
+	e.vertical = false
+}
+
 // selectAll widens the selection step by step: inline math formula, current
 // leaf block, enclosing column or table, and finally the entire document.
 func (e *Editor) selectAll() {
@@ -1272,6 +1394,7 @@ func exitCapsuleMarks(cur, nextAfter document.Style) (document.Style, bool) {
 	}
 	if cur.Link != "" && nextAfter.Link != cur.Link {
 		cur.Link = ""
+		cur.Web = document.WebLink{}
 		changed = true
 	}
 	return cur, changed

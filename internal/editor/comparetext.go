@@ -385,6 +385,10 @@ func styleNotes(old, new document.Style) []string {
 		flag(i18n.T("超链接"), old.Link != "", new.Link != "")
 	} else if old.Link != new.Link {
 		out = append(out, i18n.T("链接地址"))
+	} else if a, b := old.Web.Display(), new.Web.Display(); a.Label != b.Label {
+		out = append(out, i18n.T("链接文字"))
+	} else if a != b {
+		out = append(out, i18n.T("链接视图"))
 	}
 	if old.Script != new.Script {
 		out = append(out, i18n.T("上标或下标"))

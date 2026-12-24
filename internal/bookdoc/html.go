@@ -102,6 +102,10 @@ type htmlMeta struct {
 	description string
 }
 
+func metaAttributes(n *html.Node) (name, property, content string) {
+	return strings.ToLower(strings.TrimSpace(nodeAttr(n, "name"))), strings.ToLower(strings.TrimSpace(nodeAttr(n, "property"))), strings.TrimSpace(nodeAttr(n, "content"))
+}
+
 func extractHTMLMeta(root *html.Node) htmlMeta {
 	var m htmlMeta
 	var firstH1 string
@@ -122,9 +126,7 @@ func extractHTMLMeta(root *html.Node) htmlMeta {
 					firstH1 = cleanInlineText(n)
 				}
 			case atom.Meta:
-				name := strings.ToLower(strings.TrimSpace(nodeAttr(n, "name")))
-				prop := strings.ToLower(strings.TrimSpace(nodeAttr(n, "property")))
-				content := strings.TrimSpace(nodeAttr(n, "content"))
+				name, prop, content := metaAttributes(n)
 				if content != "" {
 					switch {
 					case m.author == "" && (name == "author" || name == "dc.creator"):

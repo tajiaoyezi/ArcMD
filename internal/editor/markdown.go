@@ -2905,6 +2905,13 @@ func importRunsAndCommentsWithBreak(in []parser.Inline, inSrc string, base docum
 			case parser.Strikethrough:
 				next.Strike = true
 			case parser.Link:
+				// A URL printed inside an HTML anchor may be autolinked again.
+				// Keep the outer destination and decode its escaped display text.
+				if style.Web != (document.WebLink{}) && node.Start >= 0 && node.End <= len(inSrc) && node.End > node.Start {
+					acc.add(html.UnescapeString(inSrc[node.Start:node.End]), style)
+					i = end
+					continue
+				}
 				if safeLinkURL(node.Dest) {
 					next.Link = strings.TrimSpace(node.Dest)
 				}
@@ -4474,6 +4481,8 @@ func renderMarkdownRuns(runs []document.Run, before, after rune, inKbd bool) str
 			}
 			if !safeLinkURL(val) {
 				chunk = inner
+			} else if r.Style.Web != (document.WebLink{}) {
+				chunk = webLinkHTML(val, r.Style.Web.Display(), exportHTMLRuns(sub, false))
 			} else if hasSizedImg {
 				chunk = `<a href="` + html.EscapeString(val) + `">` + inner + "</a>"
 			} else {
@@ -5697,6 +5706,11 @@ func fnvMixStyle(h uint64, st document.Style) uint64 {
 	h = fnvMixByte(h, flags)
 	h = fnvMixString(h, st.Script)
 	h = fnvMixString(h, st.Link)
+	if st.Web.Display().Card {
+		h = fnvMixByte(h, 1)
+	}
+	h = fnvMixString(h, st.Web.Display().Summary)
+	h = fnvMixString(h, st.Web.Display().Label)
 	h = fnvMixString(h, st.Color)
 	h = fnvMixString(h, st.Highlight)
 	h = fnvMixString(h, st.Background)

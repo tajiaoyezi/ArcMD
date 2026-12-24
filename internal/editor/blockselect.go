@@ -170,6 +170,12 @@ func (e *Editor) blockKeys(ev canvasinput.Event, write func(string)) bool {
 	case (key == ui.KeyBackspace || key == ui.KeyDelete) && mods == 0:
 		return edit(func() { e.Engine.DeleteBlocks(ids); e.clearBlocks() })
 	case key == ui.KeyEnter && mods == 0:
+		if len(ids) == 1 && e.openLink != nil {
+			if l, ok := e.Engine.LeafByID(ids[0]); ok && isWebCard(l.Block) {
+				e.openLink(l.Block.Runs[0].Style.Link)
+				return true
+			}
+		}
 		e.clearBlocks()
 		focusEnd()
 		e.reveal = true

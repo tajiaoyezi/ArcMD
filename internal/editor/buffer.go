@@ -246,9 +246,11 @@ func (b *Buffer) SetMarkedText(r *ui.TextInputRange, text string, selected ui.Te
 	if !handledInLeaf {
 		b.Engine.PreviewReplace(target.Start, target.End, text)
 	}
-	marked := ui.TextInputRange{Start: target.Start, End: target.Start + ui.UTF16Len(text)}
+	textLen := ui.UTF16Len(strings.ReplaceAll(text, "\r\n", "\n"))
+	start := max(0, b.Engine.Caret-textLen)
+	marked := ui.TextInputRange{Start: start, End: start + textLen}
 	b.mark = &marked
-	b.Engine.SetSelection(marked.Start+max(0, min(selected.Start, ui.UTF16Len(text))), marked.Start+max(0, min(selected.End, ui.UTF16Len(text))))
+	b.Engine.SetSelection(marked.Start+max(0, min(selected.Start, textLen)), marked.Start+max(0, min(selected.End, textLen)))
 	b.sync()
 }
 func (b *Buffer) UnmarkText() {

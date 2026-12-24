@@ -535,7 +535,10 @@ func (a *App) shortcuts() {
 		})
 		a.commandShortcut("change-prev", func() { a.stepPlace(a.doc, -1) })
 		a.commandShortcut("change-next", func() { a.stepPlace(a.doc, 1) })
-		a.commandShortcut("palette", func() { a.openPalette() })
+		a.commandShortcut("palette", a.openPalette)
+		a.commandShortcut("all-commands", func() {
+			a.openPaletteWithQuery(commandPrefix)
+		})
 		// Library allows switching workspace modes, while a dialog over it
 		// must keep its keyboard focus and pending edits.
 		modeShortcut := func(id string, run func()) {
