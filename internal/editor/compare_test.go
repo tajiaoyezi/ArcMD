@@ -384,12 +384,16 @@ func TestCompareSaysWhatChanged(t *testing.T) {
 	quote := func(last *document.Block) *document.Block {
 		return &document.Block{ID: "q", Kind: "blockquote", Children: []*document.Block{para, last}}
 	}
-	for _, tc := range []struct {
+	diagram := text("code", "graph LR\nA --> B")
+	diagram.Language = "mermaid"
+	database := ImportMarkdown(FormatDatabaseEmbed(DatabaseEmbedSpec{Target: "任务.db.md"}, "| 名称 |\n| --- |\n| 清单 |")).Blocks[0]
+	type sayCase struct {
 		name string
 		old  *document.Block
 		edit func(b *document.Block)
 		want string
-	}{
+	}
+	cases := []sayCase{
 		{"start of a list", item, func(b *document.Block) { b.Start = 5 }, "起始编号"},
 		{"size of a picture in a text", inline, func(b *document.Block) { b.Runs[1].Image.Width = 90 }, "图片大小"},
 		{"caption of a picture in a text", inline, func(b *document.Block) { b.Runs[1].Image.Alt = "新的" }, "图片说明"},
@@ -407,14 +411,29 @@ func TestCompareSaysWhatChanged(t *testing.T) {
 		{"picture in a column", columns(picture), func(b *document.Block) { b.Children[0].Children[0].ImageWidth = 200 }, "图片大小"},
 		{"code in a column", columns(code), func(b *document.Block) { b.Children[0].Children[0].Language = "rust" }, "Go → Rust"},
 		{"picture in a quote", quote(picture), func(b *document.Block) { b.Children[1].Align = "right" }, "对齐方式"},
+		{"formula in a quote", quote(text("math", "a+b")), func(b *document.Block) { b.Children[1].Indent = 1 }, "增加缩进"},
+		{"another column", columns(para), func(b *document.Block) {
+			b.Children = append(b.Children, &document.Block{ID: "c", Kind: "column", Children: []*document.Block{text("paragraph", "")}})
+		}, "2 栏 → 3 栏"},
+		{"language and place of code", code, func(b *document.Block) { b.Language, b.Indent = "rust", 1 }, "Go → Rust、增加缩进"},
+	}
+	// Moved into a list item or a toggle, a block may look the same.
+	for name, b := range map[string]*document.Block{
+		"text": para, "code": code, "table": table, "picture": picture, "columns": columns(para), "quote": quote(para),
+		"formula": text("math", "a+b"), "diagram": diagram, "HTML": text("raw", "<div>x</div>"), "database": database,
 	} {
+		cases = append(cases, sayCase{name + " further in", b, func(b *document.Block) { b.Indent = 1 }, "增加缩进"})
+	}
+	for _, tc := range cases {
 		old, new := document.New(), document.New()
 		old.Blocks, new.Blocks = []*document.Block{tc.old.Clone()}, []*document.Block{tc.old.Clone()}
 		tc.edit(new.Blocks[0])
 		c := Compare(old, new, CompareOptions{})
 		var got []string
-		for _, note := range c.Changes.Notes {
-			got = append(got, note)
+		for id, note := range c.Changes.Notes {
+			if i := slices.IndexFunc(c.Doc.Blocks, func(b *document.Block) bool { return b.ID == id }); i < 0 || !literalBlock(c.Doc.Blocks[i].Kind) {
+				got = append(got, note) // those have no place for it
+			}
 		}
 		for _, s := range c.Slots {
 			got = append(got, s.Note)
@@ -556,6 +575,17 @@ func TestCompareMergedCells(t *testing.T) {
 	c = Compare(table(3, "合并的一格"), table(4, "合并的一格"), CompareOptions{})
 	if len(c.Doc.Blocks) != 2 || len(c.Changes.Blocks) != 2 || c.Changes.Blocks[0].Kind != ChangeRemoved || c.Changes.Blocks[1].Kind != ChangeAdded {
 		t.Fatalf("another shape shows both tables whole: %v", comparedLines(c))
+	}
+	// What was in the cells that are one now shows there, also when it went.
+	apart := table(3, "左格")
+	cells := apart.Blocks[0].Children[1].Children
+	cells[0].ColSpan, cells[1].Runs = 0, []document.Run{{Text: "右格"}}
+	for text, want := range map[string]string{
+		"左格\n右格": "左格\n右格",
+		"左格":     "左格[-\n右格-]",
+	} {
+		wantCompared(t, Compare(apart, table(3, text), CompareOptions{}),
+			"table", "    | 格 0 0 | 格 0 1", "    | "+want+" | ", "    | 格 2 0 | 格 2 1", "note 合并的单元格")
 	}
 }
 

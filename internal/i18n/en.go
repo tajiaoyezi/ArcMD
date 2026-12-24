@@ -3773,6 +3773,7 @@ var en = map[string]string{
 	"按键":                 "Key",
 	"上标或下标":              "Superscript or subscript",
 	"列宽":                 "Column widths",
+	"%d 栏 → %d 栏":        "%d columns → %d columns",
 	"行高":                 "Row height",
 	"合并的单元格":             "Merged cells",
 	"起始编号":               "Start number",
