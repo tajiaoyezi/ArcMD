@@ -3572,6 +3572,8 @@ var en = map[string]string{
 	"开启 Git 失败。%v":   "Couldn't turn on Git. %v",
 	"没有要提交的改动":       "Nothing to commit",
 	"提交失败。%v":        "Couldn't commit. %v",
+	"「%s」推送失败。%v":    "Couldn't push “%s”. %v",
+	"「%s」拉取失败。%v":    "Couldn't pull “%s”. %v",
 	"请先设置远端，再提交并推送。": "Set up a remote before you commit and push.",
 	"来自 %s 的 %d 个提交": "%[2]d commits from %[1]s",
 	"合并完成，已经自动提交":    "Merge finished and committed",

@@ -78,6 +78,13 @@ type gitPending struct {
 // gitOp is a push on its way, as the activity tells it.
 type gitOp struct{ act spacegit.Activity }
 
+// gitAway is a push or a pull that goes on while its space is not current.
+type gitAway struct {
+	busy   gitBusy
+	op     *gitOp
+	cancel context.CancelFunc
+}
+
 // gitFailure is what went wrong last, for the last line of the panel.
 type gitFailure struct {
 	kind   gitBusy
@@ -135,11 +142,12 @@ type gitPanelState struct {
 
 	// running counts the operations of each space that have not ended, also of
 	// one that is no longer current. left says that the one of this space began
-	// before the space was left for a while: only its end will be known. missed
-	// are files that went during an operation, and rested is what waits for all
-	// of them to end.
+	// before the space was left for a while: only its end will be known. away
+	// are the pushes and pulls of the other spaces. missed are files that went
+	// during an operation, and rested is what waits for all of them to end.
 	running map[string]int
 	left    bool
+	away    map[string]gitAway
 	missed  map[string][]string
 	rested  func()
 	// awayPins are the pins of each space that are known to be in another
@@ -280,6 +288,7 @@ func (p *gitPanelState) ensure() {
 	if p.drafts == nil {
 		p.drafts, p.checked = map[string]gitDraft{}, map[string]time.Time{}
 		p.running, p.missed, p.awayPins = map[string]int{}, map[string][]string{}, map[string]string{}
+		p.away = map[string]gitAway{}
 	}
 }
 
@@ -351,11 +360,16 @@ func (a *App) gitRows(cue gitCue) {
 	a.modelChanged()
 }
 
-// leaveGitSpace forgets the repository of the space that was current.
+// leaveGitSpace forgets the repository of the space that was current. A push
+// or a pull goes on, and shows again when the user comes back.
 func (a *App) leaveGitSpace(next string) {
 	p := &a.gitPanel
 	p.ensure()
-	if p.cancelOp != nil {
+	switch {
+	case p.cancelOp == nil:
+	case p.spaceID != next:
+		p.away[p.spaceID] = gitAway{p.busy, p.op, p.cancelOp}
+	default:
 		p.cancelOp()
 	}
 	if p.stopCheck != nil {
@@ -377,7 +391,11 @@ func (a *App) leaveGitSpace(next string) {
 	p.busy, p.op, p.failed, p.cancelOp, p.canceled, p.stopCheck = gitIdle, nil, nil, nil, false, nil
 	if p.left = p.running[next] > 0; p.left {
 		p.busy = gitWorking
+		if w, ok := p.away[next]; ok {
+			p.busy, p.op, p.cancelOp = w.busy, w.op, w.cancel
+		}
 	}
+	delete(p.away, next)
 	p.opID++
 	p.reading, p.again, p.whole = 0, false, false
 	p.stale, p.look, p.after = false, p.open, nil
@@ -620,8 +638,9 @@ func (a *App) gitReady() *space.Space {
 // gitRun changes the repository in the background. The panel is busy with
 // kind until finish has called gitFree; finish takes what work returned and
 // what the repository holds then, so that the panel changes once. When the
-// space was left meanwhile only its documents follow.
-func gitRun[T any](a *App, kind gitBusy, work func(ctx context.Context, root string) T, finish func(res T, d gitData)) {
+// space was left meanwhile only its documents follow, and away, if there is
+// one, takes what work returned.
+func gitRun[T any](a *App, kind gitBusy, work func(ctx context.Context, root string) T, finish func(res T, d gitData), away ...func(res T)) {
 	p := &a.gitPanel
 	sp := a.gitSpace()
 	keys := a.sideHasFocus() || p.question != nil
@@ -655,10 +674,15 @@ func gitRun[T any](a *App, kind gitBusy, work func(ctx context.Context, root str
 				if keys {
 					a.sideRefocus(kind)
 				}
-			} else if p.spaceID == sp.ID {
-				a.refreshTree()
-				p.busy, p.left = gitIdle, false
-				a.refreshGitState(p.open)
+			} else {
+				if p.spaceID == sp.ID {
+					a.refreshTree()
+					p.busy, p.op, p.cancelOp, p.canceled, p.left = gitIdle, nil, nil, false, false
+					a.refreshGitState(p.open)
+				}
+				for _, tell := range away {
+					tell(res)
+				}
 			}
 			a.modelChanged()
 			if then := p.rested; then != nil && len(p.running) == 0 {
@@ -718,6 +742,7 @@ func (a *App) gitEnded(sp *space.Space) {
 		return
 	}
 	delete(p.running, sp.ID)
+	delete(p.away, sp.ID)
 	delete(p.awayPins, sp.ID)
 	missed := p.missed[sp.ID]
 	delete(p.missed, sp.ID)
@@ -733,6 +758,9 @@ func (a *App) waitForGit(then func()) bool {
 		return false
 	}
 	a.cancelGitOp()
+	for _, w := range p.away {
+		w.cancel()
+	}
 	p.rested = then
 	if a.mainCtx != nil {
 		a.mainCtx.After(gitPatience, func() {
@@ -933,6 +961,31 @@ func gitReason(err error, cfg spacegit.RemoteConfig) (why string, remote bool) {
 	}
 	file := new(fs.PathError)
 	return err.Error(), !errors.As(err, &file)
+}
+
+// gitFailureOf tells why a push or a pull failed.
+func gitFailureOf(kind gitBusy, err error, cfg spacegit.RemoteConfig) *gitFailure {
+	why, remote := gitReason(err, cfg)
+	return &gitFailure{kind: kind, why: why, remote: remote}
+}
+
+// gitFailedAway tells that a push or a pull failed whose space was left before.
+func (a *App) gitFailedAway(sp *space.Space, kind gitBusy, err error, cfg spacegit.RemoteConfig) {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return
+	}
+	f := gitFailureOf(kind, err, cfg)
+	if errors.Is(err, spacegit.ErrDirtyWorktree) {
+		f.why = i18n.T("拉取会更新文件夹里的文档，要先把现在的内容提交下来。")
+	}
+	switch {
+	case a.gitPanel.spaceID == sp.ID:
+		a.gitPanel.failed = f
+	case kind == gitPulling:
+		a.notify("「%s」拉取失败。%v", sp.Name, f.why)
+	default:
+		a.notify("「%s」推送失败。%v", sp.Name, f.why)
+	}
 }
 
 func (a *App) gitInitRepo() {
@@ -1142,8 +1195,7 @@ func (a *App) gitStartPush(committed bool) {
 		}
 		a.gitLater(a.gitShownFor(start), func() {
 			if err != nil {
-				why, remote := gitReason(err, cfg)
-				p.failed = &gitFailure{kind: gitPushing, why: why, remote: remote}
+				p.failed = gitFailureOf(gitPushing, err, cfg)
 				a.gitEnd(d, gitCue{})
 				return
 			}
@@ -1157,7 +1209,7 @@ func (a *App) gitStartPush(committed bool) {
 				}
 			})
 		})
-	})
+	}, func(err error) { a.gitFailedAway(sp, gitPushing, err, cfg) })
 }
 
 // gitPull brings in what the remote has: its commits come in one after
@@ -1213,8 +1265,7 @@ func (a *App) gitPull() {
 				ask(len(d.snap.Changes))
 				return
 			case r.err != nil:
-				why, remote := gitReason(r.err, cfg)
-				p.failed = &gitFailure{kind: gitPulling, why: why, remote: remote}
+				p.failed = gitFailureOf(gitPulling, r.err, cfg)
 				a.gitEnd(d, gitCue{})
 				return
 			case r.NoBranch:
@@ -1261,7 +1312,7 @@ func (a *App) gitPull() {
 				}
 			})
 		})
-	})
+	}, func(r result) { a.gitFailedAway(sp, gitPulling, r.err, cfg) })
 }
 
 // gitNoBranchToast tells that the remote has nothing for the current branch,
