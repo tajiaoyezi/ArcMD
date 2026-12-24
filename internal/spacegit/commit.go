@@ -23,32 +23,6 @@ var ErrUnresolvedConflicts = errors.New("unresolved merge conflicts remain")
 // ErrMergeHeadMoved is returned if HEAD moved away from PendingMerge.LocalHash before completing merge.
 var ErrMergeHeadMoved = errors.New("HEAD moved since merge started; abort merge first")
 
-func stageAllFiles(root string, wt *git.Worktree) error {
-	st, err := wt.Status()
-	if err != nil {
-		return err
-	}
-	for rawPath, fs := range st {
-		rel := filepath.ToSlash(rawPath)
-		if isIgnoredPath(rel) {
-			continue
-		}
-		if fs.Worktree == git.Unmodified {
-			continue
-		}
-		if fs.Worktree == git.Deleted {
-			if _, err := wt.Remove(rel); err != nil {
-				return err
-			}
-			continue
-		}
-		if _, err := wt.Add(rel); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // CommitAll stages all non-ignored working tree changes and creates a commit.
 // If a PendingMerge exists with zero unresolved conflicts, it writes a two-parent
 // merge commit and clears .git/arcmd-merge.json.
@@ -59,11 +33,10 @@ func CommitAll(root, title, body, authorName, authorEmail string) (CommitNode, e
 	unlock := lockRepo(root)
 	defer unlock()
 
-	repo, err := openRepo(root)
-	if err != nil {
+	if err := unfinished(root); err != nil {
 		return CommitNode{}, err
 	}
-	wt, err := repo.Worktree()
+	repo, wt, err := openTree(root)
 	if err != nil {
 		return CommitNode{}, err
 	}
@@ -74,37 +47,21 @@ func CommitAll(root, title, body, authorName, authorEmail string) (CommitNode, e
 	if pm != nil && len(pm.Conflicts) > 0 {
 		return CommitNode{}, ErrUnresolvedConflicts
 	}
-	if pm != nil {
-		head, herr := repo.Head()
-		if herr != nil || head == nil || head.Hash().String() != pm.LocalHash {
-			return CommitNode{}, ErrMergeHeadMoved
-		}
-		refreshTables(root, repo, pm.Tables)
-	}
-
-	if err := stageAllFiles(root, wt); err != nil {
+	head, err := repo.Head()
+	if err != nil && !errors.Is(err, plumbing.ErrReferenceNotFound) {
 		return CommitNode{}, err
 	}
+	if pm != nil {
+		// Another program may have committed meanwhile, on top of what the
+		// merge began with.
+		if head == nil || countBeyond(repo, plumbing.NewHash(pm.LocalHash), reachable(repo, root+"\x00head", []plumbing.Hash{head.Hash()})) > 0 {
+			return CommitNode{}, ErrMergeHeadMoved
+		}
+		refreshTables(root, repo, pm.Tables, nil)
+	}
 
-	// Ensure there is something to commit unless completing a merge.
-	if pm == nil {
-		st, err := wt.Status()
-		if err != nil {
-			return CommitNode{}, err
-		}
-		hasStaged := false
-		for rawPath, fs := range st {
-			if isIgnoredPath(rawPath) {
-				continue
-			}
-			if fs.Staging != git.Unmodified {
-				hasStaged = true
-				break
-			}
-		}
-		if !hasStaged {
-			return CommitNode{}, ErrNothingToCommit
-		}
+	if err := stageAll(root, repo, wt); err != nil {
+		return CommitNode{}, err
 	}
 
 	title = strings.TrimSpace(title)
@@ -130,30 +87,23 @@ func CommitAll(root, title, body, authorName, authorEmail string) (CommitNode, e
 	now := time.Now()
 	sig := &object.Signature{Name: authorName, Email: authorEmail, When: now}
 
-	var hash plumbing.Hash
-	var parents []string
+	var before []plumbing.Hash
+	if head != nil {
+		before = append(before, head.Hash())
+	}
 	if pm != nil {
-		localHash := plumbing.NewHash(pm.LocalHash)
-		remoteHash := plumbing.NewHash(pm.RemoteHash)
-		hash, err = writeCommitWithParents(repo, msg, sig, []plumbing.Hash{localHash, remoteHash})
-		if err != nil {
-			return CommitNode{}, err
-		}
-		parents = []string{localHash.String(), remoteHash.String()}
+		before = append(before, plumbing.NewHash(pm.RemoteHash))
+	}
+	hash, err := writeCommit(repo, msg, sig, before)
+	if err != nil {
+		return CommitNode{}, err
+	}
+	if pm != nil {
 		_ = savePendingMerge(root, nil)
-	} else {
-		hash, err = wt.Commit(msg, &git.CommitOptions{
-			Author:    sig,
-			Committer: sig,
-		})
-		if err != nil {
-			return CommitNode{}, err
-		}
-		if c, err := repo.CommitObject(hash); err == nil {
-			for _, ph := range c.ParentHashes {
-				parents = append(parents, ph.String())
-			}
-		}
+	}
+	var parents []string
+	for _, p := range before {
+		parents = append(parents, p.String())
 	}
 
 	h := hash.String()
@@ -175,9 +125,10 @@ func CommitAll(root, title, body, authorName, authorEmail string) (CommitNode, e
 	}, nil
 }
 
-// writeCommitWithParents builds a commit object from the current index tree and
-// updates the active branch (or detached HEAD) reference to point at it.
-func writeCommitWithParents(repo *git.Repository, message string, sig *object.Signature, parents []plumbing.Hash) (plumbing.Hash, error) {
+// writeCommit builds a commit object from the current index tree and updates the
+// active branch (or detached HEAD) reference to point at it. Unless it is a
+// merge it has to change something.
+func writeCommit(repo *git.Repository, message string, sig *object.Signature, parents []plumbing.Hash) (plumbing.Hash, error) {
 	idx, err := repo.Storer.Index()
 	if err != nil {
 		return plumbing.ZeroHash, err
@@ -186,9 +137,24 @@ func writeCommitWithParents(repo *git.Repository, message string, sig *object.Si
 	if err != nil {
 		return plumbing.ZeroHash, err
 	}
+	switch len(parents) {
+	case 0:
+		if len(idx.Entries) == 0 {
+			return plumbing.ZeroHash, ErrNothingToCommit
+		}
+	case 1:
+		if before, err := repo.CommitObject(parents[0]); err != nil {
+			return plumbing.ZeroHash, err
+		} else if before.TreeHash == treeHash {
+			return plumbing.ZeroHash, ErrNothingToCommit
+		}
+	}
+	// These end a name in a commit.
+	plain := strings.NewReplacer("<", "", ">", "", "\n", "")
+	by := object.Signature{Name: plain.Replace(sig.Name), Email: plain.Replace(sig.Email), When: sig.When}
 	commit := &object.Commit{
-		Author:       *sig,
-		Committer:    *sig,
+		Author:       by,
+		Committer:    by,
 		Message:      message,
 		TreeHash:     treeHash,
 		ParentHashes: parents,
@@ -235,21 +201,17 @@ func markConflictResolvedUnlocked(root, rel string) ([]MergeConflict, error) {
 	if pm == nil {
 		return nil, nil
 	}
-	target := filepath.ToSlash(rel)
-	var filtered []MergeConflict
-	for _, cf := range pm.Conflicts {
-		if filepath.ToSlash(cf.Path) != target {
-			filtered = append(filtered, cf)
-		}
+	return pm.decide(root, filepath.ToSlash(rel))
+}
+
+// decide takes rel off the conflicts and returns those that are left.
+func (pm *PendingMerge) decide(root, rel string) ([]MergeConflict, error) {
+	left := slices.DeleteFunc(slices.Clone(pm.Conflicts), func(cf MergeConflict) bool { return filepath.ToSlash(cf.Path) == rel })
+	if len(left) < len(pm.Conflicts) {
+		pm.Resolved = append(pm.Resolved, rel)
 	}
-	if len(filtered) < len(pm.Conflicts) {
-		pm.Resolved = append(pm.Resolved, target)
-	}
-	pm.Conflicts = filtered
-	if err := savePendingMerge(root, pm); err != nil {
-		return filtered, err
-	}
-	return append([]MergeConflict(nil), filtered...), nil
+	pm.Conflicts = left
+	return slices.Clone(left), savePendingMerge(root, pm)
 }
 
 // ResolveBinaryConflict takes one side of a file whose sides cannot be merged
@@ -270,6 +232,7 @@ func ResolveBinaryConflict(root, rel string, chooseRemote bool, keep func(rel st
 	if pm == nil {
 		return nil, nil
 	}
+	rel = filepath.ToSlash(rel)
 	if chooseRemote {
 		repo, err := openRepo(root)
 		if err != nil {
@@ -283,13 +246,24 @@ func ResolveBinaryConflict(root, rel string, chooseRemote bool, keep func(rel st
 		if err != nil {
 			return nil, err
 		}
-		rel := filepath.ToSlash(rel)
-		committed := func(now plumbing.Hash) bool { return now == local[rel].Hash }
-		if _, err := replaceKept(root, repo, rel, remote[rel], committed, keep); err != nil {
+		ch, err := replaceKept(root, repo, rel, remote[rel], local[rel].Hash, keep)
+		if err != nil {
 			return nil, err
 		}
+		pm.wrote(ch)
 	}
-	return markConflictResolvedUnlocked(root, rel)
+	return pm.decide(root, rel)
+}
+
+// wrote remembers what the merge made of a file.
+func (pm *PendingMerge) wrote(ch fileChange) {
+	pm.WrittenPaths = append(pm.WrittenPaths, ch.rel)
+	if !ch.to.Hash.IsZero() {
+		if pm.Written == nil {
+			pm.Written = map[string]string{}
+		}
+		pm.Written[ch.rel] = ch.to.Hash.String()
+	}
 }
 
 // AbortMerge takes the documents back to the last commit, which is what they
@@ -309,11 +283,7 @@ func AbortMerge(root string, keep func(rel string) error) error {
 	if pm == nil {
 		return nil
 	}
-	repo, err := openRepo(root)
-	if err != nil {
-		return err
-	}
-	wt, err := repo.Worktree()
+	repo, wt, err := openTree(root)
 	if err != nil {
 		return err
 	}
@@ -325,22 +295,21 @@ func AbortMerge(root string, keep func(rel string) error) error {
 	if err != nil {
 		return err
 	}
-	st, err := wt.Status()
+	st, err := workingStatus(root, repo, wt)
 	if err != nil {
 		return err
 	}
 	var changes []fileChange
 	for rel, s := range st {
-		rel = filepath.ToSlash(rel)
 		to, had := before[rel]
+		ofMerge := slices.Contains(pm.WrittenPaths, rel)
 		switch {
-		case s.Worktree == git.Unmodified && s.Staging == git.Unmodified, isIgnoredPath(rel), to.Mode == filemode.Submodule:
+		case s.Worktree == git.Unmodified && s.Staging == git.Unmodified, to.Mode == filemode.Submodule:
 			continue
-		case !had && !slices.Contains(pm.WrittenPaths, rel):
+		case !ofMerge && (isIgnoredPath(rel) || !had && !slices.Contains(pm.Resolved, rel)):
 			continue
 		}
-		merged := func(now plumbing.Hash) bool { return now.String() == pm.Written[rel] }
-		ch, err := replaceKept(root, repo, rel, to, merged, keep)
+		ch, err := replaceKept(root, repo, rel, to, plumbing.NewHash(pm.Written[rel]), keep)
 		if err != nil {
 			return err
 		}
@@ -366,8 +335,7 @@ func DiscardFile(root, rel string, was []byte) error {
 	unlock := lockRepo(root)
 	defer unlock()
 
-	dst, err := resolveRepoPath(root, rel)
-	if err != nil {
+	if _, err := resolveRepoPath(root, rel); err != nil {
 		return err
 	}
 	repo, err := openRepo(root)
@@ -380,9 +348,11 @@ func DiscardFile(root, rel string, was []byte) error {
 			return err
 		}
 	}
-	ch := fileChange{rel: filepath.ToSlash(rel), dst: dst}
-	ch.to = head[ch.rel]
-	ch.from.Mode = ch.to.Mode
+	rel = filepath.ToSlash(rel)
+	ch, err := changeOf(rel, object.TreeEntry{Mode: head[rel].Mode}, head[rel])
+	if err != nil {
+		return err
+	}
 	if was != nil {
 		ch.from.Hash = plumbing.ComputeHash(plumbing.BlobObject, was)
 	}

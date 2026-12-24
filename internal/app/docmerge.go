@@ -1191,9 +1191,9 @@ func (m *docMerge) tellGit(resolve func(root string) ([]spacegit.MergeConflict, 
 		a.refreshSearch()
 		a.gitEnd(d, gitCue{})
 		if r.err != nil {
-			if m.failed = saveProblem(r.err); m.whole != nil {
+			if m.failed = gitWhy(r.err); m.whole != nil {
 				m.whole.chosen = 0
-				a.notify("保存合并结果失败。%v", r.err)
+				a.notify("保存合并结果失败。%v", m.failed)
 			}
 			a.modelChanged()
 			return

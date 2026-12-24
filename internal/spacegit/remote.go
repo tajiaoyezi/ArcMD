@@ -4,50 +4,32 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	stdhttp "net/http"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Ciao1019/ArcMD/internal/database"
 	"github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/Ciao1019/ArcMD/internal/merge"
-	"github.com/Ciao1019/ArcMD/internal/sysproxy"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
+	format "github.com/go-git/go-git/v5/plumbing/format/config"
 	"github.com/go-git/go-git/v5/plumbing/format/index"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/go-git/go-git/v5/plumbing/storer"
 	"github.com/go-git/go-git/v5/plumbing/transport"
-	"github.com/go-git/go-git/v5/plumbing/transport/client"
 	"github.com/go-git/go-git/v5/plumbing/transport/http"
 	gitssh "github.com/go-git/go-git/v5/plumbing/transport/ssh"
 	"github.com/go-git/go-git/v5/storage/memory"
 )
-
-var installProxyOnce sync.Once
-
-func ensureHTTPProxyTransport() {
-	installProxyOnce.Do(func() {
-		var tr *stdhttp.Transport
-		if base, ok := stdhttp.DefaultTransport.(*stdhttp.Transport); ok && base != nil {
-			tr = base.Clone()
-		} else {
-			tr = &stdhttp.Transport{}
-		}
-		tr.Proxy = sysproxy.Proxy
-		hc := &stdhttp.Client{Transport: tr}
-		gitClient := http.NewClient(hc)
-		client.InstallProtocol("http", gitClient)
-		client.InstallProtocol("https", gitClient)
-	})
-}
 
 // ExpandHomePath expands a leading "~/" (or "~\" on Windows) to the current user's home directory.
 func ExpandHomePath(p string) string {
@@ -101,71 +83,66 @@ type PullResult struct {
 	AutoMerged      bool
 	CommitHash      string
 	Conflicts       []MergeConflict
+	// NoBranch says that the remote has no branch to go with the current one.
+	// Others are those it has.
+	NoBranch bool
+	Others   []string
 }
 
-// GetRemote reads the configured remote URL (origin preferred).
+// ErrDetached is returned by Push and Pull when a version is open that no
+// branch leads to.
+var ErrDetached = errors.New("HEAD is on no branch")
+
+// ErrShallow is returned by Pull when the commit both sides began with is not
+// in this repository, which only has the newest ones.
+var ErrShallow = errors.New("the history is cut off before the common commit")
+
+// GetRemote reads the configured remote URL (origin preferred). It only reads
+// the configuration and does not wait for a commit or a pull.
 func GetRemote(root string) (name, url string, err error) {
-	if root == "" {
-		return "origin", "", errors.New("empty repository root")
-	}
-	unlock := lockRepo(root)
-	defer unlock()
 	repo, err := openRepo(root)
 	if err != nil {
-		return "", "", err
+		return "origin", "", err
 	}
-	cfg, err := repo.Config()
+	name = remoteName(repo)
+	if name == "" {
+		return "origin", "", nil
+	}
+	remote, err := repo.Remote(name)
 	if err != nil {
-		return "", "", err
+		return name, "", err
 	}
-	if rem, ok := cfg.Remotes["origin"]; ok && len(rem.URLs) > 0 {
-		return "origin", rem.URLs[0], nil
-	}
-	var names []string
-	for n, rem := range cfg.Remotes {
-		if len(rem.URLs) > 0 {
-			names = append(names, n)
-		}
-	}
-	sort.Strings(names)
-	if len(names) > 0 {
-		n := names[0]
-		return n, cfg.Remotes[n].URLs[0], nil
-	}
-	return "origin", "", nil
+	return name, remote.Config().URLs[0], nil
 }
 
-// SetRemote creates or updates a named remote (defaulting to origin).
+// SetRemote creates or updates a named remote (defaulting to origin). What
+// else is configured for it stays. Without a URL the remote is removed.
 func SetRemote(root, name, url string) error {
-	if root == "" {
-		return errors.New("empty repository root")
-	}
-	unlock := lockRepo(root)
-	defer unlock()
-	if strings.TrimSpace(name) == "" {
-		name = "origin"
-	}
+	name = remoteOr(name)
 	url = strings.TrimSpace(url)
-	repo, err := openRepo(root)
-	if err != nil {
-		return err
-	}
-	cfg, err := repo.Config()
-	if err != nil {
-		return err
-	}
-	if url == "" {
-		delete(cfg.Remotes, name)
-	} else {
-		cfg.Remotes[name] = &config.RemoteConfig{
-			Name: name,
-			URLs: []string{url},
-			Fetch: []config.RefSpec{
-				config.RefSpec(fmt.Sprintf("+refs/heads/*:refs/remotes/%s/*", name)),
-			},
+	return editConfig(root, func(cfg *format.Config) {
+		if url == "" {
+			cfg.RemoveSubsection("remote", name)
+			return
 		}
+		remote := cfg.Section("remote").Subsection(name)
+		remote.SetOption("url", url)
+		if !remote.HasOption("fetch") {
+			remote.SetOption("fetch", string(branchesOf(name)))
+		}
+	})
+}
+
+func remoteOr(name string) string {
+	if name = strings.TrimSpace(name); name == "" {
+		return "origin"
 	}
-	return repo.SetConfig(cfg)
+	return name
+}
+
+// branchesOf has a fetch keep every branch of the remote called name.
+func branchesOf(name string) config.RefSpec {
+	return config.RefSpec(fmt.Sprintf("+refs/heads/*:refs/remotes/%s/*", name))
 }
 
 // BuildAuth converts RemoteConfig into a go-git transport.AuthMethod.
@@ -202,38 +179,70 @@ func BuildAuth(cfg RemoteConfig) (transport.AuthMethod, error) {
 
 // Fetch updates remote-tracking references for cfg.Name.
 func Fetch(ctx context.Context, root string, cfg RemoteConfig) error {
-	if root == "" {
-		return errors.New("empty repository root")
+	_, err := fetch(ctx, root, cfg)
+	return err
+}
+
+// fetch is Fetch and tells whether the remote has no branch at all.
+func fetch(ctx context.Context, root string, cfg RemoteConfig) (empty bool, err error) {
+	auth, err := BuildAuth(cfg)
+	if err != nil {
+		return false, err
 	}
-	ensureHTTPProxyTransport()
-	unlock := lockRepo(root)
-	defer unlock()
-	return fetchUnlocked(ctx, root, cfg)
+	name := remoteOr(cfg.Name)
+	err = exchange(ctx, root, name, func(ctx context.Context, remote *git.Remote, _ memory.ReferenceStorage) error {
+		via, done := overSSH(ctx, remote.Config().URLs[0])
+		defer done()
+		err := remote.FetchContext(ctx, &git.FetchOptions{
+			RemoteName:   name,
+			Auth:         auth,
+			RefSpecs:     []config.RefSpec{branchesOf(name)},
+			Tags:         git.NoTags,
+			Progress:     io.Discard, // else the remote may be silent for long
+			ProxyOptions: via,
+		})
+		switch {
+		case errors.Is(err, git.NoErrAlreadyUpToDate):
+			return nil
+		case errors.Is(err, transport.ErrEmptyRemoteRepository):
+			empty = true
+			return nil
+		}
+		return err
+	})
+	return empty, err
 }
 
 // RemoteMoved asks the remote whether the current branch ends at another
 // commit there than when it was last heard of. Nothing else waits for the
 // answer: it does not hold the repository meanwhile.
 func RemoteMoved(ctx context.Context, root string, cfg RemoteConfig) (bool, error) {
-	if strings.TrimSpace(cfg.Name) == "" {
-		cfg.Name = "origin"
+	name := remoteOr(cfg.Name)
+	unlock := lockRepo(root)
+	repo, err := openRepo(root)
+	var remote *git.Remote
+	if err == nil {
+		remote, err = repo.Remote(name)
 	}
-	auth, err := BuildAuth(cfg)
+	var branch string
+	if err == nil {
+		branch, err = currentBranch(repo)
+	}
+	var known *plumbing.Reference
+	if err == nil {
+		branch, known = upstream(repo, name, branch)
+	}
+	unlock()
 	if err != nil {
 		return false, err
 	}
-	ensureHTTPProxyTransport()
-	remote, branch, known, err := trackedBranch(root, cfg.Name)
-	if err != nil {
-		return false, err
-	}
-	refs, err := remote.ListContext(ctx, &git.ListOptions{Auth: auth})
+	refs, err := list(ctx, remote, cfg)
 	if err != nil {
 		return false, err
 	}
 	for _, ref := range refs {
-		if ref.Name() == branch {
-			return ref.Hash() != known, nil
+		if ref.Name() == plumbing.NewBranchReferenceName(branch) {
+			return known == nil || ref.Hash() != known.Hash(), nil
 		}
 	}
 	return false, nil
@@ -242,111 +251,98 @@ func RemoteMoved(ctx context.Context, root string, cfg RemoteConfig) (bool, erro
 // TestRemote asks the remote at cfg.URL for its branches, without saving
 // anything and without a repository on this machine.
 func TestRemote(ctx context.Context, cfg RemoteConfig) error {
-	auth, err := BuildAuth(cfg)
-	if err != nil {
-		return err
-	}
-	ensureHTTPProxyTransport()
-	remote := git.NewRemote(memory.NewStorage(), &config.RemoteConfig{Name: "origin", URLs: []string{strings.TrimSpace(cfg.URL)}})
-	_, err = remote.ListContext(ctx, &git.ListOptions{Auth: auth})
-	if errors.Is(err, transport.ErrEmptyRemoteRepository) {
-		return nil
-	}
+	_, err := list(ctx, git.NewRemote(memory.NewStorage(), &config.RemoteConfig{Name: "origin", URLs: []string{strings.TrimSpace(cfg.URL)}}), cfg)
 	return err
 }
 
-// trackedBranch returns the current branch and where the remote had it.
-func trackedBranch(root, name string) (*git.Remote, plumbing.ReferenceName, plumbing.Hash, error) {
-	unlock := lockRepo(root)
-	defer unlock()
-	repo, err := openRepo(root)
-	if err != nil {
-		return nil, "", plumbing.ZeroHash, err
-	}
-	remote, err := repo.Remote(name)
-	if err != nil {
-		return nil, "", plumbing.ZeroHash, err
-	}
-	head, err := repo.Head()
-	if err != nil {
-		return nil, "", plumbing.ZeroHash, err
-	}
-	known := plumbing.ZeroHash
-	if ref, err := repo.Reference(plumbing.NewRemoteReferenceName(name, head.Name().Short()), true); err == nil {
-		known = ref.Hash()
-	}
-	return remote, head.Name(), known, nil
-}
-
-func fetchUnlocked(ctx context.Context, root string, cfg RemoteConfig) error {
-	if strings.TrimSpace(cfg.Name) == "" {
-		cfg.Name = "origin"
-	}
-	repo, err := openRepo(root)
-	if err != nil {
-		return err
-	}
+// list asks a remote for its refs.
+func list(ctx context.Context, remote *git.Remote, cfg RemoteConfig) (refs []*plumbing.Reference, err error) {
 	auth, err := BuildAuth(cfg)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	err = repo.FetchContext(ctx, &git.FetchOptions{
-		RemoteName: cfg.Name,
-		Auth:       auth,
-		RefSpecs: []config.RefSpec{
-			config.RefSpec(fmt.Sprintf("+refs/heads/*:refs/remotes/%s/*", cfg.Name)),
-		},
-		Tags: git.NoTags,
+	installTransports()
+	err = overLink(ctx, func(ctx context.Context, _ *link) (err error) {
+		via, done := overSSH(ctx, remote.Config().URLs[0])
+		defer done()
+		refs, err = remote.ListContext(ctx, &git.ListOptions{Auth: auth, ProxyOptions: via})
+		return err
 	})
-	if errors.Is(err, git.NoErrAlreadyUpToDate) {
-		return nil
+	if errors.Is(err, transport.ErrEmptyRemoteRepository) {
+		return nil, nil
 	}
-	return err
+	return refs, err
+}
+
+// currentBranch returns the branch HEAD is on, which may have no commit yet.
+func currentBranch(repo *git.Repository) (string, error) {
+	head, err := repo.Reference(plumbing.HEAD, false)
+	switch {
+	case err != nil:
+		return "", err
+	case head.Type() != plumbing.SymbolicReference || !head.Target().IsBranch():
+		return "", ErrDetached
+	}
+	return head.Target().Short(), nil
+}
+
+// upstream returns the branch of the remote that the local branch goes with:
+// the one of the same name, or else the one another Git program has set for
+// it. ref is where it was when last heard of, nil if it is not known there.
+func upstream(repo *git.Repository, remote, branch string) (name string, ref *plumbing.Reference) {
+	if ref, err := repo.Reference(plumbing.NewRemoteReferenceName(remote, branch), true); err == nil {
+		return branch, ref
+	}
+	if cfg, err := repo.Config(); err == nil {
+		if b := cfg.Branches[branch]; b != nil && b.Remote == remote {
+			if ref, err := repo.Reference(plumbing.NewRemoteReferenceName(remote, b.Merge.Short()), true); err == nil {
+				return b.Merge.Short(), ref
+			}
+		}
+	}
+	return branch, nil
 }
 
 // Push pushes the current branch to cfg.Name.
 func Push(ctx context.Context, root string, cfg RemoteConfig) (PushResult, error) {
-	if root == "" {
-		return PushResult{}, errors.New("empty repository root")
-	}
-	ensureHTTPProxyTransport()
-	unlock := lockRepo(root)
-	defer unlock()
-	if strings.TrimSpace(cfg.Name) == "" {
-		cfg.Name = "origin"
-	}
-	repo, err := openRepo(root)
-	if err != nil {
-		return PushResult{}, err
-	}
-	head, err := repo.Head()
-	if err != nil {
-		return PushResult{}, err
-	}
-	if !head.Name().IsBranch() {
-		return PushResult{}, errors.New("cannot push from detached HEAD")
-	}
-	branch := head.Name().Short()
 	auth, err := BuildAuth(cfg)
 	if err != nil {
 		return PushResult{}, err
 	}
-	refSpec := config.RefSpec(fmt.Sprintf("refs/heads/%s:refs/heads/%s", branch, branch))
-	err = repo.PushContext(ctx, &git.PushOptions{
-		RemoteName: cfg.Name,
-		Auth:       auth,
-		RefSpecs:   []config.RefSpec{refSpec},
+	name := remoteOr(cfg.Name)
+	var res PushResult
+	err = exchange(ctx, root, name, func(ctx context.Context, remote *git.Remote, refs memory.ReferenceStorage) error {
+		head, err := storer.ResolveReference(refs, plumbing.HEAD)
+		if err != nil {
+			return err
+		}
+		if !head.Name().IsBranch() {
+			return ErrDetached
+		}
+		res.Branch = head.Name().Short()
+		urls := remote.Config().URLs
+		via, done := overSSH(ctx, urls[len(urls)-1])
+		defer done()
+		// The branch may have gone on by the time the remote asks for it.
+		err = remote.PushContext(ctx, &git.PushOptions{
+			RemoteName:   name,
+			Auth:         auth,
+			RefSpecs:     []config.RefSpec{config.RefSpec(head.Hash().String() + ":" + head.Name().String())},
+			Progress:     io.Discard, // else the remote may be silent for long
+			ProxyOptions: via,
+		})
+		if errors.Is(err, git.NoErrAlreadyUpToDate) {
+			res.UpToDate, err = true, nil
+		}
+		if err != nil {
+			return err
+		}
+		return refs.SetReference(plumbing.NewHashReference(plumbing.NewRemoteReferenceName(name, res.Branch), head.Hash()))
 	})
-	if errors.Is(err, git.NoErrAlreadyUpToDate) {
-		return PushResult{UpToDate: true, Branch: branch}, nil
-	}
 	if err != nil {
 		return PushResult{}, err
 	}
-	// Update local remote-tracking ref so ahead/behind drops to zero immediately.
-	remRef := plumbing.NewHashReference(plumbing.NewRemoteReferenceName(cfg.Name, branch), head.Hash())
-	_ = repo.Storer.SetReference(remRef)
-	return PushResult{Branch: branch}, nil
+	return res, nil
 }
 
 // Pull fetches the remote branch and merges it into HEAD. If the histories diverge,
@@ -354,129 +350,156 @@ func Push(ctx context.Context, root string, cfg RemoteConfig) (PushResult, error
 // Clean merges create a two-parent commit automatically; conflicting files are
 // persisted in .git/arcmd-merge.json and returned for interactive resolution.
 func Pull(ctx context.Context, root string, cfg RemoteConfig) (PullResult, error) {
-	if root == "" {
-		return PullResult{}, errors.New("empty repository root")
+	if err := func() error {
+		defer lockRepo(root)()
+		repo, _, err := openClean(root)
+		if err == nil {
+			_, err = currentBranch(repo)
+		}
+		return err
+	}(); err != nil {
+		return PullResult{}, err
 	}
-	ensureHTTPProxyTransport()
-	unlock := lockRepo(root)
-	defer unlock()
-	if strings.TrimSpace(cfg.Name) == "" {
-		cfg.Name = "origin"
-	}
-	repo, err := openRepo(root)
+	empty, err := fetch(ctx, root, cfg)
 	if err != nil {
 		return PullResult{}, err
 	}
-	wt, err := repo.Worktree()
-	if err != nil {
-		return PullResult{}, err
+	if empty {
+		return PullResult{AlreadyUpToDate: true, NoBranch: true}, nil
 	}
-	dirty, err := isWorktreeDirty(root, wt)
-	if err != nil {
-		return PullResult{}, err
-	}
-	if dirty {
-		return PullResult{}, ErrDirtyWorktree
-	}
-	if err := fetchUnlocked(ctx, root, cfg); err != nil {
-		return PullResult{}, err
-	}
-	// Re-open after fetch so remote-tracking refs are fresh.
-	repo, err = openRepo(root)
-	if err != nil {
-		return PullResult{}, err
-	}
-	wt, err = repo.Worktree()
-	if err != nil {
-		return PullResult{}, err
-	}
+	defer lockRepo(root)()
 	// The fetch may have taken a while, and documents can be edited meanwhile.
-	if dirty, err = isWorktreeDirty(root, wt); err != nil {
+	repo, wt, err := openClean(root)
+	if err != nil {
 		return PullResult{}, err
 	}
-	if dirty {
-		return PullResult{}, ErrDirtyWorktree
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return PullResult{}, ctx.Err()
+	}
+	remote := remoteOr(cfg.Name)
+	branch, err := currentBranch(repo)
+	if err != nil {
+		return PullResult{}, err
 	}
 	head, err := repo.Head()
+	if errors.Is(err, plumbing.ErrReferenceNotFound) {
+		return takeOver(root, repo, wt, remote, branch)
+	}
 	if err != nil {
 		return PullResult{}, err
 	}
-	if !head.Name().IsBranch() {
-		return PullResult{}, errors.New("cannot pull into detached HEAD")
+	from, ref := upstream(repo, remote, branch)
+	if ref == nil {
+		return PullResult{AlreadyUpToDate: true, NoBranch: true, Others: remoteBranches(repo, remote)}, nil
 	}
-	branch := head.Name().Short()
-	remRefName := plumbing.NewRemoteReferenceName(cfg.Name, branch)
-	remRef, err := repo.Reference(remRefName, true)
-	if err != nil {
-		if errors.Is(err, plumbing.ErrReferenceNotFound) {
-			return PullResult{AlreadyUpToDate: true}, nil
-		}
-		return PullResult{}, err
-	}
-	localHash := head.Hash()
-	remoteHash := remRef.Hash()
-	if localHash == remoteHash {
+	switch {
+	case reachable(repo, root+"\x00head", []plumbing.Hash{head.Hash()})[ref.Hash()]:
 		return PullResult{AlreadyUpToDate: true}, nil
+	case reachable(repo, root+"\x00upstream", []plumbing.Hash{ref.Hash()})[head.Hash()]:
+		if _, err := moveTo(root, repo, wt, head.Name(), ref.Hash()); err != nil {
+			return PullResult{}, err
+		}
+		return PullResult{FastForwarded: true, CommitHash: ref.Hash().String()}, nil
 	}
-
-	localCommit, err := repo.CommitObject(localHash)
+	local, err := repo.CommitObject(head.Hash())
 	if err != nil {
 		return PullResult{}, err
 	}
-	remoteCommit, err := repo.CommitObject(remoteHash)
+	theirs, err := repo.CommitObject(ref.Hash())
 	if err != nil {
 		return PullResult{}, err
 	}
-
-	// Check ancestry via MergeBase.
-	bases, _ := localCommit.MergeBase(remoteCommit)
-	var baseCommit *object.Commit
+	bases, err := local.MergeBase(theirs)
+	if err != nil || len(bases) == 0 {
+		if cut, serr := repo.Storer.Shallow(); serr == nil && len(cut) > 0 {
+			return PullResult{}, ErrShallow
+		}
+	}
+	if err != nil {
+		return PullResult{}, err
+	}
+	base := map[string]object.TreeEntry{}
 	if len(bases) > 0 {
-		baseCommit = bases[0]
-		if baseCommit.Hash == remoteHash {
-			return PullResult{AlreadyUpToDate: true}, nil
-		}
-		if baseCommit.Hash == localHash {
-			// Fast-forward: move branch ref and checkout cleanly.
-			if err := moveTo(root, repo, wt, head.Name(), remoteHash); err != nil {
-				return PullResult{}, err
-			}
-			return PullResult{FastForwarded: true, CommitHash: remoteHash.String()}, nil
-		}
-	}
-
-	// Diverged histories: perform 3-way merge per file.
-	var base map[string]object.TreeEntry
-	if baseCommit != nil {
-		if base, err = commitFiles(repo, baseCommit.Hash); err != nil {
+		if base, err = commitFiles(repo, bases[0].Hash); err != nil {
 			return PullResult{}, err
 		}
 	}
-	local, err := commitFiles(repo, localHash)
+	return mergeCommits(root, repo, wt, base, local, theirs, remote+"/"+from, branch)
+}
+
+// takeOver gives a repository without a commit the branch of the remote.
+func takeOver(root string, repo *git.Repository, wt *git.Worktree, remote, branch string) (PullResult, error) {
+	have := remoteBranches(repo, remote)
+	if len(have) == 0 {
+		return PullResult{AlreadyUpToDate: true, NoBranch: true}, nil
+	}
+	if !slices.Contains(have, branch) {
+		branch = have[0]
+		for _, usual := range []string{"master", "main"} {
+			if slices.Contains(have, usual) {
+				branch = usual
+			}
+		}
+	}
+	ref, err := repo.Reference(plumbing.NewRemoteReferenceName(remote, branch), true)
 	if err != nil {
 		return PullResult{}, err
 	}
-	remote, err := commitFiles(repo, remoteHash)
+	if _, err := moveTo(root, repo, wt, plumbing.NewBranchReferenceName(branch), ref.Hash()); err != nil {
+		return PullResult{}, err
+	}
+	return PullResult{FastForwarded: true, CommitHash: ref.Hash().String()}, nil
+}
+
+// remoteBranches lists the branches the remote is known to have, by name.
+func remoteBranches(repo *git.Repository, remote string) []string {
+	var names []string
+	refs, err := repo.References()
+	if err != nil {
+		return nil
+	}
+	_ = refs.ForEach(func(ref *plumbing.Reference) error {
+		if name, ok := strings.CutPrefix(string(ref.Name()), "refs/remotes/"+remote+"/"); ok && name != "HEAD" {
+			names = append(names, name)
+		}
+		return nil
+	})
+	slices.Sort(names)
+	return names
+}
+
+// mergeCommits brings what theirs, the commit at the end of from, changed
+// since base into the space, where local is the current version. Unless
+// something has to be decided it commits the result.
+func mergeCommits(root string, repo *git.Repository, wt *git.Worktree, base map[string]object.TreeEntry, local, theirs *object.Commit, from, branch string) (PullResult, error) {
+	mine, err := commitFiles(repo, local.Hash)
+	if err != nil {
+		return PullResult{}, err
+	}
+	their, err := commitFiles(repo, theirs.Hash)
 	if err != nil {
 		return PullResult{}, err
 	}
 	var changes []fileChange
 	var conflicts []MergeConflict
 	var tables []string
-	for _, rel := range allPaths(base, local, remote) {
-		b, l, r := base[rel], local[rel], remote[rel]
+	for _, rel := range allPaths(base, mine, their) {
+		b, l, r := base[rel], mine[rel], their[rel]
 		// Only local changed relative to base, or both the same way: keep local.
-		if l == r || r == b || isIgnoredPath(rel) || l.Mode == filemode.Submodule || r.Mode == filemode.Submodule {
+		if l == r || r == b {
 			continue
 		}
-		dst, err := resolveRepoPath(root, rel)
+		ch, err := changeOf(rel, l, r)
 		if err != nil {
-			return PullResult{}, fmt.Errorf("unsafe remote path %q: %w", rel, err)
+			return PullResult{}, err
 		}
-		ch := fileChange{rel: rel, dst: dst, from: l, to: r}
 		// Only remote changed relative to base.
 		if l == b {
 			changes = append(changes, ch)
+			continue
+		}
+		// Nobody can be asked about these.
+		if isIgnoredPath(rel) || l.Mode == filemode.Submodule || r.Mode == filemode.Submodule {
 			continue
 		}
 		if l.Mode != b.Mode {
@@ -493,19 +516,21 @@ func Pull(ctx context.Context, root string, cfg RemoteConfig) (PullResult, error
 		// A drawing is text, but lines of both sides put together are no drawing.
 		cf := MergeConflict{Path: rel, Binary: vault.IsWhiteboard(rel), LocalExists: !l.Hash.IsZero(), RemoteExists: !r.Hash.IsZero()}
 		var texts [3]string
+		inUTF8 := true
 		for i, e := range []object.TreeEntry{b, l, r} {
 			data, err := readBlob(repo, e.Hash)
 			if err != nil {
 				return PullResult{}, err
 			}
 			cf.Binary = cf.Binary || e.Mode == filemode.Symlink || isBinaryBytes(data)
+			inUTF8 = inUTF8 && utf8.Valid(data)
 			texts[i] = string(data)
 		}
 		sides := texts
 		if vault.IsDatabase(rel) && !cf.Binary && cf.LocalExists && cf.RemoteExists {
 			var ok bool
 			texts[0], texts[1], texts[2], ok = database.MergeTexts(texts[0], texts[1], texts[2])
-			cf.Binary = !ok
+			cf.Binary = !ok || !inUTF8
 			tables = append(tables, rel)
 		}
 		// A document one side deleted has no text to merge with.
@@ -520,7 +545,7 @@ func Pull(ctx context.Context, root string, cfg RemoteConfig) (PullResult, error
 					_, opens = document.Decode(sess.ResultText())
 				}
 				if opens == nil {
-					if ch.to.Hash, err = writeBlob(repo, []byte(sess.ResultText())); err != nil {
+					if ch.to.Hash, err = writeBlob(repo, []byte(merge.WithLineEndingsOf(sess.ResultText(), sides[1]))); err != nil {
 						return PullResult{}, err
 					}
 					changes = append(changes, ch)
@@ -528,34 +553,33 @@ func Pull(ctx context.Context, root string, cfg RemoteConfig) (PullResult, error
 				}
 			}
 		}
-		if cf.Binary {
-			conflicts = append(conflicts, cf)
-			continue
+		// The conflicts are kept as JSON, which holds no other encoding.
+		if cf.Binary = cf.Binary || !inUTF8; !cf.Binary {
+			cf.BaseText, cf.LocalText, cf.RemoteText = sides[0], sides[1], sides[2]
+			cf.Snippets = extractConflictSnippets(texts[0], texts[1], texts[2], 4)
 		}
-		cf.BaseText, cf.LocalText, cf.RemoteText = sides[0], sides[1], sides[2]
-		cf.Snippets = extractConflictSnippets(texts[0], texts[1], texts[2], 4)
 		conflicts = append(conflicts, cf)
 	}
 
+	listed, err := repo.Storer.Index()
+	if err != nil {
+		return PullResult{}, err
+	}
 	undo, err := applyChanges(root, repo, wt, changes)
 	if err != nil {
 		return PullResult{}, err
 	}
 	if len(conflicts) > 0 {
 		pm := &PendingMerge{
-			LocalHash:    localHash.String(),
-			RemoteHash:   remoteHash.String(),
-			RemoteBranch: cfg.Name + "/" + branch,
-			RemoteAuthor: remoteCommit.Author.Name,
-			Written:      map[string]string{},
+			LocalHash:    local.Hash.String(),
+			RemoteHash:   theirs.Hash.String(),
+			RemoteBranch: from,
+			RemoteAuthor: theirs.Author.Name,
 			Conflicts:    conflicts,
 			Tables:       tables,
 		}
 		for _, ch := range changes {
-			pm.WrittenPaths = append(pm.WrittenPaths, ch.rel)
-			if !ch.to.Hash.IsZero() {
-				pm.Written[ch.rel] = ch.to.Hash.String()
-			}
+			pm.wrote(ch)
 		}
 		if err := savePendingMerge(root, pm); err != nil {
 			undo()
@@ -565,54 +589,55 @@ func Pull(ctx context.Context, root string, cfg RemoteConfig) (PullResult, error
 	}
 
 	// All files merged cleanly: stage and create a two-parent merge commit.
-	for _, t := range refreshTables(root, repo, tables) {
-		for i := range changes {
-			if ch := &changes[i]; ch.rel == t.rel && ch.to.Hash == t.from.Hash {
-				ch.to.Hash, ch.written = t.to.Hash, t.written
-			}
-		}
-	}
-	var mergeHash plumbing.Hash
+	refreshTables(root, repo, tables, changes)
+	var made plumbing.Hash
 	if err = indexChanges(repo, changes); err == nil {
 		name, email := authorFromRepo(repo)
 		sig := &object.Signature{Name: name, Email: email, When: time.Now()}
-		msg := fmt.Sprintf("Merge %s/%s into %s", cfg.Name, branch, branch)
-		mergeHash, err = writeCommitWithParents(repo, msg, sig, []plumbing.Hash{localHash, remoteHash})
+		made, err = writeCommit(repo, fmt.Sprintf("Merge %s into %s", from, branch), sig, []plumbing.Hash{local.Hash, theirs.Hash})
 	}
 	if err != nil {
-		_ = wt.Reset(&git.ResetOptions{Commit: localHash, Mode: git.MixedReset})
+		_ = repo.Storer.SetIndex(listed)
 		undo()
 		return PullResult{}, err
 	}
-	return PullResult{AutoMerged: true, CommitHash: mergeHash.String()}, nil
+	return PullResult{AutoMerged: true, CommitHash: made.String()}, nil
 }
 
 // refreshTables writes the tables of the databases rels anew, now that their
-// records are merged. They are for readers outside ArcMD, so one that cannot
-// be written stays as it is, and does not keep the merge from being committed.
-func refreshTables(root string, repo *git.Repository, rels []string) []fileChange {
-	var fresh []fileChange
+// records are merged, and has changes go to them. They are for readers outside
+// ArcMD, so one that cannot be written stays as it is, and does not keep the
+// merge from being committed.
+func refreshTables(root string, repo *git.Repository, rels []string, changes []fileChange) {
 	for _, rel := range rels {
 		dst, err := resolveRepoPath(root, rel)
 		if err != nil {
 			continue
 		}
-		was, err := os.ReadFile(dst)
-		if err != nil {
+		was, err := readDisk(dst)
+		if err != nil || was.info == nil || !was.info.Mode().IsRegular() {
 			continue
 		}
-		text, err := database.RefreshSnapshot(root, rel, string(was), time.Now())
-		if err != nil || text == string(was) {
+		text, err := database.RefreshSnapshot(root, rel, string(was.data), time.Now())
+		if err != nil || text == string(was.data) {
 			continue
 		}
-		ch := fileChange{rel: rel, dst: dst}
-		ch.from = object.TreeEntry{Mode: filemode.Regular, Hash: plumbing.ComputeHash(plumbing.BlobObject, was)}
-		ch.to = ch.from
-		if ch.to.Hash, err = writeBlob(repo, []byte(text)); err == nil && ch.apply(root, repo) == nil {
-			fresh = append(fresh, ch)
+		fresh := fileChange{rel: rel, from: object.TreeEntry{Mode: filemode.Regular, Hash: was.hash}}
+		fresh.to = fresh.from
+		if fresh.to.Hash, err = writeBlob(repo, []byte(text)); err != nil || fresh.apply(root, repo) != nil || fresh.written == nil {
+			continue
+		}
+		for i := range changes {
+			ch := &changes[i]
+			if ch.rel != rel || !was.holds(ch.to.Hash) {
+				continue
+			}
+			now := &diskFile{info: fresh.written, data: []byte(text)}
+			if to, err := now.store(repo, &index.Entry{Mode: ch.to.Mode, Hash: ch.to.Hash}); err == nil {
+				ch.to, ch.written = object.TreeEntry{Mode: ch.to.Mode, Hash: to.Hash}, fresh.written
+			}
 		}
 	}
-	return fresh
 }
 
 // buildTreeFromIndex recursively builds Git tree objects from flat index entries.
@@ -623,11 +648,7 @@ func buildTreeFromIndex(s storer.EncodedObjectStorer, entries []*index.Entry) (p
 	}
 	root := &dirNode{dirs: make(map[string]*dirNode)}
 	for _, e := range entries {
-		rel := strings.TrimSpace(filepath.ToSlash(e.Name))
-		if rel == "" || isIgnoredPath(rel) || e.Stage != 0 {
-			continue
-		}
-		parts := strings.Split(rel, "/")
+		parts := strings.Split(e.Name, "/")
 		cur := root
 		for _, part := range parts[:len(parts)-1] {
 			next, ok := cur.dirs[part]

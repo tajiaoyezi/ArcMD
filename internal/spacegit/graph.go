@@ -2,6 +2,7 @@ package spacegit
 
 import (
 	"container/heap"
+	"maps"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -144,29 +145,31 @@ func BuildTimeline(root string, limit int) (Timeline, error) {
 	// What the remote has: the current branch is compared with its own copy
 	// there, everything else with all branches of the remote.
 	remote := remoteName(repo)
-	var pushed, upstream map[plumbing.Hash]bool
+	var pushed, theirs map[plumbing.Hash]bool
 	if remote != "" {
 		pushed = reachable(repo, root+"\x00remote", remoteTips(repo, remote))
-		upstream = pushed
+		theirs = pushed
 		if branch != "" {
-			if ref, err := repo.Reference(plumbing.NewRemoteReferenceName(remote, branch), true); err == nil {
-				tl.Published = true
-				upstream = reachable(repo, root+"\x00upstream", []plumbing.Hash{ref.Hash()})
+			if name, ref := upstream(repo, remote, branch); ref != nil {
+				if name == branch {
+					tl.Published = true
+					theirs = reachable(repo, root+"\x00upstream", []plumbing.Hash{ref.Hash()})
+				}
 				tl.Behind = countBeyond(repo, ref.Hash(), head)
 			}
 		}
-		tl.Ahead = countBeyond(repo, headHash, upstream)
+		tl.Ahead = countBeyond(repo, headHash, theirs)
 	}
 
 	tips := local
 	incoming := map[plumbing.Hash]bool{}
 	if pm, err := loadPendingMergeUnlocked(root); err == nil && pm != nil {
-		theirs := plumbing.NewHash(pm.RemoteHash)
-		tips = append(tips, theirs)
-		walkCommits(repo, []plumbing.Hash{theirs}, head, func(h plumbing.Hash) { incoming[h] = true })
+		tip := plumbing.NewHash(pm.RemoteHash)
+		tips = append(tips, tip)
+		walkCommits(repo, []plumbing.Hash{tip}, head, func(h plumbing.Hash) { incoming[h] = true })
 	}
 
-	commits := topoSortChronological(newestCommits(repo, tips, limit))
+	commits := topoSortChronological(newestCommits(repo, tips, headHash, limit))
 	rows := make(map[string]int, len(commits))
 	tl.Nodes = make([]CommitNode, len(commits))
 	for i, c := range commits {
@@ -201,13 +204,21 @@ func BuildTimeline(root string, limit int) (Timeline, error) {
 		if remote != "" && !n.Incoming {
 			known := pushed
 			if n.Reachable {
-				known = upstream
+				known = theirs
 			}
 			n.Unpushed = !known[c.Hash]
 		}
 		tl.Nodes[i] = n
 	}
 	tl.Sides = sideBranches(tl.Nodes, rows)
+	commitStatsMu.Lock()
+	if len(commitStatsCache) > 512 {
+		maps.DeleteFunc(commitStatsCache, func(hash string, _ commitStatsEntry) bool {
+			_, shown := rows[hash]
+			return !shown
+		})
+	}
+	commitStatsMu.Unlock()
 	return tl, nil
 }
 
@@ -234,9 +245,9 @@ func remoteName(repo *git.Repository) string {
 	return names[0]
 }
 
-// newestCommits returns up to limit commits reachable from tips, the newest
-// ones, oldest first.
-func newestCommits(repo *git.Repository, tips []plumbing.Hash, limit int) []*object.Commit {
+// newestCommits returns the newest limit commits reachable from tips, oldest
+// first, and more if head is an older one.
+func newestCommits(repo *git.Repository, tips []plumbing.Hash, head plumbing.Hash, limit int) []*object.Commit {
 	h := &commitHeap{}
 	seen := make(map[plumbing.Hash]bool)
 	push := func(hash plumbing.Hash) {
@@ -252,9 +263,12 @@ func newestCommits(repo *git.Repository, tips []plumbing.Hash, limit int) []*obj
 		push(t)
 	}
 	var out []*object.Commit
-	for h.Len() > 0 && len(out) < limit {
+	for h.Len() > 0 && (len(out) < limit || !head.IsZero()) {
 		c := heap.Pop(h).(*object.Commit)
 		out = append(out, c)
+		if c.Hash == head {
+			head = plumbing.ZeroHash
+		}
 		for _, ph := range c.ParentHashes {
 			push(ph)
 		}
@@ -429,9 +443,6 @@ func computeCommitStats(c *object.Commit) commitStatsEntry {
 	entry.fileCount = len(entry.files)
 
 	commitStatsMu.Lock()
-	if len(commitStatsCache) > 512 {
-		commitStatsCache = map[string]commitStatsEntry{}
-	}
 	commitStatsCache[key] = entry
 	commitStatsMu.Unlock()
 	return entry

@@ -603,7 +603,7 @@ func (a *App) actions() []action {
 	cmd(i18n.T("同步变更与冲突…"), "", a.openGitChanges)
 	if a.gitSpace() != nil {
 		open, place := i18n.T("Git：打开版本控制"), i18n.T("面板：移到下边")
-		if a.gitPanel.open {
+		if a.sideOpen() {
 			open = i18n.T("Git：收起版本控制")
 		}
 		if a.sideBelow() {

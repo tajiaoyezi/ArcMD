@@ -140,7 +140,8 @@ func newGitDemo(t *testing.T) *gitDemo {
 	d.commit("把决定放到最前面", "", "林夏", at(13, 10, 5))
 	d.write(gitDemoMinutes, strings.Replace(gitDemoMinutesV1, "## 本周进展", "## 短一点的开头", 1))
 	d.commit("试一种更短的开头", "", "林夏", at(13, 10, 32))
-	d.must(spacegit.SwitchBranch(d.root, "main"))
+	_, err = spacegit.SwitchBranch(d.root, "main")
+	d.must(err)
 
 	d.write(gitDemoRoadmap, strings.Replace(gitLines("Q4 产品路线图", 18), "第 一 条内容。\n第 丁 条内容。\n", "先覆盖 10% 的用户。\n每天看一次崩溃率。\n超过 0.5% 就暂停。\n", 1))
 	d.write(gitDemoMinutes, strings.Replace(gitDemoMinutesV1, "先覆盖 10%", "先覆盖 5%", 1))

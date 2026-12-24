@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -222,7 +223,7 @@ func (a *App) filesChanged(id string, events []mygo.FileEvent) {
 	docs := a.residentDocuments()
 	touched := map[*document]bool{}
 	structural := false
-	removedLocks := false
+	var removed []string
 	var treeNodes []*vault.Node
 	treeLoaded := false
 	cardsTouched, cardMarkdownTouched, cardFullReset := false, false, false
@@ -282,20 +283,8 @@ func (a *App) filesChanged(id string, events []mygo.FileEvent) {
 		if e.Op == mygo.FileRename && e.OldPath != "" && !strings.HasPrefix(path.Base(e.OldPath), ".") {
 			a.moved(sp, e.OldPath, e.Path)
 		}
-		if e.Op == mygo.FileRemove && !sp.IsExternal() && vault.IsDocument(e.Path) && a.residentDocument(sp.ID, e.Path) == nil {
-			if full, err := vault.Resolve(sp.Root, e.Path); err == nil {
-				if _, err := os.Lstat(full); errors.Is(err, os.ErrNotExist) {
-					// A later file at this path should start unlocked. Atomic
-					// replacements keep their lock because the file still exists.
-					if sp.IsReadOnly(e.Path) {
-						sp.SetReadOnly(e.Path, false)
-						removedLocks = true
-					}
-					if err := comments.ArchiveMissing(sp.Root, e.Path); err != nil {
-						a.notify("清理「%s」的评论存储失败：%v", path.Base(e.Path), err)
-					}
-				}
-			}
+		if e.Op == mygo.FileRemove && !sp.IsExternal() && vault.IsDocument(e.Path) {
+			removed = append(removed, e.Path)
 		}
 		if e.Op == mygo.FileRemove && attachmentFolder(sp) != "" && within(sp.AttachmentsDir, e.Path) {
 			if folder, ok := folderPath(sp.Root, sp.AttachmentsDir); ok {
@@ -307,8 +296,8 @@ func (a *App) filesChanged(id string, events []mygo.FileEvent) {
 			}
 		}
 	}
-	if removedLocks {
-		a.saveState()
+	if len(removed) > 0 {
+		a.forgetMissing(sp, removed)
 	}
 	if cardsTouched && a.cardIndex != nil {
 		cachedAssetChanged := false
@@ -511,6 +500,14 @@ func (a *App) replaceDoc(text string) {
 // closeMissing closes the open document whose file is gone.
 func (a *App) closeMissing() {
 	d := a.doc
+	if a.awayFiles(d.space, d.rel)[d.rel] {
+		seen := slices.Contains(a.visibleDocuments(), d)
+		a.replaceReferences(d, nil)
+		if seen {
+			a.notify("「%s」不在现在这个版本里。", d.title())
+		}
+		return
+	}
 	if d.supportsComments() {
 		if err := comments.ArchiveMissing(d.space.Root, d.rel); err != nil {
 			d.missing = true

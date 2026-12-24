@@ -1,0 +1,99 @@
+package app
+
+import (
+	"errors"
+	"os"
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/Ciao1019/ArcMD/internal/comments"
+	"github.com/Ciao1019/ArcMD/internal/space"
+	"github.com/Ciao1019/ArcMD/internal/spacegit"
+	"github.com/Ciao1019/ArcMD/internal/vault"
+)
+
+// Going back to an older version takes documents away that are there again on
+// the way back. What the user put on them, their pins, locks, comments and
+// bookmarks, stays for that. It is let go of when a document is really gone.
+
+// awayFiles returns which of these missing files and folders of sp are only in
+// another version of it. During an operation of the panel that is not known
+// yet, and all of them count.
+func (a *App) awayFiles(sp *space.Space, rels ...string) map[string]bool {
+	if sp == nil || sp.IsExternal() || len(rels) == 0 {
+		return nil
+	}
+	if a.gitPanel.running[sp.ID] == 0 {
+		return spacegit.Elsewhere(sp.Root, rels)
+	}
+	all := make(map[string]bool, len(rels))
+	for _, rel := range rels {
+		all[rel] = true
+	}
+	return all
+}
+
+// forgetMissing lets go of the locks and the comments of documents of sp that
+// are gone, so that a later file of the same name starts without them. An open
+// document does so itself (closeMissing).
+func (a *App) forgetMissing(sp *space.Space, rels []string) {
+	p := &a.gitPanel
+	if p.running[sp.ID] > 0 {
+		p.missed[sp.ID] = append(p.missed[sp.ID], rels...)
+		return
+	}
+	rels = slices.DeleteFunc(slices.Clone(rels), func(rel string) bool {
+		full, err := vault.Resolve(sp.Root, rel)
+		if err != nil || a.residentDocument(sp.ID, rel) != nil {
+			return true
+		}
+		if _, err := os.Lstat(full); !errors.Is(err, os.ErrNotExist) {
+			return true // an atomic save replaced it
+		}
+		_, err = os.Lstat(comments.SidecarPath(sp.Root, rel))
+		return err != nil && !sp.IsReadOnly(rel)
+	})
+	away := a.awayFiles(sp, rels...)
+	unlocked := false
+	for _, rel := range rels {
+		if away[rel] {
+			continue
+		}
+		if sp.IsReadOnly(rel) {
+			sp.SetReadOnly(rel, false)
+			unlocked = true
+		}
+		if err := comments.ArchiveMissing(sp.Root, rel); err != nil {
+			a.notify("清理「%s」的评论存储失败：%v", path.Base(rel), err)
+		}
+	}
+	if unlocked {
+		a.saveState()
+	}
+}
+
+// dropMissingPins takes the pins of what is gone from the folder of the
+// current space off it.
+func (a *App) dropMissingPins(sp *space.Space, tree []*vault.Node) {
+	p := &a.gitPanel
+	missing := slices.DeleteFunc(slices.Clone(sp.Pins), func(rel string) bool { return vault.Find(tree, rel) != nil })
+	if len(missing) == 0 {
+		delete(p.awayPins, sp.ID)
+		return
+	}
+	// The tree is read often, and looking into the repository takes time.
+	asked := strings.Join(missing, "\n")
+	if p.awayPins[sp.ID] == asked {
+		return
+	}
+	away := a.awayFiles(sp, missing...)
+	if len(away) == len(missing) {
+		if p.running[sp.ID] == 0 && p.awayPins != nil {
+			p.awayPins[sp.ID] = asked
+		}
+		return
+	}
+	sp.Pins = slices.DeleteFunc(sp.Pins, func(rel string) bool { return slices.Contains(missing, rel) && !away[rel] })
+	a.saveState()
+}

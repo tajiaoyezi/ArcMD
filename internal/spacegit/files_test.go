@@ -128,7 +128,7 @@ func TestMovingToAnotherVersionIsAllOrNothing(t *testing.T) {
 		clean := readAll(t, root)
 		writeTestFile(t, root, c.rel, c.text)
 		before := readAll(t, root)
-		if err := moveTo(root, repo, wt, back, plumbing.NewHash(first)); !errors.Is(err, c.want) {
+		if _, err := moveTo(root, repo, wt, back, plumbing.NewHash(first)); !errors.Is(err, c.want) {
 			t.Fatalf("%s: %v", c.what, err)
 		}
 		if got := readAll(t, root); !maps.Equal(got, before) {
@@ -147,7 +147,8 @@ func TestMovingToAnotherVersionIsAllOrNothing(t *testing.T) {
 		}
 	}
 
-	must(t, moveTo(root, repo, wt, back, plumbing.NewHash(first)))
+	_, err = moveTo(root, repo, wt, back, plumbing.NewHash(first))
+	must(t, err)
 	want := map[string]string{"a.md": "a1\n", "b/gone.md": "gone\n", "m.md": "m1\n", ".gitignore": readTestFile(t, root, ".gitignore")}
 	if got := readAll(t, root); !maps.Equal(got, want) {
 		t.Fatalf("files are %v, want %v", got, want)
@@ -155,7 +156,7 @@ func TestMovingToAnotherVersionIsAllOrNothing(t *testing.T) {
 	if st, err := Status(root); err != nil || st.Branch != "back" || st.HeadHash != first || len(st.Changes) != 0 {
 		t.Fatalf("status: %+v, %v", st, err)
 	}
-	must(t, SwitchBranch(root, "main"))
+	switchTo(t, root, "main")
 	if _, err := os.Stat(filepath.Join(root, "b")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the empty folder stays: %v", err)
 	}
@@ -183,7 +184,7 @@ func TestUndoneChangesKeepLaterEdits(t *testing.T) {
 	must(t, err)
 	var changes []fileChange
 	for _, rel := range []string{"doc.md", "new.md", "other.md"} {
-		changes = append(changes, fileChange{rel: rel, dst: filepath.Join(b, rel), from: from[rel], to: want[rel]})
+		changes = append(changes, fileChange{rel: rel, from: from[rel], to: want[rel]})
 	}
 	undo, err := applyChanges(b, repo, wt, changes)
 	must(t, err)
@@ -355,7 +356,7 @@ func TestAbortingAMergeKeepsNewerCommits(t *testing.T) {
 	head, err := repo.Head()
 	must(t, err)
 	sig := &object.Signature{Name: "Bob", Email: "b@e.com", When: time.Now()}
-	made, err := writeCommitWithParents(repo, "In a terminal", sig, []plumbing.Hash{head.Hash()})
+	made, err := writeCommit(repo, "In a terminal", sig, []plumbing.Hash{head.Hash()})
 	must(t, err)
 
 	must(t, AbortMerge(b, func(rel string) error { t.Fatalf("a copy of %s", rel); return nil }))
@@ -422,4 +423,10 @@ func TestPullOfLinksAndScripts(t *testing.T) {
 			t.Fatalf("diverged %v: status: %+v, %v", diverged, st.Changes, err)
 		}
 	}
+}
+
+func switchTo(t *testing.T, root, branch string) {
+	t.Helper()
+	_, err := SwitchBranch(root, branch)
+	must(t, err)
 }

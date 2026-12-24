@@ -81,9 +81,9 @@ func (v *Versions) New(rel string) ([]byte, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
-	data, err := os.ReadFile(full)
-	if os.IsNotExist(err) {
-		return nil, false, nil
+	f, err := readDisk(full)
+	if err != nil {
+		return nil, false, err
 	}
-	return data, err == nil, err
+	return f.data, f.info != nil, nil
 }

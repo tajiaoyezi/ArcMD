@@ -479,3 +479,209 @@ func TestSidePanelHidesForFocusAndLibrary(t *testing.T) {
 		}
 	})
 }
+
+// On a scaled screen the window's size is no whole number. The panel stays
+// beside the document however wide it is dragged.
+func TestSidePanelInAWindowBetweenPixels(t *testing.T) {
+	for _, w := range []float32{1180.8, 1206.6667, 1300.8} {
+		d := newGitDemo(t)
+		d.tt.Resize(w, 820)
+		d.show()
+		n, ok := d.tt.AccessNamed("调整面板大小")
+		if !ok {
+			t.Fatal("no edge to drag")
+		}
+		at := n.Bounds.Center()
+		d.tt.Drag(at, ui.Point{X: at.X - 300, Y: at.Y})
+		d.settle()
+		if d.a.sideBelow() {
+			t.Fatalf("%v wide: the panel went below the document", w)
+		}
+		if doc := d.paper().W; doc < sideMinDoc-1 || doc > sideMinDoc+2 {
+			t.Fatalf("%v wide: the document has %v left", w, doc)
+		}
+	}
+}
+
+// Its edge is let go of when the panel closes or moves under the pointer.
+func TestSidePanelLetsGoOfItsEdge(t *testing.T) {
+	for name, leave := range map[string]func(d *gitDemo){
+		"closed": func(d *gitDemo) { d.a.closeGitPanel() },
+		"moved":  func(d *gitDemo) { d.a.switchSidePlace() },
+		"focus":  func(d *gitDemo) { d.a.toggleFocus() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newSideDemo(t)
+			d.show()
+			n, _ := d.tt.AccessNamed("调整面板大小")
+			at := n.Bounds.Center()
+			d.tt.Press(at, 0)
+			d.tt.MoveTo(ui.Point{X: at.X - 40, Y: at.Y})
+			d.tt.Frame()
+			if !d.a.side.dragging {
+				t.Fatal("the edge is not dragged")
+			}
+			leave(d)
+			d.settle()
+			d.tt.MoveTo(ui.Point{X: at.X - 90, Y: at.Y})
+			d.settle()
+			if d.a.side.dragging || d.a.side.resizing {
+				t.Fatal("the edge still follows the pointer")
+			}
+			if w := d.a.prefs.GitPanelWidth; !isNear(w, prefs.DefaultGitPanelWidth+40) {
+				t.Fatalf("expected the width it was dragged to, got %v", w)
+			}
+		})
+	}
+}
+
+// Moved again before it has arrived, it turns round where it is.
+func TestSidePanelTurnsRound(t *testing.T) {
+	d := newSideDemo(t)
+	d.show()
+	d.a.switchSidePlace()
+	last, fell := d.paper().H, float32(0)
+	step := func() {
+		d.tt.Frame()
+		now := d.paper().H
+		last, fell = now, last-now
+	}
+	for range 7 {
+		step()
+	}
+	d.a.switchSidePlace()
+	// The frame that was on its way already falls less than the one before it.
+	most := fell
+	for i := range 20 {
+		if step(); fell > most {
+			t.Fatalf("frame %d on the way back: the document jumps down by %v, to %v", i+1, fell, last)
+		}
+		most = 0
+	}
+	d.settle()
+	d.isAt(sideRight)
+}
+
+// There is one place beside the document, and it goes to what was asked for
+// last, also where the other did not show.
+func TestSidePanelAndCommentsAskedForElsewhere(t *testing.T) {
+	shows := func(t *testing.T, d *gitDemo, panel, comments bool) {
+		t.Helper()
+		d.settle()
+		d.settle()
+		if d.a.gitPanel.open != panel || d.a.doc.commentsOpen != comments {
+			t.Fatalf("panel %v, comments %v", d.a.gitPanel.open, d.a.doc.commentsOpen)
+		}
+	}
+	t.Run("focus mode", func(t *testing.T) {
+		d := newSideDemo(t)
+		d.show()
+		d.a.toggleFocus()
+		d.settle()
+		d.a.toggleCommentsPanel()
+		shows(t, d, false, true)
+	})
+	t.Run("another document", func(t *testing.T) {
+		d := newSideDemo(t)
+		sp := d.a.state.ActiveSpace()
+		first := d.a.doc.rel
+		// Pinned documents stay open.
+		sp.Pins = append(sp.Pins, gitDemoIdeas, first)
+		d.a.modelChanged()
+		d.a.open(gitDemoIdeas)
+		d.settle()
+		d.a.toggleCommentsPanel()
+		d.settle()
+		d.a.open(first)
+		d.settle()
+		d.show()
+		d.a.open(gitDemoIdeas)
+		shows(t, d, true, false)
+	})
+}
+
+// Between the sidebar and the assistant the panel has no room for both
+// columns, and shows the files.
+func TestSidePanelWithoutRoomForTheVersions(t *testing.T) {
+	d := newSideDemo(t)
+	d.tt.Resize(960, 820)
+	d.show()
+	d.a.toggleQA()
+	d.settle()
+	at := d.sideParts()
+	if at[sideTimeline].W != 0 || at[sideChanges].W < 300 || at[sideFoot].W != at[sideChanges].W {
+		t.Fatalf("expected the files to have all the room, got %+v", at)
+	}
+	if n, ok := d.tt.AccessNamed("检查点"); ok && n.Bounds.W > 0 {
+		t.Fatal("offers a list that has no room")
+	}
+	d.a.toggleQA()
+	d.settle()
+	if at := d.sideParts(); at[sideTimeline].W < sideMinList {
+		t.Fatalf("expected the versions back, got %+v", at)
+	}
+}
+
+// The lowest panel shows what is written in it whole.
+func TestSidePanelAtItsLowest(t *testing.T) {
+	low := func() *gitDemo {
+		d := newSideDemo(t)
+		d.a.prefs.PanelPlace, d.a.prefs.GitPanelHeight = prefs.PanelBottom, prefs.MinGitPanelHeight
+		d.show()
+		return d
+	}
+	whole := func(d *gitDemo, heights map[string]float32) {
+		t.Helper()
+		for name, h := range heights {
+			if n, ok := d.tt.AccessNamed(name); !ok || n.Bounds.H < h || n.Bounds.Y+n.Bounds.H > 820 {
+				t.Errorf("%q does not show whole: %+v", name, n.Bounds)
+			}
+		}
+		at := d.sideParts()
+		for i, a := range at {
+			for j, b := range at[:i] {
+				if a.X < b.X+b.W && b.X < a.X+a.W && a.Y < b.Y+b.H && b.Y < a.Y+a.H {
+					t.Errorf("part %d at %+v covers part %d at %+v", i, a, j, b)
+				}
+			}
+		}
+	}
+	d := low()
+	plain := map[string]float32{"提交说明": 38, "添加备注": 30, "提交": 30, "推送": 30}
+	whole(d, plain)
+	d.click("添加备注")
+	whole(d, map[string]float32{"提交说明": 38, "备注": 57, "去掉备注": 30, "提交": 30})
+	d.click("去掉备注")
+	whole(d, plain)
+
+	d = low()
+	d.a.openBranchCard()
+	d.settle()
+	whole(d, map[string]float32{"分支名": 38, "取消": 30, "创建并切换": 30})
+}
+
+// In the focus mode the page has the whole window, and the beaver its corner.
+func TestSidePanelLeavesTheBeaverInTheFocusMode(t *testing.T) {
+	stands := func(open bool, place string) ui.Rect {
+		d := newSideDemo(t)
+		d.a.prefs.PetHidden, d.a.prefs.PanelPlace = false, place
+		d.show()
+		if !open {
+			d.a.closeGitPanel()
+			d.settle()
+		}
+		d.a.toggleFocus()
+		d.settle()
+		d.settle()
+		n, ok := d.tt.AccessNamed("小海狸伙伴")
+		if !ok {
+			t.Fatal("the beaver does not show")
+		}
+		return n.Bounds
+	}
+	for _, place := range []string{"", prefs.PanelBottom} {
+		if with, without := stands(true, place), stands(false, place); with.Y != without.Y || !isNear(with.X, without.X) {
+			t.Errorf("place %q: with the panel left open it stands at %+v, without at %+v", place, with, without)
+		}
+	}
+}

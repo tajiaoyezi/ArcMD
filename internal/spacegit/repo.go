@@ -3,6 +3,7 @@
 package spacegit
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -13,9 +14,11 @@ import (
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/fsutil"
-	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
+	format "github.com/go-git/go-git/v5/plumbing/format/config"
+	"github.com/go-git/go-git/v5/plumbing/format/gitignore"
 	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
@@ -37,14 +40,13 @@ func lockRepo(root string) func() {
 	return mu.Unlock
 }
 
-// resolveRepoPath validates that rel stays strictly within root (blocking .. and
-// external symlinks via vault.Resolve).
+// resolveRepoPath returns where the document rel is on the disk. Git's folder
+// and those of ArcMD have none.
 func resolveRepoPath(root, rel string) (string, error) {
-	clean := filepath.ToSlash(rel)
-	if isIgnoredPath(clean) && clean != ".gitignore" {
+	if isIgnoredPath(rel) {
 		return "", fmt.Errorf("refusing internal path %q", rel)
 	}
-	return vault.Resolve(root, clean)
+	return treePath(root, rel)
 }
 
 const (
@@ -74,8 +76,100 @@ func openRepo(root string) (*git.Repository, error) {
 		return nil, errors.New("empty repository root")
 	}
 	return git.PlainOpenWithOptions(root, &git.PlainOpenOptions{
-		DetectDotGit: false,
+		DetectDotGit:          false,
+		EnableDotGitCommonDir: true,
 	})
+}
+
+// openTree opens the repository at root with its documents.
+func openTree(root string) (*git.Repository, *git.Worktree, error) {
+	repo, err := openRepo(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	wt, err := repo.Worktree()
+	if err != nil {
+		return nil, nil, err
+	}
+	// go-git only looks at .gitignore.
+	wt.Excludes = append(ignoreRules(ignoredEverywhere()), ignoreRules(filepath.Join(commonDir(root), "info", "exclude"))...)
+	return repo, wt, nil
+}
+
+// ignoredEverywhere returns the file with what Git ignores in all repositories
+// of the user.
+func ignoredEverywhere() string {
+	if cfg, err := config.LoadConfig(config.GlobalScope); err == nil {
+		if list := cfg.Raw.Section("core").Option("excludesfile"); list != "" {
+			return ExpandHomePath(list)
+		}
+	}
+	dir := os.Getenv("XDG_CONFIG_HOME")
+	if dir == "" {
+		dir = ExpandHomePath("~/.config")
+	}
+	return filepath.Join(dir, "git", "ignore")
+}
+
+func ignoreRules(file string) []gitignore.Pattern {
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return nil
+	}
+	var rules []gitignore.Pattern
+	for line := range strings.Lines(string(raw)) {
+		if line = strings.TrimRight(line, "\r\n"); strings.TrimSpace(line) != "" && line[0] != '#' {
+			rules = append(rules, gitignore.ParsePattern(line, nil))
+		}
+	}
+	return rules
+}
+
+// gitDir returns the folder of the repository at root. For a second working
+// tree of a repository, and for a submodule, a file tells where it is.
+func gitDir(root string) string {
+	dir := filepath.Join(root, ".git")
+	raw, err := os.ReadFile(dir)
+	if err != nil {
+		return dir
+	}
+	at, ok := strings.CutPrefix(strings.TrimSpace(string(raw)), "gitdir:")
+	if !ok {
+		return dir
+	}
+	return under(root, at)
+}
+
+// commonDir is gitDir, or for a second working tree the folder it shares with
+// the first one.
+func commonDir(root string) string {
+	dir := gitDir(root)
+	at, err := os.ReadFile(filepath.Join(dir, "commondir"))
+	if err != nil {
+		return dir
+	}
+	return under(dir, string(at))
+}
+
+func under(dir, path string) string {
+	path = filepath.FromSlash(strings.TrimSpace(path))
+	if filepath.IsAbs(path) {
+		return path
+	}
+	return filepath.Join(dir, path)
+}
+
+// ErrUnfinished is returned when another Git program has begun a merge, a
+// rebase or the like here. Only that program knows how it goes on.
+var ErrUnfinished = errors.New("another Git program has not finished what it does here")
+
+func unfinished(root string) error {
+	for _, name := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"} {
+		if _, err := os.Stat(filepath.Join(gitDir(root), name)); err == nil {
+			return ErrUnfinished
+		}
+	}
+	return nil
 }
 
 // Init initializes a new Git repository at root using main as the default branch,
@@ -93,34 +187,39 @@ func Init(root string) error {
 	if IsRepo(root) {
 		return EnsureGitignore(root)
 	}
-	repo, err := git.PlainInitWithOptions(root, &git.PlainInitOptions{
+	if _, err := git.PlainInitWithOptions(root, &git.PlainInitOptions{
 		InitOptions: git.InitOptions{
 			DefaultBranch: plumbing.NewBranchReferenceName(defaultBranch),
 		},
 		Bare: false,
-	})
-	if err != nil {
+	}); err != nil {
 		return fmt.Errorf("git init: %w", err)
 	}
+	if err := firstCommit(root); err != nil {
+		// Half a repository would count as one and could not be started again.
+		_ = os.RemoveAll(filepath.Join(root, ".git"))
+		return err
+	}
+	return nil
+}
+
+func firstCommit(root string) error {
 	if err := EnsureGitignore(root); err != nil {
 		return err
 	}
-	if hasTrackableFiles(root) {
-		wt, err := repo.Worktree()
-		if err != nil {
-			return err
-		}
-		if err := stageAllFiles(root, wt); err != nil {
-			return err
-		}
-		name, email := authorFromRepo(repo)
-		sig := &object.Signature{Name: name, Email: email, When: time.Now()}
-		if _, err := wt.Commit("初始提交", &git.CommitOptions{
-			Author:    sig,
-			Committer: sig,
-		}); err != nil {
-			return fmt.Errorf("initial commit: %w", err)
-		}
+	if !hasTrackableFiles(root) {
+		return nil
+	}
+	repo, wt, err := openTree(root)
+	if err != nil {
+		return err
+	}
+	if err := stageAll(root, repo, wt); err != nil {
+		return err
+	}
+	name, email := authorFromRepo(repo)
+	if _, err := writeCommit(repo, "初始提交", &object.Signature{Name: name, Email: email, When: time.Now()}, nil); err != nil {
+		return fmt.Errorf("initial commit: %w", err)
 	}
 	return nil
 }
@@ -159,13 +258,9 @@ func EnsureGitignore(root string) error {
 	return fsutil.WriteFileAtomic(p, []byte(sb.String()), 0o644)
 }
 
-// Author returns the local repository author name and email, falling back to defaults.
+// Author returns the local repository author name and email, falling back to
+// defaults. Like GetRemote it waits for nothing.
 func Author(root string) (name, email string) {
-	if root == "" {
-		return defaultAuthorName, defaultAuthorEmail
-	}
-	unlock := lockRepo(root)
-	defer unlock()
 	repo, err := openRepo(root)
 	if err != nil {
 		return defaultAuthorName, defaultAuthorEmail
@@ -193,22 +288,41 @@ func authorFromRepo(repo *git.Repository) (name, email string) {
 
 // SetAuthor writes user.name and user.email to the local repository config.
 func SetAuthor(root, name, email string) error {
+	return editConfig(root, func(cfg *format.Config) {
+		user := cfg.Section("user")
+		user.SetOption("name", strings.TrimSpace(name))
+		user.SetOption("email", strings.TrimSpace(email))
+	})
+}
+
+// editConfig changes the repository's configuration and leaves alone what it
+// does not know. The file is replaced as a whole, for whoever reads it now.
+func editConfig(root string, edit func(cfg *format.Config)) error {
 	if root == "" {
 		return errors.New("empty repository root")
 	}
-	unlock := lockRepo(root)
-	defer unlock()
-	repo, err := openRepo(root)
+	defer lockRepo(root)()
+	path := filepath.Join(commonDir(root), "config")
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
-	cfg, err := repo.Config()
-	if err != nil {
+	cfg := format.New()
+	if err := format.NewDecoder(bytes.NewReader(raw)).Decode(cfg); err != nil {
 		return err
 	}
-	cfg.User.Name = strings.TrimSpace(name)
-	cfg.User.Email = strings.TrimSpace(email)
-	return repo.SetConfig(cfg)
+	var before, after bytes.Buffer
+	if err := format.NewEncoder(&before).Encode(cfg); err != nil {
+		return err
+	}
+	edit(cfg)
+	if err := format.NewEncoder(&after).Encode(cfg); err != nil {
+		return err
+	}
+	if bytes.Equal(before.Bytes(), after.Bytes()) {
+		return nil
+	}
+	return fsutil.WriteFileAtomic(path, after.Bytes(), 0o644)
 }
 
 func isIgnoredPath(rel string) bool {

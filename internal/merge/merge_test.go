@@ -178,3 +178,19 @@ func TestUniqueAnchors(t *testing.T) {
 		}
 	}
 }
+
+func TestWithLineEndingsOf(t *testing.T) {
+	for _, c := range []struct{ like, want string }{
+		{"", "a\nb\n"},
+		{"one line", "a\nb\n"},
+		{"1\n2\n", "a\nb\n"},
+		{"1\r\n2\r\n", "a\r\nb\r\n"},
+		{"1\r\n2\r\n3\n", "a\r\nb\r\n"},
+		{"1\r\n2\n", "a\nb\n"},
+		{"1\r\n2\n3\n", "a\nb\n"},
+	} {
+		if got := WithLineEndingsOf("a\nb\n", c.like); got != c.want {
+			t.Errorf("like %q: %q, want %q", c.like, got, c.want)
+		}
+	}
+}

@@ -3118,6 +3118,7 @@ type gitPalette struct {
 	added, removed       style.Color
 	warn, warnDot        style.Color
 	warnBg, warnLine     style.Color
+	badge, badgeInk      style.Color // of the conflicts on the toolbar's button
 	ok, okBg, okLine     style.Color
 	err                  style.Color
 	failed               style.Color
@@ -3141,6 +3142,7 @@ func gitColors(dark bool) gitPalette {
 			added: style.Hex("#4ADE80"), removed: style.Hex("#FB923C"),
 			warn: style.Hex("#FBBF24"), warnDot: style.Hex("#F59E0B"),
 			warnBg: style.Hex("#3A3124"), warnLine: style.Hex("#F59E0B").Alpha(0.45),
+			badge: style.Hex("#F59E0B"), badgeInk: style.Hex("#1B1406"),
 			ok: style.Hex("#4ADE80"), okBg: style.Hex("#22362B"), okLine: style.Hex("#4ADE80").Alpha(0.36),
 			err:    style.Hex("#FCA5A5"),
 			failed: style.Hex("#FF6259"), failedBg: style.Hex("#42272A"), failedInk: style.Hex("#FF8B84"),
@@ -3164,6 +3166,7 @@ func gitColors(dark bool) gitPalette {
 		added: style.Hex("#15803D"), removed: style.Hex("#C2410C"),
 		warn: style.Hex("#B45309"), warnDot: style.Hex("#D97706"),
 		warnBg: style.Hex("#FBF1E6"), warnLine: style.Hex("#D97706").Alpha(0.42),
+		badge: style.Hex("#B45309"), badgeInk: white,
 		ok: style.Hex("#15803D"), okBg: style.Hex("#EAF6EE"), okLine: style.Hex("#15803D").Alpha(0.36),
 		err:    style.Hex("#C81E1E"),
 		failed: style.Hex("#E5484D"), failedBg: style.Hex("#FDEBEB"), failedInk: style.Hex("#C62A2F"),

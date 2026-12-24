@@ -79,6 +79,15 @@ func JoinLines(lines []string, trailingNewline bool) string {
 	return s
 }
 
+// WithLineEndingsOf gives text, whose lines end with LF, the line endings most
+// lines of like have.
+func WithLineEndingsOf(text, like string) string {
+	if 2*strings.Count(like, "\r\n") <= strings.Count(like, "\n") {
+		return text
+	}
+	return strings.ReplaceAll(text, "\n", "\r\n")
+}
+
 // UnifiedDiff computes a Git-style unified diff from oldText to newText,
 // grouping unchanged lines farther than contextLines from any edit into
 // collapsible SkipBlocks.

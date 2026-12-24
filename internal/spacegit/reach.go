@@ -1,6 +1,7 @@
 package spacegit
 
 import (
+	"fmt"
 	"strings"
 	"sync"
 
@@ -108,6 +109,28 @@ func remoteTips(repo *git.Repository, remote string) []plumbing.Hash {
 	return tips
 }
 
+// strayCommits returns how many commits tip leads to that none of the
+// references does which count.
+func strayCommits(repo *git.Repository, tip plumbing.Hash, counts func(plumbing.ReferenceName) bool) (int, error) {
+	refs, err := repo.References()
+	if err != nil {
+		return 0, err
+	}
+	var others []plumbing.Hash
+	err = refs.ForEach(func(ref *plumbing.Reference) error {
+		if ref.Type() == plumbing.HashReference && counts(ref.Name()) {
+			others = append(others, ref.Hash())
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	kept := map[plumbing.Hash]bool{}
+	walkCommits(repo, others, nil, func(h plumbing.Hash) { kept[h] = true })
+	return countBeyond(repo, tip, kept), nil
+}
+
 // BranchOnlyCommits returns how many commits only the local branch name has:
 // no other local branch, no remote-tracking branch and no detached HEAD leads
 // to them, so nothing finds them again once the branch is deleted.
@@ -122,24 +145,42 @@ func BranchOnlyCommits(root, name string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	refs, err := repo.References()
-	if err != nil {
-		return 0, err
-	}
-	var others []plumbing.Hash
-	err = refs.ForEach(func(ref *plumbing.Reference) error {
-		if ref.Type() == plumbing.HashReference && ref.Name() != branch.Name() &&
-			(ref.Name().IsBranch() || ref.Name().IsRemote() || ref.Name() == plumbing.HEAD) {
-			others = append(others, ref.Hash())
-		}
-		return nil
+	return strayCommits(repo, branch.Hash(), func(ref plumbing.ReferenceName) bool {
+		return ref != branch.Name() && (ref.IsBranch() || ref.IsRemote() || ref == plumbing.HEAD)
 	})
-	if err != nil {
-		return 0, err
+}
+
+// keepStray makes a branch for the commits at, where HEAD is without one, when
+// nothing else leads to them, and returns its name: they could not be found
+// again once HEAD is elsewhere.
+func keepStray(repo *git.Repository, at plumbing.Hash) (string, error) {
+	n, err := strayCommits(repo, at, func(ref plumbing.ReferenceName) bool { return ref != plumbing.HEAD })
+	if err != nil || n == 0 {
+		return "", err
 	}
-	kept := map[plumbing.Hash]bool{}
-	walkCommits(repo, others, nil, func(h plumbing.Hash) { kept[h] = true })
-	return countBeyond(repo, branch.Hash(), kept), nil
+	name := freeCheckpoint(repo)
+	return name, repo.Storer.SetReference(plumbing.NewHashReference(plumbing.NewBranchReferenceName(name), at))
+}
+
+// freeCheckpoint returns the first of checkpoint-2, checkpoint-3 and so on
+// that no branch has, neither here nor on a remote.
+func freeCheckpoint(repo *git.Repository) string {
+	taken := map[string]bool{}
+	if refs, err := repo.References(); err == nil {
+		_ = refs.ForEach(func(ref *plumbing.Reference) error {
+			name := ref.Name().Short()
+			if ref.Name().IsRemote() {
+				_, name, _ = strings.Cut(name, "/")
+			}
+			taken[strings.ToLower(name)] = true
+			return nil
+		})
+	}
+	for n := 2; ; n++ {
+		if name := fmt.Sprintf("checkpoint-%d", n); !taken[name] {
+			return name
+		}
+	}
 }
 
 // CommitsAfter returns how many commits tip leads to that base does not.
