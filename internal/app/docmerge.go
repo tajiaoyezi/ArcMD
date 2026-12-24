@@ -760,8 +760,12 @@ func (m *docMerge) placeOf(p *mergePlace) editor.Place {
 
 // choose takes a text for p, or with chooseNone has the user choose again.
 func (m *docMerge) choose(p *mergePlace, choice mergeChoice) {
+	wrote := m.writing != nil
 	m.writing, m.failed = nil, ""
 	m.decide(p, choice)
+	if wrote {
+		m.a.refreshMerges() // the page stayed as it was until now
+	}
 	if choice != chooseNone {
 		m.a.after(380, func() { m.goOn(.55) })
 	}
