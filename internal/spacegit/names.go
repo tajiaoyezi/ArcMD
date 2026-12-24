@@ -21,7 +21,7 @@ func (e *NameError) Error() string {
 }
 
 // treePath returns where the file rel of a version is on the disk. It may be a
-// link, and then is that link. A folder on the way to it must not be one: a
+// link, and then is that link. What is on the way to it must be a folder: a
 // version can have a link and a file below it, which would end up where the
 // link leads, in the repository's own folder for one.
 func treePath(root, rel string) (string, error) {
@@ -30,8 +30,8 @@ func treePath(root, rel string) (string, error) {
 	}
 	dir := path.Dir(filepath.ToSlash(rel))
 	for d := dir; d != "."; d = path.Dir(d) {
-		if info, err := os.Lstat(filepath.Join(root, d)); err == nil && info.Mode()&os.ModeSymlink != 0 {
-			return "", &InTheWayError{rel}
+		if info, err := os.Lstat(filepath.Join(root, d)); err == nil && !info.IsDir() {
+			return "", &InTheWayError{d, IsNoFolder}
 		}
 	}
 	if dir != "." {

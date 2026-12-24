@@ -430,12 +430,15 @@ func (a *App) visibleDocuments() []*document {
 			out = append(out, d)
 		}
 	}
-	if a.split == nil {
-		add(a.doc)
-	} else {
+	switch {
+	case a.split != nil:
 		for _, p := range a.split.panes {
 			add(p.doc)
 		}
+	case a.documentContext > 0:
+		add(a.selectedDoc)
+	default:
+		add(a.doc)
 	}
 	if a.dbPeek.open {
 		add(a.dbPeek.doc)
@@ -448,6 +451,9 @@ func (a *App) visibleDocuments() []*document {
 func (a *App) withDocument(d *document, fn func()) {
 	a.syncSplit()
 	selected := a.doc
+	if a.documentContext == 0 {
+		a.selectedDoc = selected
+	}
 	a.doc = d
 	a.documentContext++
 	fn()

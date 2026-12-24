@@ -1,6 +1,7 @@
 package spacegit
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -99,6 +100,16 @@ func TestSecondWorkingTree(t *testing.T) {
 	if st, err := Status(a); err != nil || st.RemoteURL == "" || len(st.Branches) != 2 {
 		t.Fatalf("status of the first: %+v, %v", st, err)
 	}
+	// Neither changes the branch of the other behind its back.
+	for _, c := range [][3]string{{a, "w", w}, {w, "main", a}} {
+		open := new(BranchOpenError)
+		if _, err := SwitchBranch(c[0], c[1]); !errors.As(err, &open) || open.Name != c[1] || !sameFile(open.Folder, c[2]) {
+			t.Fatalf("switched to %s: %v", c[1], err)
+		}
+		if err := DeleteBranch(c[0], c[1]); !errors.As(err, &open) {
+			t.Fatalf("deleted %s: %v", c[1], err)
+		}
+	}
 	// A merge that waits is not.
 	must(t, savePendingMerge(w, &PendingMerge{LocalHash: c, RemoteHash: c, Conflicts: []MergeConflict{{Path: "doc.md"}}}))
 	if pm, err := LoadPendingMerge(a); err != nil || pm != nil {
@@ -110,4 +121,11 @@ func TestSecondWorkingTree(t *testing.T) {
 	if info, err := os.Stat(filepath.Join(w, ".git")); err != nil || info.IsDir() {
 		t.Fatalf(".git of the second tree: %v, %v", info, err)
 	}
+	// Once its folder is gone, nobody has the branch.
+	must(t, os.RemoveAll(w))
+	_, err = SwitchBranch(a, "w")
+	must(t, err)
+	_, err = SwitchBranch(a, "main")
+	must(t, err)
+	must(t, DeleteBranch(a, "w"))
 }

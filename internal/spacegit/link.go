@@ -8,14 +8,17 @@ import (
 	"net"
 	stdhttp "net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/sysproxy"
+	"github.com/go-git/go-billy/v5"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/cache"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/go-git/go-git/v5/plumbing/transport/client"
 	"github.com/go-git/go-git/v5/plumbing/transport/http"
@@ -197,6 +200,52 @@ func (s *linkStorer) DeltaObject(t plumbing.ObjectType, h plumbing.Hash) (plumbi
 	return s.Storage.DeltaObject(t, h)
 }
 
+// linkFiles is the folder of a linkStorer. A remote in a folder only shows in
+// what is written here that it still sends something.
+type linkFiles struct {
+	billy.Filesystem
+	link *link
+	temp []billy.File // and the same files open for reading
+}
+
+type linkFile struct {
+	billy.File
+	link *link
+}
+
+func (f linkFile) Write(p []byte) (int, error) {
+	f.link.alive()
+	return f.File.Write(p)
+}
+
+func (d *linkFiles) TempFile(dir, prefix string) (billy.File, error) {
+	f, err := d.Filesystem.TempFile(dir, prefix)
+	if err != nil {
+		return nil, err
+	}
+	d.temp = append(d.temp, f)
+	return linkFile{f, d.link}, nil
+}
+
+func (d *linkFiles) Open(name string) (billy.File, error) {
+	f, err := d.Filesystem.Open(name)
+	if err == nil && slices.ContainsFunc(d.temp, func(t billy.File) bool { return t.Name() == name }) {
+		d.temp = append(d.temp, f)
+	}
+	return f, err
+}
+
+// clean removes what is left of a pack that did not come in as a whole. go-git
+// forgets it.
+func (d *linkFiles) clean() {
+	for _, f := range d.temp {
+		_ = f.Close()
+	}
+	for _, f := range d.temp {
+		_ = d.Remove(f.Name())
+	}
+}
+
 // exchange runs work with the remote called name. What it does to refs goes
 // into the repository afterwards, except where somebody else has heard from
 // the remote in between.
@@ -218,7 +267,9 @@ func exchange(ctx context.Context, root, name string, work func(ctx context.Cont
 	}
 	refs := maps.Clone(before)
 	if err := overLink(ctx, func(ctx context.Context, l *link) error {
-		storer := &linkStorer{repo.Storer.(*filesystem.Storage), refs, l}
+		files := &linkFiles{Filesystem: repo.Storer.(*filesystem.Storage).Filesystem(), link: l}
+		defer files.clean()
+		storer := &linkStorer{filesystem.NewStorage(files, cache.NewObjectLRUDefault()), refs, l}
 		return work(ctx, git.NewRemote(storer, remote.Config()), refs)
 	}); err != nil {
 		return err

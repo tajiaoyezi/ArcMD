@@ -12,10 +12,13 @@ import (
 	"time"
 
 	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/filemode"
+	"github.com/go-git/go-git/v5/plumbing/format/index"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/go-git/go-git/v5/plumbing/transport/client"
 	"github.com/go-git/go-git/v5/plumbing/transport/file"
+	"github.com/go-git/go-git/v5/storage"
 )
 
 // whileFetching is a remote at a folder that lets a test act in the middle of
@@ -320,7 +323,7 @@ func TestDiscardLeavesWhatChangedMeanwhile(t *testing.T) {
 	writeTestFile(t, root, "new.md", "seen, and more\n")
 	for _, rel := range []string{"a.md", "new.md"} {
 		for _, was := range [][]byte{[]byte("seen\n"), nil} {
-			if err := DiscardFile(root, rel, was); !errors.Is(err, ErrDirtyWorktree) {
+			if _, err := DiscardFile(root, rel, was); !errors.Is(err, ErrDirtyWorktree) {
 				t.Fatalf("%s: %v", rel, err)
 			}
 		}
@@ -329,9 +332,91 @@ func TestDiscardLeavesWhatChangedMeanwhile(t *testing.T) {
 		}
 	}
 	must(t, os.Remove(filepath.Join(root, "a.md")))
-	must(t, DiscardFile(root, "a.md", nil))
+	_, err := DiscardFile(root, "a.md", nil)
+	must(t, err)
 	if got := readTestFile(t, root, "a.md"); got != "original\n" {
 		t.Fatalf("a deleted document comes back as %q", got)
+	}
+}
+
+func TestDiscardIsUndone(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	writeTestFile(t, root, "a.md", "original\n")
+	must(t, Init(root))
+	writeTestFile(t, root, "a.md", "mine\r\n")
+	for _, later := range []string{"", "written since\n"} {
+		undo, err := DiscardFile(root, "a.md", []byte("mine\r\n"))
+		must(t, err)
+		if got := readTestFile(t, root, "a.md"); got != "original\n" {
+			t.Fatalf("discarded: %q", got)
+		}
+		want := "mine\r\n"
+		if later != "" {
+			want = later
+			writeTestFile(t, root, "a.md", later)
+		}
+		if err := undo(); errors.Is(err, ErrDirtyWorktree) != (later != "") {
+			t.Fatalf("undo: %v", err)
+		}
+		if got := readTestFile(t, root, "a.md"); got != want {
+			t.Fatalf("after the undo: %q, want %q", got, want)
+		}
+	}
+}
+
+// Of a link Git keeps where it leads, and of a document also who may run it.
+func TestDiscardOfALinkAndAMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("this system has neither")
+	}
+	t.Parallel()
+	root := t.TempDir()
+	doc, link := filepath.Join(root, "one.md"), filepath.Join(root, "link.md")
+	writeTestFile(t, root, "one.md", "one\n")
+	writeTestFile(t, root, "two.md", "two\n")
+	must(t, os.Symlink("one.md", link))
+	must(t, Init(root))
+	is := func(why, leads string, mode os.FileMode, changes int) {
+		t.Helper()
+		to, err := os.Readlink(link)
+		must(t, err)
+		info, err := os.Stat(doc)
+		must(t, err)
+		st, err := Status(root)
+		must(t, err)
+		if to != leads || info.Mode().Perm() != mode || len(st.Changes) != changes {
+			t.Fatalf("%s: the link leads to %s, the mode is %v, changes: %+v", why, to, info.Mode(), st.Changes)
+		}
+	}
+	must(t, os.Remove(link))
+	must(t, os.Symlink("two.md", link))
+	must(t, os.Chmod(doc, 0o755))
+	is("changed", "two.md", 0o755, 2)
+	var back []func() error
+	for _, path := range []string{link, doc} {
+		was, err := ReadFile(path)
+		must(t, err)
+		undo, err := DiscardFile(root, filepath.Base(path), was)
+		must(t, err)
+		back = append(back, undo)
+	}
+	is("discarded", "one.md", 0o644, 0)
+	for _, undo := range back {
+		must(t, undo())
+	}
+	is("undone", "two.md", 0o755, 2)
+	// Git finds out by itself when a disk knows no modes, and notes it.
+	writeTestFile(t, root, ".git/config", readTestFile(t, root, ".git/config")+"[core]\n\tfileMode = false\n")
+	is("on such a disk", "two.md", 0o755, 1)
+	c, err := CommitAll(root, "Link", "", "", "")
+	must(t, err)
+	repo, err := openRepo(root)
+	must(t, err)
+	files, err := commitFiles(repo, plumbing.NewHash(c.Hash))
+	must(t, err)
+	if got := files["one.md"].Mode; got != filemode.Regular {
+		t.Fatalf("committed as %v", got)
 	}
 }
 
@@ -395,6 +480,139 @@ func TestPullOfANameInOtherCase(t *testing.T) {
 }
 
 // A script stays one that can be run, and a link stays a link.
+// A side may have renamed a document, or its folder, while the other went on
+// with it.
+func TestMergeOfNamesInOtherCase(t *testing.T) {
+	t.Parallel()
+	const five = "one\ntwo\nthree\nfour\nfive\n"
+	for _, c := range []struct {
+		name         string
+		mine, theirs map[string]string // "" is no file
+		want         map[string]string // besides notes/a.md and .gitignore
+		conflict     string
+	}{
+		{"renamed there, edited here", map[string]string{"doc.md": five + "six\n"}, map[string]string{"doc.md": "", "Doc.md": five}, map[string]string{"Doc.md": five + "six\n"}, ""},
+		{"renamed here, edited there", map[string]string{"doc.md": "", "Doc.md": five}, map[string]string{"doc.md": five + "six\n"}, map[string]string{"Doc.md": five + "six\n"}, ""},
+		{"renamed on both sides", map[string]string{"doc.md": "", "Doc.md": five}, map[string]string{"doc.md": "", "DOC.md": five + "six\n"}, map[string]string{"Doc.md": five + "six\n"}, ""},
+		{"renamed there, edited on both sides", map[string]string{"doc.md": "mine\n" + five}, map[string]string{"doc.md": "", "Doc.md": "theirs\n" + five}, map[string]string{"Doc.md": "mine\n" + five}, "Doc.md"},
+		{"added on both sides", map[string]string{"new.md": "mine\n"}, map[string]string{"New.md": "theirs\n"}, map[string]string{"doc.md": five, "new.md": "mine\n"}, "new.md"},
+		{"its folder renamed there, one added here", map[string]string{"notes/b.md": "b\n"}, map[string]string{"notes/a.md": "", "Notes/a.md": "a\n"}, map[string]string{"doc.md": five, "Notes/a.md": "a\n", "Notes/b.md": "b\n"}, ""},
+		{"its folder renamed here, deleted there", map[string]string{"notes/a.md": "", "Notes/a.md": "a\n"}, map[string]string{"notes/a.md": ""}, map[string]string{"doc.md": five}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			_, b := remotePair(t)
+			onRemote(t, b, map[string]*object.TreeEntry{"notes/a.md": text("a\n")})
+			pull(t, b)
+			theirs := map[string]*object.TreeEntry{"more.md": text("more\n")}
+			for rel, content := range c.theirs {
+				if theirs[rel] = nil; content != "" {
+					theirs[rel] = text(content)
+				}
+			}
+			onRemote(t, b, theirs)
+			for _, writes := range []bool{false, true} {
+				for rel, content := range c.mine {
+					if !writes && content == "" {
+						must(t, os.RemoveAll(filepath.Join(b, rel)))
+						_ = os.Remove(filepath.Dir(filepath.Join(b, rel)))
+					} else if writes && content != "" {
+						writeTestFile(t, b, rel, content)
+					}
+				}
+			}
+			_, err := CommitAll(b, "Mine", "", "", "")
+			must(t, err)
+			before := readAll(t, b)
+			res, err := Pull(t.Context(), b, RemoteConfig{})
+			must(t, err)
+			want := maps.Clone(c.want)
+			want["more.md"], want[".gitignore"] = "more\n", before[".gitignore"]
+			if _, ok := c.theirs["notes/a.md"]; !ok {
+				want["notes/a.md"] = "a\n"
+			}
+			if got := readAll(t, b); !maps.Equal(got, want) {
+				t.Fatalf("files are %q, want %q", got, want)
+			}
+			if c.conflict != "" {
+				if len(res.Conflicts) != 1 || res.Conflicts[0].Path != c.conflict {
+					t.Fatalf("conflicts: %+v", res.Conflicts)
+				}
+				must(t, AbortMerge(b, func(rel string) error { t.Errorf("a copy of %s", rel); return nil }))
+				want = before
+			}
+			if got := readAll(t, b); !maps.Equal(got, want) {
+				t.Fatalf("files are %q, want %q", got, want)
+			}
+			if got := filesAt(t, b, headOf(t, b)); !maps.Equal(got, want) {
+				t.Fatalf("the commit has %q, want %q", got, want)
+			}
+			if st, err := Status(b); err != nil || len(st.Changes) != 0 {
+				t.Fatalf("status: %+v, %v", st.Changes, err)
+			}
+		})
+	}
+}
+
+func TestWholeFileChoiceUnderANameInOtherCase(t *testing.T) {
+	t.Parallel()
+	_, b := remotePair(t)
+	onRemote(t, b, map[string]*object.TreeEntry{"pic.png": text("\x00base")})
+	pull(t, b)
+	onRemote(t, b, map[string]*object.TreeEntry{"pic.png": text("\x00theirs")})
+	must(t, os.Remove(filepath.Join(b, "pic.png")))
+	commitFile(t, b, "Pic.png", "\x00mine", "Mine")
+	if res := pull(t, b); len(res.Conflicts) != 1 || res.Conflicts[0].Path != "Pic.png" || !res.Conflicts[0].RemoteExists {
+		t.Fatalf("conflicts: %+v", res.Conflicts)
+	}
+	_, err := ResolveBinaryConflict(b, "Pic.png", true, func(string) error { return nil })
+	must(t, err)
+	if got := readAll(t, b); got["Pic.png"] != "\x00theirs" || got["pic.png"] != "" {
+		t.Fatalf("files are %q", got)
+	}
+}
+
+// Files Git ignores keep a folder there under its old name.
+func TestPullOfAFolderInOtherCase(t *testing.T) {
+	t.Parallel()
+	for _, fails := range []bool{false, true} {
+		_, b := remotePair(t)
+		onRemote(t, b, map[string]*object.TreeEntry{"notes/a.md": text("a\n"), "notes/sub/b.md": text("b\n")})
+		pull(t, b)
+		writeTestFile(t, b, "notes/sub/.DS_Store", "finder")
+		theirs := map[string]*object.TreeEntry{
+			"notes/a.md": nil, "Notes/a.md": text("a\n"),
+			"notes/sub/b.md": nil, "Notes/Sub/b.md": text("b\n"),
+		}
+		if fails {
+			theirs["z.md"] = text("theirs\n")
+			writeTestFile(t, b, ".git/info/exclude", "z.md\n")
+			writeTestFile(t, b, "z.md", "mine\n")
+		}
+		onRemote(t, b, theirs)
+		before := readAll(t, b)
+		_, err := Pull(t.Context(), b, RemoteConfig{})
+		got := readAll(t, b)
+		if fails {
+			if err == nil || !maps.Equal(got, before) {
+				t.Fatalf("%v, files are %q, want %q", err, got, before)
+			}
+			continue
+		}
+		must(t, err)
+		kept := "Notes/Sub/.DS_Store"
+		if _, err := os.Lstat(filepath.Join(b, "notes")); runtime.GOOS == "linux" && err == nil {
+			kept = "notes/sub/.DS_Store" // this disk has both folders
+		}
+		if got["Notes/a.md"] != "a\n" || got["Notes/Sub/b.md"] != "b\n" || got[kept] != "finder" {
+			t.Fatalf("files are %q", got)
+		}
+		if st, err := Status(b); err != nil || len(st.Changes) != 0 {
+			t.Fatalf("status: %+v, %v", st.Changes, err)
+		}
+	}
+}
+
 func TestPullOfLinksAndScripts(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("no links and no modes to change")
@@ -429,4 +647,62 @@ func switchTo(t *testing.T, root, branch string) {
 	t.Helper()
 	_, err := SwitchBranch(root, branch)
 	must(t, err)
+}
+
+// whileWorking lets a test act once the content of a document is needed.
+type whileWorking struct {
+	storage.Storer
+	act func()
+}
+
+func (s *whileWorking) EncodedObject(kind plumbing.ObjectType, hash plumbing.Hash) (plumbing.EncodedObject, error) {
+	if act := s.act; act != nil && kind == plumbing.BlobObject {
+		s.act = nil
+		act()
+	}
+	return s.Storer.EncodedObject(kind, hash)
+}
+
+// If ours took the place of what is committed in a terminal at the same time,
+// no branch would lead to that any more.
+func TestBranchMovedByAnotherProgram(t *testing.T) {
+	t.Parallel()
+	a, b := remotePair(t)
+	first := headOf(t, b)
+	second := commitFile(t, b, "doc.md", "one\nlocal\nthree\nfour\nfive\n", "Local")
+	elsewhere := func(name, on string) string {
+		return inTerminal(t, b, func(idx *index.Index) {
+			e := *idx.Entries[0]
+			e.Name = name
+			idx.Entries = append(idx.Entries, &e)
+		}, on)
+	}
+	repo, wt, err := openTree(b)
+	must(t, err)
+	var third string
+	repo.Storer = &whileWorking{repo.Storer, func() { third = elsewhere("3.md", second) }}
+	before := readAll(t, b)
+	if _, err := moveTo(b, repo, wt, "refs/heads/main", plumbing.NewHash(first)); !errors.Is(err, ErrBranchMoved) {
+		t.Fatalf("going back: %v", err)
+	}
+	if got := readAll(t, b); !maps.Equal(got, before) || headOf(t, b) != third {
+		t.Fatalf("files are %v, want %v; the last commit is not %s", got, before, third)
+	}
+	by := &object.Signature{Name: "Me", When: time.Now()}
+	if _, err := writeCommit(repo, "Late", by, []plumbing.Hash{plumbing.NewHash(second)}); !errors.Is(err, ErrBranchMoved) || headOf(t, b) != third {
+		t.Fatalf("a commit: %v", err)
+	}
+
+	commitFile(t, a, "doc.md", "one\nremote\nthree\nfour\nfive\n", "Remote")
+	push(t, a)
+	writeTestFile(t, b, "3.md", ".arcmd/\n.DS_Store\n")
+	if res := pull(t, b); len(res.Conflicts) != 1 {
+		t.Fatalf("pull: %+v", res)
+	}
+	writeTestFile(t, b, "doc.md", "edited\n")
+	var fourth string
+	must(t, AbortMerge(b, func(string) error { fourth = elsewhere("4.md", third); return nil }))
+	if got := headOf(t, b); got != fourth {
+		t.Fatalf("after giving up the merge the last commit is %s, want %s", got, fourth)
+	}
 }

@@ -9,16 +9,19 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/fsutil"
+	"github.com/go-git/go-billy/v5"
+	"github.com/go-git/go-billy/v5/memfs"
+	"github.com/go-git/go-billy/v5/util"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
 	format "github.com/go-git/go-git/v5/plumbing/format/config"
-	"github.com/go-git/go-git/v5/plumbing/format/gitignore"
 	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
@@ -91,9 +94,36 @@ func openTree(root string) (*git.Repository, *git.Worktree, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	// go-git only looks at .gitignore.
-	wt.Excludes = append(ignoreRules(ignoredEverywhere()), ignoreRules(filepath.Join(commonDir(root), "info", "exclude"))...)
+	lists := memfs.New()
+	var rules []byte
+	for _, file := range []string{ignoredEverywhere(), filepath.Join(commonDir(root), "info", "exclude")} {
+		if raw, err := os.ReadFile(file); err == nil {
+			rules = slices.Concat(rules, raw, lf)
+		}
+	}
+	if err := util.WriteFile(lists, excludeFile, rules, 0o644); err != nil {
+		return nil, nil, err
+	}
+	wt.Filesystem = &treeFiles{wt.Filesystem, lists}
 	return repo, wt, nil
+}
+
+var excludeFile = filepath.Join(".git", "info", "exclude")
+
+// treeFiles are the documents for go-git. Of what is ignored outside of
+// .gitignore it only knows this one file, and only in the first working tree.
+// It has all of that here: where go-git takes other rules, they would count
+// more than those of .gitignore.
+type treeFiles struct {
+	billy.Filesystem
+	lists billy.Filesystem
+}
+
+func (t *treeFiles) Open(name string) (billy.File, error) {
+	if name == excludeFile {
+		return t.lists.Open(name)
+	}
+	return t.Filesystem.Open(name)
 }
 
 // ignoredEverywhere returns the file with what Git ignores in all repositories
@@ -109,20 +139,6 @@ func ignoredEverywhere() string {
 		dir = ExpandHomePath("~/.config")
 	}
 	return filepath.Join(dir, "git", "ignore")
-}
-
-func ignoreRules(file string) []gitignore.Pattern {
-	raw, err := os.ReadFile(file)
-	if err != nil {
-		return nil
-	}
-	var rules []gitignore.Pattern
-	for line := range strings.Lines(string(raw)) {
-		if line = strings.TrimRight(line, "\r\n"); strings.TrimSpace(line) != "" && line[0] != '#' {
-			rules = append(rules, gitignore.ParsePattern(line, nil))
-		}
-	}
-	return rules
 }
 
 // gitDir returns the folder of the repository at root. For a second working

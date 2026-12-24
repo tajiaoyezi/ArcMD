@@ -520,9 +520,11 @@ func TestSidePanelInAWindowBetweenPixels(t *testing.T) {
 // Its edge is let go of when the panel closes or moves under the pointer.
 func TestSidePanelLetsGoOfItsEdge(t *testing.T) {
 	for name, leave := range map[string]func(d *gitDemo){
-		"closed": func(d *gitDemo) { d.a.closeGitPanel() },
-		"moved":  func(d *gitDemo) { d.a.switchSidePlace() },
-		"focus":  func(d *gitDemo) { d.a.toggleFocus() },
+		"closed":        func(d *gitDemo) { d.a.closeGitPanel() },
+		"moved":         func(d *gitDemo) { d.a.switchSidePlace() },
+		"focus":         func(d *gitDemo) { d.a.toggleFocus() },
+		"dark":          func(d *gitDemo) { d.tt.SetDark(true) },
+		"another space": func(d *gitDemo) { d.a.switchSpace(d.another("工作").ID) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := newSideDemo(t)
@@ -675,6 +677,25 @@ func TestSidePanelAtItsLowest(t *testing.T) {
 }
 
 // In the focus mode the page has the whole window, and the beaver its corner.
+// The panel's last line, which a question points to, may have no room.
+func TestSidePanelQuestionShowsWhole(t *testing.T) {
+	for _, note := range []bool{false, true} {
+		d := newSideDemo(t)
+		d.tt.Resize(1100, 600)
+		d.a.prefs.PanelPlace, d.a.prefs.GitPanelHeight = prefs.PanelBottom, prefs.MinGitPanelHeight
+		d.show()
+		if note {
+			d.click("添加备注")
+		}
+		d.a.gitPull()
+		d.settle()
+		n, ok := d.tt.AccessNamed("先提交现在的 4 个改动？")
+		if b := n.Bounds; !ok || b.X < 10 || b.Y < 10 || b.X+b.W > 1090 || b.Y+b.H > 590 {
+			t.Errorf("with a note %v: the question is at %+v", note, b)
+		}
+	}
+}
+
 func TestSidePanelLeavesTheBeaverInTheFocusMode(t *testing.T) {
 	stands := func(open bool, place string) ui.Rect {
 		d := newSideDemo(t)

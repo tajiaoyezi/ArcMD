@@ -3,6 +3,8 @@ package spacegit
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -72,6 +74,9 @@ func SwitchBranch(root, name string) (kept string, err error) {
 		return "", err
 	}
 	branch, err := repo.Reference(plumbing.NewBranchReferenceName(name), true)
+	if err == nil {
+		err = openElsewhere(root, repo, name)
+	}
 	if err != nil {
 		return "", fmt.Errorf("switch branch: %w", err)
 	}
@@ -185,7 +190,52 @@ func DeleteBranch(root, name string) error {
 	if head, err := repo.Head(); err == nil && head != nil && head.Name().IsBranch() && head.Name().Short() == name {
 		return errors.New("cannot delete the currently active branch")
 	}
+	if err := openElsewhere(root, repo, name); err != nil {
+		return err
+	}
 	return repo.Storer.RemoveReference(plumbing.NewBranchReferenceName(name))
+}
+
+// BranchOpenError tells of a branch that is the current one in another folder
+// of the same repository. That folder would not notice what is done to the
+// branch from here, and seem to have changes that undo it.
+type BranchOpenError struct{ Name, Folder string }
+
+func (e *BranchOpenError) Error() string {
+	return fmt.Sprintf("branch %q is the current one in %s", e.Name, e.Folder)
+}
+
+// openElsewhere answers with BranchOpenError if another working tree of the
+// repository, one made with `git worktree add` or the first one, has the branch.
+func openElsewhere(root string, repo *git.Repository, name string) error {
+	common := commonDir(root)
+	trees := map[string]string{} // the folders by where their HEAD is
+	if cfg, err := repo.Config(); err == nil && !cfg.Core.IsBare {
+		trees[common] = filepath.Dir(common)
+	}
+	others, _ := os.ReadDir(filepath.Join(common, "worktrees"))
+	for _, d := range others {
+		dir := filepath.Join(common, "worktrees", d.Name())
+		if at, err := os.ReadFile(filepath.Join(dir, "gitdir")); err == nil {
+			trees[dir] = filepath.Dir(under(dir, string(at)))
+		}
+	}
+	for dir, folder := range trees {
+		if sameFile(dir, gitDir(root)) || !IsRepo(folder) {
+			continue // this one, or one that is gone
+		}
+		head, err := os.ReadFile(filepath.Join(dir, "HEAD"))
+		if err == nil && strings.TrimSpace(string(head)) == "ref: refs/heads/"+name {
+			return &BranchOpenError{name, folder}
+		}
+	}
+	return nil
+}
+
+func sameFile(a, b string) bool {
+	x, err := os.Stat(a)
+	y, err2 := os.Stat(b)
+	return err == nil && err2 == nil && os.SameFile(x, y)
 }
 
 // ListBranches returns all local branches sorted alphabetically.

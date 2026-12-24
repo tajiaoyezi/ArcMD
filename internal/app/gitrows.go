@@ -210,10 +210,17 @@ func (a *App) gitCommitRows() []gitRow {
 		})
 	}
 	if pm := p.pending; pm != nil {
+		files := map[string]bool{}
+		for _, rel := range slices.Concat(pm.WrittenPaths, pm.Resolved) {
+			files[rel] = true
+		}
+		for _, cf := range pm.Conflicts {
+			files[cf.Path] = true
+		}
 		rows = append(rows, gitRow{
 			key: gitMergeKey(pm), kind: gitMergeRow, icon: iconGitMerge, dot: gitDotWarn, when: pm.Since,
 			title:   gitPlural("合并远端的 %d 个提交", pm.Count),
-			count:   len(pm.Conflicts) + len(pm.WrittenPaths),
+			count:   len(files),
 			parents: []string{key(pm.LocalHash), key(pm.RemoteHash)},
 		})
 	}

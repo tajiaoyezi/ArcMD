@@ -163,6 +163,7 @@ type App struct {
 	split           *splitGroup
 	paneNavigation  bool
 	documentContext int
+	selectedDoc     *document // what doc is outside of withDocument
 	splitResizing   bool
 	dockSliding     bool
 	sessions        map[string]*spaceSession
@@ -976,13 +977,6 @@ func (a *App) closeMain(w mainWindow, goos string) bool {
 	}
 	quitting := a.quitting
 	again := func() { a.retryCloseMain(w, goos, quitting) }
-	if a.waitForGit(again) {
-		a.notify("Git 还在改写文件，做完以后会自动关闭。")
-		if w != nil {
-			a.showMain(w)
-		}
-		return false
-	}
 	if a.autosaveEnabled() {
 		if !a.flush() {
 			if w != nil {
@@ -1003,6 +997,15 @@ func (a *App) closeMain(w mainWindow, goos string) bool {
 		a.saveState()
 	}
 	a.flushReadingPositions()
+	// This comes after everything is saved: when the user logs out, the window
+	// closes whatever the answer is.
+	if a.waitForGit(again) {
+		a.notify("Git 还在改写文件，做完以后会自动关闭。")
+		if w != nil {
+			a.showMain(w)
+		}
+		return false
+	}
 	a.cancelPDF()
 	a.cancelLongImage()
 	a.cancelDOCX()

@@ -367,6 +367,12 @@ func splitCommitMessage(msg string) (title, body string) {
 
 func computeCommitStats(c *object.Commit) commitStatsEntry {
 	key := c.Hash.String()
+	var parent *object.Commit
+	if c.NumParents() > 0 {
+		if parent, _ = c.Parent(0); parent == nil {
+			key += " cut" // a shallow clone, and the rest may come later
+		}
+	}
 	commitStatsMu.RLock()
 	if cached, ok := commitStatsCache[key]; ok {
 		commitStatsMu.RUnlock()
@@ -380,10 +386,8 @@ func computeCommitStats(c *object.Commit) commitStatsEntry {
 		return entry
 	}
 	var oldTree *object.Tree
-	if c.NumParents() > 0 {
-		if parent, err := c.Parent(0); err == nil {
-			oldTree, _ = parent.Tree()
-		}
+	if parent != nil {
+		oldTree, _ = parent.Tree()
 	}
 
 	if oldTree == nil {

@@ -2,9 +2,18 @@ package spacegit
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/filemode"
+	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
 func TestRemoteMoved(t *testing.T) {
@@ -95,5 +104,166 @@ func TestAbortedMergeKeepsWhatWasEdited(t *testing.T) {
 	}
 	if !MergeSince(b).IsZero() {
 		t.Fatal("no merge waits any more")
+	}
+}
+
+// A merge that cannot be given up as a whole stays as it is. With a part of
+// the documents back, committing it would undo what the remote has in them.
+func TestAbortedMergeIsGivenUpAsAWhole(t *testing.T) {
+	t.Parallel()
+	a, b := remotePair(t)
+	others := func(text string) {
+		for i := range 20 {
+			writeTestFile(t, a, fmt.Sprintf("%02d.md", i), text)
+		}
+	}
+	others("old\n")
+	commitFile(t, a, "gone.md", "gone\n", "Add")
+	push(t, a)
+	pull(t, b)
+	others("remote\n")
+	must(t, os.Remove(filepath.Join(a, "gone.md")))
+	commitFile(t, a, "doc.md", "one\nremote\nthree\nfour\nfive\n", "Remote")
+	push(t, a)
+	commitFile(t, b, "doc.md", "one\nlocal\nthree\nfour\nfive\n", "Local")
+	if res := pull(t, b); len(res.Conflicts) != 1 {
+		t.Fatalf("conflicts: %+v", res.Conflicts)
+	}
+	writeTestFile(t, b, "doc.md", "one\nboth\nthree\nfour\nfive\n")
+
+	stays := func(why string, keep func(rel string) error, wanted func(error) bool) {
+		t.Helper()
+		before := readAll(t, b)
+		if err := AbortMerge(b, keep); !wanted(err) {
+			t.Fatalf("%s: %v", why, err)
+		}
+		if got := readAll(t, b); !maps.Equal(got, before) {
+			t.Fatalf("%s: files are %v, want %v", why, got, before)
+		}
+		if st, err := Status(b); err != nil || st.PendingMerge == nil || len(st.PendingMerge.Conflicts) != 1 {
+			t.Fatalf("%s: the merge is %+v, %v", why, st.PendingMerge, err)
+		}
+	}
+	full := errors.New("no space left")
+	stays("without a copy", func(string) error { return full }, func(err error) bool { return errors.Is(err, full) })
+	writeTestFile(t, b, "gone.md/mine.txt", "in the way\n")
+	stays("with a folder in the way", func(string) error { return nil }, func(err error) bool {
+		way := new(InTheWayError)
+		return errors.As(err, &way) && way.Path == "gone.md"
+	})
+
+	must(t, os.RemoveAll(filepath.Join(b, "gone.md")))
+	_, err := MarkConflictResolved(b, "doc.md")
+	must(t, err)
+	_, err = CommitAll(b, "Merge", "", "Bob", "b@e.com")
+	must(t, err)
+	push(t, b)
+	pull(t, a)
+	if got := readAll(t, a); got["00.md"] != "remote\n" || got["19.md"] != "remote\n" || got["doc.md"] != "one\nboth\nthree\nfour\nfive\n" {
+		t.Fatalf("the merge undoes what the remote had: %v", got)
+	}
+}
+
+// What the remote renamed gets its name back, also where a folder has taken it
+// and where the two names are one file.
+func TestAbortedMergeTakesNamesBack(t *testing.T) {
+	t.Parallel()
+	a, b := remotePair(t)
+	writeTestFile(t, a, "license", "text\n")
+	commitFile(t, a, "notes.md", "notes\n", "Add")
+	push(t, a)
+	pull(t, b)
+	must(t, os.Remove(filepath.Join(a, "license")))
+	writeTestFile(t, a, "license/mit.txt", "text\n")
+	must(t, os.Rename(filepath.Join(a, "notes.md"), filepath.Join(a, "Notes.md")))
+	commitFile(t, a, "doc.md", "one\nremote\nthree\nfour\nfive\n", "Remote")
+	push(t, a)
+	commitFile(t, b, "doc.md", "one\nlocal\nthree\nfour\nfive\n", "Local")
+	before := readAll(t, b)
+	if res := pull(t, b); len(res.Conflicts) != 1 {
+		t.Fatalf("conflicts: %+v", res.Conflicts)
+	}
+	if got := readAll(t, b); got["Notes.md"] != "notes\n" || got["license/mit.txt"] != "text\n" {
+		t.Fatalf("setup: %v", got)
+	}
+	must(t, AbortMerge(b, func(rel string) error { t.Errorf("a copy of %s", rel); return nil }))
+	if got := readAll(t, b); !maps.Equal(got, before) {
+		t.Fatalf("files are %v, want %v", got, before)
+	}
+	if st, err := Status(b); err != nil || len(st.Changes) != 0 {
+		t.Fatalf("status: %+v, %v", st.Changes, err)
+	}
+}
+
+// With a conflict in one document the merge still has everything else the
+// remote did, also what the disk or the panel does not show. Given up, nothing
+// of it stays.
+func TestMergeWithConflictHasTheRest(t *testing.T) {
+	t.Parallel()
+	_, b := remotePair(t)
+	script := func(text string, mode filemode.FileMode) *object.TreeEntry {
+		return &object.TreeEntry{Name: "#!/bin/sh\n" + text, Mode: mode}
+	}
+	onRemote(t, b, map[string]*object.TreeEntry{
+		".arcmd/templates/a.md": text("a\n"), ".arcmd/templates/b.md": text("b\n"), ".arcmd/templates/gone.md": text("gone\n"),
+		".gitignore": text("*.log\n"), "tool.sh": script("", filemode.Regular), "both.sh": script("", filemode.Regular), "old.log": text("old\n"),
+	})
+	pull(t, b)
+	must(t, os.Remove(filepath.Join(b, "old.log")))
+	writeTestFile(t, b, "both.sh", "#!/bin/sh\nhere\n")
+	commitFile(t, b, "doc.md", "one\nlocal\nthree\nfour\nfive\n", "Local")
+	// Somebody works with this one, and no commit ever has it.
+	writeTestFile(t, b, ".arcmd/templates/b.md", "mine\n")
+	before := readAll(t, b)
+	there := map[string]*object.TreeEntry{
+		".arcmd/templates/a.md": text("A\n"), ".arcmd/templates/b.md": text("B\n"), ".arcmd/templates/gone.md": nil, ".arcmd/templates/new.md": text("new\n"),
+		"doc.md": text("one\nremote\nthree\nfour\nfive\n"), "new.log": text("listed all the same\n"), "old.log": text("old, and changed\n"),
+		"run.sh": script("", filemode.Executable), "tool.sh": script("", filemode.Executable), "both.sh": script("there\n", filemode.Executable),
+		"link": {Name: "doc.md", Mode: filemode.Symlink},
+		"lib":  {Mode: filemode.Submodule, Hash: plumbing.NewHash("1111111111111111111111111111111111111111")},
+	}
+	remote := onRemote(t, b, there)
+	keep := func(rel string) error { t.Errorf("a copy of %s", rel); return nil }
+
+	if res := pull(t, b); len(res.Conflicts) != 3 {
+		t.Fatalf("pull: %+v", res)
+	}
+	must(t, AbortMerge(b, keep))
+	if got := readAll(t, b); !maps.Equal(got, before) {
+		t.Fatalf("given up, files are %v, want %v", got, before)
+	}
+	if st, err := Status(b); err != nil || len(st.Changes) != 0 {
+		t.Fatalf("given up: %+v, %v", st.Changes, err)
+	}
+
+	if res := pull(t, b); len(res.Conflicts) != 3 {
+		t.Fatalf("pull again: %+v", res)
+	}
+	for rel, both := range map[string]string{"doc.md": "one\nboth\nthree\nfour\nfive\n", "both.sh": "#!/bin/sh\nthere\n"} {
+		writeTestFile(t, b, rel, both)
+		_, err := MarkConflictResolved(b, rel)
+		must(t, err)
+	}
+	_, err := ResolveBinaryConflict(b, "old.log", true, keep)
+	must(t, err)
+	made, err := CommitAll(b, "Merge", "", "Bob", "b@e.com")
+	must(t, err)
+	repo, err := openRepo(b)
+	must(t, err)
+	got, err := commitFiles(repo, plumbing.NewHash(made.Hash))
+	must(t, err)
+	st, err := Status(b)
+	must(t, err)
+	origin, err := git.PlainOpen(st.RemoteURL)
+	must(t, err)
+	want, err := commitFiles(origin, remote)
+	must(t, err)
+	for rel := range there {
+		if got[rel] != want[rel] && rel != "doc.md" {
+			t.Errorf("%s: the merge has %v, the remote %v", rel, got[rel], want[rel])
+		}
+	}
+	if len(st.Changes) != 0 || readTestFile(t, b, ".arcmd/templates/b.md") != "mine\n" {
+		t.Errorf("afterwards: %+v, b.md is %q", st.Changes, readTestFile(t, b, ".arcmd/templates/b.md"))
 	}
 }

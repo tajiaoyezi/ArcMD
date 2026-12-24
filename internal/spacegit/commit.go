@@ -1,8 +1,10 @@
 package spacegit
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -174,8 +176,11 @@ func writeCommit(repo *git.Repository, message string, sig *object.Signature, pa
 	if headRef.Type() == plumbing.SymbolicReference {
 		targetName = headRef.Target()
 	}
-	ref := plumbing.NewHashReference(targetName, commitHash)
-	if err := repo.Storer.SetReference(ref); err != nil {
+	var was *plumbing.Reference
+	if len(parents) > 0 {
+		was = plumbing.NewHashReference(targetName, parents[0])
+	}
+	if err := replaceRef(repo, was, plumbing.NewHashReference(targetName, commitHash)); err != nil {
 		return plumbing.ZeroHash, err
 	}
 	return commitHash, nil
@@ -245,8 +250,17 @@ func ResolveBinaryConflict(root, rel string, chooseRemote bool, keep func(rel st
 		if err != nil {
 			return nil, err
 		}
-		ch, err := replaceKept(root, repo, rel, remote[rel], local[rel].Hash, keep)
+		there := rel
+		for _, cf := range pm.Conflicts {
+			if filepath.ToSlash(cf.Path) == rel {
+				there = cmp.Or(cf.RemotePath, rel)
+			}
+		}
+		ch, err := replaceKept(root, repo, rel, remote[there], local[rel].Hash, keep)
 		if err != nil {
+			return nil, err
+		}
+		if err := indexChanges(repo, []fileChange{ch}); err != nil {
 			return nil, err
 		}
 		pm.wrote(ch)
@@ -267,7 +281,9 @@ func (pm *PendingMerge) wrote(ch fileChange) {
 
 // AbortMerge takes the documents back to the last commit, which is what they
 // were before the pull, and forgets the merge. What was written into them since
-// goes to keep first. New documents stay.
+// goes to keep first. New documents stay. It does all of it or nothing: with a
+// part of the documents back, the merge could still be committed, and would
+// then undo what the remote has in them.
 func AbortMerge(root string, keep func(rel string) error) error {
 	if root == "" {
 		return errors.New("empty repository root")
@@ -294,69 +310,130 @@ func AbortMerge(root string, keep func(rel string) error) error {
 	if err != nil {
 		return err
 	}
-	st, err := workingStatus(root, repo, wt)
+	listed, err := repo.Storer.Index()
 	if err != nil {
 		return err
 	}
+	modes := map[string]filemode.FileMode{}
+	for _, e := range listed.Entries {
+		modes[e.Name] = e.Mode
+	}
+	known := map[string]plumbing.Hash{}
+	for rel, hash := range pm.Written {
+		known[rel] = plumbing.NewHash(hash)
+	}
 	var changes []fileChange
-	for rel, s := range st {
-		to, had := before[rel]
-		ofMerge := slices.Contains(pm.WrittenPaths, rel)
-		switch {
-		case s.Worktree == git.Unmodified && s.Staging == git.Unmodified, to.Mode == filemode.Submodule:
-			continue
-		case !ofMerge && (isIgnoredPath(rel) || !had && !slices.Contains(pm.Resolved, rel)):
-			continue
-		}
-		ch, err := replaceKept(root, repo, rel, to, plumbing.NewHash(pm.Written[rel]), keep)
+	var undo func()
+	for tries := 1; ; tries++ {
+		st, err := workingStatus(root, repo, wt)
 		if err != nil {
 			return err
 		}
-		changes = append(changes, ch)
+		changes = nil
+		for rel, s := range st {
+			to, had := before[rel]
+			ofMerge := slices.Contains(pm.WrittenPaths, rel)
+			switch {
+			case s.Worktree == git.Unmodified && s.Staging == git.Unmodified, to.Mode == filemode.Submodule:
+				continue
+			case !ofMerge && (isIgnoredPath(rel) || !had && !slices.Contains(pm.Resolved, rel)):
+				continue
+			}
+			ch, err := changeOf(rel, object.TreeEntry{Mode: modes[rel], Hash: known[rel]}, to)
+			switch {
+			case modes[rel] == filemode.Submodule:
+			case s.Worktree == git.Deleted, s.Worktree == git.Unmodified && s.Staging == git.Deleted:
+				// The name may still lead to a file, one whose name differs in
+				// case. That one is a change of its own.
+				ch.from = object.TreeEntry{}
+			case !isIgnoredPath(rel):
+				ch, err = keptChange(root, repo, rel, to, known[rel], keep)
+				known[rel] = ch.from.Hash
+			}
+			if err != nil {
+				return err
+			}
+			changes = append(changes, ch)
+		}
+		if undo, err = applyChanges(root, repo, wt, changes); err == nil {
+			break
+		}
+		// What somebody wrote in between gets a copy as well.
+		if tries == 5 || !errors.Is(err, ErrDirtyWorktree) {
+			return err
+		}
 	}
-	if err := wt.Reset(&git.ResetOptions{Commit: head.Hash(), Mode: git.MixedReset}); err != nil {
-		return err
+	err = wt.Reset(&git.ResetOptions{Mode: git.MixedReset})
+	if err == nil {
+		err = indexChanges(repo, changes)
 	}
-	if err := indexChanges(repo, changes); err != nil {
-		return err
+	if err == nil {
+		err = savePendingMerge(root, nil)
 	}
-	return savePendingMerge(root, nil)
+	if err != nil {
+		_ = repo.Storer.SetIndex(listed)
+		undo()
+	}
+	return err
 }
 
 // DiscardFile reverts rel in the working tree (and index) back to HEAD, or
 // deletes rel if it is untracked / newly added since HEAD. was is what the
 // caller has a copy of, nil for no file: a file that holds something else by
-// now is left alone, and the answer is ErrDirtyWorktree.
-func DiscardFile(root, rel string, was []byte) error {
+// now is left alone, and the answer is ErrDirtyWorktree. So it is with undo,
+// which puts back what was there.
+func DiscardFile(root, rel string, was []byte) (undo func() error, err error) {
 	if root == "" {
-		return errors.New("empty repository root")
+		return nil, errors.New("empty repository root")
 	}
 	unlock := lockRepo(root)
 	defer unlock()
 
-	if _, err := resolveRepoPath(root, rel); err != nil {
-		return err
+	dst, err := resolveRepoPath(root, rel)
+	if err != nil {
+		return nil, err
 	}
 	repo, err := openRepo(root)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	head := map[string]object.TreeEntry{}
 	if ref, err := repo.Head(); err == nil {
 		if head, err = commitFiles(repo, ref.Hash()); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	rel = filepath.ToSlash(rel)
 	ch, err := changeOf(rel, object.TreeEntry{Mode: head[rel].Mode}, head[rel])
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if was != nil {
-		ch.from.Hash = plumbing.ComputeHash(plumbing.BlobObject, was)
+		if ch.from.Hash, err = writeBlob(repo, was); err != nil {
+			return nil, err
+		}
+		if info, err := os.Lstat(dst); err == nil {
+			ch.from.Mode, _ = filemode.NewFromOSFileMode(info.Mode())
+		}
 	}
 	if err := ch.apply(root, repo); err != nil {
-		return err
+		return nil, err
 	}
-	return indexChanges(repo, []fileChange{ch})
+	return func() error {
+		back := fileChange{rel: rel, from: ch.to, to: ch.from}
+		return back.apply(root, repo)
+	}, indexChanges(repo, []fileChange{ch})
+}
+
+// ReadFile returns what a file at path holds for Git. Of a link that is where
+// it leads.
+func ReadFile(path string) ([]byte, error) {
+	f, err := readDisk(path)
+	if err == nil && f.info == nil {
+		err = os.ErrNotExist
+	}
+	if err != nil {
+		return nil, err
+	}
+	return f.data, nil
 }
