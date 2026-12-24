@@ -138,6 +138,7 @@ func View(st *State, opts Options) {
 	current := func() viewKey {
 		return viewKey{revision.Get(), st.LocalViewID.Get(), c.Theme().Dark}
 	}
+	var lastViewID string
 	root.Children(func() {
 		ui.DynamicOn(current, func(vk viewKey) {
 			st.renderedRevision = vk.revision
@@ -150,6 +151,11 @@ func View(st *State, opts Options) {
 			if view == nil {
 				return
 			}
+			sameView := lastViewID == view.ID
+			animateStage := lastViewID != "" && !sameView
+			lastViewID = view.ID
+			st.rebuildingSameView = sameView
+			defer func() { st.rebuildingSameView = false }()
 			root.Label(db.Title)
 			if view.Type != database.ViewBoard && (st.BoardDrag.grab.active || st.BoardDrag.settle.active) {
 				st.BoardDrag.reset()
@@ -173,8 +179,10 @@ func View(st *State, opts Options) {
 				}
 			})
 			ui.Box().Style(s.Height(1), s.Background(pal.Border.Alpha(.75)))
-			stage := ui.Column().Key("view-stage:"+view.ID).Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0)).
-				Style(s.Of(ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: dbEaseOut}, Position: true, Size: true, Colors: true, Shadow: true, Opacity: true, Pose: true}), s.Enter(s.Y(5), s.Opacity(0.78))))
+			stage := ui.Column().Key("view-stage:"+view.ID).Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0))
+			if animateStage {
+				stage.Style(s.Of(ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: dbEaseOut}, Position: true, Size: true, Colors: true, Shadow: true, Opacity: true, Pose: true}), s.Enter(s.Y(5), s.Opacity(0.78))))
+			}
 			stage.Children(func() {
 				ui.DynamicOn(st.SearchQuery.Get, func(search string) {
 					res := query(search)
@@ -296,8 +304,13 @@ func renderHeaderRightActions(st *State, db *database.Database, view database.Vi
 	ui.Row().Key("db-right-acts").Style(s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 
 		ui.Show(st.SearchOpen, func() {
-			wrap := ui.Box().Key("db-search-wrap").
-				Style(s.Of(ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 180 * time.Millisecond, Ease: dbEaseOut}, ExitDuration: 120 * time.Millisecond, Position: true, Size: true, Colors: true, Shadow: true, Opacity: true, Pose: true}), s.Enter(s.X(10), s.Collapse(true), s.Opacity(0)), s.Exit(s.X(8), s.Collapse(true), s.Opacity(0))))
+			wrap := ui.Box().Key("db-search-wrap")
+			searchTrans := ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 180 * time.Millisecond, Ease: dbEaseOut}, ExitDuration: 120 * time.Millisecond, Position: true, Size: true, Colors: true, Shadow: true, Opacity: true, Pose: true})
+			if st.rebuildingSameView {
+				wrap.Style(s.Of(searchTrans, s.Exit(s.X(8), s.Collapse(true), s.Opacity(0))))
+			} else {
+				wrap.Style(s.Of(searchTrans, s.Enter(s.X(10), s.Collapse(true), s.Opacity(0)), s.Exit(s.X(8), s.Collapse(true), s.Opacity(0))))
+			}
 			wrap.Children(func() {
 				sw, sh := float32(172), float32(28)
 				if opts.Compact {
@@ -699,8 +712,13 @@ func renderBulkActionBar(st *State, db *database.Database, res *database.QueryRe
 	if len(selected) == 0 {
 		return
 	}
-	bar := ui.Row().Key("bulk-bar").Style(s.Margin(0, 22, 8, 22), s.Padding(6, 12), s.Radius(10), s.Background(pal.AccentSoft), s.BorderWidth(1), s.BorderColor(pal.Accent.Alpha(0.24)), s.Gap(10), s.Align(s.Center)).
-		Style(s.Of(ui.Animate(&ui.Transition{Animation: dbSpringSnappy, Colors: true, ExitDuration: 120 * time.Millisecond, Opacity: true, Pose: true}), s.Enter(s.Y(-6), s.Scale(0.98), s.Opacity(0.75)), s.Exit(s.Y(-4), s.Scale(0.98), s.Opacity(0))))
+	bar := ui.Row().Key("bulk-bar").Style(s.Margin(0, 22, 8, 22), s.Padding(6, 12), s.Radius(10), s.Background(pal.AccentSoft), s.BorderWidth(1), s.BorderColor(pal.Accent.Alpha(0.24)), s.Gap(10), s.Align(s.Center))
+	bulkTrans := ui.Animate(&ui.Transition{Animation: dbSpringSnappy, Colors: true, ExitDuration: 120 * time.Millisecond, Opacity: true, Pose: true})
+	if st.rebuildingSameView {
+		bar.Style(s.Of(bulkTrans, s.Exit(s.Y(-4), s.Scale(0.98), s.Opacity(0))))
+	} else {
+		bar.Style(s.Of(bulkTrans, s.Enter(s.Y(-6), s.Scale(0.98), s.Opacity(0.75)), s.Exit(s.Y(-4), s.Scale(0.98), s.Opacity(0))))
+	}
 	bar.Children(func() {
 		ui.Textf(i18n.T("已选择 %d 项"), len(selected)).Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(pal.Accent))
 

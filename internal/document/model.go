@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
+	"unique"
 )
 
 // CurrentVersion is the format this ArcMD writes. Version 2 added the color
@@ -33,9 +34,10 @@ import (
 // text backgrounds from highlights, version 17 table header row toggle,
 // explicit table pixel widths, and row heights, version 18 table header
 // column toggle and table visual styles, version 19 custom inline colors,
-// and version 20 callouts with structured children.
+// version 20 callouts with structured children, and version 21 web link
+// presentation.
 // Older documents are migrated in memory and written back only when edited.
-const CurrentVersion = 20
+const CurrentVersion = 21
 
 // TableStyle values for Block.TableStyle on table blocks.
 const (
@@ -141,16 +143,51 @@ func AllowsBackground(kind string) bool {
 	return kind == "cell" || AllowsBlockBackground(kind)
 }
 
+// LinkDisplay stores only the presentation that an ordinary hyperlink cannot
+// express. The destination always lives in Style.Link, even on a card.
+type LinkDisplay struct {
+	Card    bool   `json:"card,omitempty"`
+	Summary string `json:"summary,omitempty"`
+	Label   string `json:"label,omitempty"` // Retain a custom label when showing the URL.
+}
+
+// WebLink keeps Style comparable and ordinary runs compact. Equal displays
+// share one immutable value, including after a JSON round trip.
+type WebLink struct{ handle unique.Handle[LinkDisplay] }
+
+func (v LinkDisplay) WebLink() WebLink {
+	if v == (LinkDisplay{}) {
+		return WebLink{}
+	}
+	return WebLink{unique.Make(v)}
+}
+func (w WebLink) Display() LinkDisplay {
+	if w == (WebLink{}) {
+		return LinkDisplay{}
+	}
+	return w.handle.Value()
+}
+func (w WebLink) MarshalJSON() ([]byte, error) { return json.Marshal(w.Display()) }
+func (w *WebLink) UnmarshalJSON(data []byte) error {
+	var v LinkDisplay
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	*w = v.WebLink()
+	return nil
+}
+
 type Style struct {
-	NoMath    bool   `json:"noMath,omitempty"` // Literal dollar signs from Markdown escapes.
-	Script    string `json:"script,omitempty"` // "sup" or "sub" (version 6).
-	Bold      bool   `json:"bold,omitempty"`
-	Italic    bool   `json:"italic,omitempty"`
-	Underline bool   `json:"underline,omitempty"`
-	Strike    bool   `json:"strike,omitempty"`
-	Code      bool   `json:"code,omitempty"`
-	Kbd       bool   `json:"kbd,omitempty"` // Keyboard key mark (version 9).
-	Link      string `json:"link,omitempty"`
+	Web       WebLink `json:"web,omitzero"`
+	Script    string  `json:"script,omitempty"` // "sup" or "sub" (version 6).
+	NoMath    bool    `json:"noMath,omitempty"` // Literal dollar signs from Markdown escapes.
+	Bold      bool    `json:"bold,omitempty"`
+	Italic    bool    `json:"italic,omitempty"`
+	Underline bool    `json:"underline,omitempty"`
+	Strike    bool    `json:"strike,omitempty"`
+	Code      bool    `json:"code,omitempty"`
+	Kbd       bool    `json:"kbd,omitempty"` // Keyboard key mark (version 9).
+	Link      string  `json:"link,omitempty"`
 	// Color and Background accept palette names or CSS hex literals.
 	// Highlight remains a separate, palette-only layer.
 	Color      string `json:"color,omitempty"`
@@ -455,9 +492,9 @@ func (d *Document) linkFiles() {
 	walk(d.Blocks)
 }
 
-// textColorVersion returns the earliest format that preserves every inline
-// color, including those in nested blocks such as table cells.
-func textColorVersion(blocks []*Block) int {
+// inlineStyleVersion returns the earliest format that preserves every inline
+// style, including those in nested blocks such as table cells.
+func inlineStyleVersion(blocks []*Block) int {
 	version := 1
 	for _, b := range blocks {
 		if b == nil {
@@ -465,8 +502,11 @@ func textColorVersion(blocks []*Block) int {
 		}
 		for _, r := range b.Runs {
 			st := r.Style
+			if st.Web != (WebLink{}) {
+				return 21
+			}
 			if strings.HasPrefix(st.Color, "#") || strings.HasPrefix(st.Background, "#") {
-				return 19
+				version = max(version, 19)
 			}
 			if st.Background != "" {
 				version = max(version, 16)
@@ -474,8 +514,8 @@ func textColorVersion(blocks []*Block) int {
 				version = max(version, 3)
 			}
 		}
-		version = max(version, textColorVersion(b.Children))
-		if version == 19 {
+		version = max(version, inlineStyleVersion(b.Children))
+		if version == 21 {
 			return version
 		}
 	}
@@ -503,8 +543,8 @@ func (d *Document) migrate() error {
 	if d.Version < 2 && blockColor(d.Blocks) {
 		return errors.New("document: version 1 has no block colors")
 	}
-	if d.Version < textColorVersion(d.Blocks) {
-		return fmt.Errorf("document: unsupported text color in version %d", d.Version)
+	if d.Version < inlineStyleVersion(d.Blocks) {
+		return fmt.Errorf("document: unsupported inline style in version %d", d.Version)
 	}
 	var newer func([]*Block) bool
 	newer = func(blocks []*Block) bool {
@@ -746,8 +786,8 @@ func (d *Document) encode(file bool) (string, error) {
 	if file {
 		// Saves can run concurrently with editing. Only change the copy's header.
 		wire := *d
-		wire.Version = max(15, textColorVersion(d.Blocks))
-		if hasStructuredCallout(d.Blocks) {
+		wire.Version = max(15, inlineStyleVersion(d.Blocks))
+		if wire.Version < 20 && hasStructuredCallout(d.Blocks) {
 			wire.Version = 20
 		} else if wire.Version < 18 && hasV18TableFields(d.Blocks) {
 			wire.Version = 18
@@ -839,6 +879,12 @@ func (dh *docHasher) runs(runs []Run) {
 		dh.bool(st.Code)
 		dh.bool(st.Kbd)
 		dh.str(st.Link)
+		if st.Web != (WebLink{}) {
+			v := st.Web.Display()
+			dh.bool(v.Card)
+			dh.str(v.Summary)
+			dh.str(v.Label)
+		}
 		dh.str(st.Color)
 		dh.str(st.Highlight)
 		dh.str(st.Background)
@@ -1180,6 +1226,12 @@ func (d *Document) validateWithLeafRuns(leafOverrides map[string][]Run) error {
 			}
 		}
 		for _, r := range runs {
+			if r.Style.Web != (WebLink{}) {
+				v := r.Style.Web.Display()
+				if r.Style.Link == "" || v.Card && v.Label != "" || !v.Card && v.Summary != "" || strings.ContainsAny(v.Label, "\r\n") {
+					return errors.New("document: invalid web link display")
+				}
+			}
 			if r.Style.Script != "" && r.Style.Script != "sup" && r.Style.Script != "sub" {
 				return errors.New("document: invalid script")
 			}

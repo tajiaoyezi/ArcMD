@@ -180,6 +180,7 @@ func (a *App) pagerScroll(ev ui.ScrollEvent, now time.Time) bool {
 		if abs32(p.sx) > abs32(p.sy)*1.2 && len(a.state.Spaces) > 1 {
 			p.axis = axisHorizontal
 			p.travel, p.samples, p.velocity, p.spring = 0, p.samples[:0], 0, nil
+			a.clearPreview()
 			a.trackSwipe(p.sx, now)
 			return true
 		}

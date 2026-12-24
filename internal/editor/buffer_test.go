@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -75,4 +76,103 @@ func TestLongTailGraphemesAndComposition(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReverseDiagonalCrossRowTableSelectionIMEAndEdits(t *testing.T) {
+	newEditor := func() (*Editor, *ui.Tester) {
+		e, tt := newTester("| 编号 | B 列 | C 列 | D 列 |\n| --- | --- | --- | --- |\n| 061 | B061 | C061 | D061 |\n| 062 | B062 | C062 | D062 |\n")
+		focus(e, tt)
+		return e, tt
+	}
+	selectC061ToB062 := func(e *Editor, tt *ui.Tester) {
+		tbl := e.Doc.Blocks[0]
+		from, _ := e.LeafByID(tbl.Children[1].Children[2].ID)
+		to, _ := e.LeafByID(tbl.Children[2].Children[1].ID)
+		e.SetSelection(from.Start, to.End)
+		tt.Frame()
+	}
+	cellTexts := func(e *Editor) [][]string {
+		tbl := e.Doc.Blocks[0]
+		out := make([][]string, len(tbl.Children))
+		for r, row := range tbl.Children {
+			out[r] = make([]string, len(row.Children))
+			for c, cell := range row.Children {
+				out[r][c] = cell.Text()
+			}
+		}
+		return out
+	}
+
+	t.Run("IME composition", func(t *testing.T) {
+		e, tt := newEditor()
+		before := cellTexts(e)
+		selectC061ToB062(e, tt)
+
+		e.SetMarkedText(nil, "ni", ui.TextInputRange{Start: 2, End: 2})
+		e.SetMarkedText(nil, "nihao", ui.TextInputRange{Start: 5, End: 5})
+		e.ReplaceText(nil, "你好")
+
+		want := [][]string{
+			{"编号", "B 列", "C 列", "D 列"},
+			{"061", "你好", "", "D061"},
+			{"062", "", "", "D062"},
+		}
+		if got := cellTexts(e); !reflect.DeepEqual(got, want) {
+			t.Fatalf("IME commit got %q, want %q", got, want)
+		}
+		if err := e.Doc.Validate(); err != nil {
+			t.Fatal(err)
+		}
+
+		tt.Key(ui.Cmd, ui.KeyZ)
+		if restored := cellTexts(e); !reflect.DeepEqual(restored, before) {
+			t.Fatalf("IME undo got %q, want %q", restored, before)
+		}
+	})
+
+	t.Run("Backspace", func(t *testing.T) {
+		e, tt := newEditor()
+		selectC061ToB062(e, tt)
+		tt.Key(0, ui.KeyBackspace)
+
+		want := [][]string{
+			{"编号", "B 列", "C 列", "D 列"},
+			{"061", "", "", "D061"},
+			{"062", "", "", "D062"},
+		}
+		if got := cellTexts(e); !reflect.DeepEqual(got, want) {
+			t.Fatalf("Backspace got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("Cut", func(t *testing.T) {
+		e, tt := newEditor()
+		selectC061ToB062(e, tt)
+		tt.Key(ui.Cmd, ui.KeyX)
+
+		want := [][]string{
+			{"编号", "B 列", "C 列", "D 列"},
+			{"061", "", "", "D061"},
+			{"062", "", "", "D062"},
+		}
+		if got := cellTexts(e); !reflect.DeepEqual(got, want) {
+			t.Fatalf("Cut got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("Paste", func(t *testing.T) {
+		e, tt := newEditor()
+		tt.SetClipboard("Hi")
+		selectC061ToB062(e, tt)
+		tt.Key(ui.Cmd, ui.KeyV)
+
+		want := [][]string{
+			{"编号", "B 列", "C 列", "D 列"},
+			{"061", "Hi", "", "D061"},
+			{"062", "", "", "D062"},
+		}
+		if got := cellTexts(e); !reflect.DeepEqual(got, want) {
+			t.Fatalf("Paste got %q, want %q", got, want)
+		}
+	})
 }

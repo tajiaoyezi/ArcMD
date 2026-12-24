@@ -199,10 +199,14 @@ func (a *App) liveDocsForSpace(sp *space.Space) []database.LiveDoc {
 		if !res.hasUnsavedChanges() && !(a.dbPeek.open && a.dbPeek.doc == res) && res != a.doc {
 			continue
 		}
+		var updated time.Time
+		if res.hasUnsavedChanges() {
+			updated = now
+		}
 		out = append(out, database.LiveDoc{
 			Path:      filepath.ToSlash(res.rel),
 			Text:      res.text(),
-			UpdatedAt: now,
+			UpdatedAt: updated,
 		})
 	}
 	return out
@@ -714,10 +718,13 @@ func (a *App) databaseOptionsFor(d *document) dbview.Options {
 }
 
 func (a *App) databaseOptionsForStore(sp *space.Space, store *database.Store, dbDoc, hostDoc *document) dbview.Options {
-	now := time.Now()
-	if a.services != nil {
-		now = a.services.Now()
+	nowFn := func() time.Time {
+		if a.services != nil {
+			return a.services.Now()
+		}
+		return time.Now()
 	}
+	now := nowFn()
 	ro := sp == nil || sp.IsExternal()
 	if !ro && store != nil && !store.HasRelationResolver() {
 		host := &appRelationHost{app: a, sp: sp, src: store}
@@ -727,6 +734,7 @@ func (a *App) databaseOptionsForStore(sp *space.Space, store *database.Store, db
 	return dbview.Options{
 		ReadOnly: ro,
 		Now:      now,
+		NowFn:    nowFn,
 		ListSpaceDBs: func() []database.SpaceDBInfo {
 			if sp == nil || sp.IsExternal() || sp.Root == "" {
 				return nil
@@ -1505,8 +1513,32 @@ func (a *App) databaseCorner(d *document) {
 	if !d.isDatabase() {
 		return
 	}
-	res := d.dbView.Store.Query(d.dbView.Store.SchemaSnapshot().ActiveView, database.QueryOptions{Now: c.Now()})
-	label := fmt.Sprintf(i18n.T("%d 条记录"), res.TotalCount)
+	store := d.dbView.Store
+	cleanedUp := false
+	rev := ui.NewSignal(uint64(0))
+	initial, cancel := store.ObserveRevision(func(next uint64) {
+		c.Post(func() {
+			if !cleanedUp {
+				rev.Set(next)
+			}
+		})
+	})
+	rev.Set(initial)
+	ui.OnCleanup(func() {
+		cleanedUp = true
+		cancel()
+	})
+	label := func() string {
+		rev.Get()
+		viewID := d.dbView.LocalViewID.Get()
+		if viewID == "" {
+			if db := store.SchemaSnapshot(); db != nil {
+				viewID = db.ActiveView
+			}
+		}
+		res := store.Query(viewID, database.QueryOptions{Now: c.Now()})
+		return fmt.Sprintf(i18n.T("%d 条记录"), res.TotalCount)
+	}
 	ui.Box().Key("db-corner-count").Style(style.Height(22), style.Padding(0, 8, 0, 8), style.Radius(11), style.Align(style.Center), style.Justify(style.Center), style.Background(style.Palette.Text.Alpha(0.06))).Children(func() {
 		ui.Text(label).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted), style.NoWrap(true))
 	})

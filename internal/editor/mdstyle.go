@@ -495,7 +495,7 @@ func renderHTMLRunSliceWithLatin(runs []document.Run, preserveNoMath, wrapLatin 
 		switch kind {
 		case "link":
 			if safeHTMLURL(val) {
-				out.WriteString(`<a href="` + html.EscapeString(val) + `">` + inner + "</a>")
+				out.WriteString(webLinkHTML(val, r.Style.Web.Display(), inner))
 			} else {
 				out.WriteString(inner)
 			}
@@ -574,6 +574,7 @@ func clearHTMLMark(r document.Run, kind string) document.Run {
 	switch kind {
 	case "link":
 		r.Style.Link = ""
+		r.Style.Web = document.WebLink{}
 	case "kbd":
 		r.Style.Kbd = false
 	case "bold":
@@ -823,6 +824,7 @@ func applyElementTagStyle(n *xhtml.Node, style document.Style) document.Style {
 	case atom.A:
 		if href := strings.TrimSpace(attr(n, "href")); safeLinkURL(href) {
 			style.Link = href
+			style.Web = readLinkDisplay(n, href).WebLink()
 		}
 	}
 	return style
@@ -924,6 +926,7 @@ func applyInlineHTMLToken(raw string, stack *[]htmlStyleFrame, style *document.S
 				style.Annotation, style.AnnotationColor = "", ""
 			case atom.A:
 				style.Link = ""
+				style.Web = document.WebLink{}
 			case atom.Kbd:
 				style.Kbd = false
 			case atom.Code, atom.Samp, atom.Tt:

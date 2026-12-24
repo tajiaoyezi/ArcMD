@@ -434,6 +434,13 @@ func (e *Editor) pasteSelection(read func() string) {
 				return
 			}
 			if rich(doc) {
+				if canPasteMarkdown && style.Link == "" && e.Anchor == e.Caret && len(doc.Blocks) == 1 && doc.Blocks[0].Kind == "paragraph" && len(doc.Blocks[0].Runs) == 1 && webURL(text) {
+					run := doc.Blocks[0].Runs[0]
+					if run.Style.Link == text && run.Text == text && !run.IsImage() && run.Style.Web == (document.WebLink{}) {
+						e.pasteWebURL(text, run.Style)
+						return
+					}
+				}
 				if canPasteMarkdown {
 					doc = markdownFromClipboardCode(doc, text, hasMD)
 				}
@@ -468,16 +475,9 @@ func (e *Editor) pasteSelection(read func() string) {
 				return
 			}
 		}
-		if e.decodePastedURLs && style.Link == "" && e.Anchor == e.Caret {
-			if label := pastedURLLabel(text); label != text {
-				e.UnmarkText()
-				doc := document.New()
-				style.Link = text
-				doc.Blocks[0].Runs[0] = document.Run{Text: label, Style: style}
-				e.Engine.Paste(doc)
-				e.sync()
-				return
-			}
+		if !inLiteral && style.Link == "" && e.Anchor == e.Caret && webURL(text) {
+			e.pasteWebURL(text, style)
+			return
 		}
 		if doc := ImportMarkdown(text); rich(doc) {
 			e.UnmarkText()

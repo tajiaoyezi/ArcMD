@@ -8,6 +8,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/database"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/uimenu"
+	"github.com/Ciao1019/ArcMD/internal/uiscroll"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -369,8 +370,9 @@ func tableView(
 				card := ui.Column().Key("table-card").Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Radius(12), s.Background(be.cardBg), s.BorderWidth(1), s.BorderColor(be.border), s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: pal.ShadowEdge}), s.Overflow(s.Clip))
 
 				card.Children(func() {
-					scroller := ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Align(s.Stretch), s.Grow(1), s.MinWidth(0), s.MinHeight(0)).Key("table-x").TrackScroll(st.TableScrollX)
-					scrollerW = func() float32 { return scroller.Size().Get().Width }
+					scroller := ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Align(s.Stretch), s.Grow(1), s.MinWidth(0), s.MinHeight(0)).Key("table-x")
+					uiscroll.Attach(scroller, uiscroll.Options{Horizontal: true, Track: st.TableScrollX})
+					scrollerW = func() float32 { return st.rememberWidth("table:"+view.ID, scroller.Size().Get().Width) }
 
 					frozenWFn := func() float32 {
 						if freezeFirst {
@@ -379,7 +381,7 @@ func tableView(
 						return tableGutterW
 					}
 					contentWFn := func() float32 {
-						vw := scroller.Size().Get().Width
+						vw := scrollerW()
 						tw := frozenWFn() + tableAddColW
 						for _, col := range rightCols {
 							tw += liveColWidth(st, col)

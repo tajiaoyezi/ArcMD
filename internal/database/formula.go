@@ -2245,9 +2245,9 @@ func formulaDateBetween(args []fVal, loc *time.Location) (fVal, error) {
 	unit := strings.ToLower(strings.TrimSpace(args[2].asString()))
 	switch unit {
 	case "years", "year":
-		return fNumVal(float64(t1.Year() - t2.Year())), nil
+		return fNumVal(float64(wholeMonthsBetween(t1, t2, loc) / 12)), nil
 	case "months", "month":
-		return fNumVal(float64((t1.Year()-t2.Year())*12 + int(t1.Month()-t2.Month()))), nil
+		return fNumVal(float64(wholeMonthsBetween(t1, t2, loc))), nil
 	case "weeks", "week":
 		return fNumVal(math.Trunc(diff.Hours() / (24 * 7))), nil
 	case "days", "day":
@@ -2261,6 +2261,63 @@ func formulaDateBetween(args []fVal, loc *time.Location) (fVal, error) {
 	default:
 		return fNumVal(math.Trunc(diff.Hours() / 24)), nil
 	}
+}
+
+// wholeMonthsBetween returns how many complete calendar months have elapsed
+// between a and b, truncated toward zero. The result is positive when a is later
+// than b and negative when a is earlier. A month only counts once the later time
+// has reached the earlier one's day of month and time of day, so Jan 31 to Feb 28
+// is 0 months and Jan 31 to Mar 1 is 1. When a and b use different locations
+// (such as local now() vs a UTC created_time value), both are aligned to loc
+// (or UTC if loc is nil) before reading calendar fields.
+func wholeMonthsBetween(a, b time.Time, loc *time.Location) int {
+	if !sameCalendarLocation(a, b) {
+		if loc == nil {
+			loc = time.UTC
+		}
+		a, b = a.In(loc), b.In(loc)
+	}
+	sign := 1
+	if a.Before(b) {
+		a, b = b, a
+		sign = -1
+	}
+	months := (a.Year()-b.Year())*12 + int(a.Month()) - int(b.Month())
+	if dayClockBefore(a, b) {
+		months--
+	}
+	if months < 0 {
+		months = 0
+	}
+	return sign * months
+}
+
+func sameCalendarLocation(a, b time.Time) bool {
+	la, lb := a.Location(), b.Location()
+	if la == lb {
+		return true
+	}
+	if la == nil || lb == nil || la.String() != lb.String() {
+		return false
+	}
+	_, offA := a.Zone()
+	_, offB := a.In(lb).Zone()
+	return offA == offB
+}
+
+// dayClockBefore reports whether a's day of month and time of day come before b's.
+func dayClockBefore(a, b time.Time) bool {
+	if a.Day() != b.Day() {
+		return a.Day() < b.Day()
+	}
+	return clockOfDay(a) < clockOfDay(b)
+}
+
+func clockOfDay(t time.Time) time.Duration {
+	return time.Duration(t.Hour())*time.Hour +
+		time.Duration(t.Minute())*time.Minute +
+		time.Duration(t.Second())*time.Second +
+		time.Duration(t.Nanosecond())
 }
 
 func translateDateFormatTokens(fmtStr string) string {

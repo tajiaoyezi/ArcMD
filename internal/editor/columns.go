@@ -221,6 +221,9 @@ func (e *Editor) resizerAt(px, py float32) *columnHandle {
 	if e.ReadOnly || len(e.resizers) == 0 {
 		return nil
 	}
+	if e.headerPoint(px, py) != py {
+		return nil
+	}
 	start, end := 0, len(e.resizers)
 	if e.hasLazyY && len(e.handleEnds) == len(e.handles) && len(e.handles) > 0 {
 		hs, he := e.visibleHandleRange(py-8, py+8)

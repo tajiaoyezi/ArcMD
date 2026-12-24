@@ -444,7 +444,7 @@ func renderExpandedBoardColumn(
 		var colScroll ui.Element
 		ui.Column().Key("bcol-sc-wrap:"+g.Key).Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 			colScroll = ui.ScrollView().Key("bcol-sc:"+g.Key).Style(style.Grow(1), style.MinHeight(0), style.PaddingEnd(uiscroll.Gutter))
-			uiscroll.Attach(colScroll, uiscroll.Options{Vertical: true})
+			uiscroll.Attach(colScroll, uiscroll.Options{Vertical: true, Track: st.boardColScroll(g.Key)})
 		})
 		colScroll.Children(func() {
 			ui.Column().Key("bcards:"+g.Key).Style(style.Padding(2, 8, 10, 8), style.Gap(8)).Children(func() {
@@ -543,8 +543,13 @@ func renderBoardCard(
 
 	card.Style(style.Radius(11)).Style(style.Background(cardBg)).Style(style.BorderWidth(1), style.BorderColor(borderCol)).
 		Style(style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: pal.ShadowEdge})).Style(style.Cursor(style.CursorPointer)).Style(style.Overflow(style.Clip)).
-		Focusable().Role(ui.RoleListItem).Label(rec.Title).
-		Style(style.Of(ui.Animate(&ui.Transition{Animation: boardListAnim, Position: true, Colors: true, Shadow: true, ExitDuration: 150 * time.Millisecond, Opacity: true, Pose: true}), style.Enter(style.Y(-6), style.Scale(0.97), style.Opacity(0.78)), style.Exit(style.Scale(0.95), style.Opacity(0))))
+		Focusable().Role(ui.RoleListItem).Label(rec.Title)
+	cardTrans := ui.Animate(&ui.Transition{Animation: boardListAnim, Position: true, Colors: true, Shadow: true, ExitDuration: 150 * time.Millisecond, Opacity: true, Pose: true})
+	if st.Motion.IsRecentlyCreated(rec.ID, ui.Current().Now()) {
+		card.Style(style.Of(cardTrans, style.Enter(style.Y(-6), style.Scale(0.97), style.Opacity(0.78)), style.Exit(style.Scale(0.95), style.Opacity(0))))
+	} else {
+		card.Style(style.Of(cardTrans, style.Exit(style.Scale(0.95), style.Opacity(0))))
+	}
 
 	st.BoardDrag.mountedCards = append(st.BoardDrag.mountedCards, boardCardFrame{
 		recordID: rec.ID,
@@ -661,7 +666,11 @@ func renderBoardSwimlanes(
 ) {
 	lanes := collectBoardSwimlanes(res.Groups, subCfg)
 
-	scrollerX := ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Align(style.Stretch)).Key("board-swim-x").TrackScroll(st.BoardScrollX)
+	var scrollerX ui.Element
+	ui.Column().Key("board-swim-x-wrap").Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0)).Children(func() {
+		scrollerX = ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Align(style.Stretch)).Key("board-swim-x")
+		uiscroll.Attach(scrollerX, uiscroll.Options{Horizontal: true, Track: st.BoardScrollX})
+	})
 
 	scrollerX.Children(func() {
 		ui.Column().Key("board-swim-root").Style(style.Padding(12, 18, 18, 18), style.Gap(8), style.Grow(1), style.MinHeight(0)).Children(func() {
@@ -707,7 +716,12 @@ func renderBoardSwimlanes(
 			})
 
 			// Vertically scrollable Swimlane Matrix.
-			ui.ScrollView().Key("board-swim-y").TrackScroll(st.BoardScrollY).Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+			var swimY ui.Element
+			ui.Column().Key("board-swim-y-wrap").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+				swimY = ui.ScrollView().Key("board-swim-y").Style(style.Grow(1), style.MinHeight(0))
+				uiscroll.Attach(swimY, uiscroll.Options{Vertical: true, Track: st.BoardScrollY})
+			})
+			swimY.Children(func() {
 				ui.Column().Key("bswim-lanes").Style(style.Gap(10)).Children(func() {
 					for _, lane := range lanes {
 						ln := lane
