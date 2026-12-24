@@ -277,6 +277,40 @@ func TestMergeOwnTextDecidesConflict(t *testing.T) {
 	})
 }
 
+// TestMergeShowsWhatCameWhileWriting has another program change the document
+// while the user writes an own text. The page stays as it is meanwhile, and
+// has the change as soon as the user is done with the text.
+func TestMergeShowsWhatCameWhileWriting(t *testing.T) {
+	for _, done := range []string{"用这段", "返回选择"} {
+		eachMerge(t, func(t *testing.T, m waitingMerge) {
+			m.click(t, "自己改")
+			m.tt.Type("Target: BOTH")
+			if err := vault.Write(root(m.a), "Welcome.md", mergeLocal+"\nFrom elsewhere\n"); err != nil {
+				t.Fatal(err)
+			}
+			m.a.checkDisk()
+			settleMerge(m.tt)
+			at := m.open()
+			if at == nil || at.writing == nil || strings.Contains(at.text(), "From elsewhere") {
+				t.Fatalf("%s: the page changed while the user wrote", done)
+			}
+			m.click(t, done)
+			if !strings.Contains(at.text(), "From elsewhere") {
+				t.Fatalf("%s: the page has %q", done, at.text())
+			}
+			if done == "返回选择" {
+				if len(at.left()) != 1 {
+					t.Fatalf("%d places are left", len(at.left()))
+				}
+				m.click(t, "自己改") // which still has the text
+				m.click(t, "用这段")
+			}
+			m.click(t, "完成合并")
+			m.wantMerged(t, "# Plan\n\nTarget: BOTH\n\nTail\n\nFrom elsewhere\n")
+		})
+	}
+}
+
 func TestMergeKeepsBothVersions(t *testing.T) {
 	eachMerge(t, func(t *testing.T, m waitingMerge) {
 		m.click(t, "两段都保留")
