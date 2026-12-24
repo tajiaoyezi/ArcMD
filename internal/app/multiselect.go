@@ -906,7 +906,7 @@ func (a *App) closePicked(sp *space.Space, rels []string) {
 		for i, d := range docs {
 			if rel := d.relOr(rels[i]); a.isShown(sp, rel) == shown {
 				a.closeOpen(sp, rel)
-				delete(a.picks, rel)
+				delete(a.picks, d.relOr(rel))
 			}
 		}
 	}
