@@ -461,6 +461,52 @@ func TestGitDiscardKeepsWhatWasWritten(t *testing.T) {
 		}
 	})
 
+	// What is typed after that is not in the file yet.
+	for _, rel := range []string{gitDemoOld, gitDemoMinutes} {
+		t.Run("writing goes on in "+gitFileName(rel), func(t *testing.T) {
+			d := setUp(t)
+			d.a.gitDiscardFile(rel)
+			if !d.soon("撤销") {
+				t.Fatal("it cannot be taken back")
+			}
+			d.a.open(rel)
+			d.a.doc.ed.SetSelection(3, 3)
+			d.a.doc.ed.ReplaceText(nil, "接着写")
+			d.must(d.tt.Click("撤销"))
+			if !d.soon("「" + gitFileName(rel) + "」又改过了，没有撤销。") {
+				t.Errorf("nothing is said: %q", d.tt.Texts())
+			}
+			d.settle()
+			if d.a.doc.rel != rel || d.a.doc.conflict || !strings.Contains(d.read(rel), "接着写") {
+				t.Fatalf("%q shows, conflict %v; the file has %q", d.a.doc.rel, d.a.doc.conflict, d.read(rel))
+			}
+		})
+	}
+
+	// Another program can have Git leave out a file that stays in the folder.
+	t.Run("a file that Git leaves out", func(t *testing.T) {
+		d := newGitDemo(t)
+		text := d.read(gitDemoMinutes)
+		repo, err := git.PlainOpen(d.root)
+		d.must(err)
+		idx, err := repo.Storer.Index()
+		d.must(err)
+		_, err = idx.Remove(gitDemoMinutes)
+		d.must(err)
+		d.must(repo.Storer.SetIndex(idx))
+		d.write(".gitignore", gitDemoMinutes+"\n")
+		d.show()
+		d.menu(gitDemoMinutes)
+		d.press("放弃改动…")
+		d.must(d.tt.Click("放弃改动"))
+		if !d.soon("「周会纪要」还在文件夹里，不需要恢复。") {
+			t.Errorf("nothing is said: %q", d.tt.Texts())
+		}
+		if d.settle(); d.read(gitDemoMinutes) != text {
+			t.Fatal("the file changed")
+		}
+	})
+
 	t.Run("no", func(t *testing.T) {
 		d := setUp(t)
 		text := d.read(gitDemoMinutes)

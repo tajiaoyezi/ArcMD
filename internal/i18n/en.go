@@ -3560,6 +3560,7 @@ var en = map[string]string{
 	"文件在系统的废纸篓里":                              "The file is in the Trash",
 	"「%s」刚刚又改过，没有放弃它的改动。":                     "“%s” has just changed again, so its changes were not discarded.",
 	"「%s」没有被删除，它现在叫「%s」。":                     "“%s” was not deleted. It is called “%s” now.",
+	"「%s」还在文件夹里，不需要恢复。":                       "“%s” is still in the folder. There is nothing to restore.",
 	"「%s」超过 200 MB，「最近删除」不保留这么大的副本。":          "“%s” is larger than 200 MB. Recently Deleted does not keep copies of that size.",
 	"「%s」后来改过的内容在「最近删除」里。":                    "What you changed in “%s” since is in Recently Deleted.",
 	"文件夹里已经有「%s」，而且它不在任何提交里。请先给它改名或移走，免得被覆盖。": "The folder already has “%s”, and no commit has it. Rename or move it first, so that it isn't replaced.",

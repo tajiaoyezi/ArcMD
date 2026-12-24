@@ -254,6 +254,10 @@ func (a *App) fitSide(free float32) {
 	if free == 0 {
 		return
 	}
+	if !tight && a.side.here != "" && a.rightPanelKind() == rightPanelNone {
+		a.side.here = "" // the assistant has left the room beside the document
+		a.modelChanged()
+	}
 	if free < sideMinDoc {
 		tight = true
 	} else if free >= sideEnoughDoc {
@@ -301,7 +305,11 @@ func (a *App) newSideFrame(base, left, area func() float32) *sideFrame {
 	f.clock = ui.NewAnimated(1, ui.Animation{Duration: sideClockTime, Ease: ui.Linear})
 	f.rise = ui.NewAnimated(1, ui.Animation{Duration: sideRiseTime, Ease: ui.Linear})
 	f.grow = ui.NewAnimated(1, ui.Animation{Duration: sideOpenTime, Ease: sideEase})
-	ui.Watch(func() float32 { a.watchModel(); return a.sideFree(c.Size().Get()) }, func(free, _ float32) { a.fitSide(free) })
+	type room struct {
+		free  float32
+		taken uint8
+	}
+	ui.Watch(func() room { a.watchModel(); return room{a.sideFree(c.Size().Get()), a.rightPanelKind()} }, func(now, _ room) { a.fitSide(now.free) })
 	a.fitSide(ui.Untrack(func() float32 { return a.sideFree(c.Size().Get()) }))
 	ui.Watch(func() bool { a.watchModel(); return a.sideBelow() }, func(below, _ bool) {
 		if below == f.below {
@@ -363,10 +371,14 @@ func (a *App) newSideFrame(base, left, area func() float32) *sideFrame {
 		a.leaveSide()
 		a.side.resizing = false
 	})
-	// Toasts show above the panel below the document, not over it.
+	// Toasts show above the panel below the document, not over it. Their place
+	// stays in the focus mode, which has no panel.
 	ui.ToastViewport(func(v ui.Element) {
 		v.Style(s.AlignSelf(s.Center), s.MarginTop(s.AutoMargin), s.MarginBottom(func() float32 {
 			_, bottom := f.margins()
+			if a.focus {
+				bottom = sideMargin
+			}
 			return 16 + bottom - sideMargin
 		}))
 	})

@@ -1,6 +1,7 @@
 package spacegit
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -229,8 +230,10 @@ func Status(root string) (RepoSnapshot, error) {
 			continue
 		}
 		seen[rel] = true
-		fc := classifyAndDiffWorking(root, headTree, rel, fs, conflictSet[rel])
-		changes = append(changes, fc)
+		fc, same := classifyAndDiffWorking(root, headTree, rel, fs, conflictSet[rel])
+		if !same {
+			changes = append(changes, fc)
+		}
 	}
 	// Ensure any unresolved conflict file appears even if working tree matches HEAD.
 	for rel := range conflictSet {
@@ -266,11 +269,21 @@ func Status(root string) (RepoSnapshot, error) {
 	return snap, nil
 }
 
-func classifyAndDiffWorking(root string, headTree *object.Tree, rel string, fs *git.FileStatus, conflicted bool) FileChange {
-	fc := FileChange{Path: rel}
+// classifyAndDiffWorking tells what changed in a file since the last commit,
+// and whether that is nothing: another program may have taken a file out of
+// the index alone, where a commit made here puts it again.
+func classifyAndDiffWorking(root string, headTree *object.Tree, rel string, fs *git.FileStatus, conflicted bool) (fc FileChange, same bool) {
+	fc = FileChange{Path: rel}
+	var oldBytes, newBytes []byte
+	var oldOK, newOK bool
+	if headTree != nil {
+		oldBytes, oldOK, _ = readTreeFile(headTree, rel)
+	}
 	switch {
 	case conflicted:
 		fc.Status = StatusConflicted
+	case fs.Worktree == git.Untracked && oldOK:
+		fc.Status = StatusModified
 	case fs.Worktree == git.Untracked:
 		fc.Status = StatusUntracked
 	case fs.Worktree == git.Deleted || fs.Staging == git.Deleted:
@@ -281,11 +294,6 @@ func classifyAndDiffWorking(root string, headTree *object.Tree, rel string, fs *
 		fc.Status = StatusModified
 	}
 
-	var oldBytes, newBytes []byte
-	var oldOK, newOK bool
-	if headTree != nil {
-		oldBytes, oldOK, _ = readTreeFile(headTree, rel)
-	}
 	if fc.Status != StatusDeleted {
 		if full, rerr := resolveRepoPath(root, rel); rerr == nil {
 			if f, err := readDisk(full); err == nil && f.info != nil {
@@ -294,9 +302,12 @@ func classifyAndDiffWorking(root string, headTree *object.Tree, rel string, fs *
 			}
 		}
 	}
+	if fs.Worktree == git.Untracked && oldOK && newOK && !conflicted && bytes.Equal(oldBytes, newBytes) {
+		return fc, true
+	}
 	if (oldOK && isBinaryBytes(oldBytes)) || (newOK && isBinaryBytes(newBytes)) {
 		fc.Binary = true
-		return fc
+		return fc, false
 	}
 	oldText := ""
 	newText := ""
@@ -309,7 +320,7 @@ func classifyAndDiffWorking(root string, headTree *object.Tree, rel string, fs *
 	diff := merge.UnifiedDiff(oldText, newText, 0)
 	fc.Added = diff.Added
 	fc.Removed = diff.Removed
-	return fc
+	return fc, false
 }
 
 func aheadBehind(repo *git.Repository, local, remote *object.Commit) (ahead, behind int) {
