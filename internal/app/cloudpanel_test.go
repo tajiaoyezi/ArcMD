@@ -1722,7 +1722,95 @@ func TestCloudPanelFollowsTyping(t *testing.T) {
 	d.has("和云端一致")
 }
 
+// TestCloudCountsWhatIsTyped types on in a document two programs changed. It
+// is not saved until the user decides, and the card counts what is there.
+func TestCloudCountsWhatIsTyped(t *testing.T) {
+	d := newCloudDemo(t)
+	d.write(gitDemoIdeas, "# Ideas\n\n第 1 条。\n\n第 2 条。\n\n第 3 条。\n\n第 4 条。\n")
+	d.a.checkDisk()
+	d.show()
+	d.diskConflict(gitDemoIdeas, "第 1 条", "这里的第 1 条", "别处的第 1 条")
+	d.a.prefs.NoAutosave = false
+	d.a.onCloudFilesChanged(d.here())
+	d.settle()
+	places := func() int { return d.a.cloud.spaces[d.here()].places[conflictID{mergeDisk, place{d.here(), gitDemoIdeas}}] }
+	if n := places(); n != 1 {
+		t.Fatalf("setup: %d places", n)
+	}
+	d.writtenAt(gitDemoIdeas, strings.Replace(d.a.doc.diskNow, "第 4 条", "别处的第 4 条", 1), 14, 31)
+	d.a.checkDisk()
+	d.a.onCloudFilesChanged(d.here())
+	d.settle()
+	if n := places(); n != 1 {
+		t.Fatalf("setup: %d places before it is changed here too", n)
+	}
+	at := ui.UTF16Len(before(mergeDocText(d.a.doc), "第 4 条"))
+	d.a.doc.ed.SetSelection(at, at)
+	d.a.doc.ed.ReplaceText(nil, "这里的")
+	d.settle()
+	if n := places(); n != 2 || !d.a.doc.conflict {
+		t.Fatalf("the card counts %d places", n)
+	}
+}
+
+func before(s, sep string) string { s, _, _ = strings.Cut(s, sep); return s }
+
+// TestCloudChangesOverAnotherHome syncs in one space while the page of a file
+// that is gone waits over the home of another. Nothing waits there any more.
+func TestCloudChangesOverAnotherHome(t *testing.T) {
+	d := newCloudDemo(t)
+	here := d.here()
+	d.must(os.Remove(filepath.Join(d.root, gitDemoOld)))
+	d.a.refreshTree()
+	d.a.openSpaceHome()
+	d.settle()
+	d.a.switchSpace(d.work.ID)
+	d.a.openSpaceHome()
+	d.settle()
+	d.a.switchSpace(here)
+	d.settle()
+	d.a.cloudReview(here, gitDemoOld)
+	d.settle()
+	d.has("已经在本机删除，下次同步时云端也会删除")
+	d.a.switchSpace(d.work.ID)
+	d.settle()
+	d.sync()
+	d.settle()
+	if d.cloudHas(d.a.state.Get(here), gitDemoOld) != "" {
+		t.Fatal("setup: the cloud still has it")
+	}
+	d.a.switchSpace(here)
+	d.settle()
+	d.lacks("已经在本机删除，下次同步时云端也会删除")
+	d.noReview()
+}
+
 // ---- reading
+
+// TestCloudChangesReadBeforeTheSyncEnds has a sync end between the reading of
+// a file's versions and the moment its page shows.
+func TestCloudChangesReadBeforeTheSyncEnds(t *testing.T) {
+	d := newCloudDemo(t)
+	d.changes(1)
+	var held heldWork
+	d.a.gitPanel.background = held.add
+	d.a.cloudReview(d.here(), gitDemoMinutes)
+	if len(held.jobs) != 1 {
+		t.Fatalf("setup: read %d times", len(held.jobs))
+	}
+	show := held.jobs[0]()
+	d.a.gitPanel.background = nil
+	d.sync()
+	d.settle()
+	if got := d.cloudHas(d.a.state.ActiveSpace(), gitDemoMinutes); got != d.read(gitDemoMinutes) {
+		t.Fatal("setup: it was not uploaded")
+	}
+	show()
+	d.settle()
+	if d.noReview(); d.a.doc == nil || d.a.doc.rel != gitDemoMinutes {
+		t.Fatal("the document does not show")
+	}
+}
 
 // held has what is read in the background wait.
 type heldWork struct{ jobs []func() func() }

@@ -175,8 +175,8 @@ func (a *App) onCloudFilesChanged(spaceID string) {
 	a.mainCtx.After(180*time.Millisecond, run)
 }
 
-// cloudFollows has the panel show what the user typed into d and did not save,
-// once they pause. With autosave on it is told of that when it is saved.
+// cloudFollows has the panel show what the user typed into d, once they pause.
+// It is for a document that is not saved by itself: a save tells the panel.
 func (a *App) cloudFollows(d *document, now time.Time) {
 	if !a.cloud.open || d.isPDF() || d.isBook() {
 		return
@@ -196,6 +196,7 @@ func (a *App) cloudFollows(d *document, now time.Time) {
 // spaces are synced.
 func (a *App) onCloudSpace() {
 	a.cloudSettles()
+	a.refreshReviews(true)
 	a.refreshCloud(cloudAll)
 	a.findCloudCopies()
 }

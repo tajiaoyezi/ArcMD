@@ -462,6 +462,8 @@ func (a *App) maintainDocuments(c *ui.Context) {
 				d.autosaveWith(post, a.wakeModelAfter)
 			} else {
 				d.pollAsyncSave()
+			}
+			if d.conflict || !a.autosaveEnabled() {
 				a.cloudFollows(d, c.Now())
 			}
 			a.syncSavedSearch(d)
