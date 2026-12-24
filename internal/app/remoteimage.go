@@ -171,7 +171,7 @@ func (a *App) remoteImageResourceWithScheme(d *document, rawURL string, httpsOnl
 				target.invalidateImage(rawURL)
 			}
 			invalidateDoc(d)
-			for _, rd := range a.residentDocuments() {
+			for _, rd := range append(a.residentDocuments(), a.coverFiles()...) {
 				if rd != d {
 					invalidateDoc(rd)
 				}

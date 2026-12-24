@@ -2,7 +2,9 @@ package app
 
 import (
 	"fmt"
+	"maps"
 	"path"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -74,6 +76,7 @@ func (a *App) reviewText(r *docReview, width float32) {
 			r.ed.SetOptions(r.options(width, dark))
 		}
 	})
+	a.watchStores(r.files, r.ed)
 	if r.seen {
 		return
 	}
@@ -151,7 +154,7 @@ func (a *App) coverOptions(c pageCover, d, over *document, width float32, dark b
 		}
 		// A view can still be sorted and filtered here, but that stays here.
 		opts.ReadOnly, opts.OnChanged = true, nil
-		store = d.ownStore(store)
+		store = a.ownStore(d, target, store)
 		return store, opts, store.Revision(), nil
 	}
 	o.DatabaseSnapshot = func(target, view string) string { return a.databaseSnapshotFor(d, target, view) }
@@ -159,27 +162,53 @@ func (a *App) coverOptions(c pageCover, d, over *document, width float32, dark b
 	return o
 }
 
-// ownStores are the databases on a page that only shows them.
-type ownStores map[*database.Store]storeCopy
+// ownStores are the databases on a page that only shows them, by what the page
+// calls them.
+type ownStores map[string]storeCopy
 
 // storeCopy is a database as it was at a revision.
 type storeCopy struct {
 	*database.Store
-	of uint64
+	of  *database.Store
+	rel string // its file
+	at  uint64
 }
 
-// ownStore is a copy of an open database for the pages of d alone. It is made
-// again when the database changes.
-func (d *document) ownStore(of *database.Store) *database.Store {
-	own, now := d.stores[of], of.Revision()
-	if own.Store == nil || own.of != now {
-		own = storeCopy{of.Fork(), now}
+// ownStore is a copy of the open database of, which the pages of d call target,
+// for them alone. It is made again when the database changes.
+func (a *App) ownStore(d *document, target string, of *database.Store) *database.Store {
+	own, now := d.stores[target], of.Revision()
+	if own.of != of || own.at != now {
+		_, rel, _ := a.resolveDatabaseRef(d, target)
+		own = storeCopy{of.Fork(), of, rel, now}
 		if d.stores == nil {
 			d.stores = ownStores{}
 		}
-		d.stores[of] = own
+		d.stores[target] = own
 	}
 	return own.Store
+}
+
+// watchStores has ed, a page of d that only shows databases, show them as they
+// are now.
+func (a *App) watchStores(d *document, ed *editor.Editor) {
+	ui.Watch(func() string {
+		a.watchModel()
+		changed := ""
+		for _, target := range slices.Sorted(maps.Keys(d.stores)) {
+			own := d.stores[target]
+			if now := a.openStore(d.space, own.rel); now == nil {
+				changed += own.rel + "\n"
+			} else if at := now.Revision(); now != own.of || at != own.at {
+				changed += fmt.Sprintln(own.rel, at)
+			}
+		}
+		return changed
+	}, func(changed, _ string) {
+		if changed != "" {
+			ed.RefreshResources()
+		}
+	})
 }
 
 // readingOptions are how the user reads documents: fonts, sizes and keys.

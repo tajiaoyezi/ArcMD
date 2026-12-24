@@ -95,9 +95,13 @@ type rowNote struct {
 	rect   ui.Rect
 }
 
-// layoutChangeNote places note after r's last line, or on a line of its own
-// when it does not fit, and returns the height that adds.
-func (e *Editor) layoutChangeNote(r row, note string, width float32) float32 {
+// layoutChangeNote places the note about r after its last line, or on a line
+// of its own when it does not fit, and returns the height that adds.
+func (e *Editor) layoutChangeNote(r row, width float32) float32 {
+	note := e.changes.Notes[r.leaf.Block.ID]
+	if note == "" || literalBlock(r.leaf.Block.Kind) {
+		return 0
+	}
 	z := e.zoomFactor()
 	n := rowNote{layout: e.cachedTextLayout(note, textlayout.Font{Family: "system-ui", Size: 11.5 * z})}
 	w, _ := n.layout.Size()

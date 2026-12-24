@@ -1396,7 +1396,7 @@ func (a *App) gitConflictCards() map[string]sideConflict {
 		case c.whole:
 			cards[c.path] = sideConflict{says: i18n.T(c.says)}
 		default:
-			cards[c.path] = a.placesLeft(mergeGit, a.gitSpace(), c.path, c.places, bothChanged)
+			cards[c.path] = a.placesLeft(conflict{source: mergeGit, space: a.gitSpace(), rel: c.path}, c.places, bothChanged)
 		}
 	}
 	return cards

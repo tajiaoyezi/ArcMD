@@ -273,6 +273,8 @@ func (a *App) openSpaceHome() {
 		return
 	}
 	if a.doc == nil && a.split == nil {
+		a.leaveCover(nil)
+		a.reviewAsked++
 		if a.updates.whatsNewOpen {
 			a.closeWhatsNew()
 		}
@@ -291,6 +293,7 @@ func (a *App) openSpaceHome() {
 	} else if !a.confirmLeaveDocs(a.leavingCurrentDoc(), a.openSpaceHome) {
 		return
 	}
+	a.reviewAsked++
 	if a.updates.whatsNewOpen {
 		a.closeWhatsNew()
 	}

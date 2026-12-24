@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"image/png"
 	"net/http"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/history"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -530,5 +532,375 @@ func TestMergeOverADocumentThatWaits(t *testing.T) {
 		d.tt.Frame()
 		d.has("保留我的修改")
 		d.settle()
+	}
+}
+
+// kept are the versions of rel that hold text.
+func (d *gitDemo) kept(rel, text string) int {
+	d.t.Helper()
+	sp := d.a.state.ActiveSpace()
+	versions, err := history.List(d.a.historyRoot(sp), rel)
+	d.must(err)
+	n := 0
+	for _, v := range versions {
+		if got, err := history.Read(d.a.historyRoot(sp), rel, v); err == nil && strings.Contains(got, text) {
+			n++
+		}
+	}
+	return n
+}
+
+// Another program writes far away while the user writes a text of their own.
+func TestMergeWhileTheFileChanges(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes)
+	d.tap("解决冲突")
+	d.tap("自己改")
+	d.tt.Type("先给内测用户，")
+	settleMerge(d.tt)
+	mine := strings.Replace(mergeDemoMinutes[1], "# 周会纪要\n\n", "# 周会纪要\n\n别的程序加的一段。\n\n", 1)
+	d.write(gitDemoMinutes, mine)
+	d.a.checkDisk()
+	settleMerge(d.tt)
+	d.tt.Type("再给大家用。")
+	settleMerge(d.tt)
+	d.tap("用这段")
+	d.tap("采用远端")
+	d.has("2 处都决定好了")
+	d.lacks("请再看一遍")
+	d.write(gitDemoMinutes, strings.Replace(mine, "一段。", "一段，又写了几个字。", 1)) // no watch tells
+	d.tap("完成合并")
+	settleGit(d.tt)
+	d.noMerge()
+	got := d.read(gitDemoMinutes)
+	for _, want := range []string{"别的程序加的一段，又写了几个字。", "先给内测用户，再给大家用。", mergeTodoTheirs} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected %q in %q", want, got)
+		}
+	}
+	if n := d.kept(gitDemoMinutes, "先给内测用户，再给大家用。"); n != 1 {
+		t.Fatalf("%d versions with the text", n)
+	}
+}
+
+// Another program writes what is just being decided. The user is asked again,
+// also when they learn of it only at the end.
+func TestMergeAsksAgainForAnotherText(t *testing.T) {
+	const own, third = "先给内测用户，再给大家用。", "灰度期间照常发布，但先在群里说一声。"
+	d := newDiskDemo(t)
+	d.tap("逐处选择")
+	d.tap("自己改")
+	d.tt.Type(own)
+	d.tap("用这段")
+	d.has("已经决定好了")
+	theirs := strings.Replace(mergeDemoDisk[2], "灰度期间暂停其他功能发布，紧急修复除外。", third, 1)
+	d.writtenAt(gitDemoMinutes, theirs, 14, 27)
+	d.must(d.tt.Click("完成合并"))
+	d.soon("「周会纪要」刚才又被改过，请再看一遍")
+	d.soon("你写的内容还在，点「自己改」就能看到")
+	settleMerge(d.tt)
+	d.has("还有 1 处需要你决定", "今天 14:27")
+	if got := d.read(gitDemoMinutes); got != theirs {
+		t.Fatalf("it was written: %q", got)
+	}
+	d.tap("自己改")
+	d.tt.Type("记得写进周报。")
+	d.tap("用这段")
+	d.tap("完成合并")
+	d.noMerge()
+	if got := d.read(gitDemoMinutes); !strings.Contains(got, "记得写进周报。") || !strings.Contains(got, own) || strings.Contains(got, third) {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// The conflict is over before the user is done with it, and whatever they
+// wrote for it is in the versions of the document.
+func TestMergeOfAConflictThatIsGone(t *testing.T) {
+	const own = "先给内测用户，再给大家用。"
+	for name, c := range map[string]struct {
+		gone func(d *gitDemo)
+		says string
+	}{
+		"the sync knows none": {func(d *gitDemo) { d.a.savePersistedConflicts(nil) }, "「周会纪要」的冲突已经不在了"},
+		"the other side is as it was": {func(d *gitDemo) {
+			list := d.a.loadPersistedConflicts()
+			list[0].RemoteText = list[0].BaseText
+			d.a.savePersistedConflicts(list)
+		}, "「周会纪要」刚才又被改过，请再看一遍"},
+	} {
+		for _, told := range []bool{false, true} {
+			for _, wrote := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, told %v, own text %v", name, told, wrote), func(t *testing.T) {
+					d := newSyncDemo(t, gitDemoMinutes, mergeDemoMinutes, persistedConflict{})
+					d.tap("解决冲突")
+					d.tap("采用云端")
+					if wrote {
+						d.tap("自己改")
+						d.tt.Type(own)
+						d.tap("用这段")
+					} else {
+						d.tap("采用本机")
+					}
+					was := d.read(gitDemoMinutes)
+					c.gone(d)
+					if told {
+						d.a.checkDisk()
+						d.tt.Frame()
+					} else {
+						d.must(d.tt.Click("完成合并"))
+					}
+					if wrote || !told || strings.Contains(c.says, "又被改过") {
+						d.soon(c.says)
+					}
+					if wrote {
+						d.soon("你写的内容已经存进版本历史")
+					}
+					if got := d.kept(gitDemoMinutes, own); (got > 0) != wrote {
+						t.Fatalf("%d versions with the text", got)
+					}
+					if d.read(gitDemoMinutes) != was {
+						t.Fatal("the file was written")
+					}
+					if wrote {
+						d.must(d.tt.Click("查看"))
+						settleMerge(d.tt)
+						if v := d.a.versions; !v.open || len(v.versions) == 0 {
+							t.Fatal("expected the versions")
+						}
+						d.a.versions.open = false
+						d.a.modelChanged()
+						settleMerge(d.tt)
+					}
+					if strings.Contains(c.says, "不在了") {
+						d.noMerge()
+						return
+					}
+					d.has("两边改的地方不重叠，已经合到一起")
+					d.tap("完成合并")
+					d.noMerge()
+				})
+			}
+		}
+	}
+}
+
+// Taking the rest from one side ends with the page. Later the user takes it
+// from the other one.
+func TestMergeTakesTheRestTwice(t *testing.T) {
+	d := newListDemo(t, 8)
+	m := d.merge()
+	m.chooseRest(0)
+	d.tt.Advance(20 * time.Millisecond)
+	m.close()
+	d.tt.Advance(200 * time.Millisecond)
+	d.a.settleOn(d.a.doc)
+	d.tt.Advance(20 * time.Millisecond)
+	m.chooseRest(1)
+	settleMerge(d.tt)
+	settleMerge(d.tt)
+	for i, p := range m.places {
+		if want := map[bool]mergeChoice{true: chooseLocal, false: chooseRemote}[i == 0]; p.choice != want {
+			t.Fatalf("place %d: got %v, want %v", i, p.choice, want)
+		}
+	}
+}
+
+// newListDemo shows the conflict page of a document with n places to decide.
+func newListDemo(t *testing.T, n int) *gitDemo {
+	text := func(what string) string {
+		var b strings.Builder
+		b.WriteString("# 清单\n")
+		for i := range n {
+			fmt.Fprintf(&b, "\n第 %d 段%s。\n\n中间的第 %d 段。\n", i, what, i)
+		}
+		return b.String()
+	}
+	d := newSyncDemo(t, "Journal/清单.md", [3]string{text(""), text("，本机写的"), text("，云端写的")}, persistedConflict{})
+	d.tap("解决冲突")
+	return d
+}
+
+// Nobody waits a minute for hundreds of places.
+func TestMergeTakesManyInAShortTime(t *testing.T) {
+	d := newListDemo(t, 200)
+	m := d.merge()
+	m.chooseRest(1)
+	d.tt.Advance(3 * time.Second)
+	if left := len(m.left()); len(m.places) != 200 || left != 0 || m.held != 0 {
+		t.Fatalf("%d of %d are left, %d are counted", left, len(m.places), m.held)
+	}
+}
+
+// A copy is settled although the sync has a conflict of the same document.
+func TestMergeOfACopyBesideAConflict(t *testing.T) {
+	d := newCopyDemo(t)
+	copyRel := d.a.doc.rel
+	cf := d.a.loadPersistedConflicts()[0]
+	recorded := cf
+	recorded.ConflictCopyPath, recorded.RemoteText = "", strings.Replace(cf.RemoteText, "第四周", "最后一周", 1)
+	d.a.savePersistedConflicts([]persistedConflict{cf, recorded})
+	d.a.trashFile = os.Remove
+	d.tap("合并到原文档")
+	d.tap("采用云端")
+	d.a.openConflict(conflict{source: mergeCloud, space: d.a.doc.space, rel: gitDemoMinutes, cloud: recorded})
+	settleMerge(d.tt)
+	if m := d.merge(); m.decided() != 0 || len(d.a.merges) != 2 {
+		t.Fatalf("%d decided about the other one, of %d", m.decided(), len(d.a.merges))
+	}
+	d.a.openConflict(conflict{source: mergeCloud, space: d.a.doc.space, rel: gitDemoMinutes, cloud: cf})
+	settleMerge(d.tt)
+	d.a.checkDisk()
+	d.tap("完成合并")
+	if got := d.read(gitDemoMinutes); !strings.Contains(got, "十月第四周") || d.exists(copyRel) {
+		t.Fatalf("got %q", got)
+	}
+	if left := d.a.loadPersistedConflicts(); len(left) != 1 || left[0].ConflictCopyPath != "" {
+		t.Fatalf("left %+v", left)
+	}
+	d.tap("下一篇")
+	d.tap("采用云端")
+	d.tap("完成合并")
+	if got := d.read(gitDemoMinutes); !strings.Contains(got, "十月最后一周") || len(d.a.loadPersistedConflicts()) != 0 {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// There is nothing to decide any more, and the repository is busy.
+func TestMergeWithoutAPlaceWhileBusy(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes, gitDemoPicture)
+	d.write(gitDemoMinutes, mergeDemoMinutes[2])
+	d.a.checkDisk()
+	settleGit(d.tt)
+	d.a.gitPanel.busy = gitWorking
+	d.a.modelChanged()
+	d.tap("解决冲突")
+	d.has("两边改的地方不重叠，已经合到一起")
+	if d.offers("完成合并") {
+		t.Fatal("it cannot be saved yet")
+	}
+	d.a.gitPanel.busy = gitIdle
+	d.a.modelChanged()
+	settleMerge(d.tt)
+	d.tap("完成合并")
+	settleGit(d.tt)
+	if n := d.a.gitPanelConflictCount(); n != 1 {
+		t.Fatalf("%d conflicts", n)
+	}
+}
+
+// A copy leads to its original by the name alone. Nothing says over a locked
+// original why it is not merged, so that is told.
+func TestMergeOfACopyIntoALockedDocument(t *testing.T) {
+	const copied = "Journal/周会纪要 (冲突副本 2026-10-15 1347).md"
+	d := newCopyDemo(t)
+	d.write(copied, d.a.doc.text())
+	d.a.savePersistedConflicts(nil)
+	d.a.refreshTree()
+	d.a.state.ActiveSpace().SetReadOnly(gitDemoMinutes, true)
+	d.a.open(copied)
+	settleMerge(d.tt)
+	d.tap("合并到原文档")
+	if d.a.doc.rel != gitDemoMinutes || d.a.openMerge(d.a.doc) != nil || !d.tt.HasText(mergeLockedText) {
+		t.Fatalf("on %s, merging %v: %q", d.a.doc.rel, d.a.openMerge(d.a.doc) != nil, d.tt.Texts())
+	}
+	d.a.setDocumentReadOnly(d.a.doc, false)
+	d.a.open(copied)
+	settleMerge(d.tt)
+	d.tap("合并到原文档")
+	d.merge()
+}
+
+// What the user wrote for a conflict that is not settled is in the versions of
+// the document when ArcMD has closed.
+func TestMergeWhenArcMDCloses(t *testing.T) {
+	const own = "先给内测用户，再给大家用。"
+	d := newMergeDemo(t, gitDemoMinutes)
+	d.tap("解决冲突")
+	d.tap("自己改")
+	d.tt.Type(own)
+	settleMerge(d.tt)
+	closed := d.closing()
+	for range 2 { // it may take two attempts
+		d.a.closeMain(&fakeMainWindow{}, "windows")
+	}
+	if !closed() {
+		t.Fatal("still open")
+	}
+	if n := d.kept(gitDemoMinutes, own); n != 1 {
+		t.Fatalf("%d versions with the text", n)
+	}
+}
+
+// What the user decided about a change to the file is over with it. The next
+// one is asked about from the start.
+func TestMergeOfAnotherConflictWithTheDisk(t *testing.T) {
+	for name, end := range map[string]func(d *gitDemo){
+		"the file's version":    func(d *gitDemo) { d.a.useDisk() },
+		"mine":                  func(d *gitDemo) { d.a.keepMine() },
+		"restored in its place": func(d *gitDemo) { d.must(d.a.doc.write(true)) },
+	} {
+		d := newDiskDemo(t)
+		d.tap("逐处选择")
+		d.tap("采用这里的修改")
+		d.tap("以后再说")
+		end(d)
+		d.a.modelChanged()
+		settleMerge(d.tt)
+		d.lacks("解决冲突", "文件在别处改过")
+
+		d.a.doc.ed.SetSelection(0, 0)
+		d.a.doc.ed.ReplaceText(nil, "又改了")
+		d.write(gitDemoMinutes, "# 别处\n\n完全不同的一篇。\n")
+		d.a.checkDisk()
+		settleMerge(d.tt)
+		d.has("文件在别处改过，这里还有没保存的修改", "用磁盘上的版本", "保留我的修改")
+		d.tap("逐处选择")
+		if m := d.merge(); m.decided() != 0 || len(d.a.merges) != 1 {
+			t.Fatalf("%s: %d decided in one of %d merges", name, m.decided(), len(d.a.merges))
+		}
+	}
+}
+
+// A document that gets locked while the user has to take one side whole stays
+// as it is.
+func TestMergeOfAWholeFileThatGetsLocked(t *testing.T) {
+	d := newGitDemo(t)
+	d.push()
+	other := t.TempDir()
+	d.must(cloneInto(d.bare, other))
+	d.must(os.Remove(filepath.Join(other, gitDemoRoadmap)))
+	gitCommitAt(t, other, "删掉路线图", "", "周远", d.now)
+	d.must(pushFrom(other))
+	d.add(gitDemoRoadmap, "再加一条。\n")
+	d.commit("补充路线图", "", "林夏", d.now)
+	d.show()
+	d.a.gitPull()
+	settleGit(d.tt)
+	d.a.gitResolve(gitDemoRoadmap)
+	settleMerge(d.tt)
+	d.has("「Q4 产品路线图」在远端已经删除，在本机改过")
+
+	d.a.setDocumentReadOnly(d.a.doc, true)
+	d.a.modelChanged()
+	settleMerge(d.tt)
+	d.has("两边都改过，但这篇文档已锁定，解锁后才能合并")
+	_ = d.tt.Click("删掉这个文件")
+	settleGit(d.tt)
+	if !d.exists(gitDemoRoadmap) {
+		t.Fatal("the locked document was deleted")
+	}
+	d.tap("解锁并解决")
+	d.has("「Q4 产品路线图」在远端已经删除，在本机改过")
+	// It counts when it is locked just after that, too.
+	d.must(d.tt.Click("删掉这个文件"))
+	d.a.setDocumentReadOnly(d.a.doc, true)
+	settleGit(d.tt)
+	if !d.exists(gitDemoRoadmap) {
+		t.Fatal("the document was deleted after it was locked")
+	}
+	d.tap("解锁并解决")
+	d.tap("删掉这个文件")
+	settleGit(d.tt)
+	if d.exists(gitDemoRoadmap) || d.a.gitPanel.snap.PendingMerge != nil {
+		t.Fatal("the conflict is still there")
 	}
 }

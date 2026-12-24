@@ -13,8 +13,14 @@ import (
 // changed is in all of them. Columns, views and records are told apart by
 // their ids for that, as many of their lines are the same. The heading and the
 // table are made from the rest and never read back, so they are alike too.
-// base is empty where the two sides have no version in common. Without ok they
-// cannot be put together, and one of them has to be taken whole.
+// base is empty where the two sides have no version in common. Then what only
+// one of them has is in that one alone: it may have been added there, or
+// deleted on the other side.
+// Without ok they cannot be put together, and one of them has to be taken whole.
+//
+// Each line of a schema that ends something has a comma, whether anything
+// follows or not, so that a part can be taken or left out without a change to
+// the one before it. MergedText puts that right in what comes of them.
 func MergeTexts(base, local, remote string) (_, _, _ string, ok bool) {
 	was, err := DecodeDatabaseMarkdown(base)
 	if err != nil {
@@ -28,7 +34,7 @@ func MergeTexts(base, local, remote string) (_, _, _ string, ok bool) {
 	if err != nil {
 		return "", local, remote, false
 	}
-	mergeDatabases(was, here, there)
+	merger{apart: base == ""}.databases(was, here, there)
 	texts := [3]string{base, local, remote}
 	for i, db := range []*Database{was, here, there} {
 		if texts[i] == "" {
@@ -38,11 +44,75 @@ func MergeTexts(base, local, remote string) (_, _, _ string, ok bool) {
 		if err != nil || i > 0 && db.Validate() != nil {
 			return "", local, remote, false
 		}
-		from := strings.Index(texts[i], schemaStartMarker) + len(schemaStartMarker)
-		size := strings.Index(texts[i][from:], schemaEndMarker)
-		texts[i] = withHeading(texts[i][:from]+"\n"+schema+"\n"+texts[i][from+size:], here.Title)
+		texts[i] = withHeading(withSchema(texts[i], withCommas(schema, true)), here.Title)
 	}
 	return withSnapshotOf(texts[0], local), texts[1], withSnapshotOf(texts[2], local), true
+}
+
+// MergedText returns the file for text, which was put together from the lines
+// of local and remote as MergeTexts returned them. What belongs to a column
+// that was left out goes with it, as it does when the user deletes one.
+func MergedText(text, local, remote string) string {
+	text, db := readMerged(text)
+	if db == nil {
+		return text
+	}
+	for _, side := range []string{local, remote} {
+		_, had := readMerged(side)
+		if had == nil {
+			continue
+		}
+		for _, p := range had.Properties {
+			if kept, _ := db.PropertyByID(p.ID); kept != nil {
+				continue
+			}
+			for i := range db.Views {
+				pruneDeletedPropertyFromView(&db.Views[i], p.ID)
+			}
+			for _, r := range db.InlineRows {
+				delete(r.Props, p.ID)
+			}
+		}
+	}
+	if schema, err := encodeSchema(db); err == nil {
+		text = withSchema(text, schema)
+	}
+	return text
+}
+
+// readMerged returns text, the lines of which are from MergeTexts, as a file,
+// and the database in it if there is one.
+func readMerged(text string) (string, *Database) {
+	_, rest, _ := strings.Cut(text, schemaStartMarker)
+	schema, _, _ := strings.Cut(rest, schemaEndMarker)
+	text = withSchema(text, withCommas(strings.Trim(schema, "\n"), false))
+	db, _ := DecodeDatabaseMarkdown(text)
+	return text, db
+}
+
+// withSchema returns text, a database file, with another schema.
+func withSchema(text, schema string) string {
+	before, rest, _ := strings.Cut(text, schemaStartMarker)
+	_, after, found := strings.Cut(rest, schemaEndMarker)
+	if !found {
+		return text
+	}
+	return before + schemaStartMarker + "\n" + schema + "\n" + schemaEndMarker + after
+}
+
+// withCommas returns schema, which has a value or a bracket on each line, with
+// a comma wherever something follows, or with all wherever something ends.
+func withCommas(schema string, all bool) string {
+	lines := strings.Split(schema, "\n")
+	for i := range len(lines) - 1 {
+		line := strings.TrimRight(lines[i], ", \t\r")
+		next := strings.TrimSpace(lines[i+1])
+		if ends := strings.HasPrefix(next, "}") || strings.HasPrefix(next, "]"); !strings.HasSuffix(line, "{") && !strings.HasSuffix(line, "[") && (all || !ends) {
+			line += ","
+		}
+		lines[i] = line
+	}
+	return strings.Join(lines, "\n")
 }
 
 // withHeading returns text with title in its first heading.
@@ -57,10 +127,25 @@ func withHeading(text, title string) string {
 	return strings.TrimSuffix(text, body) + strings.Join(lines, "\n")
 }
 
-// mergeDatabases makes what is decided alike in the three versions.
-func mergeDatabases(base, local, remote *Database) {
+// merger makes what is decided alike in three versions of a database.
+type merger struct {
+	apart bool // what only one side has stays there
+	// The columns that only one side has then. What belongs to one is nothing
+	// to ask about, as it goes with it.
+	columns map[string]bool
+}
+
+func (m merger) databases(base, local, remote *Database) {
+	if m.apart {
+		m.columns = map[string]bool{}
+		for _, p := range slices.Concat(local.Properties, remote.Properties) {
+			here, _ := local.PropertyByID(p.ID)
+			there, _ := remote.PropertyByID(p.ID)
+			m.columns[p.ID] = here == nil || there == nil
+		}
+	}
 	open := local.ActiveView
-	mergeValues(reflect.ValueOf(base).Elem(), reflect.ValueOf(local).Elem(), reflect.ValueOf(remote).Elem())
+	m.values(reflect.ValueOf(base).Elem(), reflect.ValueOf(local).Elem(), reflect.ValueOf(remote).Elem())
 
 	// Which view is open is nothing to ask about, but it has to be one that is
 	// there whatever the user decides.
@@ -80,27 +165,27 @@ func mergeDatabases(base, local, remote *Database) {
 	base.ActiveView, local.ActiveView, remote.ActiveView = open, open, open
 }
 
-// mergeValues makes a part of a database alike in the three versions where
-// that is decided: one side changed it, or both did in the same way.
-func mergeValues(base, local, remote reflect.Value) {
+// values makes a part of a database alike in the three versions where that is
+// decided: one side changed it, or both did in the same way.
+func (m merger) values(base, local, remote reflect.Value) {
 	switch {
 	case sameValue(local, remote):
 		base.Set(local)
-	case sameValue(base, local):
+	case sameValue(base, local) && !m.apart:
 		base.Set(remote)
 		local.Set(remote)
-	case sameValue(base, remote):
+	case sameValue(base, remote) && !m.apart:
 		base.Set(local)
 		remote.Set(local)
 	default:
-		mergeParts(base, local, remote)
+		m.parts(base, local, remote)
 	}
 }
 
 func sameValue(a, b reflect.Value) bool { return reflect.DeepEqual(a.Interface(), b.Interface()) }
 
-// mergeParts looks into what both sides changed.
-func mergeParts(base, local, remote reflect.Value) {
+// parts looks into what is not decided as a whole.
+func (m merger) parts(base, local, remote reflect.Value) {
 	switch local.Kind() {
 	case reflect.Pointer:
 		if local.IsNil() || remote.IsNil() || base.IsNil() && local.Elem().Kind() != reflect.Struct {
@@ -109,14 +194,14 @@ func mergeParts(base, local, remote reflect.Value) {
 		if base.IsNil() {
 			base.Set(reflect.New(base.Type().Elem()))
 		}
-		mergeValues(base.Elem(), local.Elem(), remote.Elem())
+		m.values(base.Elem(), local.Elem(), remote.Elem())
 	case reflect.Struct:
-		mergeFields(base, local, remote)
+		m.fields(base, local, remote)
 	case reflect.Map:
-		mergeMaps(base, local, remote)
+		m.maps(base, local, remote)
 	case reflect.Slice:
 		if local.Type().Elem().Kind() != reflect.String {
-			mergeLists(base, local, remote)
+			m.lists(base, local, remote)
 			return
 		}
 		order := reflect.ValueOf(mergeOrders(base.Interface().([]string), local.Interface().([]string), remote.Interface().([]string)))
@@ -126,7 +211,7 @@ func mergeParts(base, local, remote reflect.Value) {
 	}
 }
 
-func mergeFields(base, local, remote reflect.Value) {
+func (m merger) fields(base, local, remote reflect.Value) {
 	switch here := local.Interface().(type) {
 	case Value: // a part of it means nothing without the others
 		return
@@ -140,7 +225,7 @@ func mergeFields(base, local, remote reflect.Value) {
 	}
 	for i := range local.NumField() {
 		b, l, r := base.Field(i), local.Field(i), remote.Field(i)
-		mergeValues(b, l, r)
+		m.values(b, l, r)
 		switch local.Type().Field(i).Name {
 		case "Width": // of a column, which suits the screen it was set on
 			b.Set(l)
@@ -153,10 +238,10 @@ func mergeFields(base, local, remote reflect.Value) {
 	}
 }
 
-func mergeMaps(base, local, remote reflect.Value) {
-	for _, m := range []reflect.Value{base, local, remote} {
-		if m.IsNil() {
-			m.Set(reflect.MakeMap(m.Type()))
+func (m merger) maps(base, local, remote reflect.Value) {
+	for _, in := range []reflect.Value{base, local, remote} {
+		if in.IsNil() {
+			in.Set(reflect.MakeMap(in.Type()))
 		}
 	}
 	same := func(a, b reflect.Value) bool {
@@ -167,6 +252,7 @@ func mergeMaps(base, local, remote reflect.Value) {
 		switch {
 		case same(here, there):
 			base.SetMapIndex(key, here)
+		case m.apart && !m.columns[key.String()]:
 		case same(was, here):
 			base.SetMapIndex(key, there)
 			local.SetMapIndex(key, there)
@@ -191,9 +277,9 @@ func itemID(item reflect.Value) string {
 	return ""
 }
 
-// mergeLists merges two lists item by item. An item that one side deleted and
-// the other one changed is left to the user.
-func mergeLists(base, local, remote reflect.Value) {
+// lists merges two lists item by item. An item that one side deleted and the
+// other one changed is left to the user.
+func (m merger) lists(base, local, remote reflect.Value) {
 	lists := [3]reflect.Value{base, local, remote}
 	items := map[string]*[3]reflect.Value{}
 	var ids [3][]string
@@ -213,19 +299,25 @@ func mergeLists(base, local, remote reflect.Value) {
 			ids[k] = append(ids[k], id)
 		}
 	}
+	// added puts what one side added into the others.
+	added := func(id string, item reflect.Value) {
+		if !m.apart || m.columns[id] && reflect.Indirect(item).FieldByName("PropertyID").IsValid() {
+			*items[id] = [3]reflect.Value{item, item, item}
+		}
+	}
 	for _, id := range ids[1] {
 		if at := items[id]; at[2].IsValid() {
 			if !at[0].IsValid() {
 				at[0] = reflect.New(local.Type().Elem()).Elem()
 			}
-			mergeValues(at[0], at[1], at[2])
+			m.values(at[0], at[1], at[2])
 		} else if !at[0].IsValid() {
-			at[0], at[2] = at[1], at[1]
+			added(id, at[1])
 		}
 	}
 	for _, id := range ids[2] {
 		if at := items[id]; !at[0].IsValid() && !at[1].IsValid() {
-			at[0], at[1] = at[2], at[2]
+			added(id, at[2])
 		}
 	}
 	for _, id := range ids[0] {

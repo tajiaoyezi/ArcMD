@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 )
 
@@ -70,6 +71,14 @@ func WriteFileAtomicNoSync(path string, data []byte, perm os.FileMode) error {
 // another after a filename availability check.
 func CreateFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return writeAtomic(path, data, perm, true, true)
+}
+
+// IsTemp tells by its name whether path is a file that is being written. It
+// is there for a moment, unless ArcMD was stopped just then.
+func IsTemp(path string) bool {
+	name, ok := strings.CutSuffix(filepath.Base(path), ".tmp")
+	at := strings.LastIndexByte(name, '.')
+	return ok && at > 0 && name[0] == '.' && at+1 < len(name) && strings.Trim(name[at:], ".0123456789") == ""
 }
 
 func writeAtomic(path string, data []byte, perm os.FileMode, exclusive, syncFile bool) error {

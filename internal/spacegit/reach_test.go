@@ -3,6 +3,8 @@ package spacegit
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -306,5 +308,31 @@ func TestPushedCommitsForgetARewrittenRemoteBranch(t *testing.T) {
 	must(t, repo.Storer.SetReference(plumbing.NewHashReference(plumbing.NewRemoteReferenceName("origin", "main"), first)))
 	if tl := timeline(t, a, 20); fmt.Sprint(unpushed(tl)) != "[A1]" || tl.Ahead != 1 {
 		t.Fatalf("the remote dropped A1, got %v ahead=%d", unpushed(tl), tl.Ahead)
+	}
+}
+
+// Another Git program can fetch the rest of a shallow clone at any time.
+func TestRestOfAShallowClone(t *testing.T) {
+	t.Parallel()
+	a, _ := remotePair(t)
+	commitFile(t, a, "two.md", "two\n", "Two")
+	commitFile(t, a, "three.md", "three\n", "Three")
+	push(t, a)
+	st, err := Status(a)
+	must(t, err)
+	b := t.TempDir()
+	_, err = git.PlainClone(b, false, &git.CloneOptions{URL: st.RemoteURL, Depth: 1})
+	must(t, err)
+	if tl := timeline(t, b, 0); tl.Total != 1 {
+		t.Fatalf("shallow: %+v", tl)
+	}
+	must(t, os.CopyFS(filepath.Join(b, ".git", "objects"), os.DirFS(filepath.Join(a, ".git", "objects"))))
+	must(t, os.Remove(filepath.Join(b, ".git", "shallow")))
+	tl := timeline(t, b, 0)
+	if tl.Total != 3 || len(tl.Nodes) != 3 || len(unpushed(tl)) != 0 || !tl.Nodes[0].Reachable {
+		t.Fatalf("whole: %+v", tl)
+	}
+	if n := tl.Nodes[2]; n.Title != "Three" || n.FileCount != 1 {
+		t.Fatalf("the last commit changed three.md, the timeline says %+v", n.Files)
 	}
 }

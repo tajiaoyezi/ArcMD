@@ -222,6 +222,14 @@ func (a *App) saveSideSize() {
 	}
 }
 
+// leaveSide ends what cannot go on when the panel does not show.
+func (a *App) leaveSide() {
+	a.endSideDrag()
+	if !a.sideOpen() {
+		a.gitPanel.question = nil
+	}
+}
+
 // endSideDrag lets go of the edge of the panel where it is.
 func (a *App) endSideDrag() {
 	if a.side.dragging {
@@ -289,6 +297,10 @@ func (a *App) fitSide(free float32) {
 	if free == 0 {
 		return
 	}
+	if !tight && a.side.here != "" && a.rightPanelKind() == rightPanelNone {
+		a.side.here = "" // the assistant has left the room beside the document
+		a.modelChanged()
+	}
 	if free < sideMinDoc {
 		tight = true
 	} else if free >= sideEnoughDoc {
@@ -337,7 +349,11 @@ func (a *App) newSideFrame(base, left, area func() float32) *sideFrame {
 	f.clock = ui.NewAnimated(1, ui.Animation{Duration: sideClockTime, Ease: ui.Linear})
 	f.rise = ui.NewAnimated(1, ui.Animation{Duration: sideRiseTime, Ease: ui.Linear})
 	f.grow = ui.NewAnimated(1, ui.Animation{Duration: sideOpenTime, Ease: sideEase})
-	ui.Watch(func() float32 { a.watchModel(); return a.sideFree(c.Size().Get()) }, func(free, _ float32) { a.fitSide(free) })
+	type room struct {
+		free  float32
+		taken uint8
+	}
+	ui.Watch(func() room { a.watchModel(); return room{a.sideFree(c.Size().Get()), a.rightPanelKind()} }, func(now, _ room) { a.fitSide(now.free) })
 	a.fitSide(ui.Untrack(func() float32 { return a.sideFree(c.Size().Get()) }))
 	ui.Watch(func() bool { a.watchModel(); return a.sideBelow() }, func(below, _ bool) {
 		if below == f.below {
@@ -361,7 +377,7 @@ func (a *App) newSideFrame(base, left, area func() float32) *sideFrame {
 	f.kind = ui.NewSignal(ui.Untrack(a.sideShows))
 	ui.Watch(func() sideKind { a.watchModel(); return a.sideShows() }, func(kind, _ sideKind) {
 		if kind == sideNone {
-			a.endSideDrag()
+			a.leaveSide()
 			return
 		}
 		f.kind.Set(kind)
@@ -398,13 +414,17 @@ func (a *App) newSideFrame(base, left, area func() float32) *sideFrame {
 		return a.side.dragging || !f.open.Settled() || !f.clock.Settled() || !f.grow.Settled()
 	}, func(on, _ bool) { a.side.resizing = on; a.modelChanged() })
 	ui.OnCleanup(func() {
-		a.endSideDrag()
+		a.leaveSide()
 		a.side.resizing = false
 	})
-	// Toasts show above the panel below the document, not over it.
+	// Toasts show above the panel below the document, not over it. Their place
+	// stays in the focus mode, which has no panel.
 	ui.ToastViewport(func(v ui.Element) {
 		v.Style(s.AlignSelf(s.Center), s.MarginTop(s.AutoMargin), s.MarginBottom(func() float32 {
 			_, bottom := f.margins()
+			if a.focus {
+				bottom = sideMargin
+			}
 			return 16 + bottom - sideMargin
 		}))
 	})
@@ -753,10 +773,11 @@ func (l *sideLayout) Place(w, h float32) {
 	l.ask.Place(l.askAt.X, l.askAt.Y, l.askAt.W, l.askAt.H)
 }
 
-// pointAt has the next question point to r, a place in the window.
+// pointAt has the next question point to r, a place in the window. One below
+// the panel's end has no room to be seen.
 func (l *sideLayout) pointAt(r ui.Rect) {
-	origin := l.layer.Bounds()
-	l.askAt = ui.Rect{X: r.X - origin.X, Y: r.Y - origin.Y, W: r.W, H: r.H}
+	in := l.layer.Bounds()
+	l.askAt = ui.Rect{X: r.X - in.X, Y: min(r.Y-in.Y, in.H-r.H), W: r.W, H: r.H}
 	l.layer.Relayout()
 }
 
@@ -785,6 +806,7 @@ func (a *App) sidePanel(f *sideFrame) {
 			if a.side.layout == l {
 				a.side.layout = nil
 			}
+			a.endSideDrag() // who holds the edge does not hear that it goes
 		})
 		layer := ui.Box().Key("side-panel").Style(
 			s.Position(s.Absolute), s.Insets(0),

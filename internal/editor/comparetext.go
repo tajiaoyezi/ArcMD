@@ -521,7 +521,8 @@ func (c *comparer) table(old, new *document.Block, id string) (_ *document.Block
 	uneven := func(pairs [][2]int) bool {
 		return slices.ContainsFunc(pairs, func(p [2]int) bool { return p[0] < 0 || p[1] < 0 })
 	}
-	if (len(document.CoveredCells(old)) > 0 || len(document.CoveredCells(new)) > 0) && (uneven(rows) || uneven(cols)) {
+	covered := document.CoveredCells(new)
+	if (len(document.CoveredCells(old)) > 0 || len(covered) > 0) && (uneven(rows) || uneven(cols)) {
 		return nil, nil
 	}
 	b := new.Clone()
@@ -562,7 +563,10 @@ func (c *comparer) table(old, new *document.Block, id string) (_ *document.Block
 			cell := document.NewBlock("cell", "")
 			cellID := line.ID + "/" + strconv.Itoa(i)
 			switch {
+			case covered[after]: // what was in it shows in the cell over it
+				cell = after.Clone()
 			case before != nil && after != nil:
+				before = spannedCell(old, before, after, row[0], col[0])
 				cell = after.Clone()
 				runs, spans, styles := mergeRuns(before, after)
 				cell.Runs = runs
@@ -593,6 +597,28 @@ func (c *comparer) table(old, new *document.Block, id string) (_ *document.Block
 		b.Children = append(b.Children, line)
 	}
 	return b, notes
+}
+
+// spannedCell is the cell before at row and col of table with what was in all
+// the cells that after takes the place of, as when cells are merged.
+func spannedCell(table, before, after *document.Block, row, col int) *document.Block {
+	cols, rows := document.Span(after)
+	var runs []document.Run
+	for r := row; r < row+rows; r++ {
+		for c := col; c < col+cols; c++ {
+			cell := cellAt(table, r, c)
+			if cell.Text() == "" {
+				continue
+			}
+			if len(runs) > 0 {
+				runs = append(runs, document.Run{Text: "\n"})
+			}
+			runs = append(runs, cell.Runs...)
+		}
+	}
+	before = before.Clone()
+	before.Runs = document.Compact(runs)
+	return before
 }
 
 func cellAt(table *document.Block, row, col int) *document.Block {

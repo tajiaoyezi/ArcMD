@@ -45,6 +45,19 @@ func (a *App) coverFor(d *document) pageCover {
 	return nil
 }
 
+// coverFiles are what the pages in the place of documents load their pictures
+// with.
+func (a *App) coverFiles() []*document {
+	var out []*document
+	for _, m := range a.merges {
+		out = append(out, m.files)
+	}
+	for _, r := range a.reviews() {
+		out = append(out, r.files)
+	}
+	return out
+}
+
 type stripTone uint8
 
 const (

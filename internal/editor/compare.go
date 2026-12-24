@@ -298,15 +298,16 @@ func (c *comparer) markWhole(b *document.Block, kind ChangeKind) {
 func (c *comparer) changed(u comparedUnit) {
 	id := "n" + strconv.Itoa(u.ni)
 	place := Place{Blocks: []string{id}}
-	switch family := comparedFamily(u.new); {
-	case family == "image" && u.old.URL != u.new.URL:
+	family := comparedFamily(u.new)
+	if family == "image" && u.old.URL != u.new.URL {
 		c.pair(u, c.caption(u.old, u.new, "caption:"+id))
-		return
-	case family == "math", family == "diagram":
-		c.pair(u, ComparedSlot{})
 		return
 	}
 	b, notes := c.nestedChanged(u.old, u.new, id)
+	if b == nil && (family == "math" || family == "diagram") {
+		c.pair(u, ComparedSlot{})
+		return
+	}
 	if b == nil {
 		// The two do not fit into one block after all.
 		c.unit(comparedUnit{kind: unitRemoved, old: u.old, oi: u.oi})
@@ -327,10 +328,16 @@ func (c *comparer) changed(u comparedUnit) {
 
 // pair shows the old and the new block side by side.
 func (c *comparer) pair(u comparedUnit, s ComparedSlot) {
-	s.Key = "pair:n" + strconv.Itoa(u.ni)
+	id := "n" + strconv.Itoa(u.ni)
+	s.Key = "pair:" + id
 	s.Old, s.New = c.stampOld(u), c.stampNew(u)
 	c.slot(s)
-	c.place(Place{Slots: []string{s.Key}})
+	place := Place{Slots: []string{s.Key}}
+	if notes := indentNotes(u.old, u.new); len(notes) > 0 {
+		c.slot(ComparedSlot{Key: "note:" + id, Note: joinNotes(notes)})
+		place.Slots = append(place.Slots, "note:"+id)
+	}
+	c.place(place)
 }
 
 // caption is a picture's caption with both versions in it.
@@ -354,22 +361,30 @@ func (c *comparer) nestedChanged(old, new *document.Block, id string) (b *docume
 		if old.Language != new.Language {
 			notes = append(notes, languageLabel(old.Language)+" → "+languageLabel(new.Language))
 		}
-		return c.code(old, new, id), notes
+		b = c.code(old, new, id)
+	case "math", "diagram":
+		if notes = blockNotes(old, new); old.Text() != new.Text() || len(notes) == 0 {
+			return nil, nil
+		}
+		return stamp(new.Clone(), id), notes
 	case "table":
-		return c.table(old, new, id)
+		b, notes = c.table(old, new, id)
 	case "columns":
-		return c.columns(old, new, id)
+		b, notes = c.columns(old, new, id)
 	case "blockquote":
 		b = new.Clone()
 		b.ID, b.Folded, b.Comments = id, false, nil
 		b.Children, notes = c.children(old.Children, new.Children, id)
 		return b, mergeNotes(blockNotes(old, new), notes)
 	case "database":
-		return stamp(new.Clone(), id), databaseNotes(old, new)
+		b, notes = stamp(new.Clone(), id), databaseNotes(old, new)
 	case "text", "raw", "image":
 		return c.text(old, new, id)
 	}
-	return nil, nil
+	if b == nil {
+		return nil, nil
+	}
+	return b, append(notes, indentNotes(old, new)...)
 }
 
 // text is a block of text with both versions in it, and what to say about it
@@ -382,8 +397,11 @@ func (c *comparer) text(old, new *document.Block, id string) (b *document.Block,
 		sp.BlockID = id
 		c.out.Changes.Spans = append(c.out.Changes.Spans, sp)
 	}
-	if b.Kind == "image" {
-		return b, mergeNotes(imageNotes(old, new), notes)
+	switch b.Kind {
+	case "image":
+		return b, mergeNotes(append(imageNotes(old, new), indentNotes(old, new)...), notes)
+	case "raw":
+		return b, append(blockNotes(old, new), notes...)
 	}
 	c.note(id, joinNotes(append(blockNotes(old, new), notes...)))
 	return b, nil
@@ -458,7 +476,9 @@ func (c *comparer) children(old, new []*document.Block, id string) (out []*docum
 func (c *comparer) columns(old, new *document.Block, id string) (b *document.Block, notes []string) {
 	b = new.Clone()
 	b.ID, b.Children = id, nil
-	if len(old.Children) == len(new.Children) && !slices.Equal(old.Widths, new.Widths) {
+	if n, m := len(old.Children), len(new.Children); n != m {
+		notes = append(notes, fmt.Sprintf(i18n.T("%d 栏 → %d 栏"), n, m))
+	} else if !slices.Equal(old.Widths, new.Widths) {
 		notes = append(notes, i18n.T("列宽"))
 	}
 	for i := range max(len(old.Children), len(new.Children)) {
@@ -1145,11 +1165,7 @@ func blockNotes(old, new *document.Block) []string {
 			out = append(out, i18n.T("取消勾选"))
 		}
 	}
-	if old.Indent < new.Indent {
-		out = append(out, i18n.T("增加缩进"))
-	} else if old.Indent > new.Indent {
-		out = append(out, i18n.T("减少缩进"))
-	}
+	out = append(out, indentNotes(old, new)...)
 	if old.Kind == "numbered" && new.Kind == "numbered" && old.Start != new.Start && max(old.Start, new.Start) > 1 {
 		out = append(out, i18n.T("起始编号"))
 	}
@@ -1174,6 +1190,17 @@ func blockNotes(old, new *document.Block) []string {
 		}
 	}
 	return out
+}
+
+// indentNotes says whether a block moved into or out of what holds it.
+func indentNotes(old, new *document.Block) []string {
+	switch {
+	case old.Indent < new.Indent:
+		return []string{i18n.T("增加缩进")}
+	case old.Indent > new.Indent:
+		return []string{i18n.T("减少缩进")}
+	}
+	return nil
 }
 
 // databaseNotes says what changed about where a database is shown. Its records

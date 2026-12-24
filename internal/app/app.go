@@ -163,6 +163,7 @@ type App struct {
 	split           *splitGroup
 	paneNavigation  bool
 	documentContext int
+	selectedDoc     *document // what doc is outside of withDocument
 	splitResizing   bool
 	dockSliding     bool
 	sessions        map[string]*spaceSession
@@ -982,13 +983,6 @@ func (a *App) closeMain(w mainWindow, goos string) bool {
 	}
 	quitting := a.quitting
 	again := func() { a.retryCloseMain(w, goos, quitting) }
-	if a.waitForGit(again) {
-		a.notify("Git 还在改写文件，做完以后会自动关闭。")
-		if w != nil {
-			a.showMain(w)
-		}
-		return false
-	}
 	if a.autosaveEnabled() {
 		if !a.flush() {
 			if w != nil {
@@ -1009,6 +1003,16 @@ func (a *App) closeMain(w mainWindow, goos string) bool {
 		a.saveState()
 	}
 	a.flushReadingPositions()
+	a.recordMerges()
+	// This comes after everything is saved: when the user logs out, the window
+	// closes whatever the answer is.
+	if a.waitForGit(again) {
+		a.notify("Git 还在改写文件，做完以后会自动关闭。")
+		if w != nil {
+			a.showMain(w)
+		}
+		return false
+	}
 	a.cancelPDF()
 	a.cancelLongImage()
 	a.cancelDOCX()
@@ -1466,6 +1470,7 @@ func (a *App) showIn(sp *space.Space, rel string, shown ...func(*document)) bool
 	if sp == nil {
 		return false
 	}
+	a.showDraft(sp, rel)
 	then := func(d *document) {
 		a.reviewAsked++
 		d.review, a.homeReview = nil, nil // opened again, it is there to be written
@@ -1713,7 +1718,7 @@ func (a *App) goHistory(step int) {
 	if !a.confirmLeaveDocs(a.leavingCurrentDoc(), func() { a.goHistory(step) }) {
 		return
 	}
-	for a.canGo(step) {
+	for a.canGo(step) && !a.unsaved.open {
 		a.at += step
 		p := a.history[a.at]
 		if a.state.Get(p.space) == nil {
@@ -1740,6 +1745,10 @@ func (a *App) goHistory(step int) {
 			a.navDir, a.navAt = step, time.Time{}
 			return
 		}
+	}
+	if a.unsaved.open { // about what was written in the space it went to
+		a.at -= step
+		a.unsaved.proceed = func() { a.goHistory(step) }
 	}
 }
 
@@ -2285,6 +2294,7 @@ func (a *App) switchSpaceOnly(id string) bool {
 	if a.carrying == nil && a.carried == nil {
 		a.clearPicks("")
 	}
+	a.reviewAsked++
 	a.finishSpaceEdit()
 	a.closeWhatsNew()
 	a.home.closeOverlays()

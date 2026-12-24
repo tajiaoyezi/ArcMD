@@ -1,10 +1,12 @@
 package spacegit
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -169,7 +171,11 @@ func BuildAuth(cfg RemoteConfig) (transport.AuthMethod, error) {
 			return gitssh.NewPublicKeys(user, []byte(cfg.SSHKeyPEM), cfg.SSHPassphrase)
 		}
 		if strings.TrimSpace(cfg.SSHKeyPath) != "" {
-			return gitssh.NewPublicKeysFromFile(user, ExpandHomePath(cfg.SSHKeyPath), cfg.SSHPassphrase)
+			keys, err := gitssh.NewPublicKeysFromFile(user, ExpandHomePath(cfg.SSHKeyPath), cfg.SSHPassphrase)
+			if err != nil {
+				return nil, fmt.Errorf("private key: %w", err)
+			}
+			return keys, nil
 		}
 		return nil, errors.New("SSH key path or PEM is required")
 	default:
@@ -392,10 +398,11 @@ func Pull(ctx context.Context, root string, cfg RemoteConfig) (PullResult, error
 	if ref == nil {
 		return PullResult{AlreadyUpToDate: true, NoBranch: true, Others: remoteBranches(repo, remote)}, nil
 	}
-	switch {
-	case reachable(repo, root+"\x00head", []plumbing.Hash{head.Hash()})[ref.Hash()]:
+	if reachable(repo, root+"\x00head", []plumbing.Hash{head.Hash()})[ref.Hash()] {
 		return PullResult{AlreadyUpToDate: true}, nil
-	case reachable(repo, root+"\x00upstream", []plumbing.Hash{ref.Hash()})[head.Hash()]:
+	}
+	history := reachable(repo, root+"\x00upstream", []plumbing.Hash{ref.Hash()})
+	if history[head.Hash()] {
 		if _, err := moveTo(root, repo, wt, head.Name(), ref.Hash()); err != nil {
 			return PullResult{}, err
 		}
@@ -409,20 +416,13 @@ func Pull(ctx context.Context, root string, cfg RemoteConfig) (PullResult, error
 	if err != nil {
 		return PullResult{}, err
 	}
-	bases, err := local.MergeBase(theirs)
-	if err != nil || len(bases) == 0 {
-		if cut, serr := repo.Storer.Shallow(); serr == nil && len(cut) > 0 {
-			return PullResult{}, ErrShallow
-		}
-	}
-	if err != nil {
-		return PullResult{}, err
-	}
 	base := map[string]object.TreeEntry{}
-	if len(bases) > 0 {
-		if base, err = commitFiles(repo, bases[0].Hash); err != nil {
+	if common := mergeBase(repo, head.Hash(), history); common != nil {
+		if base, err = commitFiles(repo, common.Hash); err != nil {
 			return PullResult{}, err
 		}
+	} else if cut, err := repo.Storer.Shallow(); err != nil || len(cut) > 0 {
+		return PullResult{}, cmp.Or(err, ErrShallow)
 	}
 	return mergeCommits(root, repo, wt, base, local, theirs, remote+"/"+from, branch)
 }
@@ -480,92 +480,45 @@ func mergeCommits(root string, repo *git.Repository, wt *git.Worktree, base map[
 	if err != nil {
 		return PullResult{}, err
 	}
-	var changes []fileChange
+	here, there := sameNames(base, mine, their)
+	var changes, runs []fileChange
 	var conflicts []MergeConflict
 	var tables []string
 	for _, rel := range allPaths(base, mine, their) {
 		b, l, r := base[rel], mine[rel], their[rel]
-		// Only local changed relative to base, or both the same way: keep local.
-		if l == r || r == b {
-			continue
-		}
-		ch, err := changeOf(rel, l, r)
+		to, cf, err := mergeFile(repo, rel, b, l, r)
 		if err != nil {
 			return PullResult{}, err
 		}
-		// Only remote changed relative to base.
-		if l == b {
-			changes = append(changes, ch)
-			continue
+		if cf != nil {
+			cf.RemotePath = there[rel]
+			conflicts = append(conflicts, *cf)
 		}
-		// Nobody can be asked about these.
-		if isIgnoredPath(rel) || l.Mode == filemode.Submodule || r.Mode == filemode.Submodule {
-			continue
-		}
-		if l.Mode != b.Mode {
-			ch.to.Mode = l.Mode
-		}
-		if l.Hash == r.Hash {
-			if ch.to != l {
-				changes = append(changes, ch)
-			}
-			continue
-		}
-
-		// Both sides changed: handle binary conflict without destroying binary bytes, or 3-way text merge.
-		// A drawing is text, but lines of both sides put together are no drawing.
-		cf := MergeConflict{Path: rel, Binary: vault.IsWhiteboard(rel), LocalExists: !l.Hash.IsZero(), RemoteExists: !r.Hash.IsZero()}
-		var texts [3]string
-		inUTF8 := true
-		for i, e := range []object.TreeEntry{b, l, r} {
-			data, err := readBlob(repo, e.Hash)
-			if err != nil {
-				return PullResult{}, err
-			}
-			cf.Binary = cf.Binary || e.Mode == filemode.Symlink || isBinaryBytes(data)
-			inUTF8 = inUTF8 && utf8.Valid(data)
-			texts[i] = string(data)
-		}
-		sides := texts
-		if vault.IsDatabase(rel) && !cf.Binary && cf.LocalExists && cf.RemoteExists {
-			var ok bool
-			texts[0], texts[1], texts[2], ok = database.MergeTexts(texts[0], texts[1], texts[2])
-			cf.Binary = !ok || !inUTF8
+		table := vault.IsDatabase(rel) && !l.Hash.IsZero() && !r.Hash.IsZero() && l.Hash != b.Hash && r.Hash != b.Hash && l.Hash != r.Hash
+		if table {
 			tables = append(tables, rel)
 		}
-		// A document one side deleted has no text to merge with.
-		if !cf.Binary && cf.LocalExists && cf.RemoteExists {
-			sess := merge.NewSession(texts[0], texts[1], texts[2])
-			sess.ApplyNonConflicting()
-			if sess.UnresolvedConflicts() == 0 {
-				var opens error
-				if strings.EqualFold(filepath.Ext(rel), ".arcmd") {
-					// An old .arcmd document cannot be opened with a block in it
-					// twice, which both moved.
-					_, opens = document.Decode(sess.ResultText())
-				}
-				if opens == nil {
-					if ch.to.Hash, err = writeBlob(repo, []byte(merge.WithLineEndingsOf(sess.ResultText(), sides[1]))); err != nil {
-						return PullResult{}, err
-					}
-					changes = append(changes, ch)
-					continue
-				}
+		old, renamed := here[rel]
+		switch {
+		case renamed:
+			changes = append(changes, fileChange{rel: old, from: l})
+			if !to.Hash.IsZero() {
+				changes = append(changes, fileChange{rel: rel, to: to})
 			}
+		case to == l && !table:
+		case cf != nil: // whether a script can be run is no part of what has to be decided
+			runs = append(runs, fileChange{rel: rel, from: l, to: to})
+		default:
+			changes = append(changes, fileChange{rel: rel, from: l, to: to})
 		}
-		// The conflicts are kept as JSON, which holds no other encoding.
-		if cf.Binary = cf.Binary || !inUTF8; !cf.Binary {
-			cf.BaseText, cf.LocalText, cf.RemoteText = sides[0], sides[1], sides[2]
-			cf.Snippets = extractConflictSnippets(texts[0], texts[1], texts[2], 4)
-		}
-		conflicts = append(conflicts, cf)
 	}
 
 	listed, err := repo.Storer.Index()
 	if err != nil {
 		return PullResult{}, err
 	}
-	undo, err := applyChanges(root, repo, wt, changes)
+	all := append(changes, runs...)
+	undo, err := applyChanges(root, repo, wt, all)
 	if err != nil {
 		return PullResult{}, err
 	}
@@ -581,7 +534,14 @@ func mergeCommits(root string, repo *git.Repository, wt *git.Worktree, base map[
 		for _, ch := range changes {
 			pm.wrote(ch)
 		}
-		if err := savePendingMerge(root, pm); err != nil {
+		// The disk does not show all of it: some files are ignored, and Windows
+		// has no executable ones.
+		err := indexChanges(repo, all)
+		if err == nil {
+			err = savePendingMerge(root, pm)
+		}
+		if err != nil {
+			_ = repo.Storer.SetIndex(listed)
 			undo()
 			return PullResult{}, err
 		}
@@ -589,9 +549,9 @@ func mergeCommits(root string, repo *git.Repository, wt *git.Worktree, base map[
 	}
 
 	// All files merged cleanly: stage and create a two-parent merge commit.
-	refreshTables(root, repo, tables, changes)
+	refreshTables(root, repo, tables, all)
 	var made plumbing.Hash
-	if err = indexChanges(repo, changes); err == nil {
+	if err = indexChanges(repo, all); err == nil {
 		name, email := authorFromRepo(repo)
 		sig := &object.Signature{Name: name, Email: email, When: time.Now()}
 		made, err = writeCommit(repo, fmt.Sprintf("Merge %s into %s", from, branch), sig, []plumbing.Hash{local.Hash, theirs.Hash})
@@ -602,6 +562,149 @@ func mergeCommits(root string, repo *git.Repository, wt *git.Worktree, base map[
 		return PullResult{}, err
 	}
 	return PullResult{AutoMerged: true, CommitHash: made.String()}, nil
+}
+
+// mergeFile merges the versions b, l and r of a file, that of the common commit
+// and those of both sides, and returns what the file becomes. With a conflict
+// that is what it holds now.
+func mergeFile(repo *git.Repository, rel string, b, l, r object.TreeEntry) (object.TreeEntry, *MergeConflict, error) {
+	// Only local changed relative to base, or both the same way: keep local.
+	if l == r || r == b {
+		return l, nil, nil
+	}
+	ch, err := changeOf(rel, l, r)
+	if err != nil {
+		return l, nil, err
+	}
+	// Only remote changed relative to base.
+	if l == b {
+		return r, nil, nil
+	}
+	// Nobody can be asked about these.
+	if isIgnoredPath(rel) || l.Mode == filemode.Submodule || r.Mode == filemode.Submodule {
+		return l, nil, nil
+	}
+	to := ch.to
+	if l.Mode != b.Mode {
+		to.Mode = l.Mode
+	}
+	if l.Hash == r.Hash {
+		return to, nil, nil
+	}
+
+	// Both sides changed: handle binary conflict without destroying binary bytes, or 3-way text merge.
+	// A drawing is text, but lines of both sides put together are no drawing.
+	cf := &MergeConflict{Path: rel, Binary: vault.IsWhiteboard(rel), LocalExists: !l.Hash.IsZero(), RemoteExists: !r.Hash.IsZero()}
+	var texts [3]string
+	inUTF8 := true
+	for i, e := range []object.TreeEntry{b, l, r} {
+		data, err := readBlob(repo, e.Hash)
+		if err != nil {
+			return l, nil, err
+		}
+		cf.Binary = cf.Binary || e.Mode == filemode.Symlink || isBinaryBytes(data)
+		inUTF8 = inUTF8 && utf8.Valid(data)
+		texts[i] = string(data)
+	}
+	sides := texts
+	// A document one side deleted has no text to merge with.
+	both := !cf.Binary && cf.LocalExists && cf.RemoteExists
+	if both && vault.IsDatabase(rel) {
+		var ok bool
+		texts[0], texts[1], texts[2], ok = database.MergeTexts(texts[0], texts[1], texts[2])
+		cf.Binary = !ok || !inUTF8
+	}
+	if both && !cf.Binary {
+		sess := merge.NewSession(texts[0], texts[1], texts[2])
+		sess.ApplyNonConflicting()
+		if sess.UnresolvedConflicts() == 0 {
+			text := sess.ResultText()
+			var opens error
+			if strings.EqualFold(filepath.Ext(rel), ".arcmd") {
+				// An old .arcmd document cannot be opened with a block in it
+				// twice, which both moved.
+				_, opens = document.Decode(text)
+			} else if vault.IsDatabase(rel) {
+				text = database.MergedText(text, texts[1], texts[2])
+			}
+			if opens == nil {
+				to.Hash, err = writeBlob(repo, []byte(merge.WithLineEndingsOf(text, sides[1])))
+				return to, nil, err
+			}
+		}
+	}
+	// The conflicts are kept as JSON, which holds no other encoding.
+	if cf.Binary = cf.Binary || !inUTF8; cf.Binary {
+		return l, cf, nil
+	}
+	cf.BaseText, cf.LocalText, cf.RemoteText = sides[0], sides[1], sides[2]
+	cf.Snippets = extractConflictSnippets(texts[0], texts[1], texts[2], 4)
+	if both {
+		return object.TreeEntry{Mode: to.Mode, Hash: l.Hash}, cf, nil
+	}
+	return l, cf, nil
+}
+
+// sameNames has every file go by one name in the versions that are to be
+// merged. Names that differ only in case are one file on most disks: a side may
+// have renamed it, or a folder on the way to it. That counts, and what both
+// sides did as in mine. It returns what files of mine and of their were called
+// that have another name now.
+func sameNames(base, mine, their map[string]object.TreeEntry) (here, there map[string]string) {
+	b, l, r := spellings(base), spellings(mine), spellings(their)
+	name := func(key, part string) string {
+		bp, inBase := b[key]
+		lp, inMine := l[key]
+		rp, inTheir := r[key]
+		switch {
+		case inBase && bp == "" || inMine && lp == "" || inTheir && rp == "":
+			return part // there are two of them
+		case inMine && lp != bp:
+			return lp
+		case inTheir && rp != bp:
+			return rp
+		}
+		return part
+	}
+	rename := func(files map[string]object.TreeEntry) map[string]string {
+		were := map[string]string{}
+		for _, rel := range allPaths(files) {
+			key, parts := "", strings.Split(rel, "/")
+			for i, part := range parts {
+				key += "/" + strings.ToLower(part)
+				parts[i] = name(key, part)
+			}
+			if is := strings.Join(parts, "/"); is != rel {
+				were[is] = rel
+			}
+		}
+		moved := map[string]object.TreeEntry{}
+		for is, rel := range were {
+			moved[is] = files[rel]
+			delete(files, rel)
+		}
+		maps.Copy(files, moved)
+		return were
+	}
+	rename(base)
+	return rename(mine), rename(their)
+}
+
+// spellings returns what files calls each folder and file, by its whole path in
+// lower case. Where that is not one name, it is "".
+func spellings(files map[string]object.TreeEntry) map[string]string {
+	names := map[string]string{}
+	for rel := range files {
+		key := ""
+		for part := range strings.SplitSeq(rel, "/") {
+			key += "/" + strings.ToLower(part)
+			if was, ok := names[key]; ok && was != part {
+				part = ""
+			}
+			names[key] = part
+		}
+	}
+	return names
 }
 
 // refreshTables writes the tables of the databases rels anew, now that their
@@ -633,7 +736,7 @@ func refreshTables(root string, repo *git.Repository, rels []string, changes []f
 				continue
 			}
 			now := &diskFile{info: fresh.written, data: []byte(text)}
-			if to, err := now.store(repo, &index.Entry{Mode: ch.to.Mode, Hash: ch.to.Hash}); err == nil {
+			if to, err := now.store(repo, &index.Entry{Mode: ch.to.Mode, Hash: ch.to.Hash}, false); err == nil {
 				ch.to, ch.written = object.TreeEntry{Mode: ch.to.Mode, Hash: to.Hash}, fresh.written
 			}
 		}

@@ -3,6 +3,7 @@ package merge
 import (
 	"fmt"
 	"math/rand"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -27,13 +28,23 @@ func TestFrontMatter(t *testing.T) {
 }
 
 func TestProperties(t *testing.T) {
-	props, ok := Properties([]string{"# mine", "tags:", "- a", "- b: c", "note: |", "  x: 1", "", "# more", "url: http://a"})
-	want := []Property{{"", []string{"# mine"}}, {"tags", []string{"tags:", "- a", "- b: c"}}, {"note", []string{"note: |", "  x: 1", "", "# more"}}, {"url", []string{"url: http://a"}}}
-	if !ok || fmt.Sprint(props) != fmt.Sprint(want) {
-		t.Fatalf("got %v %q", ok, props)
+	props, ok := Properties([]string{
+		"", "# mine", "", "tags:", "- a", "", "# in the list", "- b: c", "note: |", "  # text", "", "#", "#",
+		"url : http://a", "http://goes.on", "'at': 12:30",
+	})
+	want := []Property{
+		{"", []string{""}, false}, {"# mine", []string{"# mine", ""}, true},
+		{"tags", []string{"tags:", "- a", "", "# in the list", "- b: c"}, false},
+		{"note", []string{"note: |", "  # text", ""}, false}, {"#", []string{"#"}, true}, {"#\x00", []string{"#"}, true},
+		{"url", []string{"url : http://a", "http://goes.on"}, false}, {"at", []string{"'at': 12:30"}, false},
 	}
-	if _, ok := Properties([]string{"a: 1", "b: 2", "a: 3"}); ok {
-		t.Fatal("a name stands for two properties")
+	if !ok || !reflect.DeepEqual(props, want) {
+		t.Fatalf("got %v %+v\nwant %+v", ok, props, want)
+	}
+	for _, second := range []string{"a: 3", "a : 3", `"a": 3`} {
+		if _, ok := Properties([]string{"a: 1", "b: 2", second}); ok {
+			t.Fatalf("a name stands for two properties: %s", second)
+		}
 	}
 }
 
@@ -59,8 +70,11 @@ func TestThreeWayProperties(t *testing.T) {
 		{"another order here only", "a: 1\nb: 1", "b: 1\na: 1", "a: 1\nb: 1", "b: 1\na: 1", ""},
 		{"none before", "", "a: 1", "b: 2", "a: 1\nb: 2", ""},
 		{"none before and the same one", "", "a: 1\nb: 1", "a: 2", "b: 1", "a: 1 | a: 2"},
-		{"none any more", "a: 1", "", "a: 2", "", " | ---\na: 2\n---"},
+		{"none any more", "a: 1", "", "a: 2", "", " | ---\na: 2\n---\n"}, // with the blank line below
 		{"a name twice", "a: 1\na: 2", "a: 1\na: 3", "a: 1\na: 2", "a: 1\na: 3", ""},
+		{"a comment below", "a: 1\n# b\nb: 1", "# b\nb: 1", "a: 2\n# b\nb: 1", "a: 1\n# b\nb: 1", " | a: 2"},
+		{"a comment above", "a: 1\n# b\nb: 1", "a: 1\n# b", "a: 1\n# b\nb: 2", "a: 1\n# b\nb: 1", " | b: 2"},
+		{"written in another way", "a: 1", "a: 1\nb : 1", "a: 1\nb: 2", "a: 1", "b : 1 | b: 2"},
 	} {
 		s := NewSession(doc(c.base), doc(c.local), doc(c.remote))
 		s.ApplyNonConflicting()
@@ -91,8 +105,32 @@ func TestThreeWayProperties(t *testing.T) {
 	}
 	s = NewSession("", doc("tags:\n- a"), doc("tags:\n- b\ntopics:\n- a"))
 	s.ApplyNonConflicting()
-	if got := s.UnresolvedConflicts(); got != 1 || !slices.Equal(s.Chunks[1].LeftLines, []string{"tags:", "- a"}) || !slices.Equal(s.Chunks[1].RightLines, []string{"tags:", "- b"}) {
+	if got := s.UnresolvedConflicts(); got != 2 || !slices.Equal(s.Chunks[1].LeftLines, []string{"tags:", "- a"}) || !slices.Equal(s.Chunks[1].RightLines, []string{"tags:", "- b"}) ||
+		len(s.Chunks[2].LeftLines) > 0 || !slices.Equal(s.Chunks[2].RightLines, []string{"topics:", "- a"}) {
 		t.Fatalf("%d conflicts: %+v", got, s.Chunks)
+	}
+}
+
+// The YAML that one side deleted is told of by itself, though both changed what
+// stands right below. Its blank line goes with it, and comes with new YAML.
+func TestPlacesBelowDeletedFrontMatter(t *testing.T) {
+	const yaml = "---\nicon: a\n---\n\n"
+	parts, _ := Places(yaml+"# Title\n\nEnd.\n", yaml+"# Title here\n\nEnd.\n", "# Title there\n\nEnd.\n", testMarkdownBlocks)
+	if len(parts) != 3 || len(parts[0].Lines) > 0 || len(parts[0].Merged) != 1 || JoinLines(parts[0].Merged[0].Base, true) != yaml || !parts[1].Conflict || !slices.Equal(parts[1].Local, []string{"# Title here"}) {
+		t.Errorf("deleted: %+v", parts)
+	}
+	parts, _ = Places("# Title\n\nEnd.\n", yaml+"# Title here\n\nEnd.\n", "# Title there\n\nEnd.\n", testMarkdownBlocks)
+	if len(parts) != 3 || JoinLines(parts[0].Lines, true) != yaml || !parts[1].Conflict || !slices.Equal(parts[1].Local, []string{"# Title here"}) {
+		t.Errorf("added: %+v", parts)
+	}
+}
+
+// What was deleted between two properties that both changed is told of, too.
+func TestPlacesBetweenProperties(t *testing.T) {
+	parts, _ := Places("---\na: 1\nb: 1\nc: 1\n---\n", "---\na: 2\nc: 2\n---\n", "---\na: 3\nb: 1\nc: 3\n---\n", testPageBlocks)
+	if len(parts) != 5 || !parts[1].Conflict || !parts[3].Conflict || len(parts[2].Lines) > 0 ||
+		!reflect.DeepEqual(parts[2].Merged, []MergedChange{{Origin: OriginLocal, Base: []string{"b: 1"}}}) {
+		t.Fatalf("got %+v", parts)
 	}
 }
 
@@ -110,11 +148,14 @@ func TestPlacesRandomizedFrontMatter(t *testing.T) {
 	}
 	property := func() Property {
 		name := string(rune('a' + rng.Intn(6)))
+		if rng.Intn(5) == 0 {
+			return Property{"", []string{"# " + name}, true}
+		}
 		lines := []string{fmt.Sprintf("%s: %d", name, rng.Intn(4))}
 		for range rng.Intn(3) {
 			lines = append(lines, fmt.Sprintf("  - %d", rng.Intn(3)))
 		}
-		return Property{name, lines}
+		return Property{name, lines, false}
 	}
 	change := func(props []Property) []Property {
 		props = slices.Clone(props)
@@ -123,8 +164,8 @@ func TestPlacesRandomizedFrontMatter(t *testing.T) {
 			switch op := rng.Intn(12); {
 			case op == 0:
 				return nil
-			case op < 5 && at < len(props):
-				props[at] = Property{props[at].Name, append([]string{props[at].Name + ": new" + fmt.Sprint(rng.Intn(3))}, props[at].Lines[1:]...)}
+			case op < 5 && at < len(props) && !props[at].Comment:
+				props[at] = Property{props[at].Name, append([]string{props[at].Name + ": new" + fmt.Sprint(rng.Intn(3))}, props[at].Lines[1:]...), false}
 			case op < 7 && at < len(props):
 				props = slices.Delete(props, at, at+1)
 			case op == 7 && at < len(props):
@@ -151,9 +192,13 @@ func TestPlacesRandomizedFrontMatter(t *testing.T) {
 		if rng.Intn(8) == 0 {
 			base = ""
 		}
-		parts, nl := Places(base, local, remote, testMarkdownBlocks)
+		blocks := testMarkdownBlocks
+		if trial%2 == 0 {
+			blocks = testPageBlocks
+		}
+		parts, nl := Places(base, local, remote, blocks)
 		t.Run(fmt.Sprintf("trial_%03d", trial), func(t *testing.T) {
-			checkPlacesInvariants(t, base, local, remote, testMarkdownBlocks, parts, nl)
+			checkPlacesInvariants(t, base, local, remote, blocks, parts, nl)
 		})
 	}
 }

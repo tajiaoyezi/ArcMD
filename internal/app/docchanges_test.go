@@ -1,14 +1,23 @@
 package app
 
 import (
+	"bytes"
 	"cmp"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/database"
 	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -701,21 +710,166 @@ func TestReviewShowsTheLastReading(t *testing.T) {
 
 // The versions of a file come while the user is somewhere else already.
 func TestReviewThatComesTooLate(t *testing.T) {
-	for name, meanwhile := range map[string]func(d *gitDemo){
-		"another document": func(d *gitDemo) { d.a.open("Welcome.md") },
-		"a conflict":       func(d *gitDemo) { d.a.gitResolve(gitDemoMinutes) },
+	for name, c := range map[string]struct {
+		home      bool // no document shows
+		meanwhile func(d *gitDemo)
+	}{
+		"another document": {false, func(d *gitDemo) { d.a.open("Welcome.md") }},
+		"a conflict":       {false, func(d *gitDemo) { d.a.gitResolve(gitDemoMinutes) }},
+		"the home":         {false, func(d *gitDemo) { d.a.openSpaceHome() }},
+		"the home again":   {true, func(d *gitDemo) { d.a.openSpaceHome() }},
+		"there and back": {true, func(d *gitDemo) {
+			here := d.a.state.ActiveSpace()
+			d.a.switchSpace(d.another("Work").ID)
+			d.a.switchSpace(here.ID)
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := newMergeDemo(t, gitDemoMinutes)
+			if c.home {
+				d.a.openSpaceHome()
+				d.settle()
+			}
 			release := d.held()
 			d.a.gitReview(gitDemoRoadmap, d.at("更新灰度范围"))
-			meanwhile(d)
+			c.meanwhile(d)
 			settleMerge(d.tt)
 			was, merges := d.a.doc, d.a.openMerge(d.a.doc)
 			release()
-			d.noReview()
-			if d.a.doc != was || d.a.openMerge(was) != merges {
-				t.Fatalf("the page went to %q", d.a.doc.rel)
+			if d.a.reviewFor(d.a.doc) != nil || d.a.doc != was || d.a.openMerge(was) != merges {
+				t.Fatalf("something else shows: %q", d.tt.Texts())
+			}
+		})
+	}
+}
+
+// The home of the space comes when it is asked for, also in the place of what
+// was changed about a file that is not there.
+func TestReviewLeavesTheHome(t *testing.T) {
+	d := newDocDemo(t)
+	d.a.openSpaceHome()
+	d.a.gitReview(gitDemoOld, "")
+	d.settle()
+	d.has("已经删除，提交以后其他人那里也会删除")
+	d.a.openSpaceHome()
+	d.settle()
+	if d.a.homeReview != nil || d.a.doc != nil {
+		t.Fatalf("the home does not show: %q", d.tt.Texts())
+	}
+}
+
+// Git gives files the line endings of Windows there. Without another change
+// they are what the last commit has.
+func TestReviewEndsWithLineEndingsOfWindows(t *testing.T) {
+	d := newDocDemo(t)
+	d.write(gitDemoRoadmap, strings.ReplaceAll(d.read(gitDemoRoadmap)+"\n又一条。\n", "\n", "\r\n"))
+	d.a.checkDisk()
+	d.a.refreshGitState(true)
+	d.settle()
+	d.a.gitReview(gitDemoRoadmap, "")
+	d.settle()
+	d.review()
+	d.fill("提交说明", "补一条")
+	d.click("提交")
+	d.settle()
+	if n := len(d.a.gitPanel.snap.Changes); n != 0 {
+		t.Fatalf("%d files are left", n)
+	}
+	d.noReview()
+}
+
+// The list of commits may not reach back any more to the one that shows.
+func TestReviewGoesBackFurtherThanTheList(t *testing.T) {
+	d := newDocDemo(t)
+	old := d.at("更新灰度范围")
+	d.a.gitReview(gitDemoRoadmap, old)
+	d.settle()
+	d.review()
+	d.a.closeGitPanel()
+	d.a.gitPanel.limit = 3
+	d.a.refreshGitPanel()
+	d.settle()
+	if d.a.gitPanel.node(old) != nil {
+		t.Fatal("the list still has it")
+	}
+	d.press("回到这个版本")
+	d.settle()
+	d.press("提交并回到这个版本")
+	d.settle()
+	if p := &d.a.gitPanel; p.snap.HeadHash != old {
+		t.Fatalf("it is at %+v", p.snap)
+	}
+}
+
+// A picture from the network may come when the page is there already, also one
+// that another page asked for.
+func TestReviewShowsAPictureThatComesLater(t *testing.T) {
+	red := image.NewRGBA(image.Rect(0, 0, 64, 48))
+	draw.Draw(red, red.Bounds(), image.NewUniform(color.RGBA{230, 20, 20, 255}), image.Point{}, draw.Src)
+	var picture bytes.Buffer
+	if err := png.Encode(&picture, red); err != nil {
+		t.Fatal(err)
+	}
+	const rel = "远程图片.md"
+	for name, c := range map[string]struct {
+		change [2]string
+		open   bool // its document shows first
+	}{
+		"in the text":               {[2]string{"最后一段", "改过的一段"}, false},
+		"side by side":              {[2]string{"/a.png", "/b.png"}, false},
+		"asked for by the document": {[2]string{"最后一段", "改过的一段"}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			release := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				<-release
+				w.Header().Set("Content-Type", "image/png")
+				_, _ = w.Write(picture.Bytes())
+			}))
+			defer srv.Close()
+			d := newDocDemo(t)
+			d.a.pluginsUI.httpClient = srv.Client()
+			old := "# 远程图片\n\n第一段。\n\n![图](" + srv.URL + "/a.png)\n\n最后一段。\n"
+			d.write(rel, old)
+			d.commit("图", "", "林夏", d.now)
+			d.write(rel, strings.Replace(old, c.change[0], c.change[1], 1))
+			d.a.refreshTree()
+			d.a.refreshGitState(true)
+			d.settle()
+			posted := make(chan func(), 64)
+			d.a.search.async, d.a.runAsync = true, func(fn func()) { posted <- fn }
+			defer func() { d.a.search.async, d.a.runAsync = false, nil }()
+			if c.open {
+				d.a.open(rel)
+				d.tt.Frame()
+			}
+			d.a.gitReview(rel, "")
+			for range 5 {
+				d.tt.Frame()
+			}
+			shows := func() (points int) {
+				img := d.tt.Image()
+				for i := 0; i < len(img.Pix); i += 4 {
+					if img.Pix[i] > 200 && img.Pix[i+1] < 40 && img.Pix[i+2] < 40 {
+						points++
+					}
+				}
+				return points
+			}
+			if d.review(); shows() > 1000 {
+				t.Fatal("the picture is there already")
+			}
+			close(release)
+			for shows() < 1000 {
+				select {
+				case fn := <-posted:
+					fn()
+					for range 3 {
+						d.tt.Frame()
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("the picture does not show")
+				}
 			}
 		})
 	}
@@ -740,9 +894,9 @@ func TestReviewOfAPDFCloses(t *testing.T) {
 	d.lacks("返回编辑")
 }
 
-// The view of a database can be sorted on a page that only shows it, but that
-// stays there: neither its file nor another page changes.
-func TestDatabaseOnAPageToReadStaysAsItIs(t *testing.T) {
+// eachPageToRead runs run on the pages that only show a document: here one
+// with a database in it.
+func eachPageToRead(t *testing.T, run func(t *testing.T, d *gitDemo)) {
 	const rel = "手册.md"
 	page := "# 手册\n\n先看这一节。\n\n" + editor.FormatDatabaseEmbed(editor.DatabaseEmbedSpec{Target: docDemoTasks, Height: 420}, "| 名称 |\n| --- |\n| 发布清单 |") + "\n\n再继续。\n"
 	changed := strings.Replace(page, "再继续", "下周再继续", 1)
@@ -777,36 +931,96 @@ func TestDatabaseOnAPageToReadStaysAsItIs(t *testing.T) {
 			d.commit("写手册", "", "林夏", d.now)
 			d.a.refreshTree()
 			c.open(d)
-			order := func() (names []string) {
-				at := map[string]float32{}
-				for _, name := range []string{"内测名单", "回归测试", "灰度名单", "官网文案"} {
-					box, ok := d.tt.Find(name)
-					if !ok {
-						t.Fatalf("%s does not show", name)
-					}
-					at[name] = box.Y
-					names = append(names, name)
-				}
-				slices.SortFunc(names, func(a, b string) int { return cmp.Compare(at[a], at[b]) })
-				return names
-			}
-			file, was := d.read(docDemoTasks), order()
-			for range 2 {
-				d.tt.ClickAt(d.spot("名称"))
-				d.settle()
-			}
-			if slices.Equal(order(), was) {
-				t.Fatalf("the table is still in the order %q", was)
-			}
-			if d.read(docDemoTasks) != file {
-				t.Fatal("the file of the database changed")
-			}
-			d.a.leaveCover(d.a.doc)
-			d.a.open(docDemoTasks)
-			d.settle()
-			if got := order(); !slices.Equal(got, was) {
-				t.Fatalf("the database itself is in another order now: %q", got)
-			}
+			run(t, d)
 		})
 	}
+}
+
+// A page that only shows a database shows it as it is now.
+func TestDatabaseOnAPageToReadIsUpToDate(t *testing.T) {
+	const added = "新的一行"
+	add := func(d *gitDemo, store *database.Store) *database.Record {
+		rec, err := store.CreateRecord(added, map[string]database.Value{"prop_status": database.TextValue("未开始")}, "")
+		d.must(err)
+		return rec
+	}
+	for name, change := range map[string]func(d *gitDemo){
+		"another program": func(d *gitDemo) {
+			store, err := database.Open(d.root, docDemoTasks, nil)
+			d.must(err)
+			add(d, store)
+			text, err := store.EncodeMarkdown(d.now)
+			d.must(err)
+			d.write(docDemoTasks, text)
+			d.a.filesChanged(d.a.state.ActiveSpace().ID, []mygo.FileEvent{written(docDemoTasks), {Path: "任务/" + added + ".md", Op: mygo.FileCreate}})
+		},
+		"another window": func(d *gitDemo) {
+			sp, page := d.a.state.ActiveSpace(), d.a.coverFor(d.a.doc)
+			d.a.openDocs[place{sp.ID, docDemoTasks}] = d.a.openDoc(sp, docDemoTasks, d.read(docDemoTasks), false)
+			sp.Pins = append(sp.Pins, docDemoTasks)
+			d.a.modelChanged()
+			d.settle()
+			if d.a.coverFor(d.a.doc) != page {
+				t.Fatal("the page is gone")
+			}
+			res := d.a.residentDocument(sp.ID, docDemoTasks)
+			rec := add(d, res.dbView.Store)
+			d.a.databaseOptionsForStore(sp, res.dbView.Store, res, res).OnChanged([]string{rec.Path})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachPageToRead(t, func(t *testing.T, d *gitDemo) {
+				d.a.toggleSidebar() // it lists the record too, as the panel does
+				d.a.closeGitPanel()
+				d.settle()
+				shows := func() bool { _, ok := d.tt.Find(added); return ok }
+				if shows() {
+					t.Fatal("it is there already")
+				}
+				change(d)
+				d.a.modelChanged()
+				d.settle()
+				if !shows() {
+					t.Errorf("the page has the old records")
+				}
+			})
+		})
+	}
+}
+
+// The view of a database can be sorted on a page that only shows it, but that
+// stays there: neither its file nor another page changes.
+func TestDatabaseOnAPageToReadStaysAsItIs(t *testing.T) {
+	eachPageToRead(t, func(t *testing.T, d *gitDemo) {
+		order := func() (names []string) {
+			at := map[string]float32{}
+			for _, name := range []string{"内测名单", "回归测试", "灰度名单", "官网文案"} {
+				box, ok := d.tt.Find(name)
+				if !ok {
+					t.Fatalf("%s does not show", name)
+				}
+				at[name] = box.Y
+				names = append(names, name)
+			}
+			slices.SortFunc(names, func(a, b string) int { return cmp.Compare(at[a], at[b]) })
+			return names
+		}
+		file, was := d.read(docDemoTasks), order()
+		for range 2 {
+			d.tt.ClickAt(d.spot("名称"))
+			d.settle()
+		}
+		if slices.Equal(order(), was) {
+			t.Fatalf("the table is still in the order %q", was)
+		}
+		if d.read(docDemoTasks) != file {
+			t.Fatal("the file of the database changed")
+		}
+		d.a.leaveCover(d.a.doc)
+		d.a.open(docDemoTasks)
+		d.settle()
+		if got := order(); !slices.Equal(got, was) {
+			t.Fatalf("the database itself is in another order now: %q", got)
+		}
+	})
 }

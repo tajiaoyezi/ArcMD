@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path"
 	"slices"
@@ -71,6 +72,23 @@ func (a *App) forgetMissing(sp *space.Space, rels []string) {
 	if unlocked {
 		a.saveState()
 	}
+}
+
+// forgetGone does so for all documents of sp, once a version is gone that some
+// of them may have been in alone.
+func (a *App) forgetGone(sp *space.Space) {
+	rels := slices.Collect(maps.Keys(sp.ReadOnlyDocs))
+	for n := 0; ; {
+		threads, all, err := comments.ListSpace(sp.Root, comments.ListOptions{Offset: n, Limit: 200})
+		for _, th := range threads {
+			rels = append(rels, th.RelPath)
+		}
+		if n += len(threads); err != nil || len(threads) == 0 || n >= all {
+			break
+		}
+	}
+	slices.Sort(rels)
+	a.forgetMissing(sp, slices.Compact(rels))
 }
 
 // dropMissingPins takes the pins of what is gone from the folder of the

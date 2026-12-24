@@ -159,12 +159,13 @@ type gitPanelState struct {
 
 	// reads numbers what is read from the repository. reading is the one on
 	// its way, 0 without one, and again says to read once more after it, whole
-	// that this is for the timelines too. stale says that files changed during
-	// an operation, look that the remote should be asked for news, and after
-	// what to do once the repository is read.
+	// that this is for the timelines too. stale is when files changed during
+	// an operation, look says that the remote should be asked for news, and
+	// after what to do once the repository is read.
 	reads, reading uint64
 	again, whole   bool
-	stale, look    bool
+	stale          time.Time
+	look           bool
 	refreshQueued  bool
 	after          func()
 	checked        map[string]time.Time
@@ -409,7 +410,7 @@ func (a *App) leaveGitSpace(next string) {
 	delete(p.away, next)
 	p.opID++
 	p.reading, p.again, p.whole = 0, false, false
-	p.stale, p.look, p.after = false, p.open, nil
+	p.stale, p.look, p.after = time.Time{}, p.open, nil
 	p.branchOpen, p.branchName, p.question = false, "", nil
 	a.modelChanged()
 }
@@ -487,12 +488,12 @@ func (a *App) gitCommand(do func()) {
 		do()
 		return
 	}
-	a.openGitPanel()
-	if p.commits.filled || !p.snap.IsRepo {
-		do()
-		return
-	}
 	p.after = do
+	a.openGitPanel()
+	if p.after != nil && (p.commits.filled || !p.snap.IsRepo) {
+		p.after = nil
+		do()
+	}
 }
 
 // gitWriteMessage opens the panel with the caret in the message of the next
@@ -549,7 +550,7 @@ func (a *App) refreshGitState(whole bool) {
 		return
 	}
 	if p.busy != gitIdle && p.busy != gitReading && !p.left {
-		p.stale = true
+		p.stale = time.Now()
 		return
 	}
 	if p.reading != 0 {
@@ -578,6 +579,9 @@ func (a *App) refreshGitState(whole bool) {
 			a.side.layout.ease(sideTimeline, 170*time.Millisecond)
 		}
 		a.gitShow(d, gitCue{})
+		if d.err != nil {
+			p.after = nil // it would come as a surprise later
+		}
 		if !d.whole {
 			return
 		}
@@ -679,12 +683,16 @@ func gitRun[T any](a *App, kind gitBusy, work func(ctx context.Context, root str
 	a.inBackground(func() func() {
 		defer cancel()
 		res := work(ctx, root)
+		read := time.Now()
 		data := readGit(root, limit)
 		return func() {
 			a.gitEnded(sp)
+			a.followNames(sp)
 			a.reloadOpenDocsForSpace(sp)
 			if p.opID == id {
-				p.cancelOp, p.canceled, p.stale = nil, false, false
+				if p.cancelOp, p.canceled = nil, false; p.stale.Before(read) {
+					p.stale = time.Time{}
+				}
 				finish(res, data)
 				if keys {
 					a.sideRefocus(kind)
@@ -793,8 +801,8 @@ func (a *App) waitForGit(then func()) bool {
 func (a *App) gitFree() {
 	p := &a.gitPanel
 	p.busy, p.op, p.cancelOp = gitIdle, nil, nil
-	if p.stale {
-		p.stale = false
+	if !p.stale.IsZero() {
+		p.stale = time.Time{}
 		a.refreshGitPanel()
 	}
 	a.modelChanged()
@@ -883,17 +891,22 @@ func (a *App) gitAskCommit(n int, text, action string, from ui.Element, then fun
 			if !a.flush() {
 				return
 			}
-			a.gitCommit(strings.TrimSpace(a.gitPanel.commitMsg), strings.TrimSpace(a.gitPanel.commitBody), func() {
-				a.clearGitDraft()
-				a.gitLater(320, then)
-			})
+			a.gitCommitDraft(func() { a.gitLater(320, then) })
 		},
 	}, from)
 }
 
-func (a *App) clearGitDraft() {
+// gitCommitDraft commits with the message in the panel. One that is written
+// while the commit is made stays for the next.
+func (a *App) gitCommitDraft(done func()) {
 	p := &a.gitPanel
-	p.commitMsg, p.commitBody, p.noteOpen = "", "", false
+	title, body := p.commitMsg, p.commitBody
+	a.gitCommit(strings.TrimSpace(title), strings.TrimSpace(body), func() {
+		if p.commitMsg == title && p.commitBody == body {
+			p.commitMsg, p.commitBody, p.noteOpen = "", "", false
+		}
+		done()
+	})
 }
 
 // gitWhy says why Git did not do something here, in plain words when it knows
@@ -906,16 +919,31 @@ func gitWhy(err error) string {
 }
 
 func gitKnown(err error) string {
-	way, name, taken := new(spacegit.InTheWayError), new(spacegit.NameError), new(spacegit.BranchTakenError)
+	way, name := new(spacegit.InTheWayError), new(spacegit.NameError)
+	taken, open := new(spacegit.BranchTakenError), new(spacegit.BranchOpenError)
+	keep := new(gitKeepError)
 	switch {
+	case errors.As(err, &keep) && trashbin.TooLarge(err):
+		return fmt.Sprintf(i18n.T("「%s」超过 200 MB，「最近删除」不保留这么大的副本。"), gitFileName(keep.rel))
 	case errors.As(err, &way):
-		return fmt.Sprintf(i18n.T("文件夹里已经有「%s」，而且它不在任何提交里。请先给它改名或移走，免得被覆盖。"), way.Path)
+		text := i18n.T("文件夹里已经有「%s」，而且它不在任何提交里。请先给它改名或移走，免得被覆盖。")
+		switch way.Is {
+		case spacegit.IsFolder:
+			text = i18n.T("「%s」在这里是文件夹，在那个版本里是文件。请先给它改名或移走，再试一次。")
+		case spacegit.IsNoFolder:
+			text = i18n.T("「%s」在那个版本里是文件夹，在这里不是。请先给它改名或移走，再试一次。")
+		}
+		return fmt.Sprintf(text, way.Path)
+	case errors.As(err, &open):
+		return fmt.Sprintf(i18n.T("分支「%s」正在另一个文件夹里使用：%s。请先在那边切换到别的分支。"), open.Name, open.Folder)
 	case errors.As(err, &name):
 		return fmt.Sprintf(i18n.T("那个版本里有一个文件叫「%s」，这台电脑不能用这样的名字。请先在别的电脑上给它改名。"), name.Path)
 	case errors.As(err, &taken):
 		return fmt.Sprintf(i18n.T("已经有分支「%s」，不能再用这个名字。"), taken.Name)
 	case errors.Is(err, spacegit.ErrUnfinished):
 		return i18n.T("另一个 Git 程序在这个文件夹里还有没做完的操作，例如合并。请先在那个程序里完成或取消。")
+	case errors.Is(err, spacegit.ErrBranchMoved):
+		return i18n.T("另一个 Git 程序刚刚在这个分支上提交过。请再试一次。")
 	case errors.Is(err, spacegit.ErrMergeHeadMoved):
 		return i18n.T("合并开始以后，另一个 Git 程序换了版本，这次合并接不上了。请放弃合并，再拉取一次。")
 	case errors.Is(err, spacegit.ErrShallow):
@@ -1131,8 +1159,7 @@ func (a *App) gitSubmitCommit() {
 		return
 	}
 	push := p.pushAfter
-	a.gitCommit(strings.TrimSpace(p.commitMsg), strings.TrimSpace(p.commitBody), func() {
-		a.clearGitDraft()
+	a.gitCommitDraft(func() {
 		if push {
 			a.gitLater(160, func() { a.gitStartPush(true) })
 		}
@@ -1392,6 +1419,15 @@ func (a *App) gitAbortMerge() {
 	})
 }
 
+// gitKeepError tells which file could not be copied to 最近删除.
+type gitKeepError struct {
+	rel string
+	err error
+}
+
+func (e *gitKeepError) Error() string { return e.rel + ": " + e.err.Error() }
+func (e *gitKeepError) Unwrap() error { return e.err }
+
 // gitKeeps returns what copies a file of sp to 最近删除 before Git replaces it,
 // and the files it copied.
 func (a *App) gitKeeps(sp *space.Space) (kept map[string]bool, keep func(rel string) error) {
@@ -1399,7 +1435,7 @@ func (a *App) gitKeeps(sp *space.Space) (kept map[string]bool, keep func(rel str
 	kept = map[string]bool{}
 	return kept, func(rel string) error {
 		if _, err := bin.AddFile(id, name, root, rel, time.Now()); err != nil {
-			return fmt.Errorf("%s: %w", rel, err)
+			return &gitKeepError{rel, err}
 		}
 		kept[rel] = true
 		return nil
@@ -1450,29 +1486,39 @@ func (a *App) gitDiscardFile(rel string) {
 	var kept trashbin.Item
 	switch {
 	case ch.Status == spacegit.StatusDeleted:
+		if is := vault.Spelling(sp.Root, rel); is != rel {
+			a.notify("「%s」没有被删除，它现在叫「%s」。", rel, is)
+			return
+		}
+		if _, err := os.Lstat(full); err == nil { // only Git leaves it out
+			a.notify("「%s」还在文件夹里，不需要恢复。", gitFileName(rel))
+			return
+		}
 	case fresh:
 		if kept, ok = a.gitTrashFile(sp, rel, full); !ok {
 			return
 		}
 	default:
-		if was, err = os.ReadFile(full); err == nil {
+		if was, err = spacegit.ReadFile(full); err == nil {
 			kept, err = a.bin.AddFile(sp.ID, sp.Name, sp.Root, rel, time.Now())
 		}
 		if err != nil {
-			a.notify("没有放弃「%s」的改动，因为现在的内容留不下副本。%v", gitFileName(rel), err)
+			a.notify("没有放弃「%s」的改动，因为现在的内容留不下副本。%v", gitFileName(rel), gitWhy(&gitKeepError{rel, err}))
 			return
 		}
 	}
 	type result struct {
+		undo  func() error
 		clean []byte // what the file holds once its changes are gone
 		err   error
 	}
 	gitRun(a, gitWorking, func(_ context.Context, root string) result {
-		if err := spacegit.DiscardFile(root, rel, was); err != nil {
+		undo, err := spacegit.DiscardFile(root, rel, was)
+		if err != nil {
 			return result{err: err}
 		}
 		clean, _ := os.ReadFile(full)
-		return result{clean: clean}
+		return result{undo: undo, clean: clean}
 	}, func(r result, d gitData) {
 		a.gitFileChanged(sp, rel)
 		a.gitEnd(d, gitCue{})
@@ -1489,10 +1535,15 @@ func (a *App) gitDiscardFile(rel string) {
 			a.gitToast(done, i18n.T("文件在系统的废纸篓里"), "", nil)
 			return
 		}
+		// edited reports whether the user went on writing in the file since.
+		edited := func() bool {
+			d := a.residentDocument(sp.ID, rel)
+			return d != nil && d.hasUnsavedChanges()
+		}
 		a.gitToast(done, "", i18n.T("撤销"), func() {
 			switch {
 			case ch.Status == spacegit.StatusDeleted:
-				if now, err := os.ReadFile(full); err != nil || !bytes.Equal(now, r.clean) {
+				if now, err := os.ReadFile(full); err != nil || edited() || !bytes.Equal(now, r.clean) {
 					a.notify("「%s」又改过了，没有撤销。", gitFileName(rel))
 					return
 				}
@@ -1507,14 +1558,11 @@ func (a *App) gitDiscardFile(rel string) {
 					return
 				}
 			default:
-				done := fsutil.Exclusive()
-				now, err := os.ReadFile(full)
-				clean := err == nil && bytes.Equal(now, r.clean)
-				if clean {
-					err = fsutil.WriteFileAtomic(full, was, 0o644)
+				err := error(spacegit.ErrDirtyWorktree)
+				if !edited() {
+					err = r.undo()
 				}
-				done()
-				if !clean {
+				if errors.Is(err, spacegit.ErrDirtyWorktree) {
 					a.notify("「%s」又改过了，没有撤销。放弃的内容在「最近删除」里。", gitFileName(rel))
 					return
 				}
@@ -1591,15 +1639,23 @@ func gitLeaveBegun(root string, begun *spacegit.Activity) bool {
 // gitRewind goes back to an older version on a branch of its own, so that
 // what came after it stays.
 func (a *App) gitRewind(hash string, from ui.Element) {
+	if node := a.gitPanel.node(hash); node != nil {
+		a.gitRewindTo(*node, from)
+	}
+}
+
+// gitRewindTo also takes a version that the list has no room for any more, as
+// after a commit made first.
+func (a *App) gitRewindTo(node spacegit.CommitNode, from ui.Element) {
 	p := &a.gitPanel
-	sp, node := a.gitReady(), p.node(hash)
-	if sp == nil || node == nil || node.IsHead || p.snap.PendingMerge != nil || !a.flush() {
+	sp, hash := a.gitReady(), node.Hash
+	if sp == nil || hash == p.snap.HeadHash || p.snap.PendingMerge != nil || !a.flush() {
 		return
 	}
 	when := gitWhen(node.When, a.gitNow())
 	ask := func(n int) {
 		a.gitAskCommit(n, gitFill(i18n.T("会先自动提交一次，再回到%s的版本，现在的内容不会丢。"), when),
-			i18n.T("提交并回到这个版本"), from, func() { a.gitRewind(hash, ui.Element{}) })
+			i18n.T("提交并回到这个版本"), from, func() { a.gitRewindTo(node, ui.Element{}) })
 	}
 	if n := len(p.snap.Changes); n > 0 {
 		ask(n)
@@ -1816,7 +1872,7 @@ func (a *App) openBranchCard() {
 func (a *App) closeBranchCard() {
 	p := &a.gitPanel
 	p.branchOpen, p.branchName = false, ""
-	if p.branchBtn.Valid() {
+	if p.branchBtn.Valid() && a.sideHasFocus() {
 		p.branchBtn.Focus(ui.FocusOptions{PreventScroll: true})
 	}
 	a.modelChanged()
@@ -1851,7 +1907,8 @@ func (a *App) gitAskDelete(name string) {
 
 func (a *App) gitDeleteBranch(name string) {
 	p := &a.gitPanel
-	if a.gitReady() == nil {
+	sp := a.gitReady()
+	if sp == nil {
 		return
 	}
 	act := spacegit.Activity{Kind: spacegit.ActivityDelete, When: a.gitNow(), Branch: name, Head: p.snap.HeadHash}
@@ -1868,6 +1925,7 @@ func (a *App) gitDeleteBranch(name string) {
 			return
 		}
 		delete(p.sides, name)
+		a.forgetGone(sp)
 		a.gitLater(gitLeave, func() { a.gitToast(fmt.Sprintf(i18n.T("已删除分支 %s"), name), "", "", nil) })
 	})
 }
@@ -1918,6 +1976,23 @@ func (a *App) gitMore() {
 func (a *App) gitResolve(rel string) {
 	if c, ok := a.gitConflictAt(rel); ok && a.gitReady() != nil {
 		a.openConflict(c)
+	}
+}
+
+// followNames has the open documents of sp go by the names they have on the
+// disk now. Another version may spell one or its folder in another case, which
+// saving it under the old name would take back.
+func (a *App) followNames(sp *space.Space) {
+	for _, d := range a.residentDocuments() {
+		if d.space != sp || sp.IsExternal() {
+			continue
+		}
+		for i, name := range strings.Split(vault.Spelling(sp.Root, d.rel), "/") {
+			was := strings.Split(d.rel, "/")
+			if was[i] != name {
+				a.moved(sp, path.Join(was[:i+1]...), path.Join(path.Join(was[:i]...), name))
+			}
+		}
 	}
 }
 

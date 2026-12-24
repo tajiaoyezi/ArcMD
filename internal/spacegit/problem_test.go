@@ -37,6 +37,15 @@ func TestProblemOf(t *testing.T) {
 	}
 }
 
+func TestProblemOfAMissingKeyFile(t *testing.T) {
+	t.Parallel()
+	a, _ := remotePair(t)
+	_, err := Push(context.Background(), a, RemoteConfig{Name: "origin", AuthType: AuthSSHKey, SSHKeyPath: filepath.Join(t.TempDir(), "id_ed25519")})
+	if got := ProblemOf(err); got != ProblemSSHKey {
+		t.Fatalf("%v: %d", err, got)
+	}
+}
+
 func TestProblemOfMissingRemote(t *testing.T) {
 	t.Parallel()
 	a, _ := remotePair(t)

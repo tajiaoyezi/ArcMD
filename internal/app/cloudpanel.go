@@ -880,9 +880,9 @@ func (a *App) cloudConflictCards() map[conflictID]sideConflict {
 		case c.whole:
 			cards[id] = sideConflict{says: i18n.T(changedElsewhere[3])}
 		case c.source == mergeDisk:
-			cards[id] = a.placesLeft(mergeDisk, c.space, c.rel, n, changedElsewhere)
+			cards[id] = a.placesLeft(c, n, changedElsewhere)
 		default:
-			cards[id] = a.placesLeft(mergeCloud, c.space, c.rel, n, bothChanged)
+			cards[id] = a.placesLeft(c, n, bothChanged)
 		}
 	}
 	return cards
@@ -924,7 +924,7 @@ func (a *App) cloudUploadsAfter(n int) bool {
 		if !cf.remoteKnown() || !a.cloudSyncs(cf.SpaceID) {
 			return false // only the next sync takes it, or none
 		}
-		m := a.mergeAt(mergeCloud, a.state.Get(cf.SpaceID), cf.Path)
+		m := a.mergeAt(conflict{source: mergeCloud, space: a.state.Get(cf.SpaceID), rel: cf.Path, cloud: cf})
 		begun = begun || m != nil && m.open && !m.ended
 	}
 	return len(waits) > 0 && (n == 0 || begun)

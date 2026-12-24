@@ -10,7 +10,6 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/merge"
-	"github.com/Ciao1019/ArcMD/internal/space"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -572,12 +571,12 @@ func bothReplaced(rel string) string {
 	return "两边都换过这个文件"
 }
 
-// placesLeft is the card of the file rel with n places to decide, -1 before
+// placesLeft is the card of the file of of with n places to decide, -1 before
 // they are counted.
-func (a *App) placesLeft(source mergeSource, sp *space.Space, rel string, n int, says conflictSays) sideConflict {
+func (a *App) placesLeft(of conflict, n int, says conflictSays) sideConflict {
 	c := sideConflict{left: n}
 	begun := false
-	if m := a.mergeAt(source, sp, rel); m != nil && m.mergeText != nil {
+	if m := a.mergeAt(of); m != nil && m.mergeText != nil {
 		n, c.left, c.reads = len(m.places), len(m.left()), m.reads
 		begun = c.left < n
 		if m.open && !m.ended {
@@ -674,12 +673,12 @@ func (v *sideView) placeRow(m *docMerge, p *mergePlace) ui.Element {
 	name := func() string {
 		a.watchModel()
 		switch {
+		case p.name != "":
+			return p.name
 		case m.name != "":
 			return fmt.Sprintf(i18n.T("第 %d 行"), p.sides[0].first)
-		case p.name == "":
-			return gitFileName(m.rel)
 		}
-		return p.name
+		return gitFileName(m.rel)
 	}
 	row := ui.ButtonBase().Style(s.Height(30), s.Margin(0, 5), s.Padding(0, 9, 0, 10), s.Gap(9), s.Align(s.Center), s.Radius(7), s.Cursor(s.CursorPointer),
 		s.MinWidth(0), s.Hover(s.Background(pal.hover)), fades(100))

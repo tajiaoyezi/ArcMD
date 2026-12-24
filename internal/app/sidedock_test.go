@@ -520,9 +520,11 @@ func TestSidePanelInAWindowBetweenPixels(t *testing.T) {
 // Its edge is let go of when the panel closes or moves under the pointer.
 func TestSidePanelLetsGoOfItsEdge(t *testing.T) {
 	for name, leave := range map[string]func(d *gitDemo){
-		"closed": func(d *gitDemo) { d.a.closeGitPanel() },
-		"moved":  func(d *gitDemo) { d.a.switchSidePlace() },
-		"focus":  func(d *gitDemo) { d.a.toggleFocus() },
+		"closed":        func(d *gitDemo) { d.a.closeGitPanel() },
+		"moved":         func(d *gitDemo) { d.a.switchSidePlace() },
+		"focus":         func(d *gitDemo) { d.a.toggleFocus() },
+		"dark":          func(d *gitDemo) { d.tt.SetDark(true) },
+		"another space": func(d *gitDemo) { d.a.switchSpace(d.another("工作").ID) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := newSideDemo(t)
@@ -672,6 +674,77 @@ func TestSidePanelAtItsLowest(t *testing.T) {
 	d.a.openBranchCard()
 	d.settle()
 	whole(d, map[string]float32{"分支名": 38, "取消": 30, "创建并切换": 30})
+}
+
+// The panel's last line, which a question points to, may have no room.
+func TestSidePanelQuestionShowsWhole(t *testing.T) {
+	for _, note := range []bool{false, true} {
+		d := newSideDemo(t)
+		d.tt.Resize(1100, 600)
+		d.a.prefs.PanelPlace, d.a.prefs.GitPanelHeight = prefs.PanelBottom, prefs.MinGitPanelHeight
+		d.show()
+		if note {
+			d.click("添加备注")
+		}
+		d.a.gitPull()
+		d.settle()
+		n, ok := d.tt.AccessNamed("先提交现在的 4 个改动？")
+		if b := n.Bounds; !ok || b.X < 10 || b.Y < 10 || b.X+b.W > 1090 || b.Y+b.H > 590 {
+			t.Errorf("with a note %v: the question is at %+v", note, b)
+		}
+	}
+}
+
+// Notices stand above the panel below the document. Without the panel, as in
+// the focus mode, they stand at the bottom of the window.
+func TestSidePanelLeavesNoticesAtTheBottom(t *testing.T) {
+	d := newGitDemo(t)
+	d.a.prefs.PanelPlace = prefs.PanelBottom
+	d.show()
+	at := func(notice string) float32 {
+		d.a.undos = append(d.a.undos, ui.Toast{ID: notice, Title: notice, Timeout: time.Minute})
+		d.a.modelChanged()
+		d.settle()
+		r, ok := d.tt.Find(notice)
+		if !ok {
+			t.Fatalf("%q does not show", notice)
+		}
+		return r.Y + r.H
+	}
+	above := at("Above the panel")
+	d.a.toggleFocus()
+	d.settle()
+	focus := at("In the focus mode")
+	d.a.toggleFocus()
+	d.settle()
+	if back := at("Above it again"); back != above {
+		t.Errorf("it stands at %v, before the focus mode at %v", back, above)
+	}
+	d.a.closeGitPanel()
+	d.settle()
+	if without := at("Without the panel"); focus != without || without < above+prefs.MinGitPanelHeight {
+		t.Errorf("above the panel %v, in the focus mode %v, without the panel %v", above, focus, without)
+	}
+}
+
+// The panel stays below the document while the assistant has its place, and
+// goes back once that is free.
+func TestSidePanelGoesBackAfterTheAssistant(t *testing.T) {
+	d := newGitDemo(t)
+	d.tt.Resize(1000, 800)
+	d.show()
+	d.a.toggleQA()
+	d.settle()
+	d.tt.Resize(1700, 800)
+	d.settle()
+	if !d.a.sideOpen() || !d.a.qa.open || !d.a.sideBelow() {
+		t.Fatalf("panel %v, assistant %v, below %v", d.a.sideOpen(), d.a.qa.open, d.a.sideBelow())
+	}
+	d.a.toggleQA()
+	d.settle()
+	if !d.a.sideOpen() || d.a.sideBelow() {
+		t.Fatalf("panel %v, below %v", d.a.sideOpen(), d.a.sideBelow())
+	}
 }
 
 // In the focus mode the page has the whole window, and the beaver its corner.

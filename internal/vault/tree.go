@@ -223,6 +223,31 @@ func Rename(root, rel, name string) (string, error) {
 	return to, move(root, rel, to)
 }
 
+// Spelling returns rel as the disk spells it: one that ignores case also finds
+// a file under a name whose case differs.
+func Spelling(root, rel string) string {
+	parts := strings.Split(rel, "/")
+	dir := root
+	for i, part := range parts {
+		entries, _ := os.ReadDir(dir)
+		info, err := os.Lstat(filepath.Join(dir, part))
+		if err != nil || slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == part }) {
+			dir = filepath.Join(dir, part)
+			continue
+		}
+		for _, e := range entries {
+			if !strings.EqualFold(e.Name(), part) {
+				continue
+			}
+			if is, err := e.Info(); err == nil && os.SameFile(is, info) {
+				parts[i] = e.Name()
+			}
+		}
+		dir = filepath.Join(dir, parts[i])
+	}
+	return strings.Join(parts, "/")
+}
+
 // Move moves the file or folder at rel into the folder dir ("" for the
 // root) and returns its new path.
 func Move(root, rel, dir string) (string, error) {
