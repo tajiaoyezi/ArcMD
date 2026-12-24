@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/document"
+	"github.com/Ciao1019/ArcMD/internal/whiteboard"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -2181,4 +2182,82 @@ func TestSlotControlsTrackScrollZoomWidthFullWidthAndThumbnail(t *testing.T) {
 	if thumbBuilt != 0 {
 		t.Fatalf("thumbnail mode built slot control %d times, want 0", thumbBuilt)
 	}
+}
+
+// A diagram, a whiteboard in the text and a picture with a caption are tinted
+// as a whole when they came or went.
+func TestChangeMarksReachWhatIsDrawn(t *testing.T) {
+	scene := whiteboard.NewScene()
+	scene.Elements = append(scene.Elements, whiteboard.NewElement("rectangle", 20, 20, 120, 60))
+	board, err := scene.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	picture := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 240, 90)))
+	for _, c := range []struct{ name, text string }{
+		{"diagram", "```mermaid\ngraph LR\nA --> B\n```"},
+		{"whiteboard", "```excalidraw\n" + board + "\n```"},
+		{"picture with a caption", "![首页截图](a.png)"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			doc := ImportMarkdown("前。\n\n" + c.text + "\n\n后。\n")
+			id := doc.Blocks[1].ID
+			e, tt, _, _ := newChangesTester(doc, false, 900, 700, func(o *Options) {
+				o.LoadImage = func(string) ImageResource {
+					return ImageResource{Bitmap: picture, Width: 240, Height: 90, Local: true}
+				}
+			})
+			before := cloneRGBA(tt.Image())
+			changeOptions(e, func(o *Options) {
+				o.Changes = Changes{Blocks: []ChangeBlock{{BlockID: id, Kind: ChangeAdded}}}
+			})
+			tt.Frame()
+			r := *e.indexedRow(e.rowIDs[id])
+			top := r.rect.Y
+			if r.picture != nil {
+				top = r.picture.bounds.Y
+			}
+			// The edge of the page beside it, all the way down.
+			for y := top + 4; y < r.rect.Y+r.rect.H-12; y += 8 {
+				at := ui.Rect{X: r.rect.X + r.rect.W - 4, Y: y - e.Scroll.Y(), W: 2, H: 2}
+				if countChangedPixels(before, tt.Image(), at, func(b, a color.RGBA) bool { return a.G > a.R }) == 0 {
+					t.Fatalf("not green %.0f below its top, of %.0f", y-top, r.rect.Y+r.rect.H-top)
+				}
+			}
+		})
+	}
+	t.Run("pictures in a text", func(t *testing.T) {
+		doc := ImportMarkdown("看 ![](a.png) 和 ![](b.png) 两张。\n")
+		id := doc.Blocks[0].ID
+		e, tt, _, _ := newChangesTester(doc, false, 900, 700, func(o *Options) {
+			o.LoadImage = func(string) ImageResource {
+				return ImageResource{Bitmap: picture, Width: 240, Height: 90, Local: true}
+			}
+		})
+		before := cloneRGBA(tt.Image())
+		changeOptions(e, func(o *Options) {
+			o.Changes = Changes{Spans: []ChangeSpan{{BlockID: id, Start: 2, End: 3, Kind: ChangeRemoved}, {BlockID: id, Start: 6, End: 7, Kind: ChangeAdded}}}
+		})
+		tt.Frame()
+		r := *e.indexedRow(e.rowIDs[id])
+		if len(r.layout.objects) != 2 {
+			t.Fatalf("%d pictures", len(r.layout.objects))
+		}
+		for i, tinted := range []func(b, a color.RGBA) bool{
+			func(b, a color.RGBA) bool { return int(a.R)-int(b.R) > int(a.G)-int(b.G)+10 },
+			func(b, a color.RGBA) bool { return int(a.G)-int(b.G) > int(a.R)-int(b.R)+10 },
+		} {
+			at := r.layout.objects[i].imageBounds(r.x, r.y-e.Scroll.Y())
+			for name, side := range map[string]ui.Rect{
+				"left":   {X: at.X, Y: at.Y + at.H/3, W: 2, H: 8},
+				"right":  {X: at.X + at.W - 2, Y: at.Y + at.H/3, W: 2, H: 8},
+				"top":    {X: at.X + at.W/2, Y: at.Y, W: 8, H: 2},
+				"bottom": {X: at.X + at.W/2, Y: at.Y + at.H - 2, W: 8, H: 2},
+			} {
+				if countChangedPixels(before, tt.Image(), side, tinted) == 0 {
+					t.Errorf("picture %d has no colour at its %s", i, name)
+				}
+			}
+		}
+	})
 }

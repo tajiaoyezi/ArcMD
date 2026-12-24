@@ -38,7 +38,8 @@ func wordRune(r rune) bool {
 
 // joinsRune reports whether r belongs to the character before it.
 func joinsRune(r rune) bool {
-	return unicode.In(r, unicode.Mn, unicode.Me, unicode.Mc) || r == 0xFE0F || r == 0x20E3 || r >= 0x1F3FB && r <= 0x1F3FF
+	return unicode.In(r, unicode.Mn, unicode.Me, unicode.Mc) || r == 0xFE0F || r == 0x20E3 || r >= 0x1F3FB && r <= 0x1F3FF ||
+		r >= 0xE0020 && r <= 0xE007F // the flags of England, Scotland and Wales
 }
 
 func isFlagRune(r rune) bool { return r >= 0x1F1E6 && r <= 0x1F1FF }
@@ -156,10 +157,16 @@ type textEdit struct {
 // editTokens tells how a became b. A few words in common between two larger
 // changes count as changed too: that reads better than a change word by word.
 func editTokens(a, b []textToken) []textEdit {
-	text := func(tokens []textToken) []string {
-		out := make([]string, len(tokens))
+	names := make(map[string]int32) // numbers are faster to compare
+	number := func(tokens []textToken) []int32 {
+		out := make([]int32, len(tokens))
 		for i, t := range tokens {
-			out[i] = t.text
+			n, ok := names[t.text]
+			if !ok {
+				n = int32(len(names))
+				names[t.text] = n
+			}
+			out[i] = n
 		}
 		return out
 	}
@@ -175,7 +182,7 @@ func editTokens(a, b []textToken) []textEdit {
 		}
 		out = append(out, e)
 	}
-	for _, p := range align(text(a), text(b)) {
+	for _, p := range align(number(a), number(b)) {
 		push(textEdit{a0: i, a1: p[0], b0: j, b1: p[1]})
 		push(textEdit{true, p[0], p[0] + 1, p[1], p[1] + 1})
 		i, j = p[0]+1, p[1]+1
@@ -330,6 +337,12 @@ func formatEdits(old, new []document.Run) []formatEdit {
 		end := min(oldEnd, newEnd)
 		if end > at {
 			f := formatEdit{start: at, end: end, notes: styleNotes(old[i].Style, new[j].Style)}
+			if a, b := old[i].Image, new[j].Image; a.Width != b.Width || a.Height != b.Height {
+				f.notes = append(f.notes, i18n.T("图片大小"))
+			}
+			if old[i].Image.Alt != new[j].Image.Alt {
+				f.notes = append(f.notes, i18n.T("图片说明"))
+			}
 			f.changed = len(f.notes) > 0
 			if n := len(out); n > 0 && out[n-1].changed == f.changed && slices.Equal(out[n-1].notes, f.notes) {
 				out[n-1].end = end
@@ -496,11 +509,12 @@ func onlyOnce[T comparable](a, b []T) [][2]int {
 	return out
 }
 
-// table is a table with the rows and columns of both versions. It reports false
-// when merged cells keep the two from fitting into one.
-func (c *comparer) table(old, new *document.Block, id string) (_ *document.Block, note string, ok bool) {
+// table is a table with the rows and columns of both versions, and what changed
+// about how it looks. It is nil when merged cells keep the two from fitting into
+// one.
+func (c *comparer) table(old, new *document.Block, id string) (_ *document.Block, notes []string) {
 	if len(old.Children) == 0 || len(new.Children) == 0 {
-		return nil, "", false
+		return nil, nil
 	}
 	cols := matchColumns(old, new)
 	rows := matchRows(old, new, cols)
@@ -508,18 +522,24 @@ func (c *comparer) table(old, new *document.Block, id string) (_ *document.Block
 		return slices.ContainsFunc(pairs, func(p [2]int) bool { return p[0] < 0 || p[1] < 0 })
 	}
 	if (len(document.CoveredCells(old)) > 0 || len(document.CoveredCells(new)) > 0) && (uneven(rows) || uneven(cols)) {
-		return nil, "", false
+		return nil, nil
 	}
 	b := new.Clone()
 	b.ID, b.Comments, b.Children = id, nil, nil
 	if uneven(cols) {
 		b.Widths, b.TableWidth = nil, 0
+	} else if !slices.Equal(old.Widths, new.Widths) || old.TableWidth != new.TableWidth {
+		notes = append(notes, i18n.T("列宽"))
 	}
-	marked := false
+	if old.TableStyle != new.TableStyle {
+		notes = append(notes, i18n.T("表格样式"))
+	}
+	if old.NoHeader != new.NoHeader || old.HeaderCol != new.HeaderCol {
+		notes = append(notes, i18n.T("表头"))
+	}
 	mark := func(m ChangeBlock) {
 		m.BlockID = id
 		c.out.Changes.Blocks = append(c.out.Changes.Blocks, m)
-		marked = true
 	}
 	for r, row := range rows {
 		from := new
@@ -528,6 +548,9 @@ func (c *comparer) table(old, new *document.Block, id string) (_ *document.Block
 			from, at = old, row[0]
 		}
 		line := &document.Block{ID: id + "/" + strconv.Itoa(r), Kind: "row", RowHeight: from.Children[at].RowHeight}
+		if row[0] >= 0 && row[1] >= 0 && old.Children[row[0]].RowHeight != line.RowHeight {
+			notes = mergeNotes(notes, []string{i18n.T("行高")})
+		}
 		for i, col := range cols {
 			var before, after *document.Block
 			if row[0] >= 0 && col[0] >= 0 {
@@ -541,14 +564,14 @@ func (c *comparer) table(old, new *document.Block, id string) (_ *document.Block
 			switch {
 			case before != nil && after != nil:
 				cell = after.Clone()
-				runs, spans, notes := mergeRuns(before, after)
+				runs, spans, styles := mergeRuns(before, after)
 				cell.Runs = runs
 				for _, sp := range spans {
 					sp.BlockID = cellID
 					c.out.Changes.Spans = append(c.out.Changes.Spans, sp)
-					marked = true
 				}
-				c.note(cellID, strings.Join(notes, i18n.T("、")))
+				c.note(cellID, joinNotes(styles))
+				notes = mergeNotes(notes, blockNotes(before, after))
 			case after != nil:
 				cell = after.Clone()
 			case before != nil:
@@ -569,27 +592,7 @@ func (c *comparer) table(old, new *document.Block, id string) (_ *document.Block
 		}
 		b.Children = append(b.Children, line)
 	}
-	if !marked {
-		note = tableNote(old, new)
-	}
-	return b, note, true
-}
-
-func tableNote(old, new *document.Block) string {
-	var out []string
-	if !slices.Equal(old.Widths, new.Widths) || old.TableWidth != new.TableWidth {
-		out = append(out, i18n.T("列宽"))
-	}
-	if old.TableStyle != new.TableStyle {
-		out = append(out, i18n.T("表格样式"))
-	}
-	if old.NoHeader != new.NoHeader || old.HeaderCol != new.HeaderCol {
-		out = append(out, i18n.T("表头"))
-	}
-	if len(out) == 0 {
-		out = append(out, i18n.T("单元格格式"))
-	}
-	return strings.Join(out, i18n.T("、"))
+	return b, notes
 }
 
 func cellAt(table *document.Block, row, col int) *document.Block {
@@ -599,8 +602,8 @@ func cellAt(table *document.Block, row, col int) *document.Block {
 	return document.NewBlock("cell", "")
 }
 
-// matchColumns pairs the columns of two tables by their headers. -1 stands for
-// a column only the other table has.
+// matchColumns pairs the columns of two tables by their headers, or by what is
+// in them. -1 stands for a column only the other table has.
 func matchColumns(old, new *document.Block) [][2]int {
 	n, m := len(old.Children[0].Children), len(new.Children[0].Children)
 	head := func(t *document.Block, count int) []string {
@@ -613,7 +616,26 @@ func matchColumns(old, new *document.Block) [][2]int {
 	a, b := head(old, n), head(new, m)
 	pairs := align(a, b)
 	if old.NoHeader || new.NoHeader || len(pairs) == 0 {
-		pairs = nil
+		texts := func(t *document.Block, count int) []words {
+			out := make([]words, count)
+			for i := range out {
+				var text strings.Builder
+				for r := range t.Children {
+					text.WriteString(cellAt(t, r, i).Text() + "\n")
+				}
+				out[i] = wordsOf(text.String())
+			}
+			return out
+		}
+		x, y := texts(old, n), texts(new, m)
+		pairs = bestPairs(n, m, func(i, j int) float32 {
+			if l := x[i].likeness(y[j]); l >= sameText {
+				return l
+			}
+			return 0
+		}, func(int, int) (bool, int) { return true, 0 })
+	}
+	if len(pairs) == 0 {
 		for i := range min(n, m) {
 			pairs = append(pairs, [2]int{i, i})
 		}
@@ -658,23 +680,19 @@ func matchRows(old, new *document.Block, cols [][2]int) [][2]int {
 			common = append(common, c)
 		}
 	}
-	texts := func(t *document.Block, side int) [][]string {
-		out := make([][]string, len(t.Children))
+	texts := func(t *document.Block, side int) (lines []string, cells [][]words) {
+		lines, cells = make([]string, len(t.Children)), make([][]words, len(t.Children))
 		for r := range t.Children {
 			for _, c := range common {
-				out[r] = append(out[r], strings.TrimSpace(cellAt(t, r, c[side]).Text()))
+				text := strings.TrimSpace(cellAt(t, r, c[side]).Text())
+				lines[r] += text + "\x00"
+				cells[r] = append(cells[r], wordsOf(text))
 			}
 		}
-		return out
+		return lines, cells
 	}
-	a, b := texts(old, 0), texts(new, 1)
-	join := func(rows [][]string) []string {
-		out := make([]string, len(rows))
-		for i, r := range rows {
-			out[i] = strings.Join(r, "\x00")
-		}
-		return out
-	}
+	oldLines, a := texts(old, 0)
+	newLines, b := texts(new, 1)
 	// The header is a pair of its own whatever it says.
 	first := 0
 	var pairs [][2]int
@@ -692,21 +710,17 @@ func matchRows(old, new *document.Block, cols [][2]int) [][2]int {
 					w = 2
 				}
 				weight += w
-				if s, t := a[i+x][k], b[j+y][k]; s == t {
-					sum += w
-				} else {
-					sum += w * textLikeness(s, t)
-				}
+				sum += w * a[i+x][k].likeness(b[j+y][k])
 			}
 			if weight == 0 || sum/weight < .4 {
 				return 0
 			}
 			return sum / weight
-		}) {
+		}, func(int, int) (bool, int) { return true, 0 }) {
 			pairs = append(pairs, [2]int{i + p[0], j + p[1]})
 		}
 	}
-	for _, p := range align(join(a)[first:], join(b)[first:]) {
+	for _, p := range align(oldLines[first:], newLines[first:]) {
 		near(p[0]+first, p[1]+first)
 		pairs = append(pairs, [2]int{p[0] + first, p[1] + first})
 		i, j = p[0]+first+1, p[1]+first+1

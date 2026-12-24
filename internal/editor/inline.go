@@ -51,6 +51,15 @@ type inlineObject struct {
 	hasErr            bool
 }
 
+// imageBounds is where the picture of o shows in a text at x, y.
+func (o *inlineObject) imageBounds(x, y float32) ui.Rect {
+	padY := float32(0)
+	if o.imgH >= 20 && o.rect.H > o.imgH {
+		padY = (o.rect.H - o.imgH) / 2
+	}
+	return ui.Rect{X: x + o.rect.X, Y: y + o.rect.Y + padY, W: o.rect.W, H: max(1, o.rect.H-2*padY)}
+}
+
 type textLayout struct {
 	*textlayout.TextLayout
 	objects   []inlineObject
@@ -821,11 +830,7 @@ func (e *Editor) paintInline(p *ui.Painter, bounds ui.Rect, r row, t *ui.Theme) 
 		ox, oy := bounds.X+r.x+dx+o.rect.X, bounds.Y+r.y+dy+o.rect.Y
 		x, y := ox+2, oy
 		if o.hasImage {
-			padY := float32(0)
-			if o.imgH >= 20 && o.rect.H > o.imgH {
-				padY = (o.rect.H - o.imgH) / 2
-			}
-			dst := ui.Rect{X: ox, Y: oy + padY, W: o.rect.W, H: max(1, o.rect.H-2*padY)}
+			dst := o.imageBounds(bounds.X+r.x+dx, bounds.Y+r.y+dy)
 			if bitmap := o.imageRes.BitmapFor(t.Dark); bitmap != nil {
 				if !e.printing && !e.reduceMotion && !e.windowInactive && dst.Y+dst.H > bounds.Y+e.Scroll.Y() && dst.Y < bounds.Y+e.Scroll.Y()+e.viewport {
 					bitmap = o.imageRes.playbackBitmap(p, bitmap)
@@ -1201,54 +1206,76 @@ func (e *Editor) collectNotes() {
 		return
 	}
 	e.notesDoc, e.notesRevision = e.Doc, e.Revision()
-	e.noteRefs, e.noteOrder = nil, nil
+	e.notes, e.noteOrder, e.noteRefs = findNotes(e.Doc)
 	e.notesKey = ""
-	e.notes = map[string]noteTarget{}
-	if !e.Doc.HasKind("footnote") {
+	if len(e.notes) > 0 || e.changes.Numbers != nil {
+		e.numberNotes()
+	}
+}
+
+// findNotes returns the footnotes of doc by their labels, the labels in the
+// order of the definitions, and what refers to them.
+func findNotes(doc *document.Document) (notes map[string]noteTarget, order []string, refs []noteReferences) {
+	notes = map[string]noteTarget{}
+	if !doc.HasKind("footnote") {
 		// Only references to a definition are numbered, so a page without
 		// one has nothing to number: skip the pass over all its text,
 		// which every keystroke on a long page would otherwise pay.
-		return
+		return notes, nil, nil
 	}
-	leaves := e.Doc.Leaves()
+	leaves := doc.Leaves()
 	for _, l := range leaves {
 		if l.Block.Kind == "footnote" {
-			if _, exists := e.notes[l.Block.NoteLabel]; !exists {
-				e.notes[l.Block.NoteLabel] = noteTarget{start: l.Start, id: l.Block.ID}
-				e.noteOrder = append(e.noteOrder, l.Block.NoteLabel)
+			if _, exists := notes[l.Block.NoteLabel]; !exists {
+				notes[l.Block.NoteLabel] = noteTarget{start: l.Start, id: l.Block.ID}
+				order = append(order, l.Block.NoteLabel)
 			}
 		}
 	}
 	for _, l := range leaves {
 		if labels := referencedNotes(l.Block, l.Block.Text()); len(labels) > 0 {
-			e.noteRefs = append(e.noteRefs, noteReferences{l.Block.ID, l.Start, labels})
+			refs = append(refs, noteReferences{l.Block.ID, l.Start, labels})
 		}
 	}
-	e.numberNotes()
+	return notes, order, refs
 }
 
 func (e *Editor) numberNotes() {
-	for label, note := range e.notes {
-		note.number = 0
-		e.notes[label] = note
-	}
-	n := 0
-	assign := func(label string) {
-		if note, ok := e.notes[label]; ok && note.number == 0 {
-			n++
+	numberNotes(e.notes, e.noteOrder, e.noteRefs)
+	if own := e.changes.Numbers; own != nil {
+		// The definition may stand on another part of the document.
+		for label, n := range own.notes {
+			note := e.notes[label]
 			note.number = n
 			e.notes[label] = note
 		}
 	}
-	for _, refs := range e.noteRefs {
+	e.notesKey = e.buildNoteKey()
+}
+
+// numberNotes numbers notes as they are referred to, then those without a
+// reference in order.
+func numberNotes(notes map[string]noteTarget, order []string, refs []noteReferences) {
+	for label, note := range notes {
+		note.number = 0
+		notes[label] = note
+	}
+	n := 0
+	assign := func(label string) {
+		if note, ok := notes[label]; ok && note.number == 0 {
+			n++
+			note.number = n
+			notes[label] = note
+		}
+	}
+	for _, refs := range refs {
 		for _, label := range refs.labels {
 			assign(label)
 		}
 	}
-	for _, label := range e.noteOrder {
+	for _, label := range order {
 		assign(label)
 	}
-	e.notesKey = e.buildNoteKey()
 }
 
 func (e *Editor) noteKey() string { return e.notesKey }
@@ -1273,7 +1300,7 @@ func (e *Editor) FollowFootnote() bool {
 	for _, t := range inlineTokensInBlock(l.Block, s) {
 		a, z := l.Start+document.Len(s[:t.start]), l.Start+document.Len(s[:t.end])
 		if t.note != "" && e.Caret >= a && e.Caret <= z {
-			if n, ok := e.notes[t.note]; ok {
+			if n, ok := e.notes[t.note]; ok && n.id != "" {
 				e.noteReturn, e.noteHasReturn = e.Caret, true
 				e.noteOriginID, e.noteOriginOffset = l.Block.ID, e.Caret-l.Start
 				e.FocusBlock(n.id)

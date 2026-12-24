@@ -190,7 +190,10 @@ func (e *Editor) placeBand(p Place) (top, bottom float32, ok bool) {
 		lead, tail := float32(0), float32(0)
 		for _, sl := range e.slots {
 			if sl.Key == key {
-				lead, tail = sl.Lead*z, sl.Tail*z
+				lead, tail = sl.Lead, sl.Tail
+				if !sl.Fit {
+					lead, tail = lead*z, tail*z
+				}
 				break
 			}
 		}
@@ -304,6 +307,7 @@ func (e *Editor) ContentHeight(o Options, width float32) float32 {
 	e.loadBook = o.LoadBook
 	e.loadDatabase = o.LoadDatabase
 	e.databaseSnapshot = o.DatabaseSnapshot
+	e.codeNoWrap, e.codeMaxHeight, e.imageMaxHeight = o.CodeNoWrap, o.CodeMaxHeight, o.ImageMaxHeight
 	e.setChanges(o.Changes)
 	e.page = pageOf(o.Page, o.Theme)
 	e.layout(o)
@@ -318,7 +322,6 @@ func (e *Editor) slotFits(key string) bool {
 func (e *Editor) fitSlot(key string, box ui.Element) {
 	size := box.Size()
 	ui.Watch(func() float32 { return size.Get().Height }, func(h, _ float32) {
-		h /= e.zoomFactor()
 		if h <= 0 || abs32(h-e.slotFit[key]) < .25 {
 			return
 		}

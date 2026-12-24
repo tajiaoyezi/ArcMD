@@ -860,6 +860,24 @@ func (m *mergeText) count(whole mergeParse) {
 	}
 }
 
+// numbers are those of the headings and footnotes in the whole text, with what
+// was decided for the places.
+func (m *mergeText) numbers(whole mergeParse) *editor.Numbers {
+	i := 0
+	for _, p := range m.places {
+		for i < len(whole.start) && whole.start[i] < whole.at[p.part][0] {
+			i++
+		}
+		for _, b := range m.chosen(p) {
+			if i < len(whole.start) && whole.part(i) == p.part {
+				whole.doc.Blocks[i].ID = b.ID
+				i++
+			}
+		}
+	}
+	return editor.NumbersOf(whole.doc)
+}
+
 // mergeSlot is what stands between the blocks of the page: a place, or what
 // tells about a change that was taken without asking.
 type mergeSlot struct {
@@ -895,6 +913,7 @@ func (m *mergeText) page() mergePage {
 	whole := m.parse(m.lines, m.undone)
 	m.count(whole)
 	blocks, start := around(whole)
+	numbers := m.numbers(whole)
 	// next is the first block from line at on, "" after the last one.
 	next := func(at int) string {
 		for i, b := range blocks {
@@ -909,6 +928,7 @@ func (m *mergeText) page() mergePage {
 		before, _ := around(m.parse(m.lines, func(c mergeChange) bool { return m.autoOf[c] != nil }))
 		out.marks = editor.AddedTo(before, blocks)
 	}
+	out.marks.Numbers = numbers
 	if m.name != "" {
 		out.marks.CodeNumbers = map[string][]int{}
 		for i, b := range blocks {

@@ -553,6 +553,9 @@ func (m *docMerge) pictureCame() {
 // put has the page show what was decided.
 func (m *docMerge) put() {
 	page := m.mergeText.page()
+	if reflect.DeepEqual(m.page.marks.Numbers, page.marks.Numbers) {
+		page.marks.Numbers = m.page.marks.Numbers // the texts in the places need not be laid out again
+	}
 	switch {
 	case m.ed == nil:
 		m.ed = editor.FromOwnedDocument(page.doc)

@@ -66,7 +66,7 @@ func (m *docMerge) options(width float32, dark bool) editor.Options {
 func (m *docMerge) changes() editor.Changes {
 	ch := m.page.marks
 	if !m.begun || m.ended {
-		return editor.Changes{CodeNumbers: ch.CodeNumbers}
+		return editor.Changes{CodeNumbers: ch.CodeNumbers, Numbers: ch.Numbers}
 	}
 	for _, p := range m.places {
 		bar := editor.ChangeBarPending
@@ -100,12 +100,13 @@ func (m *docMerge) slots() []editor.Slot {
 
 // guess is about how high a place is before it shows.
 func (m *docMerge) guess(p *mergePlace) float32 {
+	zoom := m.a.pageZoomFor(m.host())
 	text := func(v mergeVersion) float32 {
-		h, per := float32(0), max(10, m.ed.BodyWidth()/16)
+		h, per := float32(0), max(10, m.ed.BodyWidth()/16/zoom)
 		for _, line := range plainLines(v.blocks) {
 			h += 8 + 26*float32(math.Ceil(float64(max(1, float32(len([]rune(line)))/per))))
 		}
-		return h
+		return h * zoom
 	}
 	switch p.choice {
 	case chooseNone:
@@ -453,12 +454,16 @@ type passageAt struct {
 	options     uint64
 	pictures    int
 	numbers     string // of the items of its lists, or its first line
-	card        bool   // in a card, and not as a part of the page
+	whole       *editor.Numbers
+	card        bool // in a card, and not as a part of the page
 	resizing    bool
 }
 
 // passageMargin is the editor's margin at the left of a text that fills it.
 const passageMargin = float32(80)
+
+// passageLead is the empty paragraph above a passage from inside the page.
+const passageLead = "lead"
 
 // passageRoom is the width of an editor whose text is width wide.
 func passageRoom(width float32) float32 {
@@ -477,7 +482,7 @@ func (m *docMerge) lay(p *mergePlace, name string, v *mergeVersion, at passageAt
 		if !m.opensPage(p) {
 			// A heading is the title of the page only at its top.
 			lead := model.NewBlock("paragraph", "")
-			lead.ID = "lead"
+			lead.ID = passageLead
 			doc.Blocks = append(doc.Blocks, lead)
 		}
 		for _, b := range v.blocks {
@@ -510,23 +515,31 @@ func (m *docMerge) lay(p *mergePlace, name string, v *mergeVersion, at passageAt
 	if m.name != "" {
 		o.Changes.CodeNumbers = lineNumbers(v.blocks, v.first)
 	}
-	next := *ps
-	next.at, next.options = at, o
-	next.width, next.page = o.Width, ps.ed.ContentHeight(o, o.Width)
-	first, last := v.blocks[0].ID, v.blocks[len(v.blocks)-1].ID
-	if y, h, _, ok := ps.ed.PlaceView(editor.Place{Blocks: []string{first, last}}); ok {
+	o.Changes.Numbers = at.whole
+	ps.at, ps.options = at, o
+	ps.cut(ps.ed.ContentHeight(o, o.Width))
+	return ps
+}
+
+// cut takes from the page of ps, which is page high, what shows of it.
+func (ps *passage) cut(page float32) {
+	blocks := ps.ed.Doc.Blocks
+	if blocks[0].ID == passageLead {
+		blocks = blocks[1:]
+	}
+	first := blocks[0].ID
+	ps.width, ps.page = ps.options.Width, page
+	if y, h, _, ok := ps.ed.PlaceView(editor.Place{Blocks: []string{first, blocks[len(blocks)-1].ID}}); ok {
 		y += ps.ed.Scroll.Y()
-		next.top, next.height = y, h+16
-		if !at.card {
+		ps.top, ps.height = y, h+16
+		if !ps.at.card {
 			// The room over a heading belongs to the page.
 			if r, ok := ps.ed.BlockRect(first); ok {
-				next.top = min(y, r.Y)
+				ps.top = min(y, r.Y)
 			}
-			next.height = y + h - next.top + 6
+			ps.height = y + h - ps.top + 6
 		}
 	}
-	*ps = next
-	return ps
 }
 
 // opensPage reports whether p stands where the page begins.
@@ -562,14 +575,23 @@ func (m *docMerge) passageView(p *mergePlace, name string, v *mergeVersion, card
 				numbers += strconv.Itoa(b.Start) + " "
 			}
 		}
-		return passageAt{width(), a.pageZoomFor(m.host()), a.optionsRevision, m.pictures, numbers, card(), a.pageResizing()}
+		return passageAt{width(), a.pageZoomFor(m.host()), a.optionsRevision, m.pictures, numbers, m.page.marks.Numbers, card(), a.pageResizing()}
 	}
 	ps := m.lay(p, name, v, ui.Untrack(at), dark)
 	cut := ui.NewSignal(ps.passageCut)
+	options := func() editor.Options {
+		o := ps.options
+		o.OnHeight = func(page float32) {
+			// The user unfolded code, say.
+			ps.cut(page)
+			cut.Set(ps.passageCut)
+		}
+		return o
+	}
 	ui.Watch(at, func(next, prev passageAt) {
 		if next != prev {
-			ps := m.lay(p, name, v, next, dark)
-			ps.ed.SetOptions(ps.options)
+			ps = m.lay(p, name, v, next, dark)
+			ps.ed.SetOptions(options())
 			cut.Set(ps.passageCut)
 		}
 	})
@@ -577,7 +599,7 @@ func (m *docMerge) passageView(p *mergePlace, name string, v *mergeVersion, card
 	box.Children(func() {
 		ui.Column().Style(s.Position(s.Absolute), s.Left(passageSlack-passageMargin), s.Top(func() float32 { return -cut.Get().top }),
 			s.Width(func() float32 { return cut.Get().width }), s.Height(func() float32 { return cut.Get().page })).Children(func() {
-			editor.View(ps.ed, ps.options)
+			editor.View(ps.ed, options())
 		})
 	})
 }
@@ -662,6 +684,7 @@ func (m *docMerge) writeBox(p *mergePlace, width func() float32) {
 	dark := ui.Untrack(func() bool { return ui.Current().Theme().Dark })
 	const padX, padY = 8, 10
 	changed := ui.NewSignal(0)
+	var high *ui.Signal[float32]
 	options := func(w float32) editor.Options {
 		o := m.options(w-4-2*padX, dark)
 		o.FullWidth, o.CompactMargins, o.HideHeader, o.HideFrontmatter, o.DisableFind = true, true, true, true, true
@@ -669,6 +692,7 @@ func (m *docMerge) writeBox(p *mergePlace, width func() float32) {
 		o.NoAutoPair, o.AutoSpace = a.prefs.NoAutoPair, a.prefs.AutoSpace
 		o.Placeholder = i18n.T("写下这一段")
 		o.OnDocumentChange = func() { changed.Set(changed.Peek() + 1) }
+		o.OnHeight = func(h float32) { high.Set(h) }
 		theme := *o.Theme
 		theme.Background = s.Transparent
 		o.Theme = &theme
@@ -678,7 +702,7 @@ func (m *docMerge) writeBox(p *mergePlace, width func() float32) {
 		return o
 	}
 	first := options(ui.Untrack(width))
-	high := ui.NewSignal(ed.ContentHeight(first, first.Width))
+	high = ui.NewSignal(ed.ContentHeight(first, first.Width))
 	type config struct {
 		width   float32
 		options uint64
@@ -688,11 +712,9 @@ func (m *docMerge) writeBox(p *mergePlace, width func() float32) {
 		a.watchModel()
 		return config{width(), a.optionsRevision, changed.Get()}
 	}, func(next, prev config) {
-		o := options(next.width)
 		if next.width != prev.width || next.options != prev.options || m.name != "" {
-			ed.SetOptions(o)
+			ed.SetOptions(options(next.width))
 		}
-		high.Set(ed.ContentHeight(o, o.Width))
 	})
 	box := ui.Column().Key("merge-write-box").Style(s.Margin(6, 2, 8), s.Padding(padY, padX), s.Radius(8), s.NoShrink(true),
 		s.Shadow(s.BoxShadow{Spread: 1.5, Color: s.Palette.Accent}), s.Height(func() float32 { return max(74, min(420, high.Get()+2*padY)) }))

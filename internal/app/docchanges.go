@@ -141,6 +141,10 @@ func readVersion(rel string, data []byte, exists bool) *model.Document {
 func (v *fileVersions) compare(rel string, open map[string]bool) {
 	v.unfolded = maps.Clone(open)
 	o := editor.CompareOptions{Open: v.unfolded}
+	if v.cmp != nil {
+		v.cmp = v.cmp.With(o)
+		return
+	}
 	if v.old != nil || v.new != nil {
 		v.cmp = editor.Compare(v.old, v.new, o)
 		return

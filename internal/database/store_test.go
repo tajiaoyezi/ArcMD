@@ -977,3 +977,47 @@ func TestUnsortedQueryPreservesInsertionOrderOnCreateAndRename(t *testing.T) {
 		}
 	})
 }
+
+func TestForkIsApart(t *testing.T) {
+	for _, source := range []SourceType{SourceInline, SourceFolder} {
+		t.Run(string(source), func(t *testing.T) {
+			root := t.TempDir()
+			st := NewStore(root, "任务.db.md", NewDefault("任务", SourceConfig{Type: source}))
+			for _, name := range []string{"甲", "乙"} {
+				if _, err := st.CreateRecord(name, map[string]Value{"prop_status": TextValue("未开始")}, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			titles := func(s *Store) (out []string) {
+				for _, r := range s.Query("", QueryOptions{}).Rows {
+					out = append(out, r.Title+" "+r.Props["prop_status"].Text)
+				}
+				return out
+			}
+			was, rev := titles(st), st.Revision()
+
+			fork := st.Fork()
+			if got := titles(fork); len(got) != 2 || !slices.Equal(got, was) {
+				t.Fatalf("the fork has %q, not %q", got, was)
+			}
+			view := fork.Database().Views[0]
+			view.Sorts = []SortRule{{PropertyID: "prop_title", Desc: was[0] < was[1]}}
+			if err := fork.UpdateView(view); err != nil {
+				t.Fatal(err)
+			}
+			first := fork.Records()[0].ID
+			if _, err := fork.SetCell(first, "prop_status", TextValue("已完成")); err != nil {
+				t.Fatal(err)
+			}
+			if got := titles(fork); slices.Equal(got, was) {
+				t.Fatal("nothing changed in the fork")
+			}
+			if got := titles(st); !slices.Equal(got, was) || st.Revision() != rev || len(st.Database().Views[0].Sorts) != 0 {
+				t.Fatalf("the store changed with its fork: %q", got)
+			}
+			if fork.Record(first) == st.Record(first) {
+				t.Fatal("both have the same record")
+			}
+		})
+	}
+}

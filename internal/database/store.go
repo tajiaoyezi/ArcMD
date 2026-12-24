@@ -103,6 +103,29 @@ func NewStore(spaceRoot, dbRel string, db *Database) *Store {
 	return st
 }
 
+// Fork returns another store with what s holds now. A change of one of them
+// does not reach the other, nor its file.
+func (s *Store) Fork() *Store {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	fork := NewStore(s.spaceRoot, s.dbRel, s.db)
+	fork.relationResolver = s.relationResolver
+	if s.isInlineLocked() {
+		return fork // its records are in the schema
+	}
+	for _, r := range s.records {
+		if r = r.Clone(); r == nil {
+			continue
+		}
+		fork.records = append(fork.records, r)
+		fork.byID[r.ID] = r
+		if r.Path != "" {
+			fork.byPath[r.Path] = r
+		}
+	}
+	return fork
+}
+
 // Database returns a deep copy of the current Database schema.
 func (s *Store) Database() *Database {
 	s.mu.RLock()

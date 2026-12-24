@@ -1,6 +1,8 @@
 package app
 
 import (
+	"cmp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -736,4 +738,75 @@ func TestReviewOfAPDFCloses(t *testing.T) {
 	}
 	d.has("关闭")
 	d.lacks("返回编辑")
+}
+
+// The view of a database can be sorted on a page that only shows it, but that
+// stays there: neither its file nor another page changes.
+func TestDatabaseOnAPageToReadStaysAsItIs(t *testing.T) {
+	const rel = "手册.md"
+	page := "# 手册\n\n先看这一节。\n\n" + editor.FormatDatabaseEmbed(editor.DatabaseEmbedSpec{Target: docDemoTasks, Height: 420}, "| 名称 |\n| --- |\n| 发布清单 |") + "\n\n再继续。\n"
+	changed := strings.Replace(page, "再继续", "下周再继续", 1)
+	for _, c := range []struct {
+		name string
+		open func(d *gitDemo)
+	}{
+		{"changes", func(d *gitDemo) {
+			d.write(rel, changed)
+			d.a.checkDisk()
+			d.a.refreshGitState(true)
+			d.a.gitReview(rel, "")
+			d.settle()
+			d.review()
+		}},
+		{"conflict", func(d *gitDemo) {
+			d.a.open(rel)
+			d.settle()
+			d.a.doc.ed.SetSelection(0, 0)
+			d.a.doc.ed.ReplaceText(nil, "团队")
+			d.write(rel, strings.Replace(changed, "# 手册", "# 新手册", 1))
+			d.a.checkDisk()
+			d.a.settleOn(d.a.doc)
+			settleMerge(d.tt)
+			d.merge()
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := newDocDemo(t)
+			d.tt.Resize(1360, 1100)
+			d.write(rel, page)
+			d.commit("写手册", "", "林夏", d.now)
+			d.a.refreshTree()
+			c.open(d)
+			order := func() (names []string) {
+				at := map[string]float32{}
+				for _, name := range []string{"内测名单", "回归测试", "灰度名单", "官网文案"} {
+					box, ok := d.tt.Find(name)
+					if !ok {
+						t.Fatalf("%s does not show", name)
+					}
+					at[name] = box.Y
+					names = append(names, name)
+				}
+				slices.SortFunc(names, func(a, b string) int { return cmp.Compare(at[a], at[b]) })
+				return names
+			}
+			file, was := d.read(docDemoTasks), order()
+			for range 2 {
+				d.tt.ClickAt(d.spot("名称"))
+				d.settle()
+			}
+			if slices.Equal(order(), was) {
+				t.Fatalf("the table is still in the order %q", was)
+			}
+			if d.read(docDemoTasks) != file {
+				t.Fatal("the file of the database changed")
+			}
+			d.a.leaveCover(d.a.doc)
+			d.a.open(docDemoTasks)
+			d.settle()
+			if got := order(); !slices.Equal(got, was) {
+				t.Fatalf("the database itself is in another order now: %q", got)
+			}
+		})
+	}
 }
