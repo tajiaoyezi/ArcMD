@@ -442,3 +442,25 @@ func TestRevealShortcutDetachedWindowAndSettingsRebind(t *testing.T) {
 		t.Fatalf("unbound reveal still fired: %v", revealedFiles)
 	}
 }
+
+// F7 goes through changes unless the user has given it to something else.
+func TestChangeKeysKeepExistingBindings(t *testing.T) {
+	a, tt := newTestApp(t)
+	a.prefs.Keys = map[string]string{"bold": "F7"}
+	a.bindingsChanged()
+	a.savePrefs()
+	caretAtEnd(a, tt)
+	tt.Type("x")
+	ed := a.doc.ed
+	ed.SetSelection(ed.Len()-1, ed.Len())
+	tt.Frame()
+	tt.Key(0, ui.KeyF7)
+	tt.Frame()
+	if !ed.CurrentStyle().Bold || a.keyLabel("change-next") != "" || a.keyLabel("change-prev") == "" {
+		t.Fatalf("bold %v, next %q, previous %q", ed.CurrentStyle().Bold, a.keyLabel("change-next"), a.keyLabel("change-prev"))
+	}
+	a.resetKeys("bold")
+	if a.keyLabel("change-next") == "" {
+		t.Fatal("expected F7 to go through changes again")
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"unicode"
 
 	"github.com/Ciao1019/ArcMD/internal/database"
+	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/whiteboard"
 	"github.com/egoist/mygo/ui"
@@ -167,6 +168,38 @@ func TestMergeOwnTextTakesBlocks(t *testing.T) {
 	settleMerge(d.tt)
 	d.noMerge()
 	d.has("解决冲突")
+}
+
+// The title of a toggle is changed together with what the toggle holds.
+func TestMergeOwnTitleOfAToggle(t *testing.T) {
+	d := newToggleDemo(t)
+	d.tap("解决冲突")
+	d.tap("自己改")
+	d.tt.Type("快速")
+	d.tap("用这段")
+	d.tap("完成合并")
+	d.noMerge()
+	want := "# 安装说明\n\n<details open>\n<summary>快速安装步骤</summary>\n\n先装好依赖，再打开终端。\n\n</details>\n\n装好以后重启一次。\n"
+	if got := d.read("Journal/安装说明.md"); got != want {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+}
+
+// Lines that show nowhere on the page can be chosen all the same.
+func TestMergeOfLinesThatDoNotShow(t *testing.T) {
+	d := newLinksDemo(t)
+	d.tap("解决冲突")
+	d.has("还有 1 处需要你决定", "上次同步时", "采用云端")
+	for k, want := range []string{"[site]: https://example.com/download", "[site]: https://example.com/start"} {
+		if got := d.merge().places[0].sides[k].blocks[0].Text(); got != want {
+			t.Fatalf("side %d shows %q, want %q", k, got, want)
+		}
+	}
+	d.tap("采用云端")
+	d.tap("完成合并")
+	if got := d.read("Journal/常用链接.md"); !strings.Contains(got, "example.com/start") {
+		t.Fatalf("got %q", got)
+	}
 }
 
 // A change that was taken without asking can be taken back, and again.
@@ -690,14 +723,13 @@ func TestMergeOfADatabaseWithOwnText(t *testing.T) {
 	d.a.gitResolve(docDemoTasks)
 	settleMerge(d.tt)
 	m := d.merge()
-	if len(m.places) != 2 {
-		t.Fatalf("expected the heading and the name in the schema, got %d places", len(m.places))
+	if len(m.places) != 1 {
+		t.Fatalf("expected only the name in the schema, got %d places", len(m.places))
 	}
-	d.has("第 1 行", "第 7 行")
-	m.choose(m.places[0], chooseLocal)
-	settleMerge(d.tt)
+	d.has("第 7 行")
+	d.lacks("两段都保留") // it has one name
 	d.tap("自己改")
-	ed := m.drafts[m.places[1]]
+	ed := m.drafts[m.places[0]]
 	before, _, ok := strings.Cut(ed.Text(), "本周任务")
 	if !ok {
 		t.Fatalf("the text to change is %q", ed.Text())
@@ -724,13 +756,46 @@ func TestMergeOfADatabaseWithOwnText(t *testing.T) {
 		t.Fatal("setup: the database is still open")
 	}
 	closed := &docMerge{a: d.a, source: mergeCloud, space: d.a.doc.space, rel: docDemoTasks}
+	closed.from = closed.texts()
 	was := d.read(docDemoTasks)
 	if err := closed.save("# 任务\n"); err == nil || d.read(docDemoTasks) != was {
 		t.Fatalf("a text that is no database was saved: %v", err)
 	}
-	d.must(closed.save(strings.Replace(was, "| 未开始 |", "| 进行中 |", 1)))
+	d.must(closed.save(strings.Replace(strings.Replace(was, "| 未开始 |", "| 进行中 |", 1), "# 灰度任务", "# 本周任务", 1)))
 	if got := d.read(docDemoTasks); got != was {
-		t.Fatalf("expected the table of the records, got %q", got)
+		t.Fatalf("expected the heading and the table of the records, got %q", got)
+	}
+}
+
+// A view that one side deleted while the other one looked at it leaves nothing
+// to ask, and nothing that cannot be saved.
+func TestMergeOfADatabaseWithoutTheOpenView(t *testing.T) {
+	board := func(s *database.Store) error {
+		return s.AddView(database.ViewConfig{ID: "view_board", Name: "看板", Type: database.ViewBoard}, false)
+	}
+	root := t.TempDir()
+	writeTasks(t, root)
+	editTasks(t, root, board)
+	read := func() string {
+		b, err := os.ReadFile(filepath.Join(root, docDemoTasks))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	was := read()
+	editTasks(t, root, func(s *database.Store) error { return s.DeleteView("view_board") })
+	without := read()
+	writeGitTestDoc(t, root, docDemoTasks, was)
+	editTasks(t, root, func(s *database.Store) error { return s.SetActiveView("view_board") })
+	for _, sides := range [][3]string{{was, without, read()}, {was, read(), without}} {
+		d := newSyncDemo(t, docDemoTasks, sides, persistedConflict{})
+		d.tap("解决冲突")
+		d.noMerge()
+		db, err := database.DecodeDatabaseMarkdown(d.read(docDemoTasks))
+		if err != nil || len(db.Views) != 1 || db.ActiveView != "view_table" {
+			t.Fatalf("got %+v, %v", db, err)
+		}
 	}
 }
 
@@ -1247,5 +1312,90 @@ func TestMergeFollowsTheWidth(t *testing.T) {
 	d.tt.Type("再给大家用。")
 	if got := m.drafts[m.places[0]].Text(); !strings.Contains(got, first+"再给大家用。") {
 		t.Fatalf("the text is now %q", got)
+	}
+}
+
+// The cards and the user's own text are as high as what they hold: at any zoom
+// of the page, and when long code in them is unfolded.
+// Headings and footnotes have the numbers of the whole text, wherever the page
+// shows them.
+func TestMergePageNumbersTheWholeText(t *testing.T) {
+	text := func(section string) string {
+		return "---\narcmd-heading-numbering: true\n---\n# 手册\n\n## 准备\n\n先看说明[^a]。\n\n" + section + "## 上线\n\n按计划上线。\n\n[^a]: 旧版说明\n\n[^b]: 新版说明\n"
+	}
+	d := newSyncDemo(t, "手册.md", [3]string{text(""), text("## 灰度\n\n先覆盖一成用户[^b]。\n\n"), text("## 内测\n\n先开放给内测用户[^b]。\n\n")}, persistedConflict{})
+	d.tap("解决冲突")
+	m := d.merge()
+	outlined := func(want string) {
+		t.Helper()
+		if !slices.Contains(d.tt.Texts(), want) {
+			t.Fatalf("%q is not in the outline: %q", want, d.tt.Texts())
+		}
+	}
+	outlined("1 准备")
+	outlined("3 上线")
+	p := m.places[0]
+	card := m.passages[m.slotOf(p)+"b"]
+	if n := card.options.Changes.Numbers; n == nil || !strings.Contains(fmt.Sprint(*n), "b:2") {
+		t.Fatalf("the footnotes in a card: %+v", n)
+	}
+	d.tap("采用云端")
+	chosen := p.sides[1].blocks[0].ID
+	if n := fmt.Sprint(*m.page.marks.Numbers); !strings.Contains(n, chosen+":2") {
+		t.Fatalf("the heading that was chosen, %s, has no number: %s", chosen, n)
+	}
+	outlined("3 上线")
+}
+
+func TestMergePlacesFitWhatTheyHold(t *testing.T) {
+	code := func(region string) string {
+		return "# 部署\n\n先看脚本。\n\n```bash\ndeploy --region " + region + "\n" + strings.Repeat("echo step\n", 40) + "```\n\n之后再看日志。\n"
+	}
+	d := newSyncDemo(t, "部署.md", [3]string{code("cn"), code("cn-north"), code("cn-south")}, persistedConflict{})
+	d.a.prefs.CodeMaxHeight = 200
+	d.a.savePrefs()
+	d.tt.Resize(1360, 1600)
+	settleMerge(d.tt)
+	d.tap("解决冲突")
+	m := d.merge()
+	fits := func(when string) (slot float32) {
+		t.Helper()
+		p := m.places[0]
+		for _, side := range []string{"a", "b"} {
+			ps := m.passages[m.slotOf(p)+side]
+			if ps == nil {
+				t.Fatalf("%s: no card %q", when, side)
+			}
+			_, h, view, ok := ps.ed.PlaceView(editor.Place{Blocks: []string{ps.ed.Doc.Blocks[1].ID}})
+			if !ok || h < 200 || h > ps.height || h < ps.height-24 || view != ps.page {
+				t.Fatalf("%s: %.0f high in %.0f, on a page %.0f high in %.0f", when, h, ps.height, ps.page, view)
+			}
+		}
+		rc, _ := m.ed.SlotRect(m.slotOf(p))
+		top, h, _, _ := m.ed.PlaceView(m.placeOf(p))
+		next, _ := m.ed.BlockRect(m.page.doc.Blocks[len(m.page.doc.Blocks)-1].ID)
+		if end := top + m.ed.Scroll.Y() + h; end > next.Y || next.Y-end > 40 {
+			t.Fatalf("%s: the place ends at %.0f, and what follows begins at %.0f", when, end, next.Y)
+		}
+		return rc.H
+	}
+	at := fits("folded")
+	for _, zoom := range []float32{1.5, .75, 1} {
+		d.a.setPageZoomFor(d.a.doc, zoom)
+		settleMerge(d.tt)
+		fits(fmt.Sprintf("at %.0f%%", zoom*100))
+	}
+	if got := fits("back at 100%"); got != at {
+		t.Fatalf("the place is %.0f high now, not %.0f", got, at)
+	}
+	card := slices.IndexFunc(d.tt.AccessAll(), func(n ui.AccessInfo) bool { return n.Role == ui.RoleButton && n.Name == "采用本机" })
+	text := d.tt.AccessAll()[card+2].Bounds
+	unfold := ui.Point{X: text.Center().X, Y: text.Y + text.H - 30} // below the code
+	d.tt.MoveTo(unfold)
+	d.tt.Frame()
+	d.tt.ClickAt(unfold)
+	settleMerge(d.tt)
+	if got := fits("unfolded"); got < at+300 {
+		t.Fatalf("the place is %.0f high now, was %.0f", got, at)
 	}
 }

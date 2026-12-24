@@ -2,8 +2,7 @@ package spacegit
 
 import (
 	"context"
-	"os"
-	"path/filepath"
+	"maps"
 	"slices"
 	"testing"
 )
@@ -40,7 +39,7 @@ func TestRemoteMoved(t *testing.T) {
 
 // What a merge itself wrote can be thrown away with it, what was done since
 // cannot.
-func TestEditedDuringMerge(t *testing.T) {
+func TestAbortedMergeKeepsWhatWasEdited(t *testing.T) {
 	t.Parallel()
 	a, b := remotePair(t)
 	writeTestFile(t, a, "other.md", "other\n")
@@ -52,23 +51,24 @@ func TestEditedDuringMerge(t *testing.T) {
 	commitFile(t, a, "doc.md", "one\nremote\nthree\nfour\nfive\n", "Remote")
 	push(t, a)
 	commitFile(t, b, "doc.md", "one\nlocal\nthree\nfour\nfive\n", "Local")
+	var kept []string
+	keep := func(rel string) error {
+		kept = append(kept, rel+": "+readTestFile(t, b, rel))
+		return nil
+	}
+	before := readAll(t, b)
 	if res := pull(t, b); len(res.Conflicts) != 1 {
 		t.Fatalf("conflicts: %+v", res.Conflicts)
-	}
-	edited := func() []string {
-		t.Helper()
-		got, err := EditedDuringMerge(b)
-		must(t, err)
-		slices.Sort(got)
-		return got
-	}
-	if got := edited(); len(got) != 0 {
-		t.Fatalf("the merge alone counts as edited: %v", got)
 	}
 	if MergeSince(b).IsZero() {
 		t.Fatal("a merge waits")
 	}
+	must(t, AbortMerge(b, keep))
+	if got := readAll(t, b); len(kept) != 0 || !maps.Equal(got, before) {
+		t.Fatalf("the merge alone counts as edited: %v, files %v", kept, got)
+	}
 
+	pull(t, b)
 	writeTestFile(t, b, "other.md", "remote, then me\n")
 	writeTestFile(t, b, "gone.md", "me too\n")
 	writeTestFile(t, b, "mine.md", "stays when the merge is aborted\n")
@@ -78,20 +78,22 @@ func TestEditedDuringMerge(t *testing.T) {
 	if len(left) != 0 {
 		t.Fatalf("left: %+v", left)
 	}
-	if want := []string{"doc.md", "gone.md", "other.md"}; !slices.Equal(edited(), want) {
-		t.Fatalf("edited: %v, want %v", edited(), want)
-	}
 	pm, err := LoadPendingMerge(b)
 	must(t, err)
 	if !slices.Equal(pm.Resolved, []string{"doc.md"}) {
 		t.Fatalf("resolved: %v", pm.Resolved)
 	}
 
-	must(t, AbortMerge(b))
-	if data, err := os.ReadFile(filepath.Join(b, "mine.md")); err != nil || string(data) != "stays when the merge is aborted\n" {
-		t.Fatalf("a new document went with the merge: %q %v", data, err)
+	must(t, AbortMerge(b, keep))
+	slices.Sort(kept)
+	if want := []string{"doc.md: one\nboth\nthree\nfour\nfive\n", "gone.md: me too\n", "other.md: remote, then me\n"}; !slices.Equal(kept, want) {
+		t.Fatalf("kept: %q, want %q", kept, want)
 	}
-	if got, err := EditedDuringMerge(b); err != nil || got != nil || !MergeSince(b).IsZero() {
-		t.Fatalf("no merge waits any more: %v %v", got, err)
+	before["mine.md"] = "stays when the merge is aborted\n"
+	if got := readAll(t, b); !maps.Equal(got, before) {
+		t.Fatalf("files are %v, want %v", got, before)
+	}
+	if !MergeSince(b).IsZero() {
+		t.Fatal("no merge waits any more")
 	}
 }

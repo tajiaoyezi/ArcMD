@@ -50,6 +50,25 @@ func Properties(yaml []string) ([]Property, bool) {
 	return out, true
 }
 
+// sameProperties is YAML with the entries that a and b have alike.
+func sameProperties(a, b []string) []string {
+	if len(a) == 0 || len(b) == 0 {
+		return nil
+	}
+	mine, ok := Properties(a[1 : len(a)-1])
+	theirs, also := Properties(b[1 : len(b)-1])
+	if !ok || !also {
+		return nil
+	}
+	out := a[:1:1]
+	for _, p := range mine {
+		if i := indexOf(theirs, p.Name); i >= 0 && slices.Equal(p.Lines, theirs[i].Lines) {
+			out = append(out, p.Lines...)
+		}
+	}
+	return append(out, a[len(a)-1])
+}
+
 // alignProperties aligns the YAML at the top of three versions. Every property
 // is a region of its own: two that were changed do not meet for standing next
 // to each other, and no side gets half of one. Where that cannot be, the YAML
@@ -59,8 +78,15 @@ func alignProperties(base, left, right []string) []Chunk {
 		return nil
 	}
 	whole := []Chunk{newChunk(base, left, right)}
+	var first, last []string
+	if len(base) > 0 {
+		first, last = base[:1], base[len(base)-1:]
+	}
 	var rest [3][]Property
 	for i, lines := range [3][]string{base, left, right} {
+		if i == 0 && len(lines) == 0 {
+			continue // both sides gave the document its first properties
+		}
 		if len(lines) == 0 || FrontMatter(lines) != len(lines) {
 			return whole
 		}
@@ -70,7 +96,7 @@ func alignProperties(base, left, right []string) []Chunk {
 		}
 		rest[i] = props
 	}
-	chunks := []Chunk{newChunk(base[:1], left[:1], right[:1])}
+	chunks := []Chunk{newChunk(first, left[:1], right[:1])}
 	for len(rest[0])+len(rest[1])+len(rest[2]) > 0 {
 		// The next one is the first of a version that no version has later on.
 		at := slices.IndexFunc(rest[:], func(props []Property) bool {
@@ -88,7 +114,7 @@ func alignProperties(base, left, right []string) []Chunk {
 		}
 		chunks = append(chunks, newChunk(lines[0], lines[1], lines[2]))
 	}
-	return append(chunks, newChunk(base[len(base)-1:], left[len(left)-1:], right[len(right)-1:]))
+	return append(chunks, newChunk(last, left[len(left)-1:], right[len(right)-1:]))
 }
 
 func indexOf(props []Property, name string) int {

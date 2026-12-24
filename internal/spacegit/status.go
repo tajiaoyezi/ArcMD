@@ -78,7 +78,7 @@ type PendingMerge struct {
 	RemoteAuthor string   `json:"remoteAuthor,omitempty"`
 	WrittenPaths []string `json:"writtenPaths,omitempty"`
 	// Written holds the hash of what the merge wrote to each path, which
-	// tells later edits apart (EditedDuringMerge).
+	// tells later edits apart (AbortMerge).
 	Written   map[string]string `json:"written,omitempty"`
 	Conflicts []MergeConflict   `json:"conflicts"`
 	// Resolved are the files that were among Conflicts.
@@ -114,7 +114,7 @@ type RepoSnapshot struct {
 }
 
 func pendingMergePath(root string) string {
-	return filepath.Join(root, ".git", "arcmd-merge.json")
+	return filepath.Join(gitDir(root), "arcmd-merge.json")
 }
 
 // LoadPendingMerge reads .git/arcmd-merge.json if present.
@@ -165,24 +165,15 @@ func Status(root string) (RepoSnapshot, error) {
 	}
 	unlock := lockRepo(root)
 	defer unlock()
-	repo, err := openRepo(root)
+	repo, wt, err := openTree(root)
 	if err != nil {
 		return RepoSnapshot{}, err
 	}
 	snap := RepoSnapshot{IsRepo: true}
 
-	if cfg, err := repo.Config(); err == nil && cfg != nil {
-		if rem, ok := cfg.Remotes["origin"]; ok && len(rem.URLs) > 0 {
-			snap.RemoteName = "origin"
-			snap.RemoteURL = rem.URLs[0]
-		} else {
-			for name, rem := range cfg.Remotes {
-				if len(rem.URLs) > 0 {
-					snap.RemoteName = name
-					snap.RemoteURL = rem.URLs[0]
-					break
-				}
-			}
+	if name := remoteName(repo); name != "" {
+		if r, err := repo.Remote(name); err == nil {
+			snap.RemoteName, snap.RemoteURL = name, r.Config().URLs[0]
 		}
 	}
 
@@ -201,8 +192,8 @@ func Status(root string) (RepoSnapshot, error) {
 			headCommit = c
 			headTree, _ = c.Tree()
 		}
-	} else {
-		snap.Branch = defaultBranch
+	} else if snap.Branch, err = currentBranch(repo); err != nil {
+		return snap, err
 	}
 
 	if branches, err := listBranchesFromRepo(repo, snap.Branch, snap.Detached); err == nil {
@@ -220,11 +211,7 @@ func Status(root string) (RepoSnapshot, error) {
 		}
 	}
 
-	wt, err := repo.Worktree()
-	if err != nil {
-		return snap, err
-	}
-	st, err := wt.Status()
+	st, err := workingStatus(root, repo, wt)
 	if err != nil {
 		return snap, err
 	}
@@ -267,8 +254,7 @@ func Status(root string) (RepoSnapshot, error) {
 	snap.Changes = changes
 
 	if headCommit != nil && snap.RemoteName != "" && !snap.Detached && snap.Branch != "" {
-		remRefName := plumbing.NewRemoteReferenceName(snap.RemoteName, snap.Branch)
-		if remRef, err := repo.Reference(remRefName, true); err == nil && remRef != nil {
+		if _, remRef := upstream(repo, snap.RemoteName, snap.Branch); remRef != nil {
 			if remCommit, err := repo.CommitObject(remRef.Hash()); err == nil {
 				snap.Ahead, snap.Behind = aheadBehind(repo, headCommit, remCommit)
 			}
@@ -300,8 +286,8 @@ func classifyAndDiffWorking(root string, headTree *object.Tree, rel string, fs *
 	}
 	if fc.Status != StatusDeleted {
 		if full, rerr := resolveRepoPath(root, rel); rerr == nil {
-			if data, err := os.ReadFile(full); err == nil {
-				newBytes = data
+			if f, err := readDisk(full); err == nil && f.info != nil {
+				newBytes = f.data
 				newOK = true
 			}
 		}

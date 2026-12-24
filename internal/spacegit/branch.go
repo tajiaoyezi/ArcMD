@@ -8,17 +8,17 @@ import (
 
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
-	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
-// ErrDirtyWorktree is returned by RewindToCommit or SwitchBranch when uncommitted changes exist.
+// ErrDirtyWorktree is returned by Pull, RewindToCommit and SwitchBranch when a
+// file has changes that no commit has, from before or from while they ran.
 var ErrDirtyWorktree = errors.New("working tree has uncommitted changes")
 
-func isWorktreeDirty(root string, wt *git.Worktree) (bool, error) {
+func isWorktreeDirty(root string, repo *git.Repository, wt *git.Worktree) (bool, error) {
 	if pm, _ := loadPendingMergeUnlocked(root); pm != nil && len(pm.Conflicts) > 0 {
 		return true, nil
 	}
-	st, err := wt.Status()
+	st, err := workingStatus(root, repo, wt)
 	if err != nil {
 		return false, err
 	}
@@ -33,153 +33,100 @@ func isWorktreeDirty(root string, wt *git.Worktree) (bool, error) {
 	return false, nil
 }
 
-// resetTracked makes the files Git tracks those of commit. go-git's own hard
-// reset also removes every file it does not track: documents that were never
-// committed, and what the space ignores, the version history in .arcmd among
-// it.
-func resetTracked(repo *git.Repository, wt *git.Worktree, commit plumbing.Hash) error {
-	c, err := repo.CommitObject(commit)
-	if err != nil {
-		return err
-	}
-	tree, err := c.Tree()
-	if err != nil {
-		return err
-	}
-	idx, err := repo.Storer.Index()
-	if err != nil {
-		return err
-	}
-	st, err := wt.Status()
-	if err != nil {
-		return err
-	}
-	want := map[string]plumbing.Hash{}
-	if err := tree.Files().ForEach(func(f *object.File) error {
-		want[f.Name] = f.Hash
-		return nil
-	}); err != nil {
-		return err
-	}
-	var files []string
-	for _, e := range idx.Entries {
-		hash, ok := want[e.Name]
-		delete(want, e.Name)
-		if s := st[e.Name]; !ok || hash != e.Hash || s != nil && s.Worktree != git.Unmodified {
-			files = append(files, e.Name)
-		}
-	}
-	for name := range want {
-		files = append(files, name)
-	}
-	mode := git.HardReset
-	if len(files) == 0 {
-		mode = git.SoftReset // no files would mean all of them
-	}
-	return wt.Reset(&git.ResetOptions{Commit: commit, Mode: mode, Files: files})
-}
-
 // RewindToCommit creates a new branch (checkpoint-2, checkpoint-3, ...) pointing
 // at commitHash and checks it out, preserving the previous branch on a side lane.
+// kept names the branch that was made for the version before, if it was on none.
 // Returns ErrDirtyWorktree if non-ignored uncommitted changes exist.
-func RewindToCommit(root, commitHash string) (newBranch string, err error) {
+func RewindToCommit(root, commitHash string) (newBranch, kept string, err error) {
+	if root == "" {
+		return "", "", errors.New("empty repository root")
+	}
+	unlock := lockRepo(root)
+	defer unlock()
+	repo, wt, err := openClean(root)
+	if err != nil {
+		return "", "", err
+	}
+	targetHash := plumbing.NewHash(commitHash)
+	if _, err := repo.CommitObject(targetHash); err != nil {
+		return "", "", fmt.Errorf("commit not found: %w", err)
+	}
+	newBranch = freeCheckpoint(repo)
+	if kept, err = moveTo(root, repo, wt, plumbing.NewBranchReferenceName(newBranch), targetHash); err != nil {
+		return "", "", fmt.Errorf("rewind checkout: %w", err)
+	}
+	_ = savePendingMerge(root, nil)
+	return newBranch, kept, nil
+}
+
+// SwitchBranch checks out an existing local branch if the working tree is
+// clean. kept is as for RewindToCommit.
+func SwitchBranch(root, name string) (kept string, err error) {
 	if root == "" {
 		return "", errors.New("empty repository root")
 	}
 	unlock := lockRepo(root)
 	defer unlock()
-	repo, err := openRepo(root)
+	repo, wt, err := openClean(root)
 	if err != nil {
 		return "", err
 	}
-	wt, err := repo.Worktree()
+	branch, err := repo.Reference(plumbing.NewBranchReferenceName(name), true)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("switch branch: %w", err)
 	}
-	dirty, err := isWorktreeDirty(root, wt)
-	if err != nil {
-		return "", err
+	if kept, err = moveTo(root, repo, wt, branch.Name(), branch.Hash()); err != nil {
+		return "", fmt.Errorf("switch branch: %w", err)
 	}
-	if dirty {
-		return "", ErrDirtyWorktree
-	}
-	targetHash := plumbing.NewHash(commitHash)
-	if _, err := repo.CommitObject(targetHash); err != nil {
-		return "", fmt.Errorf("commit not found: %w", err)
-	}
-
-	existing := make(map[string]bool)
-	if bIter, err := repo.Branches(); err == nil {
-		_ = bIter.ForEach(func(ref *plumbing.Reference) error {
-			existing[ref.Name().Short()] = true
-			return nil
-		})
-	}
-	for n := 2; ; n++ {
-		cand := fmt.Sprintf("checkpoint-%d", n)
-		if !existing[cand] {
-			newBranch = cand
-			break
-		}
-	}
-
-	branchRef := plumbing.NewBranchReferenceName(newBranch)
-	if err := wt.Checkout(&git.CheckoutOptions{
-		Hash:   targetHash,
-		Branch: branchRef,
-		Create: true,
-		Force:  false,
-	}); err != nil {
-		return "", fmt.Errorf("rewind checkout: %w", err)
-	}
-	_ = savePendingMerge(root, nil)
-	return newBranch, nil
+	return kept, nil
 }
 
-// SwitchBranch checks out an existing local branch if the working tree is clean.
-func SwitchBranch(root, name string) error {
-	if root == "" {
-		return errors.New("empty repository root")
+// openClean opens a repository whose files are all committed, or answers with
+// ErrDirtyWorktree. The caller holds it.
+func openClean(root string) (*git.Repository, *git.Worktree, error) {
+	if err := unfinished(root); err != nil {
+		return nil, nil, err
 	}
-	unlock := lockRepo(root)
-	defer unlock()
-	repo, err := openRepo(root)
+	repo, wt, err := openTree(root)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	wt, err := repo.Worktree()
-	if err != nil {
-		return err
+	dirty, err := isWorktreeDirty(root, repo, wt)
+	if err == nil && dirty {
+		err = ErrDirtyWorktree
 	}
-	dirty, err := isWorktreeDirty(root, wt)
-	if err != nil {
-		return err
-	}
-	if dirty {
-		return ErrDirtyWorktree
-	}
-	if err := wt.Checkout(&git.CheckoutOptions{
-		Branch: plumbing.NewBranchReferenceName(name),
-		Create: false,
-		Force:  false,
-	}); err != nil {
-		return fmt.Errorf("switch branch: %w", err)
-	}
-	return nil
+	return repo, wt, err
 }
 
 func validateBranchName(name string) (string, error) {
 	name = strings.TrimSpace(name)
-	if name == "" {
-		return "", errors.New("branch name cannot be empty")
-	}
-	if strings.HasPrefix(name, "-") || strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".") ||
-		strings.HasSuffix(name, "/") || strings.HasSuffix(name, ".lock") ||
-		strings.Contains(name, "..") || strings.Contains(name, "//") || strings.Contains(name, "@{") ||
-		strings.ContainsAny(name, " \t\r\n~^:?*[\\") {
+	if name == "HEAD" || plumbing.NewBranchReferenceName(name).Validate() != nil || !systemHolds(name) {
 		return "", fmt.Errorf("invalid branch name %q", name)
 	}
 	return name, nil
+}
+
+// BranchTakenError tells of a branch that keeps another from being made.
+type BranchTakenError struct{ Name string }
+
+func (e *BranchTakenError) Error() string { return fmt.Sprintf("branch %q already exists", e.Name) }
+
+// checkFree answers with BranchTakenError if a branch has the name, which many
+// disks also find in another case, or one of the two would be the folder that
+// holds the other.
+func checkFree(repo *git.Repository, name string) error {
+	refs, err := repo.Branches()
+	if err != nil {
+		return err
+	}
+	want := strings.ToLower(name) + "/"
+	return refs.ForEach(func(ref *plumbing.Reference) error {
+		have := strings.ToLower(ref.Name().Short()) + "/"
+		if strings.HasPrefix(have, want) || strings.HasPrefix(want, have) {
+			return &BranchTakenError{ref.Name().Short()}
+		}
+		return nil
+	})
 }
 
 // CreateBranch creates a new local branch at HEAD and switches to it (preserving working tree).
@@ -201,15 +148,19 @@ func CreateBranch(root, name string) error {
 	if pm, _ := loadPendingMergeUnlocked(root); pm != nil && len(pm.Conflicts) > 0 {
 		return ErrUnresolvedConflicts
 	}
-	head, err := repo.Head()
-	if err != nil {
+	if err := unfinished(root); err != nil {
+		return err
+	}
+	if err := checkFree(repo, cleanName); err != nil {
 		return err
 	}
 	branchRef := plumbing.NewBranchReferenceName(cleanName)
-	if _, err := repo.Reference(branchRef, false); err == nil {
-		return fmt.Errorf("branch %q already exists", cleanName)
+	// Without a commit there is only the name, and the first one goes there.
+	head, err := repo.Head()
+	if err == nil {
+		err = repo.Storer.SetReference(plumbing.NewHashReference(branchRef, head.Hash()))
 	}
-	if err := repo.Storer.SetReference(plumbing.NewHashReference(branchRef, head.Hash())); err != nil {
+	if err != nil && !errors.Is(err, plumbing.ErrReferenceNotFound) {
 		return err
 	}
 	return repo.Storer.SetReference(plumbing.NewSymbolicReference(plumbing.HEAD, branchRef))

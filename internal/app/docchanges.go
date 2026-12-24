@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path"
@@ -42,12 +43,14 @@ type docReview struct {
 	files  *document      // loads the pictures the folder has
 	ed     *editor.Editor // shows cmp; nil shows both files side by side
 	open   map[string]bool
-	at     int       // the place the strip counts
-	since  time.Time // when the marks begin to show
-	came   bool      // another page showed before
-	seen   bool      // the first place was brought into view
-	glided bool      // the page went to the first place by itself
-	gen    int       // grows as the page is put together again
+	at     int        // the place the strip counts
+	since  time.Time  // when the marks begin to show
+	came   bool       // another page showed before
+	seen   bool       // the first place was brought into view
+	glided bool       // the page went to the first place by itself
+	gen    int        // grows as the page is put together again
+	nth    int        // which of the app's readings it shows
+	next   *docReview // took its place when the file was read again
 }
 
 // fileVersions is a file before and after, and what to show of the two.
@@ -63,6 +66,7 @@ type fileVersions struct {
 	git      *spacegit.Versions
 	old, new *model.Document    // the versions of a document
 	cmp      *editor.Comparison // of a document or another text
+	unfolded map[string]bool    // the rows of cmp that show what they stood for
 	oldOnly  map[string]bool    // the pictures only the old version shows
 	pictures map[versionPicture]editor.ImageResource
 	err      error
@@ -198,7 +202,12 @@ func readVersion(rel string, data []byte, exists bool) *model.Document {
 // compare puts the versions on one page. open has the rows that show what
 // they stood for.
 func (v *fileVersions) compare(rel string, open map[string]bool) {
-	o := editor.CompareOptions{Open: open}
+	v.unfolded = maps.Clone(open)
+	o := editor.CompareOptions{Open: v.unfolded}
+	if v.cmp != nil {
+		v.cmp = v.cmp.With(o)
+		return
+	}
 	if v.old != nil || v.new != nil {
 		v.cmp = editor.Compare(v.old, v.new, o)
 		return
@@ -331,9 +340,9 @@ func (a *App) startReview(r *docReview) {
 	sp, rel := r.space, r.rel
 	a.reviewAsked++
 	asked := a.reviewAsked
-	r.read(func(v *fileVersions) {
+	r.read(func(v *fileVersions, nth int) {
 		if asked != a.reviewAsked {
-			return // another file was asked for since
+			return // the user has gone elsewhere since
 		}
 		if v.err != nil {
 			a.notify("无法读取差异：%v", v.err)
@@ -344,37 +353,51 @@ func (a *App) startReview(r *docReview) {
 			a.notify("没有保留上次同步时的内容，看不到改了哪里。")
 			return
 		}
-		r.fileVersions = v
+		r.fileVersions, r.nth = v, nth
 		here := sp == a.state.ActiveSpace() || a.doc != nil && a.doc.space == sp && a.doc.rel == rel
 		if v.here && here && vault.IsDocument(rel) {
 			was := a.doc
-			a.openIn(sp, rel, func(d *document) { r.show(d, d != was) })
+			a.openIn(sp, rel, func(d *document) { r.cover(d, d != was) })
 			return
 		}
 		a.closeWhatsNew()
-		r.show(a.doc, true)
+		r.cover(a.doc, true)
 	})
 }
 
-// read reads the versions in the background and gives them to done.
-func (r *docReview) read(done func(*fileVersions)) {
+// cover shows the review in the place of the page of d. A conflict that shows
+// there waits until the user goes on with it.
+func (r *docReview) cover(d *document, came bool) {
+	if m := r.a.openMerge(d); m != nil {
+		m.close()
+		came = true
+	}
+	r.show(d, came)
+}
+
+// read reads the versions in the background and gives them to done, with the
+// number of this reading.
+func (r *docReview) read(done func(v *fileVersions, nth int)) {
+	r.a.reviewReads++
+	nth := r.a.reviewReads
+	rel, open := r.rel, maps.Clone(r.open)
 	if r.cloud {
-		root, rel, open := r.a.cloudRoot(r.space), r.rel, r.open
+		root := r.a.cloudRoot(r.space)
 		r.a.inBackground(func() func() {
 			v := root.fileVersions(rel, open)
 			return func() {
-				done(v)
+				done(v, nth)
 				r.a.modelChanged()
 			}
 		})
 		return
 	}
-	sp, hash, rel, open := *r.space, r.hash, r.rel, r.open
+	sp, hash := *r.space, r.hash
 	var unsaved []byte
 	if hash == "" {
 		unsaved = r.a.unsavedFile(r.space, rel)
 	}
-	gitDo(r.a, func() *fileVersions { return readVersions(sp, hash, rel, unsaved, open) }, done)
+	gitDo(r.a, func() *fileVersions { return readVersions(sp, hash, rel, unsaved, open) }, func(v *fileVersions) { done(v, nth) })
 }
 
 // unsavedFile is what the file rel would be if its open document were saved
@@ -425,9 +448,10 @@ func (r *docReview) show(d *document, came bool) {
 }
 
 // shownReview is the review that shows in the place of the page of d. A
-// document the user has to decide about shows itself.
+// document the user has to decide about shows itself and not what changed
+// about it.
 func (d *document) shownReview() *docReview {
-	if d == nil || d.conflict || d.missing {
+	if d == nil || d.review != nil && d.review.mine && (d.conflict || d.missing) {
 		return nil
 	}
 	return d.review
@@ -484,10 +508,15 @@ func (a *App) cloudReviewing(id, rel string) bool {
 	return r != nil && r.cloud && r.space.ID == id && r.rel == rel
 }
 
+// writes reports whether the review leads back to a page the user writes on.
+func (r *docReview) writes() bool {
+	return r.own() && !r.over.isPDF() && !r.over.isBook() && !r.over.isMDZ()
+}
+
 func (r *docReview) strip() docStrip {
 	st := docStrip{added: r.added, removed: r.removed}
 	leave := stripButton{do: stripDoBack, label: i18n.T("返回编辑")}
-	if !r.own() {
+	if !r.writes() {
 		leave.label = i18n.T("关闭")
 	}
 	st.buttons[0] = leave
@@ -594,7 +623,7 @@ func (r *docReview) moved() bool {
 		return false
 	}
 	y := r.ed.Scroll.Y()
-	if y != 0 && r.glided && r.at == 0 {
+	if y != 0 && r.glided && r.at == 0 && len(r.cmp.Places) > 0 {
 		to, _ := r.ed.PlaceScroll(r.cmp.Places[0])
 		return y != to
 	}
@@ -633,7 +662,7 @@ func (r *docReview) commands(cmd func(title, hint string, run func())) {
 		cmd(i18n.T("查找"), a.keyLabel("find"), func() { r.ed.OpenFind(false) })
 	}
 	leave := i18n.T("关闭这一页")
-	if r.own() {
+	if r.writes() {
 		leave = i18n.T("返回编辑")
 	}
 	cmd(leave, "Esc", r.leave)
@@ -696,6 +725,12 @@ func sameBlock(blocks []*model.Block, at int, text string) string {
 // unfold shows what the row key stands for.
 func (r *docReview) unfold(key string) {
 	r.open[key] = true
+	r.unfoldAll()
+	r.a.modelChanged()
+}
+
+// unfoldAll has the page show what every row stands for that the user opened.
+func (r *docReview) unfoldAll() {
 	r.compare(r.rel, r.open)
 	r.ed.SetReadOnly(false)
 	r.ed.Engine.ReplaceDocument(r.cmp.Doc)
@@ -703,7 +738,6 @@ func (r *docReview) unfold(key string) {
 	r.since = time.Time{}
 	r.at = min(r.at, max(0, len(r.cmp.Places)-1))
 	r.gen++
-	r.a.modelChanged()
 }
 
 // picture is a picture of the page: the folder's, or one a version has.
@@ -752,23 +786,33 @@ func (a *App) refreshReviews(cloud bool) {
 			r.leave() // it has another name now, or the user has to decide about it
 			continue
 		}
-		r.read(func(v *fileVersions) {
+		r.read(func(v *fileVersions, nth int) {
+			// Another reading may have ended before this one, older or newer.
+			now := r
+			for now.next != nil {
+				now = now.next
+			}
 			switch {
-			case a.reviewFor(r.over) != r || v.err != nil:
+			case a.reviewFor(now.over) != now || now.nth > nth || v.err != nil:
 			case !v.lost && v.existed == v.exists && bytes.Equal(v.before, v.after):
-				r.leave()
-			case v.existed != r.existed || v.exists != r.exists || !bytes.Equal(v.before, r.before) || !bytes.Equal(v.after, r.after):
-				r.replace(v)
+				now.leave()
+			case v.existed != now.existed || v.exists != now.exists || !bytes.Equal(v.before, now.before) || !bytes.Equal(v.after, now.after):
+				now.replace(v, nth)
+			default:
+				now.nth = nth
 			}
 		})
 	}
 }
 
 // replace shows v where r showed what the file was a moment ago.
-func (r *docReview) replace(v *fileVersions) {
-	next := &docReview{a: r.a, space: r.space, rel: r.rel, cloud: r.cloud, open: r.open, fileVersions: v, seen: true}
+func (r *docReview) replace(v *fileVersions, nth int) {
+	next := &docReview{a: r.a, space: r.space, rel: r.rel, cloud: r.cloud, open: r.open, fileVersions: v, seen: true, nth: nth}
+	r.next = next
 	next.show(r.over, false)
-	next.since = time.Time{}
+	if next.since = (time.Time{}); v.cmp != nil && !maps.Equal(v.unfolded, r.open) {
+		next.unfoldAll() // the user opened a row while the file was read
+	}
 	if v.cmp != nil {
 		next.at = min(r.at, max(0, len(v.cmp.Places)-1))
 		if r.ed != nil {

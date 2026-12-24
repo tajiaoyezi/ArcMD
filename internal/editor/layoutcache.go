@@ -1,6 +1,10 @@
 package editor
 
-import "github.com/Ciao1019/ArcMD/internal/document"
+import (
+	"maps"
+
+	"github.com/Ciao1019/ArcMD/internal/document"
+)
 
 // IsMounted reports whether the editor currently has a live mounted view.
 func (e *Editor) IsMounted() bool {
@@ -53,14 +57,24 @@ type layoutInputs struct {
 	foldable       map[string]bool
 	headingNumbers map[string]string
 	listNumbers    map[string]hierarchicalListNumber
+	own            *Numbers
 }
 
-func (in *layoutInputs) refresh(engine *document.Engine, ready bool) {
-	if ready && in.doc == engine.Doc && in.revision == engine.Revision() {
+// refresh reads the document of engine. own are the numbers it does not have
+// by itself.
+func (in *layoutInputs) refresh(engine *document.Engine, ready bool, own *Numbers) {
+	if ready && in.doc == engine.Doc && in.revision == engine.Revision() && in.own == own {
 		return
 	}
-	in.doc, in.revision = engine.Doc, engine.Revision()
+	in.doc, in.revision, in.own = engine.Doc, engine.Revision(), own
 	in.hidden, in.foldable = engine.HiddenBlocks(), engine.Doc.FoldableBlocks()
 	in.headingNumbers = headingNumbers(engine.Doc)
 	in.listNumbers = hierarchicalListNumbers(engine.Doc)
+	if own != nil {
+		in.headingNumbers = own.headings
+		if in.listNumbers == nil {
+			in.listNumbers = make(map[string]hierarchicalListNumber, len(own.lists))
+		}
+		maps.Copy(in.listNumbers, own.lists)
+	}
 }

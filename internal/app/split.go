@@ -688,6 +688,15 @@ func (a *App) grouped(sp *space.Space, rel string) bool {
 // A suspended group's conflict must be reachable even when it prevents
 // navigation. Reveal it directly, without re-entering the save guard.
 func (a *App) showSaveFailure(d *document) {
+	if d.conflict || d.missing {
+		// What shows about another file would hide the question about d.
+		if m := a.openMerge(d); m != nil && !m.own() {
+			m.close()
+		}
+		if d.review != nil {
+			a.setReview(d, nil)
+		}
+	}
 	// A detached editor already has a window for its conflict. Installing it
 	// as the main document as well would replace an unrelated draft.
 	if w := a.windowOf(d.space.ID, d.rel); w != nil && w.doc == d {

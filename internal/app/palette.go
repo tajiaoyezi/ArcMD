@@ -603,7 +603,7 @@ func (a *App) actions() []action {
 	cmdKey(i18n.T("查看变更和冲突"), "", "sync cloud changes conflicts 云端 同步 变更 冲突", a.openCloudPanel)
 	if a.gitSpace() != nil {
 		open := i18n.T("Git：打开版本控制")
-		if a.gitPanel.open {
+		if a.sideShows() == sideGit {
 			open = i18n.T("Git：收起版本控制")
 		}
 		cmdKey(open, a.keyLabel("git"), "git branch history 分支 历史", a.toggleGitPanel)

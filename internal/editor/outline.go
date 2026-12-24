@@ -743,6 +743,30 @@ func (e *Editor) outlineRows() {
 	})
 }
 
+// outlineBlock is heading b as the outline has it: without the words that were
+// taken out, on a page with both versions.
+func (e *Editor) outlineBlock(b *document.Block) *document.Block {
+	var runs []document.Run
+	at := 0
+	spans := e.changeSpansForBlock(b.ID)
+	for i, sp := range spans {
+		if sp.Kind != ChangeRemoved {
+			continue
+		}
+		runs = append(runs, document.SliceRuns(b.Runs, at, sp.Start)...)
+		at = sp.End
+		if i+1 < len(spans) && spans[i+1].Kind == ChangeAdded && spans[i+1].Start == at+1 {
+			at++ // mergeRuns keeps two formulas apart by a space
+		}
+	}
+	if at == 0 {
+		return b
+	}
+	out := *b
+	out.Runs = append(runs, document.SliceRuns(b.Runs, at, document.Len(b.Text()))...)
+	return &out
+}
+
 func (e *Editor) outlineMathRow(item outlineItem, weight int) *outlineMathLayout {
 	if !strings.ContainsRune(item.text, '$') {
 		return nil
@@ -751,6 +775,7 @@ func (e *Editor) outlineMathRow(item outlineItem, weight int) *outlineMathLayout
 	leaf, hasLeaf := e.Engine.LeafByID(item.id)
 	rawText := item.text
 	if hasLeaf {
+		leaf.Block = e.outlineBlock(leaf.Block)
 		rawText = leaf.Block.Text()
 	}
 	var all []inlineToken

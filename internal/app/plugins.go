@@ -2262,6 +2262,7 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 		st.busyLabel = ""
 		defer a.runQueuedPluginSync(p.Manifest.ID, st)
 		if isCloudSync {
+			a.tellSettled()
 			a.cloudCopied(spaceSvc.Touched())
 			defer a.keepSyncedTexts()
 		}

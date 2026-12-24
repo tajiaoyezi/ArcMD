@@ -27,6 +27,7 @@ type gitRemoteModalState struct {
 	sshPass     string
 	authorName  string
 	authorEmail string
+	author      [2]string // the name and the email as the dialog opened
 	testing     bool
 	testMsg     string
 	testOK      bool
@@ -106,15 +107,13 @@ func (a *App) saveGitRemoteConfig(sp *space.Space, rm *gitRemoteModalState) erro
 		if err := spacegit.SetRemote(sp.Root, remName, rm.url); err != nil {
 			return err
 		}
-		if err := spacegit.SetAuthor(sp.Root, rm.authorName, rm.authorEmail); err != nil {
-			return err
+		// A name nobody chose stays out of the repository: other Git
+		// programs would take it instead of the user's own.
+		if now := [2]string{rm.authorName, rm.authorEmail}; now != rm.author {
+			if err := spacegit.SetAuthor(sp.Root, rm.authorName, rm.authorEmail); err != nil {
+				return err
+			}
 		}
-	}
-	sec := a.gitSecrets()
-	if u := strings.TrimSpace(rm.url); u != "" {
-		_ = sec.Set(gitSecretKey(sp.ID, "remote-url"), []byte(u))
-	} else {
-		_ = sec.Delete(gitSecretKey(sp.ID, "remote-url"))
 	}
 	authStr := "none"
 	switch rm.authType {
@@ -123,22 +122,20 @@ func (a *App) saveGitRemoteConfig(sp *space.Space, rm *gitRemoteModalState) erro
 	case spacegit.AuthSSHKey:
 		authStr = "ssh"
 	}
-	_ = sec.Set(gitSecretKey(sp.ID, "auth"), []byte(authStr))
-	_ = sec.Set(gitSecretKey(sp.ID, "user"), []byte(strings.TrimSpace(rm.username)))
-	if rm.token != "" {
-		_ = sec.Set(gitSecretKey(sp.ID, "token"), []byte(rm.token))
-	} else {
-		_ = sec.Delete(gitSecretKey(sp.ID, "token"))
-	}
-	if strings.TrimSpace(rm.sshKeyPath) != "" {
-		_ = sec.Set(gitSecretKey(sp.ID, "ssh-path"), []byte(strings.TrimSpace(rm.sshKeyPath)))
-	} else {
-		_ = sec.Delete(gitSecretKey(sp.ID, "ssh-path"))
-	}
-	if rm.sshPass != "" {
-		_ = sec.Set(gitSecretKey(sp.ID, "ssh-pass"), []byte(rm.sshPass))
-	} else {
-		_ = sec.Delete(gitSecretKey(sp.ID, "ssh-pass"))
+	sec := a.gitSecrets()
+	for _, it := range [][2]string{
+		{"remote-url", strings.TrimSpace(rm.url)}, {"auth", authStr}, {"user", strings.TrimSpace(rm.username)},
+		{"token", rm.token}, {"ssh-path", strings.TrimSpace(rm.sshKeyPath)}, {"ssh-pass", rm.sshPass},
+	} {
+		key, err := gitSecretKey(sp.ID, it[0]), error(nil)
+		if it[1] == "" {
+			err = sec.Delete(key)
+		} else {
+			err = sec.Set(key, []byte(it[1]))
+		}
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -163,6 +160,7 @@ func (a *App) openGitRemoteModal() {
 		sshPass:     cfg.SSHPassphrase,
 		authorName:  name,
 		authorEmail: email,
+		author:      [2]string{name, email},
 		tests:       a.gitPanel.remote.tests,
 	}
 	a.modelChanged()
@@ -213,13 +211,13 @@ func (a *App) testGitRemote() {
 
 func (a *App) submitGitRemote() {
 	p := &a.gitPanel
-	sp := a.gitSpace()
+	sp := a.state.Get(p.remote.spaceID)
 	if sp == nil {
 		return
 	}
 	if err := a.saveGitRemoteConfig(sp, &p.remote); err != nil {
 		p.remote.stopTest()
-		p.remote.testOK, p.remote.testMsg = false, err.Error()
+		p.remote.testOK, p.remote.testMsg = false, gitWhy(err)
 		a.modelChanged()
 		return
 	}

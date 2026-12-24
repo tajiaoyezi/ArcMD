@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,6 +38,17 @@ type persistedConflict struct {
 	RemoteETag       string `json:"remoteEtag,omitempty"`
 	RemoteModUnix    int64  `json:"remoteModUnix,omitempty"`
 	CreatedUnix      int64  `json:"createdUnix"`
+}
+
+// remoteKnown reports whether the sync told which version the cloud has.
+func (c persistedConflict) remoteKnown() bool {
+	return c.RemoteETag != "" || c.RemoteSize > 0 || c.RemoteModUnix > 0
+}
+
+// sameAs reports whether both are about the same versions of a file.
+func (c persistedConflict) sameAs(o persistedConflict) bool {
+	return c.SpaceID == o.SpaceID && c.Path == o.Path && c.ConflictCopyPath == o.ConflictCopyPath &&
+		c.RemoteETag == o.RemoteETag && c.RemoteModUnix == o.RemoteModUnix && c.RemoteText == o.RemoteText
 }
 
 type persistedBaseline struct {
@@ -118,30 +130,16 @@ func (a *App) loadPersistedConflicts() []persistedConflict {
 		a.conflictsValid = true
 		return nil
 	}
-	// Filter out entries whose conflict copy was already deleted manually and
-	// whose main file is clean.
+	// Filter out entries whose file or conflict copy is gone: nothing is left
+	// to put together.
 	var valid []persistedConflict
 	for _, it := range items {
 		sp := a.state.Get(it.SpaceID)
-		if sp == nil || sp.Root == "" {
+		if sp == nil || sp.Root == "" || !inSpace(sp, it.Path) || it.ConflictCopyPath != "" && !inSpace(sp, it.ConflictCopyPath) {
 			continue
 		}
-		if it.ConflictCopyPath != "" {
-			cfFull, err := vault.Resolve(sp.Root, it.ConflictCopyPath)
-			if err != nil {
-				continue
-			}
-			if _, statErr := os.Stat(cfFull); os.IsNotExist(statErr) {
-				continue
-			}
-		} else {
-			mainFull, err := vault.Resolve(sp.Root, it.Path)
-			if err != nil {
-				continue
-			}
-			if _, statErr := os.Stat(mainFull); os.IsNotExist(statErr) {
-				continue
-			}
+		if slices.ContainsFunc(a.settledUntold, it.sameAs) {
+			continue
 		}
 		valid = append(valid, it)
 	}
@@ -346,7 +344,7 @@ func (a *App) currentDocumentText(sp *space.Space, rel string) (string, bool) {
 
 // saveMerged gives the open document the merged text and saves it. It writes
 // the file first, so that when that fails the editor still has what the user
-// left in it.
+// left in it. What another program wrote there since is a new conflict.
 func (d *document) saveMerged(text string) error {
 	var (
 		view *dbview.State
@@ -366,7 +364,7 @@ func (d *document) saveMerged(text string) error {
 		text = editor.NormalizeLineEndings(text, d.targetLineEnding())
 	}
 	if err == nil {
-		err = writeFile(d.space, d.rel, text)
+		err = d.replaceKnown(text)
 	}
 	if err != nil {
 		return err
@@ -378,6 +376,27 @@ func (d *document) saveMerged(text string) error {
 		d.refreshSourceFromModel()
 	}
 	return d.write(true)
+}
+
+// replaceKnown writes text over the file, as long as it still holds what the
+// document knows of it.
+func (d *document) replaceKnown(text string) error {
+	d.waitAsyncSave()
+	defer fsutil.Exclusive()()
+	known := d.diskText
+	if d.conflict {
+		known = d.diskNow
+	}
+	disk, err := readFile(d.space, d.rel)
+	switch {
+	case isMissingDocFile(d.space, d.rel, err):
+	case err != nil:
+		return err
+	case disk != known:
+		d.conflict, d.diskNow = true, disk
+		return errConflict
+	}
+	return writeFile(d.space, d.rel, text)
 }
 
 // spaceModal is every dialog: a Space-themed frosted glass panel instead of a

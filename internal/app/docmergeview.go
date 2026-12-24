@@ -14,6 +14,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/merge"
 	"github.com/Ciao1019/ArcMD/internal/uiscroll"
+	"github.com/Ciao1019/ArcMD/internal/vault"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -65,7 +66,7 @@ func (m *docMerge) options(width float32, dark bool) editor.Options {
 func (m *docMerge) changes() editor.Changes {
 	ch := m.page.marks
 	if !m.begun || m.ended {
-		return editor.Changes{CodeNumbers: ch.CodeNumbers}
+		return editor.Changes{CodeNumbers: ch.CodeNumbers, Numbers: ch.Numbers}
 	}
 	for _, p := range m.places {
 		bar := editor.ChangeBarPending
@@ -99,12 +100,13 @@ func (m *docMerge) slots() []editor.Slot {
 
 // guess is about how high a place is before it shows.
 func (m *docMerge) guess(p *mergePlace) float32 {
+	zoom := m.a.pageZoomFor(m.host())
 	text := func(v mergeVersion) float32 {
-		h, per := float32(0), max(10, m.ed.BodyWidth()/16)
+		h, per := float32(0), max(10, m.ed.BodyWidth()/16/zoom)
 		for _, line := range plainLines(v.blocks) {
 			h += 8 + 26*float32(math.Ceil(float64(max(1, float32(len([]rune(line)))/per))))
 		}
-		return h
+		return h * zoom
 	}
 	switch p.choice {
 	case chooseNone:
@@ -169,7 +171,7 @@ func (m *docMerge) placeView(p *mergePlace) {
 	box.Children(func() {
 		folds(func() bool { return state.Get().asks }, func() { m.oldText(p) })
 		folds(func() bool { return state.Get().writes }, func() { m.sideLines(p) })
-		for k := range p.sides {
+		for _, k := range p.order() {
 			m.sideCard(p, k, state.Get, width)
 		}
 		folds(func() bool { return state.Get().own }, func() {
@@ -369,13 +371,13 @@ func textLink(key, label string) ui.Element {
 }
 
 // otherWays are what else the user can do than take a side. A property of the
-// page has one value.
+// page has one value, and so has what stands in the schema of a database.
 func (m *docMerge) otherWays(p *mergePlace) {
 	if p.page {
 		return
 	}
 	ui.Row().Style(s.Gap(2), s.Margin(-2, 0, 2)).Children(func() {
-		if !p.sides[0].gone() && !p.sides[1].gone() {
+		if !p.sides[0].gone() && !p.sides[1].gone() && !vault.IsDatabase(m.rel) {
 			quietButton("merge-both", i18n.T("两段都保留")).OnClick(func() { m.choose(p, chooseBoth) })
 		}
 		quietButton("merge-write", i18n.T("自己改")).OnClick(func() { m.writeOwn(p) })
@@ -456,12 +458,16 @@ type passageAt struct {
 	options     uint64
 	pictures    int
 	numbers     string // of the items of its lists, or its first line
-	card        bool   // in a card, and not as a part of the page
+	whole       *editor.Numbers
+	card        bool // in a card, and not as a part of the page
 	resizing    bool
 }
 
 // passageMargin is the editor's margin at the left of a text that fills it.
 const passageMargin = float32(80)
+
+// passageLead is the empty paragraph above a passage from inside the page.
+const passageLead = "lead"
 
 // passageRoom is the width of an editor whose text is width wide.
 func passageRoom(width float32) float32 {
@@ -480,7 +486,7 @@ func (m *docMerge) lay(p *mergePlace, name string, v *mergeVersion, at passageAt
 		if !m.opensPage(p) {
 			// A heading is the title of the page only at its top.
 			lead := model.NewBlock("paragraph", "")
-			lead.ID = "lead"
+			lead.ID = passageLead
 			doc.Blocks = append(doc.Blocks, lead)
 		}
 		for _, b := range v.blocks {
@@ -513,23 +519,31 @@ func (m *docMerge) lay(p *mergePlace, name string, v *mergeVersion, at passageAt
 	if m.name != "" {
 		o.Changes.CodeNumbers = lineNumbers(v.blocks, v.first)
 	}
-	next := *ps
-	next.at, next.options = at, o
-	next.width, next.page = o.Width, ps.ed.ContentHeight(o, o.Width)
-	first, last := v.blocks[0].ID, v.blocks[len(v.blocks)-1].ID
-	if y, h, _, ok := ps.ed.PlaceView(editor.Place{Blocks: []string{first, last}}); ok {
+	o.Changes.Numbers = at.whole
+	ps.at, ps.options = at, o
+	ps.cut(ps.ed.ContentHeight(o, o.Width))
+	return ps
+}
+
+// cut takes from the page of ps, which is page high, what shows of it.
+func (ps *passage) cut(page float32) {
+	blocks := ps.ed.Doc.Blocks
+	if blocks[0].ID == passageLead {
+		blocks = blocks[1:]
+	}
+	first := blocks[0].ID
+	ps.width, ps.page = ps.options.Width, page
+	if y, h, _, ok := ps.ed.PlaceView(editor.Place{Blocks: []string{first, blocks[len(blocks)-1].ID}}); ok {
 		y += ps.ed.Scroll.Y()
-		next.top, next.height = y, h+16
-		if !at.card {
+		ps.top, ps.height = y, h+16
+		if !ps.at.card {
 			// The room over a heading belongs to the page.
 			if r, ok := ps.ed.BlockRect(first); ok {
-				next.top = min(y, r.Y)
+				ps.top = min(y, r.Y)
 			}
-			next.height = y + h - next.top + 6
+			ps.height = y + h - ps.top + 6
 		}
 	}
-	*ps = next
-	return ps
 }
 
 // opensPage reports whether p stands where the page begins.
@@ -565,14 +579,23 @@ func (m *docMerge) passageView(p *mergePlace, name string, v *mergeVersion, card
 				numbers += strconv.Itoa(b.Start) + " "
 			}
 		}
-		return passageAt{width(), a.pageZoomFor(m.host()), a.optionsRevision, m.pictures, numbers, card(), a.pageResizing()}
+		return passageAt{width(), a.pageZoomFor(m.host()), a.optionsRevision, m.pictures, numbers, m.page.marks.Numbers, card(), a.pageResizing()}
 	}
 	ps := m.lay(p, name, v, ui.Untrack(at), dark)
 	cut := ui.NewSignal(ps.passageCut)
+	options := func() editor.Options {
+		o := ps.options
+		o.OnHeight = func(page float32) {
+			// The user unfolded code, say.
+			ps.cut(page)
+			cut.Set(ps.passageCut)
+		}
+		return o
+	}
 	ui.Watch(at, func(next, prev passageAt) {
 		if next != prev {
-			ps := m.lay(p, name, v, next, dark)
-			ps.ed.SetOptions(ps.options)
+			ps = m.lay(p, name, v, next, dark)
+			ps.ed.SetOptions(options())
 			cut.Set(ps.passageCut)
 		}
 	})
@@ -580,7 +603,7 @@ func (m *docMerge) passageView(p *mergePlace, name string, v *mergeVersion, card
 	box.Children(func() {
 		ui.Column().Style(s.Position(s.Absolute), s.Left(passageSlack-passageMargin), s.Top(func() float32 { return -cut.Get().top }),
 			s.Width(func() float32 { return cut.Get().width }), s.Height(func() float32 { return cut.Get().page })).Children(func() {
-			editor.View(ps.ed, ps.options)
+			editor.View(ps.ed, options())
 		})
 	})
 }
@@ -604,29 +627,26 @@ func (m *docMerge) writeOwn(p *mergePlace) {
 }
 
 // draft is what the user begins with: an empty block like those both sides
-// have. A table or code is changed, and not written anew.
+// have. What holds more, as a table, code or a toggle with its content, is
+// changed and not written anew.
 func (m *docMerge) draft(p *mergePlace) *editor.Editor {
-	like := slices.Concat(p.sides[0].blocks, p.sides[1].blocks, p.old.blocks)
+	like := p.shown()
 	doc := model.New()
 	doc.Blocks = nil
-	if len(like) == 0 {
+	if like == nil {
 		doc.Blocks = append(doc.Blocks, model.NewBlock("paragraph", ""))
 		return editor.FromOwnedDocument(doc)
 	}
-	switch b := like[0]; b.Kind {
+	switch b := like.blocks[0]; b.Kind {
 	case "paragraph", "heading", "bullet", "numbered", "task", "quote", "callout", "toggle":
-		if len(b.Children) == 0 {
+		if len(b.Children) == 0 && (b.Kind != "toggle" || len(like.blocks) == 1) {
 			empty := model.NewBlock(b.Kind, "")
 			empty.Level, empty.Indent, empty.Start, empty.Color, empty.Emoji = b.Level, b.Indent, b.Start, b.Color, b.Emoji
 			doc.Blocks = append(doc.Blocks, empty)
 			return editor.FromOwnedDocument(doc)
 		}
 	}
-	from := p.sides[0].blocks
-	if len(from) == 0 {
-		from = p.sides[1].blocks
-	}
-	for _, b := range from {
+	for _, b := range like.blocks {
 		b = b.Clone()
 		renewIDs(b)
 		doc.Blocks = append(doc.Blocks, b)
@@ -644,21 +664,20 @@ func renewIDs(b *model.Block) {
 // takeOwn takes what the user wrote, unless that is nothing.
 func (m *docMerge) takeOwn(p *mergePlace) {
 	ed := m.drafts[p]
-	if ed == nil || !slices.ContainsFunc(plainLines(ed.Committed().Blocks), func(l string) bool { return strings.TrimSpace(l) != "" }) {
+	if ed == nil || !writesText(ed) {
 		return
 	}
-	text := editor.ExportMarkdown(ed.Committed())
-	if m.name != "" {
-		// The lines of a file that is no document only show as code.
-		var lines []string
-		for _, b := range ed.Committed().Blocks {
-			lines = append(lines, b.Text())
-		}
-		text = strings.Join(lines, "\n")
-	}
-	m.mergeText.write(p, text)
+	m.mergeText.write(p, ed.Committed())
 	m.wrote[p]++
 	m.choose(p, chooseOwn)
+}
+
+// writesText reports whether there is more in ed than the empty block that the
+// user began with.
+func writesText(ed *editor.Editor) bool {
+	doc := ed.Committed()
+	return strings.TrimSpace(doc.PlainText()) != "" ||
+		slices.ContainsFunc(doc.Blocks, func(b *model.Block) bool { return b.Kind == "image" || b.Kind == "rule" })
 }
 
 func (m *docMerge) writeBox(p *mergePlace, width func() float32) {
@@ -669,6 +688,7 @@ func (m *docMerge) writeBox(p *mergePlace, width func() float32) {
 	dark := ui.Untrack(func() bool { return ui.Current().Theme().Dark })
 	const padX, padY = 8, 10
 	changed := ui.NewSignal(0)
+	var high *ui.Signal[float32]
 	options := func(w float32) editor.Options {
 		o := m.options(w-4-2*padX, dark)
 		o.FullWidth, o.CompactMargins, o.HideHeader, o.HideFrontmatter, o.DisableFind = true, true, true, true, true
@@ -676,6 +696,7 @@ func (m *docMerge) writeBox(p *mergePlace, width func() float32) {
 		o.NoAutoPair, o.AutoSpace = a.prefs.NoAutoPair, a.prefs.AutoSpace
 		o.Placeholder = i18n.T("写下这一段")
 		o.OnDocumentChange = func() { changed.Set(changed.Peek() + 1) }
+		o.OnHeight = func(h float32) { high.Set(h) }
 		theme := *o.Theme
 		theme.Background = s.Transparent
 		o.Theme = &theme
@@ -685,7 +706,7 @@ func (m *docMerge) writeBox(p *mergePlace, width func() float32) {
 		return o
 	}
 	first := options(ui.Untrack(width))
-	high := ui.NewSignal(ed.ContentHeight(first, first.Width))
+	high = ui.NewSignal(ed.ContentHeight(first, first.Width))
 	type config struct {
 		width   float32
 		options uint64
@@ -695,18 +716,18 @@ func (m *docMerge) writeBox(p *mergePlace, width func() float32) {
 		a.watchModel()
 		return config{width(), a.optionsRevision, changed.Get()}
 	}, func(next, prev config) {
-		o := options(next.width)
 		if next.width != prev.width || next.options != prev.options || m.name != "" {
-			ed.SetOptions(o)
+			ed.SetOptions(options(next.width))
 		}
-		high.Set(ed.ContentHeight(o, o.Width))
 	})
 	box := ui.Column().Key("merge-write-box").Style(s.Margin(6, 2, 8), s.Padding(padY, padX), s.Radius(8), s.NoShrink(true),
 		s.Shadow(s.BoxShadow{Spread: 1.5, Color: s.Palette.Accent}), s.Height(func() float32 { return max(74, min(420, high.Get()+2*padY)) }))
 	box.Children(func() { editor.View(ed, first) })
 	a.inSpaceColor(func() {
 		ui.Row().Style(s.Gap(6), s.Padding(0, 2, 6)).Children(func() {
-			a.button("merge-own", i18n.T("用这段"), sbtnPrimary, false).OnClick(func() { m.takeOwn(p) })
+			ui.DynamicOn(func() bool { changed.Get(); return writesText(ed) }, func(some bool) {
+				a.button("merge-own", i18n.T("用这段"), sbtnPrimary, !some).OnClick(func() { m.takeOwn(p) })
+			})
 			a.button("merge-back", i18n.T("返回选择"), sbtnGhost, false).OnClick(func() { m.choose(p, chooseNone) })
 		})
 	})
@@ -884,10 +905,14 @@ func (m *docMerge) half(k int, room float32) {
 		}
 		ui.Row().Style(s.Height(30), s.MarginTop(10), s.Align(s.Center), s.Gap(8), s.FontSize(12), s.TextColor(s.Palette.TextMuted)).Children(func() {
 			ui.Text(note).Style(s.SingleLine(true), s.MinWidth(0), s.Shrink(1), s.MarginRight(s.AutoMargin))
-			ui.DynamicOn(chosen, func(at int) {
-				switch at {
+			type state struct {
+				at    int
+				ready bool
+			}
+			ui.DynamicOn(func() state { return state{chosen(), m.ready()} }, func(st state) {
+				switch st.at {
 				case -1:
-					a.button("merge-take-"+strconv.Itoa(k), take, sbtnSecondary, false).Label(name).OnClick(func() { m.take(k) })
+					a.button("merge-take-"+strconv.Itoa(k), take, sbtnSecondary, !st.ready).Label(name).OnClick(func() { m.take(k) })
 				case k:
 					ui.Row().Style(s.Gap(5), s.Align(s.Center), s.FontSize(12.5), s.TextColor(ok)).Children(func() {
 						ui.Icon(iconCheck).Style(s.FontSize(15))

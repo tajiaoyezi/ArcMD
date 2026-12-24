@@ -1,0 +1,287 @@
+package spacegit
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/filemode"
+	"github.com/go-git/go-git/v5/plumbing/format/index"
+	"github.com/go-git/go-git/v5/plumbing/object"
+)
+
+// filesAt returns what the documents of a commit hold.
+func filesAt(t *testing.T, root, hash string) map[string]string {
+	t.Helper()
+	repo, err := openRepo(root)
+	must(t, err)
+	files, err := commitFiles(repo, plumbing.NewHash(hash))
+	must(t, err)
+	texts := map[string]string{}
+	for rel, e := range files {
+		if e.Mode == filemode.Submodule {
+			texts[rel] = e.Hash.String()
+			continue
+		}
+		data, err := readBlob(repo, e.Hash)
+		must(t, err)
+		texts[rel] = string(data)
+	}
+	return texts
+}
+
+// inTerminal commits what the index has, as another Git program would.
+func inTerminal(t *testing.T, root string, edit func(idx *index.Index), parents ...string) string {
+	t.Helper()
+	repo, err := openRepo(root)
+	must(t, err)
+	idx, err := repo.Storer.Index()
+	must(t, err)
+	edit(idx)
+	must(t, repo.Storer.SetIndex(idx))
+	var before []plumbing.Hash
+	for _, p := range parents {
+		before = append(before, plumbing.NewHash(p))
+	}
+	made, err := writeCommit(repo, "In a terminal", &object.Signature{Name: "Bob", When: time.Now()}, before)
+	must(t, err)
+	return made.String()
+}
+
+// To Git the old name is gone. On many disks it leads to the renamed file.
+func TestCommitOfANameInOtherCase(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	writeTestFile(t, root, "note.md", "mine\n")
+	must(t, Init(root))
+	for i, name := range []string{"Note.md", "NOTE.md", "note.md"} {
+		must(t, os.Rename(filepath.Join(root, []string{"note.md", "Note.md", "NOTE.md"}[i]), filepath.Join(root, "tmp.md")))
+		must(t, os.Rename(filepath.Join(root, "tmp.md"), filepath.Join(root, name)))
+		c, err := CommitAll(root, "Rename", "", "", "")
+		must(t, err)
+		if got := filesAt(t, root, c.Hash); len(got) != 2 || got[name] != "mine\n" {
+			t.Fatalf("%s: committed %v", name, got)
+		}
+		if got := readTestFile(t, root, name); got != "mine\n" {
+			t.Fatalf("%s: %q", name, got)
+		}
+	}
+}
+
+func TestMergeGoesOnAfterACommitMadeElsewhere(t *testing.T) {
+	t.Parallel()
+	a, b := remotePair(t)
+	theirs := commitFile(t, a, "doc.md", "one\nremote\nthree\nfour\nfive\n", "Remote")
+	push(t, a)
+	mine := commitFile(t, b, "doc.md", "one\nlocal\nthree\nfour\nfive\n", "Local")
+	if res := pull(t, b); len(res.Conflicts) != 1 {
+		t.Fatalf("pull: %+v", res)
+	}
+	elsewhere := inTerminal(t, b, func(idx *index.Index) {
+		repo, err := openRepo(b)
+		must(t, err)
+		hash, err := writeBlob(repo, []byte("more\n"))
+		must(t, err)
+		idx.Entries = append(idx.Entries, &index.Entry{Name: "more.md", Mode: filemode.Regular, Hash: hash})
+	}, mine)
+	writeTestFile(t, b, "more.md", "more\n")
+	writeTestFile(t, b, "doc.md", "one\nboth\nthree\nfour\nfive\n")
+	left, err := MarkConflictResolved(b, "doc.md")
+	must(t, err)
+	if len(left) != 0 {
+		t.Fatalf("left: %+v", left)
+	}
+	c, err := CommitAll(b, "", "", "", "")
+	must(t, err)
+	if !slices.Equal(c.Parents, []string{elsewhere, theirs}) {
+		t.Fatalf("parents %v, want %s and %s", c.Parents, elsewhere, theirs)
+	}
+	if got := filesAt(t, b, c.Hash); got["doc.md"] != "one\nboth\nthree\nfour\nfive\n" || got["more.md"] != "more\n" {
+		t.Fatalf("committed %v", got)
+	}
+}
+
+func TestMergeEndsWhenItsVersionIsLeft(t *testing.T) {
+	t.Parallel()
+	a, b := remotePair(t)
+	first := headOf(t, b)
+	commitFile(t, a, "doc.md", "one\nremote\nthree\nfour\nfive\n", "Remote")
+	push(t, a)
+	commitFile(t, b, "doc.md", "one\nlocal\nthree\nfour\nfive\n", "Local")
+	if res := pull(t, b); len(res.Conflicts) != 1 {
+		t.Fatalf("pull: %+v", res)
+	}
+	repo, err := openRepo(b)
+	must(t, err)
+	must(t, repo.Storer.SetReference(plumbing.NewHashReference("refs/heads/main", plumbing.NewHash(first))))
+	_, err = MarkConflictResolved(b, "doc.md")
+	must(t, err)
+	if _, err := CommitAll(b, "", "", "", ""); !errors.Is(err, ErrMergeHeadMoved) {
+		t.Fatalf("commit: %v", err)
+	}
+}
+
+// A merge or rebase begun in a terminal ends there. A commit made here would
+// forget what it joins.
+func TestUnfinishedWorkOfOtherPrograms(t *testing.T) {
+	t.Parallel()
+	a, _ := remotePair(t)
+	must(t, CreateBranch(a, "idea"))
+	first := headOf(t, a)
+	writeTestFile(t, a, "doc.md", "both\n")
+	for _, name := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge/onto", "rebase-apply/onto"} {
+		writeTestFile(t, a, ".git/"+name, first+"\n")
+		_, commit := CommitAll(a, "Mine", "", "", "")
+		_, change := SwitchBranch(a, "main")
+		_, _, rewind := RewindToCommit(a, first)
+		_, pull := Pull(t.Context(), a, RemoteConfig{})
+		for _, err := range []error{commit, change, rewind, pull, CreateBranch(a, "new")} {
+			if !errors.Is(err, ErrUnfinished) {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+		if st, err := Status(a); err != nil || len(st.Changes) != 1 {
+			t.Errorf("%s: status: %+v, %v", name, st.Changes, err)
+		}
+		must(t, os.RemoveAll(filepath.Join(a, ".git", strings.Split(name, "/")[0])))
+	}
+	if _, err := CommitAll(a, "Mine", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Git ignores more than .gitignore says, and what it ignores may be secret.
+func TestIgnoreListsOutsideTheSpace(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	root := t.TempDir()
+	writeTestFile(t, root, "a.md", "a\n")
+	must(t, Init(root))
+	for _, rel := range []string{"b.md", "sub/server.key", "local.txt", "#x.md"} {
+		writeTestFile(t, root, rel, "b\n")
+	}
+	changed := func() string {
+		t.Helper()
+		st, err := Status(root)
+		must(t, err)
+		var names []string
+		for _, ch := range st.Changes {
+			names = append(names, ch.Path)
+		}
+		return strings.Join(names, " ")
+	}
+	if got := changed(); got != "#x.md b.md local.txt sub/server.key" {
+		t.Fatalf("changed: %s", got)
+	}
+	writeTestFile(t, root, ".git/info/exclude", "# comment\r\n\r\nlocal.txt\r\n")
+	writeTestFile(t, home, ".config/git/ignore", "*.key\n#x.md\n")
+	if got := changed(); got != "#x.md b.md" {
+		t.Fatalf("changed: %s", got)
+	}
+	writeTestFile(t, home, ".gitconfig", "[core]\n\texcludesFile = ~/lists/ignore\n")
+	writeTestFile(t, home, "lists/ignore", "b.md\n*.key\n")
+	if got := changed(); got != "#x.md" {
+		t.Fatalf("changed: %s", got)
+	}
+	c, err := CommitAll(root, "More", "", "", "")
+	must(t, err)
+	if got := filesAt(t, root, c.Hash); len(got) != 3 || got["#x.md"] != "b\n" {
+		t.Fatalf("committed %v", got)
+	}
+}
+
+func TestInitThatFailsCanBeTriedAgain(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	writeTestFile(t, root, "a.md", "a\n")
+	writeTestFile(t, root, ".gitignore/in the way", "")
+	if err := Init(root); err == nil || IsRepo(root) {
+		t.Fatalf("init: %v, a repository: %v", err, IsRepo(root))
+	}
+	must(t, os.RemoveAll(filepath.Join(root, ".gitignore")))
+	must(t, Init(root))
+	if got := filesAt(t, root, headOf(t, root)); got["a.md"] != "a\n" {
+		t.Fatalf("committed %v", got)
+	}
+}
+
+// Git on Windows writes documents with the line endings of Windows and keeps
+// them without. Nobody changed those lines.
+func TestLineEndingsOfWindows(t *testing.T) {
+	t.Parallel()
+	a, b := remotePair(t)
+	writeTestFile(t, b, "doc.md", "one\r\ntwo\r\nthree\r\nfour\r\nfive\r\n")
+	if st, err := Status(b); err != nil || len(st.Changes) != 0 {
+		t.Fatalf("status: %+v, %v", st.Changes, err)
+	}
+	c := commitFile(t, b, "doc.md", "one\r\ntwo\r\nthree\r\nfour\r\nFIVE\r\n", "Five")
+	if got := filesAt(t, b, c)["doc.md"]; got != "one\ntwo\nthree\nfour\nFIVE\n" {
+		t.Fatalf("committed %q", got)
+	}
+	push(t, b)
+	pull(t, a)
+	commitFile(t, a, "doc.md", "ONE\ntwo\nthree\nfour\nFIVE\n", "One")
+	push(t, a)
+	if res := pull(t, b); !res.FastForwarded {
+		t.Fatalf("pull: %+v", res)
+	}
+	if got := readTestFile(t, b, "doc.md"); got != "ONE\r\ntwo\r\nthree\r\nfour\r\nFIVE\r\n" {
+		t.Fatalf("after a pull: %q", got)
+	}
+	// A new document keeps what it has, also when both sides are merged.
+	writeTestFile(t, b, "win.md", "1\r\n2\r\n3\r\n4\r\n")
+	c = commitFile(t, b, "mixed.md", "1\r\n2\n", "New")
+	if got := filesAt(t, b, c); got["win.md"] != "1\r\n2\r\n3\r\n4\r\n" || got["mixed.md"] != "1\r\n2\n" {
+		t.Fatalf("committed %q", got)
+	}
+	push(t, b)
+	pull(t, a)
+	commitFile(t, a, "win.md", "1\r\n2\r\n3\r\nfour\r\n", "Four")
+	push(t, a)
+	commitFile(t, b, "win.md", "one\r\n2\r\n3\r\n4\r\n", "One")
+	if res := pull(t, b); !res.AutoMerged {
+		t.Fatalf("pull: %+v", res)
+	}
+	if got := readTestFile(t, b, "win.md"); got != "one\r\n2\r\n3\r\nfour\r\n" {
+		t.Fatalf("merged: %q", got)
+	}
+}
+
+// Another repository inside the space is a commit in ours. Which one is for
+// other Git programs to say.
+func TestSubmoduleStaysAsItIs(t *testing.T) {
+	t.Parallel()
+	a, b := remotePair(t)
+	inner := onRemote(t, a, map[string]*object.TreeEntry{"unrelated.md": text("a commit of its own\n")})
+	onRemote(t, a, map[string]*object.TreeEntry{"unrelated.md": nil, "lib": {Mode: filemode.Submodule, Hash: inner}})
+	pull(t, a)
+	if info, err := os.Stat(filepath.Join(a, "lib")); err != nil || !info.IsDir() {
+		t.Fatalf("lib: %v, %v", info, err)
+	}
+	writeTestFile(t, a, "lib/x.md", "x\n")
+	if st, err := Status(a); err != nil || len(st.Changes) != 0 {
+		t.Fatalf("status: %+v, %v", st.Changes, err)
+	}
+	c := commitFile(t, a, "doc.md", "six\n", "Six")
+	if got := filesAt(t, a, c); got["lib"] != inner.String() || got["lib/x.md"] != "" {
+		t.Fatalf("committed %v", got)
+	}
+	push(t, a)
+	c = commitFile(t, b, "mine.md", "mine\n", "Mine")
+	if res := pull(t, b); !res.AutoMerged || filesAt(t, b, res.CommitHash)["lib"] != inner.String() {
+		t.Fatalf("pull: %+v", res)
+	}
+	if _, kept, err := RewindToCommit(b, c); err != nil || kept != "" {
+		t.Fatalf("back: %q, %v", kept, err)
+	}
+	if _, err := os.Stat(filepath.Join(b, "lib")); err == nil {
+		t.Fatal("the empty folder stays")
+	}
+}

@@ -70,7 +70,7 @@ func (v *gitView) repo() bool { v.a.watchModel(); return v.p.snap.IsRepo }
 func (v *gitView) titleRow() {
 	a := v.a
 	v.title("git-title", iconGitBranch, a.withKey(i18n.T("收起面板"), "git"), a.closeGitPanel, func(room func() float32) {
-		named := float32(270) // the branch needs the room more than the title does
+		named := float32(270)
 		if i18n.Language() == "en" {
 			named = 320
 		}
@@ -78,7 +78,7 @@ func (v *gitView) titleRow() {
 			ui.Text(i18n.T("版本控制")).Style(s.FontWeight(600), s.NoWrap(true), s.NoShrink(true)).IgnoreInput(true)
 		})
 		ui.Show(v.repo, v.branchButton)
-		ui.Show(func() bool { return v.f.titleBelow() && v.repo() }, func() { v.heading(true) }, func() { ui.Spacer() })
+		ui.Show(func() bool { return v.f.titleBelow() && v.repo() && !v.f.narrow() }, func() { v.heading(true) }, func() { ui.Spacer() })
 		ui.Show(v.repo, func() {
 			a.iconMenuButton("git-more", iconEllipsis, i18n.T("版本控制的更多操作"), i18n.T("更多"), false, v.moreMenu,
 				ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.End, Offset: 6}}).Style(s.NoShrink(true), s.Margin(0, 1))
@@ -94,9 +94,21 @@ func (v *gitView) branchButton() {
 	b.Key("git-branch").Style(
 		s.Height(24), s.Padding(0, 7, 0, 9), s.MarginStart(3), s.Radius(7), s.Gap(4), s.Align(s.Center), s.FontSize(12.5), s.MinWidth(0), s.Shrink(1),
 		s.Background(hoverFill(t)), s.Hover(s.Background(glass(t))), s.When(open.Get, s.Background(glass(t))), s.Cursor(s.CursorPointer),
-	).Label(func() string { a.watchModel(); return fmt.Sprintf(i18n.T("当前分支：%s"), p.snap.Branch) })
+	).Label(func() string {
+		a.watchModel()
+		if p.snap.Detached {
+			return i18n.T("现在不在任何分支上")
+		}
+		return fmt.Sprintf(i18n.T("当前分支：%s"), p.snap.Branch)
+	}).TooltipTruncated()
 	b.Children(func() {
-		v.swaps(func() string { a.watchModel(); return p.snap.Branch }, 0, 140, 4, s.SingleLine(true), s.MinWidth(0), s.Shrink(1), s.MaxWidth(180))
+		v.swaps(func() string {
+			a.watchModel()
+			if p.snap.Detached {
+				return i18n.T("不在分支上")
+			}
+			return p.snap.Branch
+		}, 0, 140, 4, s.SingleLine(true), s.MinWidth(0), s.Shrink(1), s.MaxWidth(180))
 		ui.Icon(iconChevronDown).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 	})
 	p.branchBtn = b
@@ -131,6 +143,7 @@ func (v *gitView) branchMenu(m *editor.PopupMenu) {
 func (v *gitView) moreMenu(m *editor.PopupMenu) {
 	a, p := v.a, v.p
 	busy := p.busy != gitIdle && p.busy != gitReading
+	merging := p.snap.PendingMerge != nil
 	commits := func(n int) string {
 		if n == 0 {
 			return ""
@@ -138,11 +151,14 @@ func (v *gitView) moreMenu(m *editor.PopupMenu) {
 		return gitPlural("%d 个提交", n)
 	}
 	menuItem(m, iconDownload, i18n.T("拉取")).Trailing(commits(p.timeline.Behind)).
-		Disabled(busy || p.snap.PendingMerge != nil).OnClick(a.gitPull)
+		Disabled(busy || merging || p.snap.Detached).OnClick(a.gitPull)
 	menuItem(m, iconUpload, i18n.T("推送")).Trailing(commits(p.timeline.Ahead)).
-		Disabled(busy || p.snap.PendingMerge != nil || !p.snap.HasHead).OnClick(a.gitPush)
+		Disabled(busy || merging || p.snap.Detached || !p.snap.HasHead).OnClick(a.gitPush)
+	if merging {
+		menuItem(m, iconUndo, i18n.T("放弃合并")).Disabled(busy).OnClick(a.gitAbortMerge)
+	}
 	m.Separator()
-	menuItem(m, iconPlus, i18n.T("新建分支…")).Disabled(busy || p.snap.PendingMerge != nil || !p.snap.HasHead).OnClick(a.openBranchCard)
+	menuItem(m, iconPlus, i18n.T("新建分支…")).Disabled(busy || merging || !p.snap.HasHead).OnClick(a.openBranchCard)
 	menuItem(m, iconSettings, i18n.T("远端设置…")).OnClick(a.openGitRemoteModal)
 	m.Separator()
 	menuItem(m, iconRefresh, i18n.T("重新读取")).Disabled(busy).OnClick(a.gitReload)
@@ -225,8 +241,14 @@ func (a *App) gitCountText(short bool) gitCountText {
 	p := &a.gitPanel
 	switch p.busy {
 	case gitPushing:
+		if p.canceled {
+			return gitCountText{i18n.T("正在取消…"), true}
+		}
 		return gitCountText{i18n.T("正在推送…"), true}
 	case gitPulling:
+		if p.canceled {
+			return gitCountText{i18n.T("正在取消…"), true}
+		}
 		return gitCountText{i18n.T("正在拉取…"), true}
 	case gitReading:
 		return gitCountText{i18n.T("正在读取…"), true}
@@ -288,7 +310,7 @@ func (v *gitView) branchCard() {
 					}
 					return max(0, 1-(1-shown.Get())/.7)
 				}),
-			)
+			).OnShortcut(0, ui.KeyEscape, a.closeBranchCard)
 			card.Children(func() {
 				inside := ui.Column().Style(s.Padding(10))
 				unfolds(card, inside, shown.Get)
@@ -299,7 +321,6 @@ func (v *gitView) branchCard() {
 						ui.Text(i18n.T("从当前版本新开一个分支")).Style(s.FontSize(12.5), s.FixedLineHeight(18), s.TextColor(v.pal.dim), s.Padding(9, 12, 0, 12))
 						in := a.textInput(&p.branchName).Placeholder(i18n.T("分支名")).OnSubmit(a.gitCreateBranch)
 						v.bare(in.Element).Key("git-branch-name").Label(i18n.T("分支名")).Style(s.Padding(11, 12, 8, 12))
-						in.OnShortcut(0, ui.KeyEscape, a.closeBranchCard)
 						in.Focus(ui.FocusOptions{PreventScroll: true})
 						ui.Row().Style(s.Justify(s.End), s.Gap(6), s.Padding(0, 7, 7, 7)).Children(func() {
 							a.button("git-branch-cancel", i18n.T("取消"), sbtnGhost, false).OnClick(a.closeBranchCard)
@@ -320,15 +341,16 @@ func (v *gitView) bare(in ui.Element) ui.Element {
 // ---- the two timelines
 
 func (v *gitView) timeline() {
-	v.card(sideTimeline, 1, "git-timeline", v.repo, func() {
+	v.card(sideTimeline, 1, "git-timeline", func() bool { return v.repo() && !v.f.narrow() }, func() {
 		ui.Show(func() bool { return !v.f.titleBelow() }, func() { v.heading(false) })
-		ui.DynamicOn(func() bool { v.a.watchModel(); return v.p.activity }, func(activity bool) {
-			if activity {
-				v.list(v.p.events)
-			} else {
-				v.list(v.p.commits)
+		// A repository made anew has new lists.
+		ui.DynamicOn(func() *gitList {
+			v.a.watchModel()
+			if v.p.activity {
+				return v.p.events
 			}
-		})
+			return v.p.commits
+		}, v.list)
 	})
 }
 
@@ -338,14 +360,19 @@ func (v *gitView) list(list *gitList) {
 		label = i18n.T("动态")
 	}
 	lanes := ui.NewMemo(list.lanes)
-	indent := ui.AnimateTo(func() float32 {
-		if list.events {
-			return 13 * float32(max(0, lanes.Get()-3))
-		}
-		return 16 * float32(lanes.Get()-1)
-	}, ui.Animation{Duration: 130 * time.Millisecond, Ease: gitEase})
-	list.scroll.ScrollTo(0, math.MaxFloat32)
+	indent := ui.AnimateTo(func() float32 { return list.indent(lanes.Get()) }, ui.Animation{Duration: 130 * time.Millisecond, Ease: gitEase})
+	// It starts at its end. Made anew, as for another lightness, it stays
+	// where the user scrolled it.
+	y := ui.Untrack(list.scroll.Y)
+	if !list.placed || y > ui.Untrack(list.scroll.MaxY)-1 {
+		y = math.MaxFloat32
+	}
+	list.placed = true
+	list.scroll.ScrollTo(0, y)
 	scroll := ui.ScrollView().Key("git-list").Style(s.MinHeight(0), s.Shrink(1)).TrackScroll(list.scroll).FollowEnd()
+	if list.events { // its rows take no keys, it scrolls by them
+		scroll.Focusable().FocusRingOffset(-3).Label(i18n.T("动态")).Style(s.Radius(6, 6, 12, 12))
+	}
 	list.view = scroll
 	fadesEdge(scroll, 180, list.scroll.Y)
 	scroll.Children(func() {
@@ -383,7 +410,7 @@ func (v *gitView) list(list *gitList) {
 				ui.Text(i18n.T("提交以后，版本会出现在这里。")).Style(s.FontSize(12.5), s.TextColor(v.pal.dim), s.Padding(6, 17, 10, 16))
 			})
 		})
-		column.DrawOver(func(p *ui.Painter, r ui.Rect) { list.paint(p, r, v.fx, v.pal) })
+		column.DrawOver(func(p *ui.Painter, r ui.Rect) { list.paint(p, r, v.fx, v.pal, ui.Untrack(lanes.Get)) })
 		ui.Effect(func() {
 			list.rev.Get()
 			v.fx.tick.Get()
@@ -468,7 +495,7 @@ func (v *gitView) quietRow(list *gitList, key string, r func() *gitRow, indent f
 			return
 		}
 		ui.Icon(iconGitBranch).Style(s.FontSize(14), s.NoShrink(true))
-		ui.Text(func() string { return r().title }).Style(s.SingleLine(true), s.Shrink(1), s.MinWidth(0), s.TextColor(pal.ink), s.Margin(0, 7, 0, 5))
+		ui.Text(func() string { return r().title }).Style(s.SingleLine(true), s.Shrink(1), s.MinWidth(0), s.TextColor(pal.ink), s.Margin(0, 7, 0, 5)).TooltipTruncated()
 		ui.Text(func() string { return gitPlural("%d 个提交", r().count) }).Style(s.NoWrap(true), s.NoShrink(true))
 		ui.Box().Style(s.Grow(1))
 		turn := ui.AnimateTo(func() float32 {
@@ -512,9 +539,12 @@ func (v *gitView) commitRow(list *gitList, key string, r func() *gitRow, indent 
 	row := ui.Row().Key("row").Group().Focusable().FocusRing(false).Role(ui.RoleListItem).Expanded(open)
 	list.at[key] = row
 	hovered := hoverState(row)
+	// asking says that its button asked something, and takes the focus back.
+	asking := func() bool { a.watchModel(); return v.p.question != nil && v.p.asker == key }
 	acts := ui.NewMemo(func() bool {
 		x := r()
-		return x.can && x.m.gone.IsZero() && v.free.Get() && (hovered.Get() || row.FocusVisible() || row.FocusWithin() && !row.Focused())
+		return x.can && x.m.gone.IsZero() && v.free.Get() &&
+			(hovered.Get() || row.FocusVisible() || row.FocusWithin() && !row.Focused() || asking())
 	})
 	dimmed := func() float32 { return gitDimmed(r()) }
 	row.Label(func() string {
@@ -526,15 +556,34 @@ func (v *gitView) commitRow(list *gitList, key string, r func() *gitRow, indent 
 		if x.up {
 			parts = append(parts, i18n.T("还没推送"))
 		}
+		if x.kind == gitMergeRow {
+			parts = append(parts, i18n.T("还没完成"))
+		}
 		return strings.Join(append(parts, gitWhen(x.when, a.gitNow())), i18n.T("，"))
 	})
 	row.Style(s.Height(35), s.Align(s.Center), s.PaddingStart(func() float32 { return 40 + indent() }), s.PaddingEnd(17),
-		s.FontSize(13.5), s.Cursor(s.CursorPointer))
+		s.FontSize(13.5), s.Cursor(func() s.CursorShape {
+			if r().node.Hash == "" {
+				return s.CursorDefault // it has no files to show
+			}
+			return s.CursorPointer
+		}))
 	row.OnClick(func() { v.open(list, key) })
 	v.steps(list, row, key)
 	row.Children(func() {
 		v.marked(row, 3, open)
 		content := ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), fx.rises(func() gitRise { return r().m.rise })).IgnoreInput(true)
+		cut := content.Truncated()
+		row.Tooltip(func() string {
+			x := r()
+			switch {
+			case !cut.Get():
+				return ""
+			case x.tag == "":
+				return x.title
+			}
+			return x.title + " · " + x.tag
+		})
 		content.Children(func() {
 			type mark struct {
 				icon   *ui.SVG
@@ -623,6 +672,9 @@ func (v *gitView) commitRow(list *gitList, key string, r func() *gitRow, indent 
 					a.gitSwitchBranch(x.to)
 				} else {
 					a.gitRewind(x.node.Hash, b)
+				}
+				if v.p.question != nil {
+					v.p.asker = key
 				}
 			})
 		})
@@ -725,11 +777,12 @@ func paintGitFolder(p *ui.Painter, r ui.Rect, c s.Color) {
 }
 
 // open shows the files of a version below it, or hides them. Only one version
-// at a time shows them.
+// at a time shows them. A double click on the button that goes back to a
+// version, which leaves at once, is not meant for its row.
 func (v *gitView) open(list *gitList, key string) {
 	p := v.p
 	r := list.rows[key]
-	if r == nil || r.node.Hash == "" {
+	if r == nil || r.node.Hash == "" || v.a.gitSoonAfter() {
 		return
 	}
 	if p.expanded == key {
@@ -907,7 +960,7 @@ func (v *gitView) word(w gitWord) {
 	case gitWordChip:
 		ui.Row().Style(s.Height(22), s.Radius(6), s.Padding(0, 7), s.Gap(5), s.Margin(gitInline, 1), s.Align(s.Center), s.Background(pal.chip), s.TextColor(pal.ink), s.FontSize(12.5), s.MaxWidth(220)).
 			Children(func() {
-				text := ui.Text(w.text).Style(s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+				text := ui.Text(w.text).Style(s.SingleLine(true), s.Shrink(1), s.MinWidth(0)).TooltipTruncated()
 				if w.icon != nil {
 					// Out of the flow: the chip stands on the line by its text.
 					text.Style(s.MarginStart(18))
@@ -916,7 +969,7 @@ func (v *gitView) word(w gitWord) {
 			})
 	case gitWordTitle:
 		ui.Row().Style(s.MaxWidth(142), s.Margin(gitInline, 0)).Children(func() {
-			ui.Text(w.text).Style(s.SingleLine(true), s.Shrink(1), s.MinWidth(0), s.TextColor(pal.ink))
+			ui.Text(w.text).Style(s.SingleLine(true), s.Shrink(1), s.MinWidth(0), s.TextColor(pal.ink)).TooltipTruncated()
 		})
 	case gitWordNumber:
 		ui.Text("\u00a0" + w.text)
@@ -943,6 +996,7 @@ func (v *gitView) badge(text string, tone gitTone) ui.Element {
 
 const (
 	gitCleanCard = iota
+	gitUnreadCard
 	gitFilesCard
 	gitConflictCard
 )
@@ -958,6 +1012,8 @@ func (v *gitView) changeCard() {
 				return gitConflictCard
 			case len(p.snap.Changes) > 0:
 				return gitFilesCard
+			case p.loadErr != "":
+				return gitUnreadCard
 			}
 			return gitCleanCard
 		}, func(kind int) {
@@ -985,6 +1041,11 @@ func (v *gitView) changeCard() {
 						}
 						return s.Start
 					}), v.f.settles()).Children(func() {
+					if kind == gitUnreadCard {
+						ui.Icon(iconAlert).Style(s.FontSize(16), s.TextColor(v.pal.err), s.NoShrink(true), comes(0))
+						ui.Text(i18n.T("没有读出改动")).Style(s.NoWrap(true), comes(1))
+						return
+					}
 					gitCheck(16, v.pal.ok).Style(comes(0))
 					ui.Text(i18n.T("没有要提交的改动")).Style(s.NoWrap(true), comes(1))
 				})
@@ -1104,7 +1165,11 @@ func (v *gitView) gitFile(rel string, merged, later bool) {
 	}
 	if !merged {
 		f.menu = func(m *editor.PopupMenu, row ui.Element, gone bool) {
-			menuItem(m, iconFile, i18n.T("打开")).Disabled(gone).OnClick(func() { a.open(rel) })
+			menuItem(m, iconFile, i18n.T("打开")).Disabled(gone).OnClick(func() {
+				if sp := a.gitSpace(); sp != nil {
+					a.openSpaceFile(sp.ID, rel)
+				}
+			})
 			v.copyPath(m, rel)
 			m.Separator()
 			menuDangerItem(m, iconUndo, i18n.T("放弃改动…")).Disabled(p.busy != gitIdle && p.busy != gitReading).OnClick(func() { a.gitAskDiscard(rel, row) })
@@ -1296,13 +1361,13 @@ func (a *App) gitConflicts() []gitConflict {
 	}
 	var all []gitConflict
 	for _, cf := range pm.Conflicts {
-		c := gitConflict{path: cf.Path, whole: takenWhole(cf), places: max(1, len(cf.Snippets))}
+		c := gitConflict{path: cf.Path, whole: a.gitTakenWhole(cf), places: max(1, len(cf.Snippets))}
 		if p.pending != nil && p.pending.Places[cf.Path] > 0 {
 			c.places = p.pending.Places[cf.Path]
 		}
 		switch {
 		case !c.whole:
-		case !cf.LocalExists:
+		case !cf.LocalExists, p.pending != nil && p.pending.Gone[cf.Path]:
 			c.says = "本机已经删除，远端改过"
 		case !cf.RemoteExists:
 			c.says = "远端已经删除，本机改过"
@@ -1373,9 +1438,20 @@ func (v *gitView) conflicts(comes func(int) s.Attr) {
 					return slices.ContainsFunc(pm.Conflicts, func(c spacegit.MergeConflict) bool { return c.Path == rel }) || slices.Contains(pm.Resolved, rel)
 				})
 			}
+			const few = 12
+			all := ui.NewSignal(false)
 			ui.Show(func() bool { return len(merged()) > 0 }, func() {
 				v.subhead(i18n.T("已自动合并"), func() string { return fmt.Sprint(len(merged())) }, nil, comes(2))
-				ui.For(merged, func(rel string) string { return rel }, func(rel string) { v.gitFile(rel, true, false) })
+				ui.For(func() []string {
+					rels := merged()
+					if !all.Get() {
+						rels = rels[:min(few, len(rels))]
+					}
+					return rels
+				}, func(rel string) string { return rel }, func(rel string) { v.gitFile(rel, true, false) })
+				ui.Show(func() bool { return len(merged()) > few }, func() {
+					v.moreFiles("git-more-merged", sideChanges, all.Get, func() int { return len(merged()) - few }, func() { all.Set(!all.Peek()) })
+				})
 				ui.Box().Style(s.Height(7))
 			})
 		})
@@ -1390,13 +1466,17 @@ func (a *App) gitChangedBy(rel string, remote bool) mergeBy {
 	if pm == nil {
 		return mergeBy{}
 	}
-	for _, n := range slices.Backward(p.timeline.Nodes) {
-		if n.Incoming == remote && (remote || n.Reachable) && slices.ContainsFunc(n.Files, func(ch spacegit.FileChange) bool { return ch.Path == rel }) {
-			return mergeBy{who: n.Author, when: n.When}
-		}
+	if i, ok := p.brought[rel]; remote && ok && i < len(p.timeline.Nodes) {
+		n := &p.timeline.Nodes[i]
+		return mergeBy{who: n.Author, when: n.When}
 	}
 	if remote {
 		return mergeBy{who: pm.RemoteAuthor}
+	}
+	for _, n := range slices.Backward(p.timeline.Nodes) {
+		if n.Reachable && slices.ContainsFunc(n.Files, func(ch spacegit.FileChange) bool { return ch.Path == rel }) {
+			return mergeBy{who: n.Author, when: n.When}
+		}
 	}
 	return mergeBy{}
 }
@@ -1412,9 +1492,17 @@ const (
 	gitDoPull
 	gitDoRemote
 	gitDoReload
+	gitDoBranch
 )
 
 func (a *App) gitFoot() gitFoot {
+	p := &a.gitPanel
+	f := a.gitFootState()
+	f.off = p.busy != gitIdle && p.busy != gitReading && f.do != gitDoCancel && a.gitClockNow().Sub(p.begun) >= gitSoon
+	return f
+}
+
+func (a *App) gitFootState() gitFoot {
 	p := &a.gitPanel
 	n, behind := p.timeline.Ahead, p.timeline.Behind
 	origin := gitOrigin(p.snap.RemoteName, p.snap.RemoteURL)
@@ -1432,20 +1520,30 @@ func (a *App) gitFoot() gitFoot {
 	case p.snap.PendingMerge != nil && len(p.snap.PendingMerge.Conflicts) > 0:
 		return gitFoot{icon: iconGitMerge, title: i18n.T("正在合并远端的提交"), sub: i18n.T("都决定好以后自动提交"), button: i18n.T("放弃合并"), do: gitDoAbort}
 	case p.snap.PendingMerge != nil && p.failed != nil:
-		return gitFoot{icon: iconAlert, tone: gitFootFailed, title: i18n.T("合并还没有提交"), sub: i18n.T("决定都还在，没有丢"),
+		f := gitFoot{icon: iconAlert, tone: gitFootFailed, title: i18n.T("合并还没有提交"), sub: i18n.T("决定都还在，没有丢"),
 			button: i18n.T("重试"), do: gitDoFinish, reason: p.failed.why}
+		if p.failed.final {
+			f.sub, f.button, f.do = i18n.T("现在的内容会先存进「最近删除」"), i18n.T("放弃合并"), gitDoAbort
+		}
+		return f
 	case p.snap.PendingMerge != nil && p.busy == gitCommitting:
 		return gitFoot{icon: iconLoader, tone: gitFootBusy, title: i18n.T("正在提交合并…"), sub: i18n.T("都决定好了")}
 	case p.snap.PendingMerge != nil:
 		return gitFoot{icon: iconGitMerge, title: i18n.T("冲突都解决了"), sub: i18n.T("提交以后合并就完成了"), button: gitCommitWord(), do: gitDoFinish}
-	case p.busy == gitPushing:
-		title := i18n.T("正在推送这个分支…")
-		if pushing > 0 {
-			title = gitPlural("正在推送 %d 个提交…", pushing)
+	case p.busy == gitPushing || p.busy == gitPulling:
+		f := gitFoot{icon: iconLoader, tone: gitFootBusy, title: i18n.T("正在拉取远端的提交…"), sub: origin}
+		switch {
+		case p.canceled:
+			f.title = i18n.T("正在取消…")
+		case p.busy == gitPushing && pushing > 0:
+			f.title = gitPlural("正在推送 %d 个提交…", pushing)
+		case p.busy == gitPushing:
+			f.title = i18n.T("正在推送这个分支…")
 		}
-		return gitFoot{icon: iconLoader, tone: gitFootBusy, title: title, sub: origin, button: i18n.T("取消"), do: gitDoCancel}
-	case p.busy == gitPulling:
-		return gitFoot{icon: iconLoader, tone: gitFootBusy, title: i18n.T("正在拉取远端的提交…"), sub: origin, button: i18n.T("取消"), do: gitDoCancel}
+		if p.cancelOp != nil { // what is left is not only on this machine
+			f.button, f.do = i18n.T("取消"), gitDoCancel
+		}
+		return f
 	case p.failed != nil && p.failed.kind == gitPushing:
 		f := gitFoot{icon: iconAlert, tone: gitFootFailed, title: i18n.T("推送失败"), sub: i18n.T("提交还在本机，没有丢"),
 			button: i18n.T("重试"), do: gitDoPush, reason: p.failed.why}
@@ -1459,6 +1557,12 @@ func (a *App) gitFoot() gitFoot {
 	case p.loadErr != "":
 		return gitFoot{icon: iconAlert, tone: gitFootFailed, title: i18n.T("读取失败"), sub: i18n.T("上面可能不是最新的"),
 			button: i18n.T("重新读取"), do: gitDoReload, reason: p.loadErr}
+	case p.snap.Detached:
+		f := gitFoot{icon: iconGitBranch, title: i18n.T("现在不在任何分支上"), sub: i18n.T("新建一个分支，再接着提交"), button: i18n.T("新建分支…"), do: gitDoBranch}
+		if p.snap.RemoteURL != "" {
+			f.sub = i18n.T("新建一个分支，就可以推送和拉取了")
+		}
+		return f
 	case p.snap.RemoteURL == "":
 		return gitFoot{icon: iconCloud, title: i18n.T("还没有设置远端"), sub: i18n.T("提交只保存在本机"), button: i18n.T("设置…"), do: gitDoRemote}
 	case behind > 0:
@@ -1503,7 +1607,7 @@ func (v *gitView) footDo(do int) {
 	case gitDoFinish:
 		a.gitFinishMerge()
 	case gitDoCancel:
-		a.cancelGitOp()
+		a.gitStop()
 	case gitDoPush:
 		a.gitPush()
 	case gitDoPull:
@@ -1512,21 +1616,58 @@ func (v *gitView) footDo(do int) {
 		a.openGitRemoteModal()
 	case gitDoReload:
 		a.gitReload()
+	case gitDoBranch:
+		a.openBranchCard()
 	}
 }
 
 // ---- a space without a repository
 
+const (
+	gitBlankNot     = iota // there is one
+	gitBlankStart          // it can have one
+	gitBlankUnread         // it has one that cannot be read
+	gitBlankOutside        // its files are in several folders
+)
+
 func (v *gitView) blankCard() {
 	a, p, pal := v.a, v.p, v.pal
 	v.card(sideBlank, 1, "git-blank", func() bool { return !v.repo() }, func() {
-		ui.Show(func() bool { return !v.repo() }, func() {
+		ui.DynamicOn(func() int {
+			switch {
+			case v.repo():
+				return gitBlankNot
+			case a.gitSpace() == nil:
+				return gitBlankOutside
+			case p.loadErr != "":
+				return gitBlankUnread
+			}
+			return gitBlankStart
+		}, func(kind int) {
+			if kind == gitBlankNot {
+				return
+			}
 			ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), v.f.settles(),
 				s.PaddingTop(v.either(64, 0)), s.PaddingRight(v.either(40, 20)), s.PaddingBottom(v.either(26, 0)), s.PaddingLeft(v.either(40, 20)),
 				s.Gap(v.either(6, 4)), s.FontSize(12.5), s.FixedLineHeight(19), s.TextColor(pal.dim)).Children(func() {
-				ui.Icon(iconGitBranch).Style(s.FontSize(26))
-				ui.Text(i18n.T("这个空间还没有开启 Git")).Style(s.FontSize(13.5), s.FontWeight(600), s.TextColor(pal.ink), s.MarginTop(8), s.TextAlign(s.Center))
-				ui.Text(i18n.T("开启后，每次提交都会留下一个版本，\n随时可以回去，也可以推送到远端。")).Style(s.TextAlign(s.Center), s.Pretty(true))
+				says := func(icon *ui.SVG, title, text string) {
+					ui.Icon(icon).Style(s.FontSize(26))
+					ui.Text(title).Style(s.FontSize(13.5), s.FontWeight(600), s.TextColor(pal.ink), s.MarginTop(8), s.TextAlign(s.Center))
+					ui.Text(text).Style(s.TextAlign(s.Center), s.Pretty(true))
+				}
+				switch kind {
+				case gitBlankOutside:
+					says(iconGitBranch, i18n.T("这个空间不能开启 Git"), i18n.T("外部空间里的文件来自不同的文件夹，\nGit 只能管理同一个文件夹里的文件。"))
+					return
+				case gitBlankUnread:
+					says(iconAlert, i18n.T("读不出这个空间的 Git 仓库"), i18n.T("文档不受影响，仍然可以打开和编辑。"))
+					ui.Text(func() string { a.watchModel(); return p.loadErr }).Selectable().Style(s.FontSize(12), s.TextAlign(s.Center), s.Pretty(true))
+					ui.DynamicOn(func() bool { a.watchModel(); return p.busy != gitIdle }, func(reading bool) {
+						a.button("git-blank-reload", i18n.T("重新读取"), sbtnSecondary, reading).OnClick(a.gitReload).Style(s.MarginTop(10))
+					})
+					return
+				}
+				says(iconGitBranch, i18n.T("这个空间还没有开启 Git"), i18n.T("开启后，每次提交都会留下一个版本，\n随时可以回去，也可以推送到远端。"))
 				ui.DynamicOn(func() bool { a.watchModel(); return p.busy == gitStarting }, func(starting bool) {
 					label := i18n.T("开启 Git")
 					if starting {
@@ -1551,12 +1692,13 @@ func (v *gitView) blankCard() {
 // gitQuestionPopup shows the question of the panel at what it is about.
 func (a *App) gitQuestionPopup(l *sideLayout) {
 	p := &a.gitPanel
+	c := ui.Current()
 	open := ui.NewSignal(false)
 	var asked *gitQuestion
 	place := ui.NewSignal(s.End)
-	ui.Watch(func() *gitQuestion { a.watchModel(); return p.question }, func(q, _ *gitQuestion) {
-		if q == nil {
-			open.Set(false)
+	var show func(q *gitQuestion)
+	show = func(q *gitQuestion) {
+		if p.question != q {
 			return
 		}
 		at := l.parts[sideFoot].Bounds()
@@ -1566,6 +1708,10 @@ func (a *App) gitQuestionPopup(l *sideLayout) {
 			}
 		} else if l.footBtn.Valid() {
 			at = l.footBtn.Bounds()
+		}
+		if at.W == 0 || !l.f.open.Settled() {
+			c.After(gitFrame, func() { show(q) }) // the panel opens for it
+			return
 		}
 		align := s.End
 		// Below the document a question must not cross the sidebar.
@@ -1577,6 +1723,13 @@ func (a *App) gitQuestionPopup(l *sideLayout) {
 		place.Set(align)
 		l.pointAt(at)
 		open.Set(true)
+	}
+	ui.Watch(func() *gitQuestion { a.watchModel(); return p.question }, func(q, _ *gitQuestion) {
+		if q == nil {
+			open.Set(false)
+			return
+		}
+		show(q)
 	})
 	ui.Watch(open.Get, func(on, _ bool) {
 		if !on && p.question == asked {
@@ -1606,8 +1759,10 @@ func (a *App) gitQuestionPopup(l *sideLayout) {
 						}
 						yes := a.button("git-ask-yes", q.action, variant, false).OnClick(func() {
 							open.Set(false)
-							p.question = nil
 							q.run()
+							if p.question == q {
+								p.question = nil
+							}
 							a.modelChanged()
 						})
 						if q.danger {

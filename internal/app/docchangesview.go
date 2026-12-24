@@ -145,13 +145,41 @@ func (a *App) coverOptions(c pageCover, d, over *document, width float32, dark b
 	o.LoadBook = func(url string) (*bookdoc.Document, uint64, error) { return a.loadBookFor(d, url) }
 	o.LoadBookExternalImg = func(book, src string) editor.ImageResource { return a.loadBookExternalImageFor(d, book, src) }
 	o.LoadDatabase = func(target string) (*database.Store, dbview.Options, uint64, error) {
-		store, opts, revision, err := a.loadDatabaseFor(d, target)
-		opts.ReadOnly = true
-		return store, opts, revision, err
+		store, opts, _, err := a.loadDatabaseFor(d, target)
+		if err != nil {
+			return nil, opts, 0, err
+		}
+		// A view can still be sorted and filtered here, but that stays here.
+		opts.ReadOnly, opts.OnChanged = true, nil
+		store = d.ownStore(store)
+		return store, opts, store.Revision(), nil
 	}
 	o.DatabaseSnapshot = func(target, view string) string { return a.databaseSnapshotFor(d, target, view) }
 	o.CardGeneration = a.cardGen
 	return o
+}
+
+// ownStores are the databases on a page that only shows them.
+type ownStores map[*database.Store]storeCopy
+
+// storeCopy is a database as it was at a revision.
+type storeCopy struct {
+	*database.Store
+	of uint64
+}
+
+// ownStore is a copy of an open database for the pages of d alone. It is made
+// again when the database changes.
+func (d *document) ownStore(of *database.Store) *database.Store {
+	own, now := d.stores[of], of.Revision()
+	if own.Store == nil || own.of != now {
+		own = storeCopy{of.Fork(), now}
+		if d.stores == nil {
+			d.stores = ownStores{}
+		}
+		d.stores[of] = own
+	}
+	return own.Store
 }
 
 // readingOptions are how the user reads documents: fonts, sizes and keys.

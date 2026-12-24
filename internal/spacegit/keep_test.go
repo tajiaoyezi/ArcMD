@@ -35,10 +35,10 @@ func TestIgnoredFilesStay(t *testing.T) {
 	}
 	check(b, "a fast-forward")
 
-	_, err := RewindToCommit(a, first)
+	_, _, err := RewindToCommit(a, first)
 	must(t, err)
 	check(a, "going back")
-	must(t, SwitchBranch(a, "main"))
+	switchTo(t, a, "main")
 	check(a, "switching")
 
 	commitFile(t, a, "doc.md", "one\nremote\nthree\nfour\nfive\nsix\n", "Remote")
@@ -48,6 +48,40 @@ func TestIgnoredFilesStay(t *testing.T) {
 		t.Fatalf("pull: %+v", res)
 	}
 	check(b, "a pull with conflicts")
-	must(t, AbortMerge(b))
+	must(t, AbortMerge(b, nil))
 	check(b, "aborting a merge")
+}
+
+// A document deleted here and taken back from the remote is part of the merge,
+// not of what was there before.
+func TestAbortedMergeTakesBackAWholeFileChoice(t *testing.T) {
+	t.Parallel()
+	a, b := remotePair(t)
+	commitFile(t, a, "gone.md", "one\n", "Gone")
+	push(t, a)
+	pull(t, b)
+	writeTestFile(t, a, "gone.md", "changed there\n")
+	commitFile(t, a, "doc.md", "there\n", "There")
+	push(t, a)
+	must(t, os.Remove(filepath.Join(b, "gone.md")))
+	commitFile(t, b, "doc.md", "here\n", "Here")
+	if res := pull(t, b); len(res.Conflicts) != 2 {
+		t.Fatalf("pull: %+v", res)
+	}
+	keep := func(rel string) error {
+		t.Errorf("a copy of %s, which the remote has", rel)
+		return nil
+	}
+	_, err := ResolveBinaryConflict(b, "gone.md", true, keep)
+	must(t, err)
+	if got := readTestFile(t, b, "gone.md"); got != "changed there\n" {
+		t.Fatalf("gone.md is %q", got)
+	}
+	must(t, AbortMerge(b, keep))
+	if st, err := Status(b); err != nil || len(st.Changes) != 0 {
+		t.Fatalf("status: %+v, %v", st.Changes, err)
+	}
+	if _, err := os.Stat(filepath.Join(b, "gone.md")); err == nil {
+		t.Fatal("gone.md stays")
+	}
 }

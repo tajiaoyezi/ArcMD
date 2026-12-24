@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"path"
+	"strings"
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/editor"
@@ -317,7 +318,10 @@ func (v *sideView) title(key string, icon *ui.SVG, closeTip string, close func()
 			// Beside the document the row is level with the toolbar and
 			// drags the window as it does.
 			ui.Box().Style(s.Position(s.Absolute), s.Insets(0)).Hidden(v.f.titleBelow).DragWindow()
-			ui.Icon(icon).Style(s.FontSize(15), s.TextColor(s.Palette.Text.Alpha(.8)), s.NoShrink(true)).IgnoreInput(true)
+			// What parts puts there needs the room more than this does.
+			ui.Show(func() bool { return room() >= 240 }, func() {
+				ui.Icon(icon).Style(s.FontSize(15), s.TextColor(s.Palette.Text.Alpha(.8)), s.NoShrink(true)).IgnoreInput(true)
+			})
 			parts(room)
 			ui.DynamicOn(v.below, func(below bool) {
 				icon, label := iconPanelBottom, i18n.T("移到下边")
@@ -414,6 +418,31 @@ type sideChange struct {
 	added, removed int
 }
 
+// word tells what happened to the file where that is not a number of lines.
+func (ch sideChange) word() string {
+	switch {
+	case !ch.known:
+	case ch.status == merge.StatusAdded:
+		return i18n.T("新建")
+	case ch.status == merge.StatusDeleted:
+		return i18n.T("已删除")
+	case ch.added == 0 && ch.removed == 0:
+		return i18n.T("已修改")
+	}
+	return ""
+}
+
+func (ch sideChange) String() string {
+	if word := ch.word(); word != "" {
+		return word
+	}
+	var says []string
+	for _, w := range gitNumbers(ch.added, ch.removed) {
+		says = append(says, w.text)
+	}
+	return strings.Join(says, i18n.T("，"))
+}
+
 // sideFile is the row of a changed file.
 type sideFile struct {
 	key, rel string
@@ -429,7 +458,7 @@ type sideFile struct {
 func (v *sideView) fileRow(f sideFile) ui.Element {
 	a, pal := v.a, v.pal
 	gone := func() bool { return f.change().status == merge.StatusDeleted }
-	row := ui.ButtonBase().Key(f.key).Group().FocusRing(false).Label(gitFileName(f.rel)).Tooltip(f.rel)
+	row := ui.ButtonBase().Key(f.key).Group().FocusRing(false).Label(gitFileName(f.rel)).Tooltip(f.rel).Description(func() string { return f.change().String() })
 	row.Style(
 		s.Height(func() float32 {
 			if f.low != nil && f.low() {
@@ -462,17 +491,19 @@ func (v *sideView) fileRow(f sideFile) ui.Element {
 		ui.Box().Style(s.Grow(1))
 		ui.DynamicOn(f.change, func(ch sideChange) {
 			ui.Row().Style(s.Gap(7), s.FontSize(12.5), s.NoShrink(true), s.Align(s.Center)).Children(func() {
-				switch {
-				case !ch.known:
-				case ch.status == merge.StatusAdded:
-					ui.Text(i18n.T("新建")).Style(s.TextColor(pal.added), s.NoWrap(true))
-				case ch.status == merge.StatusDeleted:
-					ui.Text(i18n.T("已删除")).Style(s.TextColor(pal.removed), s.NoWrap(true))
-				case ch.added == 0 && ch.removed == 0:
-					ui.Text(i18n.T("已修改")).Style(s.TextColor(pal.dim), s.NoWrap(true))
-				default:
+				word := ch.word()
+				if word == "" {
 					v.numbers(ch.added, ch.removed)
+					return
 				}
+				ink := pal.dim
+				switch ch.status {
+				case merge.StatusAdded:
+					ink = pal.added
+				case merge.StatusDeleted:
+					ink = pal.removed
+				}
+				ui.Text(word).Style(s.TextColor(ink), s.NoWrap(true))
 			})
 		})
 	})
@@ -794,7 +825,7 @@ func (v *sideView) foot(key string, order int, there func() bool, get func() git
 						}
 						return s.Vertical
 					}), s.Gap(v.either(0, 9))).Children(func() {
-						ui.Text(f.title).Key("side-foot-title").Style(s.FontSize(12.5), s.FixedLineHeight(18), s.TextColor(ink), s.SingleLine(true), s.NoShrink(v.below))
+						ui.Text(f.title).Key("side-foot-title").Style(s.FontSize(12.5), s.FixedLineHeight(18), s.TextColor(ink), s.SingleLine(true), s.NoShrink(v.below)).TooltipTruncated()
 						ui.Text(f.sub).Style(s.FontSize(12), s.FixedLineHeight(v.either(17, 18)), s.TextColor(pal.dim), s.SingleLine(true), s.MinWidth(0), s.Shrink(1)).TooltipTruncated()
 					})
 				})
@@ -804,18 +835,24 @@ func (v *sideView) foot(key string, order int, there func() bool, get func() git
 					do    int
 					off   bool
 				}
+				var last act
+				held := false // the button that went had the focus
 				ui.DynamicOn(func() act { f := state.Get(); return act{f.button, f.do, f.off} }, func(b act) {
-					held := v.l.footBtn.Valid() && v.l.footBtn.Focused()
+					if v.l.footBtn.Valid() {
+						held = v.l.footBtn.Focused() || held && last.off
+					}
 					v.l.footBtn = ui.Element{}
+					was := last
+					last = b
 					if b.label == "" {
 						return
 					}
 					el := a.button("side-foot-button", b.label, sbtnSecondary, b.off).OnClick(func() { do(b.do) })
-					if !named {
+					if !named && (b.label != was.label || b.do != was.do) {
 						el.Style(fx.comes(0, 140, 4, 4))
 					}
 					named = false
-					if held {
+					if held && !b.off && !v.c.FocusTakesText() {
 						el.Focus(ui.FocusOptions{PreventScroll: true})
 					}
 					v.l.footBtn = el
@@ -917,11 +954,7 @@ func (a *App) paintSideBadge(dark bool, get func() gitBadge) {
 			ink := white
 			bg := func() s.Color { a.watchModel(); return accentFill(a.look) }
 			if b.kind == gitBadgeConflicts {
-				warn := pal.warn
-				if dark {
-					warn, ink = pal.warnDot, s.Hex("#1B1406")
-				}
-				bg = func() s.Color { return warn }
+				ink, bg = pal.badgeInk, func() s.Color { return pal.badge }
 			}
 			label := fmt.Sprint(b.count)
 			if b.count > 99 {

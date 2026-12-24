@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Ciao1019/ArcMD/internal/document"
+	"github.com/Ciao1019/ArcMD/internal/whiteboard"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -250,6 +251,16 @@ func TestCompareOpensUnchangedParagraphs(t *testing.T) {
 			t.Fatalf("block %d got another ID: %q, %q", i, open.Doc.Blocks[i].ID, b.ID)
 		}
 	}
+	// The same page without comparing the two again.
+	if again := closed.With(CompareOptions{Open: map[string]bool{key: true}}); !slices.Equal(comparedLines(again), comparedLines(open)) || !reflect.DeepEqual(again.Places, open.Places) {
+		t.Fatalf("another page: %q", comparedLines(again))
+	}
+	if again := open.With(CompareOptions{}); !slices.Equal(comparedLines(again), comparedLines(closed)) {
+		t.Fatalf("another page: %q", comparedLines(again))
+	}
+	if gone := Compare(old, nil, CompareOptions{}); len(gone.With(CompareOptions{}).Doc.Blocks) != len(old.Blocks) {
+		t.Fatal("a version of its own is another page")
+	}
 }
 
 func TestCompareKeepsHeadingAndParagraphBeforeAChange(t *testing.T) {
@@ -298,6 +309,7 @@ func TestCompareUnchangedShowsWholePage(t *testing.T) {
 }
 
 func TestCompareText(t *testing.T) {
+	const england, scotland = "\U0001F3F4\U000E0067\U000E0062\U000E0065\U000E006E\U000E0067\U000E007F", "\U0001F3F4\U000E0067\U000E0062\U000E0073\U000E0063\U000E0074\U000E007F"
 	for _, tc := range []struct{ name, old, new, want string }{
 		{"words", "The quick brown fox jumps.", "The quick red fox jumps.", "The quick [-brown-][+red+] fox jumps."},
 		{"numbers whole", "内测用户 260 人，每周活跃 174 人。", "内测用户 320 人，每周活跃 211 人。", "内测用户 [-260-][+320+] 人，每周活跃 [-174-][+211+] 人。"},
@@ -306,6 +318,7 @@ func TestCompareText(t *testing.T) {
 		{"emoji", "进度 👩‍💻 正常，继续观察", "进度 👨‍💻 正常，继续观察", "进度 [-👩‍💻-][+👨‍💻+] 正常，继续观察"},
 		{"skin tone", "很好 👍🏻 继续观察", "很好 👍🏿 继续观察", "很好 [-👍🏻-][+👍🏿+] 继续观察"},
 		{"flags", "地区 🇨🇳 已经开放", "地区 🇨🇦 已经开放", "地区 [-🇨🇳-][+🇨🇦+] 已经开放"},
+		{"flags of parts of a country", "地区 " + england + " 已经开放", "地区 " + scotland + " 已经开放", "地区 [-" + england + "-][+" + scotland + "+] 已经开放"},
 		{"formula whole", "设 $a+b$ 是总数，其余不变", "设 $a+c$ 是总数，其余不变", "设 [-$a+b$-] [+$a+c$+] 是总数，其余不变"},
 		{"link whole", "详见 [[路线图]]，每周一更新", "详见 [[发布清单]]，每周一更新", "详见 [-[[路线图]]-] [+[[发布清单]]+]，每周一更新"},
 		{"footnote whole", "数据来自后台[^1]，每周更新\n\n[^1]: 一", "数据来自后台[^2]，每周更新\n\n[^2]: 一", ""},
@@ -346,6 +359,72 @@ func TestCompareNamesFormatChanges(t *testing.T) {
 	wantCompared(t, compareMarkdown("> [!NOTE]\n> 每天看一次。", "> [!WARNING]\n> 每天看一次。"), "callout 每天看一次。 (高亮块颜色)")
 }
 
+func TestCompareSaysWhatChanged(t *testing.T) {
+	text := func(kind, text string) *document.Block { return document.NewBlock(kind, text) }
+	para := text("paragraph", "一段普通的文字，写了几个字。")
+	picture := text("image", "说明")
+	picture.URL = "assets/a.png"
+	code := text("code", "a := 1")
+	code.Language = "go"
+	item := text("numbered", "第一项")
+	item.Start = 1
+	inline := para.Clone()
+	inline.Runs = append(inline.Runs, document.InlineImageRun(document.InlineImage{URL: "a.png"}, document.Style{}), document.Run{Text: "后面"})
+	table := document.Table(3, 2)
+	for r, row := range table.Children {
+		for i, cell := range row.Children {
+			cell.Runs = []document.Run{{Text: fmt.Sprintf("格%d-%d", r, i)}}
+		}
+	}
+	columns := func(first *document.Block) *document.Block {
+		b := document.Columns()
+		b.Children[0].Children, b.Children[1].Children = []*document.Block{first}, []*document.Block{para}
+		return b
+	}
+	quote := func(last *document.Block) *document.Block {
+		return &document.Block{ID: "q", Kind: "blockquote", Children: []*document.Block{para, last}}
+	}
+	for _, tc := range []struct {
+		name string
+		old  *document.Block
+		edit func(b *document.Block)
+		want string
+	}{
+		{"start of a list", item, func(b *document.Block) { b.Start = 5 }, "起始编号"},
+		{"size of a picture in a text", inline, func(b *document.Block) { b.Runs[1].Image.Width = 90 }, "图片大小"},
+		{"caption of a picture in a text", inline, func(b *document.Block) { b.Runs[1].Image.Alt = "新的" }, "图片说明"},
+		{"height of a row", table, func(b *document.Block) { b.Children[1].RowHeight = 90 }, "行高"},
+		{"merged cells", table, func(b *document.Block) {
+			b.Children[1].Children[0].ColSpan = 2
+			b.Children[1].Children[1].Runs = nil
+		}, "合并的单元格"},
+		{"looks and text of a table", table, func(b *document.Block) {
+			b.Widths = []float32{.3, .7}
+			b.Children[1].Children[0].Background = "yellow"
+			b.Children[2].Children[1].Runs = []document.Run{{Text: "格改了"}}
+		}, "列宽、背景颜色"},
+		{"widths of columns", columns(para), func(b *document.Block) { b.Widths = []float32{.3, .7} }, "列宽"},
+		{"picture in a column", columns(picture), func(b *document.Block) { b.Children[0].Children[0].ImageWidth = 200 }, "图片大小"},
+		{"code in a column", columns(code), func(b *document.Block) { b.Children[0].Children[0].Language = "rust" }, "Go → Rust"},
+		{"picture in a quote", quote(picture), func(b *document.Block) { b.Children[1].Align = "right" }, "对齐方式"},
+	} {
+		old, new := document.New(), document.New()
+		old.Blocks, new.Blocks = []*document.Block{tc.old.Clone()}, []*document.Block{tc.old.Clone()}
+		tc.edit(new.Blocks[0])
+		c := Compare(old, new, CompareOptions{})
+		var got []string
+		for _, note := range c.Changes.Notes {
+			got = append(got, note)
+		}
+		for _, s := range c.Slots {
+			got = append(got, s.Note)
+		}
+		if !slices.Equal(got, []string{tc.want}) || len(c.Places) != 1 {
+			t.Errorf("%s: %q in %d places, want %q", tc.name, got, len(c.Places), tc.want)
+		}
+	}
+}
+
 func TestCompareNumberedListsKeepTheirNumbers(t *testing.T) {
 	wantCompared(t, compareMarkdown("1. 安装桌面版\n2. 登录旧账号\n3. 打开设置页\n", "1. 安装桌面版\n2. 打开设置页\n3. 开启自动备份功能\n"),
 		"numbered 1. 安装桌面版",
@@ -353,6 +432,58 @@ func TestCompareNumberedListsKeepTheirNumbers(t *testing.T) {
 		"numbered 2. 打开设置页",
 		"+ numbered 3. 开启自动备份功能",
 	)
+}
+
+func TestCompareNumbersAnItemAfterOneThatIsGone(t *testing.T) {
+	e := openCompared("1. 甲\n2. 乙\n3. 丙和丁一起\n4. 戊\n", "1. 甲\n2. 丙和丁\n3. 戊\n")
+	if got, want := numbered(e), []string{"1. 甲", "2. 乙", "2. 丙和丁一起", "3. 戊"}; !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+// However long a document is, what changed in all of it does not show as gone
+// and new.
+func TestCompareManyChangedBlocks(t *testing.T) {
+	var a, b, x, y strings.Builder
+	x.WriteString("| 项目 | 状态 |\n| --- | --- |\n")
+	y.WriteString("| 项目 | 状态 |\n| --- | --- |\n")
+	const n = 700
+	for i := range n {
+		fmt.Fprintf(&a, "第 %d 条反馈已经转给研发，处理以后关闭这条记录。\n\n", i)
+		fmt.Fprintf(&b, "第 %d 条反馈已转给研发，处理以后关闭这条记录。\n\n", i)
+		fmt.Fprintf(&x, "| 第 %d 条反馈 | 已经转给研发 |\n", i)
+		fmt.Fprintf(&y, "| 第 %d 条反馈 | 已转给研发 |\n", i)
+	}
+	c := compareMarkdown(a.String(), b.String())
+	if len(c.Places) != n || len(c.Doc.Blocks) != n {
+		t.Errorf("%d changed paragraphs: %d places, %d blocks", n, len(c.Places), len(c.Doc.Blocks))
+	}
+	c = compareMarkdown(x.String(), y.String())
+	if len(c.Doc.Blocks[0].Children) != n+1 || len(c.Changes.Blocks) != 0 {
+		t.Errorf("%d changed rows: %d rows, marks %v", n, len(c.Doc.Blocks[0].Children), c.Changes.Blocks)
+	}
+}
+
+func TestBestPairsLeavesOutWhatDoesNotFit(t *testing.T) {
+	// The likeliest pairs are the wrong ones.
+	like := [][]float32{{.5, .9, 0}, {0, .5, .9}, {0, 0, .5}}
+	asked := 0
+	got := bestPairs(3, 3, func(i, j int) float32 { return like[i][j] }, func(i, j int) (bool, int) {
+		asked++
+		return i == j, 1
+	})
+	if want := [][2]int{{0, 0}, {1, 1}, {2, 2}}; !slices.Equal(got, want) || asked != 5 {
+		t.Fatalf("got %v after %d questions, want %v", got, asked, want)
+	}
+	// It gives up at some point, without a pair that does not fit.
+	asked = 0
+	got = bestPairs(50, 50, func(i, j int) float32 { return 1 }, func(i, j int) (bool, int) {
+		asked++
+		return i == j && i < 10, 3_000_000
+	})
+	if asked > 100 || slices.ContainsFunc(got, func(p [2]int) bool { return p[0] != p[1] }) {
+		t.Fatalf("got %v after %d questions", got, asked)
+	}
 }
 
 func TestCompareTables(t *testing.T) {
@@ -384,6 +515,22 @@ func TestCompareTables(t *testing.T) {
 		"table",
 		"    | 任务 | [+负责+]人",
 		"    | 甲 | 林夏",
+	)
+	// Without a header, columns are the same by what is in them.
+	bare := func(text string) *document.Document {
+		doc := ImportMarkdown(text)
+		doc.Blocks[0].NoHeader = true
+		return doc
+	}
+	wantCompared(t, Compare(bare("| 苹果 | 三个 |\n| --- | --- |\n| 香蕉 | 五根 |\n"), bare("| 甲 | 苹果 | 三个 |\n| --- | --- | --- |\n| 乙 | 香蕉 | 五根 |\n"), CompareOptions{}),
+		"table",
+		"    | +甲 | 苹果 | 三个",
+		"    | +乙 | 香蕉 | 五根",
+	)
+	wantCompared(t, Compare(bare("| 苹果 | 三个 |\n| --- | --- |\n| 香蕉 | 五根 |\n"), bare("| 苹果 | 没有 |\n| --- | --- |\n| 香蕉 | 很多 |\n"), CompareOptions{}),
+		"table",
+		"    | 苹果 | [-三个-][+没有+]",
+		"    | 香蕉 | [-五根-][+很多+]",
 	)
 }
 
@@ -449,6 +596,58 @@ func TestComparePairs(t *testing.T) {
 	wantCompared(t, compareMarkdown("```mermaid\ngraph LR\nA --> B\n```\n", "```mermaid\ngraph LR\nA --> C --> B\n```\n"), "pair graph LR\nA --> B | graph LR\nA --> C --> B", "paragraph ")
 }
 
+func TestCompareEmbeds(t *testing.T) {
+	board := func(kind whiteboard.ElementKind) string {
+		s := whiteboard.NewScene()
+		s.Elements = append(s.Elements, whiteboard.NewElement(kind, 20, 20, 120, 60))
+		src, err := s.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return src
+	}
+	database := func(target, view string, height float32, rows string) string {
+		return FormatDatabaseEmbed(DatabaseEmbedSpec{Target: target, ViewID: view, Height: height}, "| 名称 |\n| --- |\n"+rows)
+	}
+	tasks := database("任务.db.md", "table", 380, "| 清单 |")
+	for _, c := range []struct {
+		name, old, new string
+		note           string // of the one that shows for both; else both show whole
+	}{
+		{"whiteboard in the text", "```excalidraw\n" + board("rectangle") + "\n```", "```excalidraw\n" + board("ellipse") + "\n```", ""},
+		{"part of a note", "![[说明#安装]]", "![[说明#升级]]", ""},
+		{"another database", tasks, database("项目.db.md", "table", 380, "| 清单 |"), ""},
+		{"view and height", tasks, database("任务.db.md", "board", 520, "| 清单 |"), "视图、高度"},
+		{"only the table for other programs", tasks, database("任务.db.md", "table", 380, "| 清单 |\n| 名单 |"), "快照"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			old, new := ImportMarkdown("前。\n\n"+c.old+"\n\n后。\n"), ImportMarkdown("前。\n\n"+c.new+"\n\n后。\n")
+			got := Compare(old, new, CompareOptions{})
+			if len(got.Changes.Spans) != 0 || len(got.Places) != 1 {
+				t.Fatalf("%d marks in the text, %d places", len(got.Changes.Spans), len(got.Places))
+			}
+			same := func(id string, want *document.Block) {
+				t.Helper()
+				i := slices.IndexFunc(got.Doc.Blocks, func(b *document.Block) bool { return b.ID == id })
+				if i < 0 || blockKey(got.Doc.Blocks[i]) != blockKey(want) {
+					t.Fatalf("%s is not as it was: %q", id, comparedLines(got))
+				}
+			}
+			same("n1", new.Blocks[1])
+			if c.note != "" {
+				if len(got.Doc.Blocks) != 3 || len(got.Changes.Blocks) != 0 || len(got.Slots) != 1 || got.Slots[0].Note != c.note {
+					t.Fatalf("%d blocks, marked %+v, slots %+v", len(got.Doc.Blocks), got.Changes.Blocks, got.Slots)
+				}
+				return
+			}
+			same("o1", old.Blocks[1])
+			if want := []ChangeBlock{{BlockID: "o1", Kind: ChangeRemoved}, {BlockID: "n1", Kind: ChangeAdded}}; !slices.Equal(got.Changes.Blocks, want) {
+				t.Fatalf("marked %+v", got.Changes.Blocks)
+			}
+		})
+	}
+}
+
 func TestComparePageProperties(t *testing.T) {
 	old, new := ImportMarkdown("# 周会纪要\n\n正文。\n"), ImportMarkdown("# 周会纪要\n\n正文。\n")
 	old.Icon, new.Icon = "🌱", "🚀"
@@ -463,6 +662,10 @@ func TestComparePageProperties(t *testing.T) {
 	old = ImportMarkdown("# 周会纪要\n\n正文。\n")
 	new.Cover = "assets/a.png"
 	wantCompared(t, Compare(old, new, CompareOptions{}), "{封面: 无 → a.png}", "h1 周会纪要", "paragraph 正文。")
+	old.Cover, new.CoverY = "assets/a.png", .25
+	wantCompared(t, Compare(old, new, CompareOptions{}), "{封面位置: 0% → 25%}", "h1 周会纪要", "paragraph 正文。")
+	new.Cover = "图片/a.png"
+	wantCompared(t, Compare(old, new, CompareOptions{}), "{封面: assets/a.png → 图片/a.png}", "h1 周会纪要", "paragraph 正文。")
 }
 
 func TestCompareFrontmatter(t *testing.T) {
@@ -571,6 +774,9 @@ func TestCompareLines(t *testing.T) {
 	open := CompareLines(old, new, "任务.db.md", CompareOptions{Open: map[string]bool{c.Slots[0].Key: true}})
 	if got := comparedLines(open)[1]; got != "  1  一" {
 		t.Fatalf("opened %q", got)
+	}
+	if again := c.With(CompareOptions{Open: map[string]bool{c.Slots[0].Key: true}}); !slices.Equal(comparedLines(again), comparedLines(open)) {
+		t.Fatalf("another page: %q", comparedLines(again))
 	}
 	if len(c.Places) != 1 || !slices.Equal(c.Places[0].Blocks, open.Places[0].Blocks) && len(open.Places) != 1 {
 		t.Fatalf("places %v, %v", c.Places, open.Places)

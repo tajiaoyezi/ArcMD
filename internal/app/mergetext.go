@@ -1,9 +1,11 @@
 package app
 
 import (
+	"cmp"
 	"maps"
 	"math"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -22,6 +24,34 @@ type mergeText struct {
 	newline bool // the text ends with one
 	places  []*mergePlace
 	autos   []*mergeAuto
+	autoOf  map[mergeChange]*mergeAuto
+}
+
+// mergeKey tells a place, or what was taken without asking, from the others of
+// a text. It is the same when the text is read again, as long as there are as
+// many that say the same.
+type mergeKey struct {
+	text    string
+	nth, of int
+}
+
+func numberKeys(keys []*mergeKey) {
+	n := map[string]int{}
+	for _, k := range keys {
+		n[k.text]++
+		k.nth = n[k.text]
+	}
+	for _, k := range keys {
+		k.of = n[k.text]
+	}
+}
+
+func keyText(parts ...[]string) string {
+	var b strings.Builder
+	for _, lines := range parts {
+		b.WriteString(strings.Join(lines, "\n") + "\x00")
+	}
+	return b.String()
 }
 
 type mergeChoice uint8
@@ -37,7 +67,7 @@ const (
 // mergePlace is where both sides changed the same.
 type mergePlace struct {
 	part   int
-	key    string          // the same for the same texts, so that a choice outlives them being read again
+	key    mergeKey        // of all its texts, so that a choice outlives them being read again
 	name   string          // the heading it stands under
 	page   bool            // it is about the page itself, in the YAML at the top
 	before mergeVersion    // what stood there before both changed it
@@ -45,6 +75,33 @@ type mergePlace struct {
 	sides  [2]mergeVersion // this device's and the other one
 	choice mergeChoice
 	own    mergeVersion // what the user wrote instead
+	both   []string     // the lines of both sides once they were put together
+}
+
+// shown is the version that shows best what p is about, nil when none has a
+// block.
+func (p *mergePlace) shown() *mergeVersion {
+	all := [...]*mergeVersion{&p.sides[0], &p.sides[1], &p.old}
+	for _, source := range [...]bool{false, true} {
+		for _, v := range all {
+			if len(v.blocks) > 0 && v.source == source {
+				return v
+			}
+		}
+	}
+	return nil
+}
+
+// order is how the texts of the sides follow each other. What stands below an
+// item before the place comes first, or it would end up below another one.
+func (p *mergePlace) order() [2]int {
+	takes := func(a, b []*model.Block) bool {
+		return len(b) > 0 && slices.ContainsFunc(a, func(x *model.Block) bool { return x.Indent < b[0].Indent })
+	}
+	if a, b := p.sides[0].blocks, p.sides[1].blocks; takes(a, b) && !takes(b, a) {
+		return [2]int{1, 0}
+	}
+	return [2]int{0, 1}
 }
 
 // mergeVersion is what one version of the text has in a place.
@@ -53,6 +110,7 @@ type mergeVersion struct {
 	first  int // the number of its first line in the whole text
 	blocks []*model.Block
 	starts []int               // the numbers its list items begin a list with, 0 to go on counting
+	source bool                // it has nothing that shows on a page: its block is the lines themselves
 	page   []editor.PageChange // what it says about the page itself, as New, where the sides differ
 	marks  editor.Changes      // what is new in it
 }
@@ -87,14 +145,23 @@ func blankLines(lines []string) bool {
 // mergeAuto is what one side changed about a block, or a few in a row, and the
 // other did not: it was taken without asking, and can be taken back.
 type mergeAuto struct {
-	part    int
-	changes []int // of the part
+	changes []mergeChange // in order
 	origin  merge.Origin
-	key     string
+	key     mergeKey
 	block   string              // the first block it changed; "" when it only took blocks out
 	page    []editor.PageChange // what it changed about the page itself
 	undone  bool
 }
+
+// mergeChange is one of the changes of a part, by its number.
+type mergeChange struct{ part, at int }
+
+func (m *mergeText) undone(c mergeChange) bool {
+	auto := m.autoOf[c]
+	return auto != nil && auto.undone
+}
+
+func nothingUndone(mergeChange) bool { return false }
 
 // decided is how many places have a choice.
 func (m *mergeText) decided() int {
@@ -116,25 +183,20 @@ func newMergeText(base, local, remote, name string) *mergeText {
 		blocks = nil
 	}
 	m.parts, m.newline = merge.Places(base, local, remote, blocks)
-	seen := map[string]int{}
-	once := func(parts ...[]string) string {
-		var b strings.Builder
-		for _, lines := range parts {
-			b.WriteString(strings.Join(lines, "\n") + "\x00")
-		}
-		key := b.String()
-		seen[key]++
-		return key + strconv.Itoa(seen[key])
-	}
+	var keys []*mergeKey
 	for i, part := range m.parts {
 		if part.Conflict {
-			p := &mergePlace{part: i, key: once(part.Base, part.Local, part.Remote)}
+			p := &mergePlace{part: i, key: mergeKey{text: keyText(part.Base, part.Local, part.Remote)}}
 			p.old.lines, p.sides[0].lines, p.sides[1].lines = part.Base, part.Local, part.Remote
-			m.places = append(m.places, p)
+			m.places, keys = append(m.places, p), append(keys, &p.key)
 		}
 	}
 	m.readPlaces()
-	m.readAutos(once)
+	m.readAutos()
+	for _, auto := range m.autos {
+		keys = append(keys, &auto.key)
+	}
+	numberKeys(keys)
 	return m
 }
 
@@ -158,30 +220,27 @@ type mergeLine struct {
 // mergeParse is one version of the whole text, and the lines each of its
 // blocks stands in, as [start, end).
 type mergeParse struct {
-	doc   *model.Document
-	from  []mergeLine
-	start []int
-	end   []int
-	yaml  int            // how many lines the YAML has
-	at    map[int][2]int // the lines of each part
-	autos map[*mergeAuto][2]int
+	doc     *model.Document
+	lines   []string
+	from    []mergeLine
+	start   []int
+	end     []int
+	yaml    int                    // how many lines the YAML has
+	at      map[int][2]int         // the lines of each part
+	changes map[mergeChange][2]int // and of what was changed in it
 }
 
 // parse puts a version of the whole text together from the lines pick gives
 // for each place, and reads it.
-func (m *mergeText) parse(pick func(*mergePlace) []string, undone func(*mergeAuto) bool) mergeParse {
-	out := mergeParse{at: map[int][2]int{}, autos: map[*mergeAuto][2]int{}}
-	var lines []string
+func (m *mergeText) parse(pick func(*mergePlace) []string, undone func(mergeChange) bool) mergeParse {
+	out := mergeParse{at: map[int][2]int{}, changes: map[mergeChange][2]int{}}
 	add := func(part int, name string, line string) {
-		lines = append(lines, line)
+		out.lines = append(out.lines, line)
 		out.from = append(out.from, mergeLine{part, name})
 	}
-	place, auto := 0, 0
+	place := 0
 	for i, part := range m.parts {
-		first := len(lines)
-		for auto < len(m.autos) && m.autos[auto].part < i {
-			auto++
-		}
+		first := len(out.lines)
 		if part.Conflict {
 			for k, line := range pick(m.places[place]) {
 				add(i, strconv.Itoa(k), line)
@@ -194,17 +253,10 @@ func (m *mergeText) parse(pick func(*mergePlace) []string, undone func(*mergeAut
 					add(i, strconv.Itoa(at), part.Lines[at])
 				}
 			}
-			for c, change := range part.Merged {
+			for n, change := range part.Merged {
 				until(change.From)
-				var of *mergeAuto
-				for k := auto; k < len(m.autos) && m.autos[k].part == i; k++ {
-					if slices.Contains(m.autos[k].changes, c) {
-						of, auto = m.autos[k], k
-						break
-					}
-				}
-				start := len(lines)
-				if of != nil && undone(of) {
+				c, start := mergeChange{i, n}, len(out.lines)
+				if undone(c) {
 					for k, line := range change.Base {
 						name := strconv.Itoa(change.From + k)
 						if change.From+k >= change.To {
@@ -216,23 +268,18 @@ func (m *mergeText) parse(pick func(*mergePlace) []string, undone func(*mergeAut
 				} else {
 					until(change.To)
 				}
-				if of != nil {
-					r, ok := out.autos[of]
-					if !ok {
-						r[0] = start
-					}
-					out.autos[of] = [2]int{r[0], len(lines)}
-				}
+				out.changes[c] = [2]int{start, len(out.lines)}
 			}
 			until(len(part.Lines))
 		}
-		out.at[i] = [2]int{first, len(lines)}
+		out.at[i] = [2]int{first, len(out.lines)}
 	}
-	out.read(m, lines)
+	out.read(m)
 	return out
 }
 
-func (p *mergeParse) read(m *mergeText, lines []string) {
+func (p *mergeParse) read(m *mergeText) {
+	lines := p.lines
 	if m.name != "" {
 		p.doc = model.New()
 		p.doc.Blocks = nil
@@ -276,9 +323,25 @@ func (p *mergeParse) part(i int) int {
 	return -1
 }
 
-func notUndone(*mergeAuto) bool { return false }
+// blocks are the first and the last block with a line of at, or for no lines
+// the one that has those before and after it; -1 for none.
+func (p *mergeParse) blocks(at [2]int) (first, last int) {
+	first, last = -1, -1
+	for i := sort.Search(len(p.end), func(i int) bool { return p.end[i] > at[0] }); i < len(p.start) && p.start[i] < at[1]; i++ {
+		if p.start[i] < p.end[i] {
+			if first < 0 {
+				first = i
+			}
+			last = i
+		}
+	}
+	return first, last
+}
 
-func (a *mergeAuto) isUndone() bool { return a.undone }
+// page is what the YAML at the top says with lines in place of those of at.
+func (p *mergeParse) page(at [2]int, lines []string) *model.Document {
+	return editor.ImportMarkdown(merge.JoinLines(slices.Concat(p.lines[:at[0]], lines, p.lines[at[1]:max(at[1], p.yaml)]), true))
+}
 
 // readPlaces reads what each version has in the places, in the context of its
 // whole text: numbers go on counting, and links and notes find what they name.
@@ -291,7 +354,7 @@ func (m *mergeText) readPlaces() {
 		placeOf[p.part] = p
 	}
 	fill := func(prefix string, of func(*mergePlace) *mergeVersion) mergeParse {
-		whole := m.parse(func(p *mergePlace) []string { return of(p).lines }, notUndone)
+		whole := m.parse(func(p *mergePlace) []string { return of(p).lines }, nothingUndone)
 		heading := ""
 		for i, b := range whole.doc.Blocks {
 			if b.Kind == "heading" {
@@ -307,6 +370,17 @@ func (m *mergeText) readPlaces() {
 			}
 			v.add(b, prefix+strconv.Itoa(len(v.blocks)))
 		}
+		for _, p := range m.places {
+			at := whole.at[p.part]
+			if v := of(p); len(v.blocks) == 0 && !v.gone() && at[1] > whole.yaml {
+				// Where a link leads and the like: the page does not show it.
+				v.source = true
+				v.add(model.NewBlock("code", strings.Trim(strings.Join(v.lines, "\n"), "\n")), prefix+"0")
+				if p.name == "" {
+					p.name = whole.heading(at[0])
+				}
+			}
+		}
 		return whole
 	}
 	local := fill("a", func(p *mergePlace) *mergeVersion { return &p.sides[0] })
@@ -314,7 +388,7 @@ func (m *mergeText) readPlaces() {
 	fill("o", func(p *mergePlace) *mergeVersion { return &p.old })
 	for _, p := range m.places {
 		if m.name == "" && max(local.yaml, remote.yaml) > 0 && local.at[p.part][1] <= local.yaml && remote.at[p.part][1] <= remote.yaml {
-			m.readPage(p)
+			m.readPage(p, &local)
 		}
 		for k := range p.sides {
 			before := p.old.blocks
@@ -330,18 +404,25 @@ func (m *mergeText) readPlaces() {
 	}
 }
 
+// heading is the one above a line.
+func (p *mergeParse) heading(line int) string {
+	name := ""
+	for i, b := range p.doc.Blocks {
+		if p.start[i] >= line {
+			break
+		}
+		if b.Kind == "heading" {
+			name = b.VisibleText()
+		}
+	}
+	return name
+}
+
 // readPage puts into p, a place in the YAML at the top, what the versions say
 // about the page itself.
-func (m *mergeText) readPage(p *mergePlace) {
-	page := func(v *mergeVersion) *model.Document {
-		return m.parse(func(q *mergePlace) []string {
-			if q == p {
-				return v.lines
-			}
-			return q.sides[0].lines
-		}, notUndone).doc
-	}
-	old, local, remote := page(&p.old), page(&p.sides[0]), page(&p.sides[1])
+func (m *mergeText) readPage(p *mergePlace, whole *mergeParse) {
+	at := whole.at[p.part]
+	old, local, remote := whole.page(at, p.old.lines), whole.page(at, p.sides[0].lines), whole.page(at, p.sides[1].lines)
 	p.page, p.name = true, i18n.T("元数据")
 	p.sides[0].page, p.sides[1].page = pageChanges(remote, local), pageChanges(local, remote)
 	if len(p.sides[0].page) == 0 { // they only differ in how it is written
@@ -411,88 +492,105 @@ func stampBlock(b *model.Block, id string) *model.Block {
 }
 
 // readAutos finds the changes that were taken without asking and which block
-// each is about. Several about one block count as one.
-func (m *mergeText) readAutos(key func(...[]string) string) {
+// each is about. Several about one block, as it is or as it was, count as one,
+// and so do those that can only be undone together.
+func (m *mergeText) readAutos() {
 	local := func(p *mergePlace) []string { return p.sides[0].lines }
-	whole := m.parse(local, notUndone)
-	for i, part := range m.parts {
-		if part.Conflict {
-			continue
+	whole, before := m.parse(local, nothingUndone), m.parse(local, func(mergeChange) bool { return true })
+	lineOf := make(map[mergeLine]int, len(whole.from))
+	for i, from := range whole.from {
+		lineOf[from] = i
+	}
+	// left is what there still is of block k of the text before.
+	left := func(k int) int {
+		for i := before.start[k]; i < before.end[k]; i++ {
+			if at, ok := lineOf[before.from[i]]; ok {
+				if first, _ := whole.blocks([2]int{at, at + 1}); first >= 0 {
+					return first
+				}
+			}
 		}
-		first := whole.at[i][0]
-		var last *mergeAuto
-		reach := -1 // the last block of it
-		for c, change := range part.Merged {
-			lines := part.Lines[change.From:change.To]
-			if change.Origin == merge.OriginBoth || blankLines(change.Base) && blankLines(lines) {
+		return -1
+	}
+
+	var found []*mergeAuto
+	var into []int // the first one each belongs to
+	first := func(i int) int {
+		for into[i] != i {
+			i = into[i]
+		}
+		return i
+	}
+	type thing struct{ kind, n int } // a block as it is or was, or a tie
+	owner := map[thing]int{}
+	for i, part := range m.parts {
+		for n, change := range part.Merged {
+			c, lines := mergeChange{i, n}, part.Lines[change.From:change.To]
+			at, was := whole.changes[c], before.changes[c]
+			block, last := whole.blocks(at)
+			old, oldLast := before.blocks(was)
+			auto := &mergeAuto{changes: []mergeChange{c}, origin: change.Origin, key: mergeKey{text: keyText(change.Base, lines)}}
+			blank := blankLines(lines)
+			if change.Origin == merge.OriginBoth || blank && blankLines(change.Base) && block < 0 && old < 0 {
 				continue
 			}
-			from, to := first+change.From, first+change.To
-			block, end := -1, -1
-			for k := range whole.doc.Blocks {
-				if whole.end[k] > from && whole.start[k] < to && whole.start[k] < whole.end[k] {
-					if block < 0 {
-						block = k
-					}
-					end = k
+			if m.name == "" && block < 0 && at[1] <= whole.yaml {
+				auto.page = pageChanges(whole.page(at, change.Base), whole.doc)
+			}
+			if block < 0 && old >= 0 {
+				block = left(old)
+				last = block
+			}
+			tie := thing{2, change.Tie}
+			_, told := owner[tie] // where it begins
+			if block < 0 && auto.page == nil && (old < 0 || !blank) && !told {
+				// It does not show itself: tell of it beside the block next to it.
+				if block, _ = whole.blocks([2]int{at[1], len(whole.lines)}); block < 0 {
+					_, block = whole.blocks([2]int{0, at[0]})
+				}
+				if last = block; block < 0 {
+					continue
 				}
 			}
-			if from == to {
-				block = m.takenOutOf(whole, i, c)
-				end = block
-			}
-			if last != nil && block >= 0 && block <= reach {
-				last.changes = append(last.changes, c)
-				last.key += key(change.Base, lines)
-				if last.origin != change.Origin {
-					last.origin = merge.OriginBoth
-				}
-				reach = max(reach, end)
-				continue
-			}
-			auto := &mergeAuto{part: i, changes: []int{c}, origin: change.Origin, key: key(change.Base, lines)}
 			if block >= 0 {
 				auto.block = m.blockID(whole, block)
-			} else if to <= whole.yaml && m.name == "" {
-				auto.page = []editor.PageChange{{}}
-			} else if from != to {
-				continue // nothing that shows
 			}
-			m.autos = append(m.autos, auto)
-			last, reach = auto, end
-			if auto.page != nil {
-				last = nil
+			k := len(found)
+			found, into = append(found, auto), append(into, k)
+			var about []thing
+			for b := block; b >= 0 && b <= last; b++ {
+				about = append(about, thing{0, b})
 			}
-		}
-	}
-	for _, auto := range m.autos {
-		if auto.page != nil {
-			before := m.parse(local, func(x *mergeAuto) bool { return x == auto })
-			auto.page = pageChanges(before.doc, whole.doc) // none for text taken out at the top
-		}
-	}
-}
-
-// takenOutOf is the block of whole that change c of a part took lines out of,
-// -1 when it took out whole blocks.
-func (m *mergeText) takenOutOf(whole mergeParse, part, c int) int {
-	probe := &mergeAuto{part: part, changes: []int{c}}
-	autos := m.autos
-	m.autos = []*mergeAuto{probe}
-	before := m.parse(func(p *mergePlace) []string { return p.sides[0].lines }, func(x *mergeAuto) bool { return x == probe })
-	m.autos = autos
-	at := before.autos[probe]
-	for i := range before.doc.Blocks {
-		if before.start[i] < at[0] && before.end[i] > at[0] {
-			name := before.from[before.start[i]]
-			for k := range whole.doc.Blocks {
-				if s := whole.start[k]; s < len(whole.from) && whole.from[s] == name {
-					return k
+			for b := old; b >= 0 && b <= oldLast; b++ {
+				about = append(about, thing{1, b})
+			}
+			if change.Tie != 0 {
+				about = append(about, tie)
+			}
+			for _, t := range about {
+				if other, ok := owner[t]; ok {
+					a, b := first(k), first(other)
+					into[max(a, b)] = min(a, b)
 				}
+				owner[t] = k
 			}
 		}
 	}
-	return -1
+	m.autoOf = map[mergeChange]*mergeAuto{}
+	for k, auto := range found {
+		of := found[first(k)]
+		if of == auto {
+			m.autos = append(m.autos, auto)
+		} else {
+			of.changes = append(of.changes, auto.changes...)
+			of.key.text += auto.key.text
+			of.block = cmp.Or(of.block, auto.block)
+			if of.origin != auto.origin {
+				of.origin = merge.OriginBoth
+			}
+		}
+		m.autoOf[auto.changes[0]] = of
+	}
 }
 
 // blockID names block i of p by the line it starts at.
@@ -517,7 +615,7 @@ func (m *mergeText) lines(p *mergePlace) []string {
 	case chooseRemote:
 		return p.sides[1].lines
 	case chooseBoth:
-		return m.both(p)
+		return m.bothLines(p)
 	case chooseOwn:
 		return p.own.lines
 	}
@@ -537,7 +635,7 @@ func (m *mergeText) text() string {
 		at := 0
 		for c, change := range part.Merged {
 			lines = append(lines, part.Lines[at:change.From]...)
-			if slices.ContainsFunc(m.autos, func(a *mergeAuto) bool { return a.undone && a.part == i && slices.Contains(a.changes, c) }) {
+			if m.undone(mergeChange{i, c}) {
 				lines = append(lines, change.Base...)
 			} else {
 				lines = append(lines, part.Lines[change.From:change.To]...)
@@ -549,56 +647,161 @@ func (m *mergeText) text() string {
 	return merge.JoinLines(lines, m.newline)
 }
 
-// both are the lines of both sides, one after the other.
-func (m *mergeText) both(p *mergePlace) []string {
-	a, b := p.sides[0].lines, p.sides[1].lines
-	want := len(p.sides[0].blocks) + len(p.sides[1].blocks)
-	joined := slices.Concat(a, b)
-	if m.name != "" || m.blocksIn(joined) == want {
-		return joined
-	}
-	return slices.Concat(a, []string{""}, b)
-}
-
-func (m *mergeText) blocksIn(lines []string) int {
-	return len(editor.ImportMarkdown(merge.JoinLines(lines, true)).Blocks)
-}
-
-// write takes text, Markdown, for a place, with the blank lines it takes to
-// stand apart from what is before and after it.
-func (m *mergeText) write(p *mergePlace, text string) {
-	lines := merge.SplitLines(strings.Trim(text, "\n"))
-	read := func() (own mergeVersion, around int) {
-		whole := m.parse(m.lines, (*mergeAuto).isUndone)
-		own.lines = m.lines(p)
-		for i, b := range whole.doc.Blocks {
-			if whole.part(i) == p.part {
-				own.add(b, "c"+strconv.Itoa(len(own.blocks)))
-			} else {
-				around++
+// bothLines are the lines of both sides, one after the other.
+func (m *mergeText) bothLines(p *mergePlace) []string {
+	if p.both == nil {
+		order := p.order()
+		a, b := &p.sides[order[0]], &p.sides[order[1]]
+		var want []*model.Block
+		for _, v := range [...]*mergeVersion{a, b} {
+			if !v.source {
+				want = append(want, v.blocks...)
 			}
 		}
-		return own, around
-	}
-	// Whatever stands around the place is not to change by it.
-	p.choice = chooseLocal
-	_, around := read()
-	p.choice = chooseOwn
-	want := m.blocksIn(lines)
-	for _, blank := range [4][2]bool{{}, {true, false}, {false, true}, {true, true}} {
-		p.own.lines = lines
-		if blank[0] {
-			p.own.lines = slices.Concat([]string{""}, p.own.lines)
+		ways := [][]string{slices.Concat(a.lines, b.lines), slices.Concat(a.lines, []string{""}, b.lines)}
+		if n := len(a.lines); n > 0 && len(b.lines) > 0 && a.lines[n-1] == "" && b.lines[0] == "" {
+			ways[1] = slices.Concat(a.lines, b.lines[1:])
 		}
-		if blank[1] {
-			p.own.lines = slices.Concat(p.own.lines, []string{""})
-		}
-		own, others := read()
-		p.own = own
-		if m.name != "" || len(own.blocks) == want && others == around {
-			return
+		p.both = ways[0]
+		if m.name == "" {
+			p.both = m.fit(p, want, ways, func(q *mergePlace) []string { return q.sides[0].lines })
 		}
 	}
+	return p.both
+}
+
+// with reads the text with lines in place p and what pick gives in the others.
+func (m *mergeText) with(p *mergePlace, lines []string, pick func(*mergePlace) []string) (here, around []*model.Block) {
+	whole := m.parse(func(q *mergePlace) []string {
+		if q == p {
+			return lines
+		}
+		return pick(q)
+	}, m.undone)
+	for i, b := range whole.doc.Blocks {
+		if whole.part(i) == p.part {
+			here = append(here, b)
+		} else {
+			around = append(around, b)
+		}
+	}
+	return here, around
+}
+
+// fit is the first of ways to write want down in place p that is read as just
+// that and leaves what is around it as it is, or the one that comes closest.
+func (m *mergeText) fit(p *mergePlace, want []*model.Block, ways [][]string, pick func(*mergePlace) []string) []string {
+	_, around := m.with(p, p.sides[0].lines, pick)
+	filled := filledBlocks(want)
+	best, off := ways[0], math.MaxInt
+	for _, lines := range ways {
+		here, others := m.with(p, lines, pick)
+		n := 0
+		switch rest := filledBlocks(here); {
+		case alikeBlocks(here, want) || alikeBlocks(here, filled):
+		case alikeBlocks(rest, filled):
+			n = 1
+		case len(rest) == len(filled):
+			n = 2
+		default:
+			n = 3
+		}
+		switch {
+		case alikeBlocks(others, around):
+		case alikeBlocks(filledBlocks(others), filledBlocks(around)):
+			n++
+		default:
+			n += 4
+		}
+		if n < off {
+			best, off = lines, n
+		}
+		if n == 0 {
+			break
+		}
+	}
+	return best
+}
+
+// filledBlocks are blocks without the empty paragraphs that blank lines are.
+func filledBlocks(blocks []*model.Block) []*model.Block {
+	return slices.DeleteFunc(slices.Clone(blocks), func(b *model.Block) bool { return b.Kind == "paragraph" && b.Text() == "" })
+}
+
+// alikeBlocks reports whether a and b say the same, at the same depth.
+func alikeBlocks(a, b []*model.Block) bool {
+	return slices.EqualFunc(a, b, func(x, y *model.Block) bool {
+		return x.Kind == y.Kind && x.Indent == y.Indent && x.Text() == y.Text() && alikeBlocks(x.Children, y.Children)
+	})
+}
+
+// write takes the text of own for a place, as deep as the user has it there and
+// with the blank lines it takes to stand apart from what is before and after it.
+func (m *mergeText) write(p *mergePlace, own *model.Document) {
+	p.choice, p.own = chooseOwn, mergeVersion{}
+	like := p.shown()
+	if m.name != "" || like != nil && like.source {
+		// Lines that only show as code.
+		for _, b := range own.Blocks {
+			p.own.lines = append(p.own.lines, strings.Split(b.Text(), "\n")...)
+		}
+	} else {
+		p.own.lines = m.fit(p, own.Blocks, ownLines(p, own), m.lines)
+	}
+	here, _ := m.with(p, p.own.lines, m.lines)
+	for i, b := range here {
+		p.own.add(b, "c"+strconv.Itoa(i))
+	}
+}
+
+// ownLines are the ways to write own for p. How far a line is to be indented is
+// up to the list it stands in, which the lines of the sides tell.
+func ownLines(p *mergePlace, own *model.Document) [][]string {
+	depth := 0
+	for i, b := range own.Blocks {
+		if i == 0 || b.Indent < depth {
+			depth = b.Indent
+		}
+	}
+	flat := own.Clone()
+	for _, b := range flat.Blocks {
+		b.Indent -= depth
+	}
+	text := merge.SplitLines(strings.Trim(editor.ExportMarkdown(flat), "\n"))
+
+	var indents []string
+	if like := p.shown(); like != nil && like.blocks[0].Indent > 0 {
+		if i := slices.IndexFunc(like.lines, func(l string) bool { return strings.TrimSpace(l) != "" }); i >= 0 {
+			margin := like.lines[i][:len(like.lines[i])-len(strings.TrimLeft(like.lines[i], " \t"))]
+			indents = append(indents, margin[:min(len(margin), len(margin)*depth/like.blocks[0].Indent)])
+		}
+	}
+	for _, n := range [...]int{0, 2, 3, 4} {
+		indents = append(indents, strings.Repeat(" ", n*depth))
+	}
+	var ways [][]string
+	for i, indent := range indents {
+		if slices.Contains(indents[:i], indent) {
+			continue
+		}
+		lines := slices.Clone(text)
+		for k, line := range lines {
+			if line != "" {
+				lines[k] = indent + line
+			}
+		}
+		for _, blank := range [4][2]bool{{}, {true, false}, {false, true}, {true, true}} {
+			way := lines
+			if blank[0] {
+				way = slices.Concat([]string{""}, way)
+			}
+			if blank[1] {
+				way = slices.Concat(way, []string{""})
+			}
+			ways = append(ways, way)
+		}
+	}
+	return ways
 }
 
 // chosen are the blocks that show for the choice of p.
@@ -609,7 +812,8 @@ func (m *mergeText) chosen(p *mergePlace) []*model.Block {
 	case chooseRemote:
 		return p.sides[1].blocks
 	case chooseBoth:
-		return slices.Concat(p.sides[0].blocks, p.sides[1].blocks)
+		order := p.order()
+		return slices.Concat(p.sides[order[0]].blocks, p.sides[order[1]].blocks)
 	case chooseOwn:
 		return p.own.blocks
 	}
@@ -637,22 +841,41 @@ func (m *mergeText) count(whole mergeParse) {
 	var counters []int
 	at := 0
 	for _, p := range m.places {
+		order := p.order()
 		first := whole.at[p.part][0] + 1
 		p.old.first, p.own.first, p.sides[0].first, p.sides[1].first = first, first, first, first
 		if p.choice == chooseBoth {
-			p.sides[1].first += len(p.sides[0].lines)
+			p.sides[order[1]].first += len(p.sides[order[0]].lines)
 		}
 		for ; at < len(whole.doc.Blocks) && whole.start[at] < whole.at[p.part][0]; at++ {
 			counters, _ = model.AdvanceListCounters(whole.doc.Blocks[at], counters)
 		}
-		after := p.sides[0].count(counters)
+		after := p.sides[order[0]].count(counters)
 		if p.choice != chooseBoth {
 			after = counters
 		}
-		p.sides[1].count(after)
+		p.sides[order[1]].count(after)
 		p.own.count(counters)
 		p.old.count(counters)
 	}
+}
+
+// numbers are those of the headings and footnotes in the whole text, with what
+// was decided for the places.
+func (m *mergeText) numbers(whole mergeParse) *editor.Numbers {
+	i := 0
+	for _, p := range m.places {
+		for i < len(whole.start) && whole.start[i] < whole.at[p.part][0] {
+			i++
+		}
+		for _, b := range m.chosen(p) {
+			if i < len(whole.start) && whole.part(i) == p.part {
+				whole.doc.Blocks[i].ID = b.ID
+				i++
+			}
+		}
+	}
+	return editor.NumbersOf(whole.doc)
 }
 
 // mergeSlot is what stands between the blocks of the page: a place, or what
@@ -687,14 +910,25 @@ func (m *mergeText) page() mergePage {
 		}
 		return blocks, start
 	}
-	whole := m.parse(m.lines, (*mergeAuto).isUndone)
+	whole := m.parse(m.lines, m.undone)
 	m.count(whole)
 	blocks, start := around(whole)
+	numbers := m.numbers(whole)
+	// next is the first block from line at on, "" after the last one.
+	next := func(at int) string {
+		for i, b := range blocks {
+			if start[i] >= at {
+				return b.ID
+			}
+		}
+		return ""
+	}
 	out := mergePage{doc: whole.doc.Clone()}
 	if len(m.autos) > 0 {
-		before, _ := around(m.parse(m.lines, func(*mergeAuto) bool { return true }))
+		before, _ := around(m.parse(m.lines, func(c mergeChange) bool { return m.autoOf[c] != nil }))
 		out.marks = editor.AddedTo(before, blocks)
 	}
+	out.marks.Numbers = numbers
 	if m.name != "" {
 		out.marks.CodeNumbers = map[string][]int{}
 		for i, b := range blocks {
@@ -715,41 +949,47 @@ func (m *mergeText) page() mergePage {
 		slots = append(slots, slot{mergeSlot{key: "place:" + strconv.Itoa(i), place: p}, whole.at[p.part][1]})
 	}
 	for i, auto := range m.autos {
-		at := whole.autos[auto]
+		at := whole.changes[auto.changes[0]][0]
 		s := mergeSlot{key: "auto:" + strconv.Itoa(i), auto: auto}
 		if !auto.undone && auto.block != "" {
 			s.beside, s.before = true, auto.block
-			slots = append(slots, slot{s, at[0]})
+			if !slices.ContainsFunc(blocks, func(b *model.Block) bool { return b.ID == s.before }) {
+				s.before = cmp.Or(next(at), blocks[len(blocks)-1].ID) // it is part of another one by now
+			}
+			slots = append(slots, slot{s, at})
 			continue
 		}
 		if auto.undone {
 			s.key = "undone:" + strconv.Itoa(i)
+			at = whole.changes[auto.changes[len(auto.changes)-1]][1]
 		}
-		slots = append(slots, slot{s, at[1]})
+		slots = append(slots, slot{s, at})
 	}
 	slices.SortStableFunc(slots, func(a, b slot) int { return a.at - b.at })
 	for _, s := range slots {
 		if !s.beside {
-			for i, b := range blocks {
-				if start[i] >= s.at {
-					s.before = b.ID
-					break
-				}
-			}
+			s.before = next(s.at)
 		}
 		out.slots = append(out.slots, s.mergeSlot)
 	}
 	return out
 }
 
+// same is the place of m that is about the same as p, which may be one of
+// another text. It is nil when there is none.
+func (m *mergeText) same(p *mergePlace) *mergePlace {
+	if i := slices.IndexFunc(m.places, func(q *mergePlace) bool { return q.key == p.key }); i >= 0 {
+		return m.places[i]
+	}
+	return nil
+}
+
 // carry takes over what the user decided in was, for the places and changes
 // that are the same.
 func (m *mergeText) carry(was *mergeText) {
 	for _, p := range m.places {
-		for _, q := range was.places {
-			if p.key == q.key {
-				p.choice, p.own = q.choice, q.own
-			}
+		if q := was.same(p); q != nil {
+			p.choice, p.own = q.choice, q.own
 		}
 	}
 	for _, a := range m.autos {

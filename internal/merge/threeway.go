@@ -26,6 +26,8 @@ type Chunk struct {
 	ResultLines []string
 
 	LeftStart int // 0-based line of the Left text the region starts at
+
+	tie int // regions with the same one, unless 0, are taken or left together
 }
 
 // Session is a 3-way merge between Left (Yours), Base, and Right (Theirs).
@@ -47,17 +49,27 @@ func NewSession(baseText, localText, remoteText string) *Session {
 	// What a document says about itself at its top is not compared with its text.
 	b, l, r := FrontMatter(base), FrontMatter(local), FrontMatter(remote)
 
+	marks := [2][]mark{marksOf(local[l:]), marksOf(remote[r:])}
+	texts := [3]passage{
+		newPassage(base[b:], marksOf(base[b:])),
+		newPassage(local[l:], marks[0]),
+		newPassage(remote[r:], marks[1]),
+	}
+
 	// When no prior baseline exists (e.g. two devices independently created the
 	// same filename before their first sync), synthesize common LCS lines of
 	// local and remote as the anchor spine so unchanged paragraphs are not
 	// painted as one monolithic conflict block.
 	if len(base) == 0 && len(local) > 0 && len(remote) > 0 {
-		base = lcsLines(local[:l], remote[:r])
+		base = sameProperties(local[:l], remote[:r])
 		b = len(base)
-		base = append(base, lcsLines(local[l:], remote[r:])...)
+		texts[0] = common(texts[1], texts[2])
+		base = append(base, texts[0].lines...)
 	}
 
-	chunks := append(alignProperties(base[:b], local[:l], remote[:r]), alignLines(base[b:], local[l:], remote[r:])...)
+	chunks := alignLines(texts[0], texts[1], texts[2])
+	tie(chunks, marks)
+	chunks = append(alignProperties(base[:b], local[:l], remote[:r]), chunks...)
 	left := 0
 	for i := range chunks {
 		chunks[i].LeftStart = left
@@ -88,10 +100,30 @@ func newChunk(base, left, right []string) Chunk {
 	}
 }
 
+// passage is what stands below the YAML of a version.
+type passage struct {
+	lines []string
+	keys  []string // what each line is compared by
+}
+
+// newPassage tells the fences of code apart by whether it begins or ends there,
+// and the lines of a database by what they are about.
+func newPassage(lines []string, marks []mark) passage {
+	p := passage{lines: lines, keys: slices.Clone(lines)}
+	keySchema(lines, p.keys)
+	for _, m := range marks {
+		if m.open {
+			p.keys[m.line] += "\x00"
+		}
+	}
+	return p
+}
+
 // alignLines aligns three versions at the lines that all of them have.
-func alignLines(base, local, remote []string) []Chunk {
-	b2l := matchAnchors(base, local)
-	b2r := matchAnchors(base, remote)
+func alignLines(was, left, right passage) []Chunk {
+	base, local, remote := was.lines, left.lines, right.lines
+	b2l := matchAnchors(was.keys, left.keys)
+	b2r := matchAnchors(was.keys, right.keys)
 
 	// Common anchors are base indices matched monotonically in BOTH local and remote.
 	type anchor struct {
@@ -307,12 +339,12 @@ func uniqueAnchors(a, b []string) [][2]int {
 	return run
 }
 
-func lcsLines(a, b []string) []string {
-	m := matchAnchors(a, b)
-	var out []string
-	for i, j := range m {
+// common is what a and b both have.
+func common(a, b passage) passage {
+	var out passage
+	for i, j := range matchAnchors(a.keys, b.keys) {
 		if j >= 0 {
-			out = append(out, a[i])
+			out.lines, out.keys = append(out.lines, a.lines[i]), append(out.keys, a.keys[i])
 		}
 	}
 	return out

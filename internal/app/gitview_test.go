@@ -417,6 +417,22 @@ func TestGitDiscardKeepsWhatWasWritten(t *testing.T) {
 		}
 	})
 
+	// A save or a sync may still come in between.
+	t.Run("a document that changes again", func(t *testing.T) {
+		d := setUp(t)
+		d.a.gitPanel.background = func(work func() func()) {
+			d.write(gitDemoMinutes, "# 刚刚写的\n")
+			d.a.gitPanel.background = nil
+			work()()
+		}
+		d.a.gitDiscardFile(gitDemoMinutes)
+		d.settle()
+		if got := d.read(gitDemoMinutes); got != "# 刚刚写的\n" {
+			t.Fatalf("overwrote what was written meanwhile, got %q", got)
+		}
+		d.has("「周会纪要」刚刚又改过，没有放弃它的改动。")
+	})
+
 	t.Run("a deleted document", func(t *testing.T) {
 		d := setUp(t)
 		discard(d, gitDemoOld, "文件会恢复成上次提交的样子。")
@@ -734,7 +750,8 @@ func TestGitOlderVersions(t *testing.T) {
 func TestGitDeleteBranchSaysWhatIsLost(t *testing.T) {
 	bothPlaces(t, func(t *testing.T, d *gitDemo) {
 		d.must(spacegit.CreateBranch(d.root, "同一个版本"))
-		d.must(spacegit.SwitchBranch(d.root, "main"))
+		_, err := spacegit.SwitchBranch(d.root, "main")
+		d.must(err)
 		d.show()
 		ask := func(name, text string) {
 			t.Helper()
@@ -763,12 +780,21 @@ func TestGitDeleteBranchSaysWhatIsLost(t *testing.T) {
 func TestGitPush(t *testing.T) {
 	bothPlaces(t, func(t *testing.T, d *gitDemo) {
 		d.show()
+		var work func() func()
+		d.a.gitPanel.background = func(w func() func()) { work = w }
 		d.must(d.tt.Click("推送"))
 		d.tt.Frame()
 		d.has("正在推送 2 个提交…", "正在推送…", "取消")
 		if got := d.a.gitBadge(); got.kind != gitBadgeBusy {
 			t.Fatalf("expected the toolbar to tell, got %+v", got)
 		}
+		// Once everything is at the remote there is nothing to cancel. It still
+		// tells what it did for as long as that takes to read.
+		d.a.gitPanel.background = nil
+		work()()
+		d.tt.Frame()
+		d.has("正在推送 2 个提交…")
+		d.lacks("取消")
 		settleGit(d.tt)
 		if got := d.remoteHead("main"); got != d.a.gitPanel.snap.HeadHash {
 			t.Fatalf("expected everything pushed, the remote is at %q", got)
@@ -1008,6 +1034,53 @@ func TestGitAbandonedMergeKeepsDecisions(t *testing.T) {
 			t.Fatalf("expected the decision kept, got %+v", items)
 		}
 	})
+}
+
+// The side of this device is what the picture is by now, not what the last
+// commit has, and the other side does not replace it without a copy.
+func TestGitWholeFileChoiceKeepsLaterEdits(t *testing.T) {
+	const later = "\x89PNG\r\n\x1a\n\x00mine, then more"
+	for _, remote := range []bool{false, true} {
+		d := newGitDemo(t)
+		d.conflict()
+		d.write(gitDemoPicture, later)
+		d.a.gitResolve(gitDemoPicture)
+		settleMerge(d.tt)
+		if !remote {
+			d.press("采用本机")
+		} else {
+			d.press("采用远端")
+			d.has("「首页截图.png」后来改过的内容在「最近删除」里。")
+		}
+		if got := d.a.gitPanelConflictCount(); got != 1 {
+			t.Fatalf("remote %v: %d conflicts left", remote, got)
+		}
+		items := d.deleted()
+		if !remote {
+			if got := d.read(gitDemoPicture); got != later || len(items) != 0 {
+				t.Fatalf("the picture is %q, deleted %+v", got, items)
+			}
+			continue
+		}
+		if got := d.read(gitDemoPicture); got == later || len(items) != 1 || items[0].Path != gitDemoPicture {
+			t.Fatalf("the picture is %q, deleted %+v", got, items)
+		}
+	}
+}
+
+func TestGitPullStopsAtAnIgnoredFile(t *testing.T) {
+	d := newGitDemo(t)
+	d.push()
+	d.someone("Private/plan.md", "theirs\n", "Plan")
+	d.write("Private/.gitignore", "*\n")
+	d.write("Private/plan.md", "mine\n")
+	d.show()
+	d.press("拉取")
+	settleGit(d.tt)
+	d.has("文件夹里已经有「Private/plan.md」，而且它不在任何提交里。请先给它改名或移走，免得被覆盖。")
+	if got := d.read("Private/plan.md"); got != "mine\n" {
+		t.Fatalf("the ignored document is %q", got)
+	}
 }
 
 func TestGitMoreMenuAndCommands(t *testing.T) {

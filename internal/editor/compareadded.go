@@ -53,6 +53,8 @@ func (c *comparer) addedIn(old, new *document.Block) {
 		}
 	case "math", "diagram":
 		c.markWhole(new, ChangeAdded)
+	case "database":
+		// The records are the same in both: those the database has now.
 	case "image":
 		if old.URL != new.URL {
 			c.markWhole(new, ChangeAdded)

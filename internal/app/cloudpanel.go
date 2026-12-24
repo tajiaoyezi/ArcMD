@@ -851,8 +851,9 @@ func (a *App) cloudUploadsAfter(n int) bool {
 	return len(waits) > 0 && (n == 0 || begun)
 }
 
-// cloudOpen opens a changed file.
-func (a *App) cloudOpen(id, rel string) {
+// openSpaceFile opens a file of the space id: a document here, and anything
+// else in the app that the system has for it.
+func (a *App) openSpaceFile(id, rel string) {
 	sp := a.state.Get(id)
 	if sp == nil {
 		return

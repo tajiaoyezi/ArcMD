@@ -103,6 +103,29 @@ func NewStore(spaceRoot, dbRel string, db *Database) *Store {
 	return st
 }
 
+// Fork returns another store with what s holds now. A change of one of them
+// does not reach the other, nor its file.
+func (s *Store) Fork() *Store {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	fork := NewStore(s.spaceRoot, s.dbRel, s.db)
+	fork.relationResolver = s.relationResolver
+	if s.isInlineLocked() {
+		return fork // its records are in the schema
+	}
+	for _, r := range s.records {
+		if r = r.Clone(); r == nil {
+			continue
+		}
+		fork.records = append(fork.records, r)
+		fork.byID[r.ID] = r
+		if r.Path != "" {
+			fork.byPath[r.Path] = r
+		}
+	}
+	return fork
+}
+
 // Database returns a deep copy of the current Database schema.
 func (s *Store) Database() *Database {
 	s.mu.RLock()
@@ -1252,8 +1275,8 @@ func (s *Store) EncodeMarkdown(now time.Time) (string, error) {
 	return EncodeDatabaseMarkdownRelative(dbDir, db, snap)
 }
 
-// RefreshSnapshot returns text, the database file dbRel, with its table
-// written anew from the records in the space.
+// RefreshSnapshot returns text, the database file dbRel, with its heading and
+// its table written anew from its schema and the records in the space.
 func RefreshSnapshot(spaceRoot, dbRel, text string, now time.Time) (string, error) {
 	db, err := DecodeDatabaseMarkdown(text)
 	if err != nil {
@@ -1267,7 +1290,7 @@ func RefreshSnapshot(spaceRoot, dbRel, text string, now time.Time) (string, erro
 	if err != nil {
 		return "", err
 	}
-	return withSnapshotOf(text, fresh), nil
+	return withHeading(withSnapshotOf(text, fresh), db.Title), nil
 }
 
 // --- Schema & View Mutations ---

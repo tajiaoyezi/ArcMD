@@ -232,24 +232,51 @@ func TestGlideToPlaceAndFlash(t *testing.T) {
 
 func TestContentHeightMatchesTheMountedPage(t *testing.T) {
 	pg, th := changesTestPageAndTheme(false)
-	doc := ImportMarkdown("第一段，足够长，会在窄的地方换行，所以高度随宽度变化。\n\n- 一\n- 二\n\n| 甲 | 乙 |\n| --- | --- |\n| 1 | 2 |\n")
-	for _, width := range []float32{240, 420, 700} {
-		o := Options{Theme: th, Page: pg, CompactMargins: true, HideHeader: true, HideReadOnlyNotice: true, DisableFind: true}
-		measured := FromDocument(doc.Clone())
-		measured.SetReadOnly(true)
-		want := measured.ContentHeight(o, width)
-		e := FromDocument(doc.Clone())
-		e.SetReadOnly(true)
-		tt := ui.NewTester(func() {
-			ui.Box().Style(s.Width(s.Px(width)), s.Height(s.Fill)).Children(func() {
-				o := o
-				o.Width = width
-				View(e, o)
-			})
-		}, width, 900)
-		tt.Frame()
-		if got := e.scrollContentHeight(false); got != want || want < 100 {
-			t.Fatalf("at %.0f: measured %.1f, laid out %.1f", width, want, got)
+	picture := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 600, 900)))
+	plain := Options{Theme: th, Page: pg, CompactMargins: true, HideHeader: true, HideReadOnlyNotice: true, DisableFind: true,
+		LoadImage: func(string) ImageResource {
+			return ImageResource{Bitmap: picture, Width: 600, Height: 900, Local: true}
+		}}
+	set := func(change func(*Options)) Options { o := plain; change(&o); return o }
+	code := "```bash\n" + strings.Repeat("echo "+strings.Repeat("很长的一行 ", 20)+"\n", 12) + "```\n"
+	for _, c := range []struct {
+		name, text string
+		o          Options
+	}{
+		{"text", "第一段，足够长，会在窄的地方换行，所以高度随宽度变化。\n\n- 一\n- 二\n\n| 甲 | 乙 |\n| --- | --- |\n| 1 | 2 |\n", plain},
+		{"code on one line", code, set(func(o *Options) { o.CodeNoWrap = true })},
+		{"code of some height", code, set(func(o *Options) { o.CodeMaxHeight = 160 })},
+		{"picture of some height", "![](a.png)\n", set(func(o *Options) { o.ImageMaxHeight = 200 })},
+	} {
+		doc := ImportMarkdown(c.text)
+		for _, width := range []float32{240, 420, 700} {
+			measured := FromDocument(doc.Clone())
+			measured.SetReadOnly(true)
+			want := measured.ContentHeight(c.o, width)
+			e := FromDocument(doc.Clone())
+			e.SetReadOnly(true)
+			var heard float32
+			tt := ui.NewTester(func() {
+				ui.Box().Style(s.Width(s.Px(width)), s.Height(s.Fill)).Children(func() {
+					o := c.o
+					o.Width = width
+					o.OnHeight = func(h float32) { heard = h }
+					View(e, o)
+				})
+			}, width, 900)
+			tt.Frame()
+			if got := e.scrollContentHeight(false); got != want || heard != want || want < 100 {
+				t.Fatalf("%s at %.0f: measured %.1f, laid out %.1f, told %.1f", c.name, width, want, got, heard)
+			}
+			if i := len(e.rows) - 1; !e.rows[i].codeExpandable {
+				continue
+			}
+			e.ToggleCodeExpand(doc.Blocks[0].ID)
+			e.invalidate()
+			tt.Frame()
+			if heard < want+100 || heard != e.scrollContentHeight(false) {
+				t.Fatalf("%s at %.0f: %.1f high, now unfolded, told %.1f", c.name, width, want, heard)
+			}
 		}
 	}
 }
@@ -284,6 +311,17 @@ func TestFitSlotTakesTheHeightOfItsContent(t *testing.T) {
 	}
 	if got := e.rows[1].y - y; got != 90 {
 		t.Fatalf("the next block moved by %.1f, want 90", got)
+	}
+	// What is mounted does not grow with the page.
+	for _, zoom := range []float32{1.5, .75, 1} {
+		changeOptions(e, func(o *Options) { o.Zoom, o.Slots[0].Lead, o.Slots[0].Tail = zoom, 10, 20 })
+		settle()
+		if rc, _ := e.SlotRect("fit"); abs32(rc.H-140) > .01 {
+			t.Fatalf("at %.0f%% the slot is %.1f high, want 140", zoom*100, rc.H)
+		}
+		if _, h, _, _ := e.PlaceView(Place{Slots: []string{"fit"}}); abs32(h-110) > .01 {
+			t.Fatalf("at %.0f%% its place is %.1f high, want 110", zoom*100, h)
+		}
 	}
 }
 

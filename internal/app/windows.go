@@ -281,7 +281,7 @@ func (a *App) windowDocument(w *docWindow, d *document, paperTheme *ui.Signal[*u
 
 	ui.Themed(paperTheme).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.DynamicOn(a.shortcutGeneration, func(uint64) {
-			ui.Shortcut(0, ui.KeyEscape, func() { a.leaveCover(d) })
+			ui.Shortcut(0, ui.KeyEscape, func() { a.escapeCover(d) })
 			a.commandShortcut("change-prev", func() { a.stepPlace(d, -1) })
 			a.commandShortcut("change-next", func() { a.stepPlace(d, 1) })
 			a.commandShortcut("save", func() { a.withDocument(d, func() { a.flushCurrent() }) })

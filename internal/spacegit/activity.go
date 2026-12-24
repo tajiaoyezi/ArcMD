@@ -58,7 +58,7 @@ type Activity struct {
 const maxActivities = 200
 
 func activityPath(root string) string {
-	return filepath.Join(root, ".git", "arcmd-activity.json")
+	return filepath.Join(gitDir(root), "arcmd-activity.json")
 }
 
 // LogActivity adds act to the repository's log, which never leaves this

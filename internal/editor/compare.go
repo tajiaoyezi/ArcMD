@@ -1,8 +1,10 @@
 package editor
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,7 +22,12 @@ type Comparison struct {
 	Places []Place
 	// Slots are the parts of the page the host draws, top to bottom.
 	Slots []ComparedSlot
+
+	again func(CompareOptions) *Comparison
 }
+
+// With is the same comparison with other options.
+func (c *Comparison) With(o CompareOptions) *Comparison { return c.again(o) }
 
 // ComparedSlot is one part of a compared page that is not a block of it.
 type ComparedSlot struct {
@@ -104,7 +111,16 @@ const comparedYAML = "frontmatter"
 // that is not there: the other version then shows whole, marked as new or as
 // deleted.
 func Compare(old, new *document.Document, o CompareOptions) *Comparison {
+	var units []comparedUnit
+	if old != nil && new != nil {
+		units = matchBlocks(old.Blocks, new.Blocks)
+	}
+	return comparedPage(old, new, units, o)
+}
+
+func comparedPage(old, new *document.Document, units []comparedUnit, o CompareOptions) *Comparison {
 	c := &comparer{out: &Comparison{Doc: document.New()}}
+	c.out.again = func(o CompareOptions) *Comparison { return comparedPage(old, new, units, o) }
 	c.out.Doc.Blocks = nil
 	if old == nil || new == nil {
 		c.one(old, new)
@@ -114,6 +130,7 @@ func Compare(old, new *document.Document, o CompareOptions) *Comparison {
 	page.Icon, page.Cover, page.CoverY, page.Goal = new.Icon, new.Cover, new.CoverY, new.Goal
 	page.HeadingNumbering, page.ListNumbering = new.HeadingNumbering, new.ListNumbering
 	c.oldNumbers, c.newNumbers = document.ListNumbers(old.Blocks), document.ListNumbers(new.Blocks)
+	c.out.Changes.Numbers = comparedNumbers(old, new)
 	if changes := PageChanges(old, new); len(changes) > 0 {
 		c.slot(ComparedSlot{Key: "page", Page: changes})
 		c.place(Place{Slots: []string{"page"}})
@@ -126,7 +143,6 @@ func Compare(old, new *document.Document, o CompareOptions) *Comparison {
 		c.block(c.code(before, after, comparedYAML))
 		c.place(Place{Blocks: []string{comparedYAML}})
 	}
-	units := matchBlocks(old.Blocks, new.Blocks)
 	keep := shownUnits(units, len(c.out.Places) > 0)
 	for i := 0; i < len(units); i++ {
 		if keep[i] {
@@ -282,33 +298,28 @@ func (c *comparer) markWhole(b *document.Block, kind ChangeKind) {
 func (c *comparer) changed(u comparedUnit) {
 	id := "n" + strconv.Itoa(u.ni)
 	place := Place{Blocks: []string{id}}
-	note := ""
-	switch comparedFamily(u.new) {
-	case "image":
-		if u.old.URL != u.new.URL {
-			c.pair(u, c.caption(u.old, u.new, "caption:"+id))
-			return
-		}
-		b, _ := c.text(u.old, u.new, id)
-		c.block(b)
-		note = imageNote(u.old, u.new)
-	case "math", "diagram":
+	switch family := comparedFamily(u.new); {
+	case family == "image" && u.old.URL != u.new.URL:
+		c.pair(u, c.caption(u.old, u.new, "caption:"+id))
+		return
+	case family == "math", family == "diagram":
 		c.pair(u, ComparedSlot{})
 		return
-	default:
-		blocks, text := c.nestedChanged(u.old, u.new, id)
-		if len(blocks) == 0 {
-			// The two do not fit into one block after all.
-			c.unit(comparedUnit{kind: unitRemoved, old: u.old, oi: u.oi})
-			c.unit(comparedUnit{kind: unitAdded, new: u.new, ni: u.ni})
-			return
-		}
-		c.block(blocks[0])
-		note = text
 	}
-	if note != "" {
+	b, notes := c.nestedChanged(u.old, u.new, id)
+	if b == nil {
+		// The two do not fit into one block after all.
+		c.unit(comparedUnit{kind: unitRemoved, old: u.old, oi: u.oi})
+		c.unit(comparedUnit{kind: unitAdded, new: u.new, ni: u.ni})
+		return
+	}
+	if b.Kind == "numbered" {
+		b.Start = c.newNumbers[u.ni]
+	}
+	c.block(b)
+	if len(notes) > 0 {
 		key := "note:" + id
-		c.slot(ComparedSlot{Key: key, Note: note})
+		c.slot(ComparedSlot{Key: key, Note: joinNotes(notes)})
 		place.Slots = []string{key}
 	}
 	c.place(place)
@@ -335,56 +346,65 @@ func (c *comparer) caption(old, new *document.Block, id string) ComparedSlot {
 }
 
 // nestedChanged is a changed block that stays one block, and what to say about
-// it when it has no text to say that after. It returns nothing when the two
+// it when it has no text to say that after. It returns nil when the two
 // versions do not fit into one block.
-func (c *comparer) nestedChanged(old, new *document.Block, id string) (blocks []*document.Block, note string) {
+func (c *comparer) nestedChanged(old, new *document.Block, id string) (b *document.Block, notes []string) {
 	switch comparedFamily(new) {
 	case "code":
-		b := c.code(old, new, id)
 		if old.Language != new.Language {
-			note = languageLabel(old.Language) + " → " + languageLabel(new.Language)
+			notes = append(notes, languageLabel(old.Language)+" → "+languageLabel(new.Language))
 		}
-		return []*document.Block{b}, note
+		return c.code(old, new, id), notes
 	case "table":
-		b, text, ok := c.table(old, new, id)
-		if !ok {
-			return nil, ""
-		}
-		return []*document.Block{b}, text
+		return c.table(old, new, id)
 	case "columns":
-		return []*document.Block{c.columns(old, new, id)}, ""
+		return c.columns(old, new, id)
 	case "blockquote":
-		b := new.Clone()
+		b = new.Clone()
 		b.ID, b.Folded, b.Comments = id, false, nil
-		b.Children = c.children(old.Children, new.Children, id)
-		return []*document.Block{b}, strings.Join(blockNotes(old, new), i18n.T("、"))
+		b.Children, notes = c.children(old.Children, new.Children, id)
+		return b, mergeNotes(blockNotes(old, new), notes)
+	case "database":
+		return stamp(new.Clone(), id), databaseNotes(old, new)
 	case "text", "raw", "image":
-		b, _ := c.text(old, new, id)
-		return []*document.Block{b}, ""
+		return c.text(old, new, id)
 	}
-	return nil, ""
+	return nil, nil
 }
 
-// text is a block of text with both versions in it.
-func (c *comparer) text(old, new *document.Block, id string) (*document.Block, bool) {
-	b := new.Clone()
-	stamp(b, id)
+// text is a block of text with both versions in it, and what to say about it
+// when nothing is written after its text.
+func (c *comparer) text(old, new *document.Block, id string) (b *document.Block, notes []string) {
+	b = stamp(new.Clone(), id)
 	runs, spans, notes := mergeRuns(old, new)
 	b.Runs = runs
 	for _, sp := range spans {
 		sp.BlockID = id
 		c.out.Changes.Spans = append(c.out.Changes.Spans, sp)
 	}
-	if b.Kind != "image" {
-		c.note(id, strings.Join(append(blockNotes(old, new), notes...), i18n.T("、")))
+	if b.Kind == "image" {
+		return b, mergeNotes(imageNotes(old, new), notes)
 	}
-	return b, len(spans) > 0
+	c.note(id, joinNotes(append(blockNotes(old, new), notes...)))
+	return b, nil
 }
 
+// mergeNotes adds to notes those of more that it does not have.
+func mergeNotes(notes, more []string) []string {
+	for _, note := range more {
+		if !slices.Contains(notes, note) {
+			notes = append(notes, note)
+		}
+	}
+	return notes
+}
+
+func joinNotes(notes []string) string { return strings.Join(notes, i18n.T("、")) }
+
 // children compares the blocks of a container, which show whole: none of them
-// is left out, and pictures that changed show one below the other.
-func (c *comparer) children(old, new []*document.Block, id string) []*document.Block {
-	var out []*document.Block
+// is left out, and pictures that changed show one below the other. notes are
+// what the blocks cannot say themselves.
+func (c *comparer) children(old, new []*document.Block, id string) (out []*document.Block, notes []string) {
 	oldNumbers, newNumbers := document.ListNumbers(old), document.ListNumbers(new)
 	whole := func(b *document.Block, name string, start int, kind ChangeKind) {
 		b = stamp(b.Clone(), id+"/"+name)
@@ -413,30 +433,34 @@ func (c *comparer) children(old, new []*document.Block, id string) []*document.B
 		case unitRemoved:
 			whole(u.old, oldName, oldNumbers[u.oi], ChangeRemoved)
 		case unitChanged:
-			var blocks []*document.Block
+			var b *document.Block
+			var more []string
 			if u.old.URL == u.new.URL {
-				blocks, _ = c.nestedChanged(u.old, u.new, id+"/"+newName)
+				b, more = c.nestedChanged(u.old, u.new, id+"/"+newName)
 			}
-			if len(blocks) == 0 {
+			if b == nil {
 				whole(u.old, oldName, oldNumbers[u.oi], ChangeRemoved)
 				whole(u.new, newName, newNumbers[u.ni], ChangeAdded)
 				continue
 			}
-			if blocks[0].Kind == "numbered" {
-				blocks[0].Start = newNumbers[u.ni]
+			if b.Kind == "numbered" {
+				b.Start = newNumbers[u.ni]
 			}
-			out = append(out, blocks...)
+			out, notes = append(out, b), mergeNotes(notes, more)
 		}
 	}
 	if len(out) == 0 {
 		out = append(out, &document.Block{ID: id + "/empty", Kind: "paragraph"})
 	}
-	return out
+	return out, notes
 }
 
-func (c *comparer) columns(old, new *document.Block, id string) *document.Block {
-	b := new.Clone()
+func (c *comparer) columns(old, new *document.Block, id string) (b *document.Block, notes []string) {
+	b = new.Clone()
 	b.ID, b.Children = id, nil
+	if len(old.Children) == len(new.Children) && !slices.Equal(old.Widths, new.Widths) {
+		notes = append(notes, i18n.T("列宽"))
+	}
 	for i := range max(len(old.Children), len(new.Children)) {
 		column := &document.Block{ID: id + "/" + strconv.Itoa(i), Kind: "column"}
 		var before, after []*document.Block
@@ -446,13 +470,14 @@ func (c *comparer) columns(old, new *document.Block, id string) *document.Block 
 		if i < len(new.Children) {
 			after = new.Children[i].Children
 		}
-		column.Children = c.children(before, after, column.ID)
-		b.Children = append(b.Children, column)
+		var more []string
+		column.Children, more = c.children(before, after, column.ID)
+		b.Children, notes = append(b.Children, column), mergeNotes(notes, more)
 	}
 	if len(b.Widths) != len(b.Children) {
 		b.Widths = nil
 	}
-	return b
+	return b, notes
 }
 
 // code is a code block with the lines of both versions.
@@ -599,9 +624,13 @@ func nearChanges(lines []comparedLine, context int) []comparedLine {
 // CompareLines compares two versions of a file by its lines, for files whose
 // own view cannot show changes. name heads each stretch of lines shown.
 func CompareLines(old, new, name string, o CompareOptions) *Comparison {
+	return pageOfLines(compareLines(textLines(old), textLines(new)), name, o)
+}
+
+func pageOfLines(lines []comparedLine, name string, o CompareOptions) *Comparison {
 	c := &comparer{out: &Comparison{Doc: document.New()}}
+	c.out.again = func(o CompareOptions) *Comparison { return pageOfLines(lines, name, o) }
 	c.out.Doc.Blocks = nil
-	lines := compareLines(textLines(old), textLines(new))
 	near := nearLines(lines, 1)
 	if !slices.Contains(near, true) {
 		for i := range near {
@@ -747,21 +776,18 @@ func alike(old, new *document.Block) (*document.Block, *document.Block) {
 
 // comparedFamily names the blocks that one block can stand for both versions of.
 func comparedFamily(b *document.Block) string {
-	if b.IsQuoteContainer() {
+	switch {
+	case b.IsQuoteContainer():
 		return "blockquote"
+	case isDatabaseBlock(b):
+		return "database"
+	case isAtomicVisualBlock(b):
+		return "embed"
+	case isMermaidBlock(b):
+		return "diagram"
 	}
 	switch b.Kind {
-	case "code":
-		if isMermaidBlock(b) {
-			return "diagram"
-		}
-		return "code"
-	case "image":
-		if isWhiteboardEmbed(b) || isPDFEmbed(b) || isBookEmbed(b) {
-			return "embed"
-		}
-		return "image"
-	case "table", "math", "columns", "rule", "raw":
+	case "code", "image", "table", "math", "columns", "rule", "raw":
 		return b.Kind
 	}
 	return "text"
@@ -818,9 +844,14 @@ func matchChanged(old, new []*document.Block, i0, i1, j0, j1 int) []comparedUnit
 			out = append(out, comparedUnit{kind: unitAdded, new: new[j], ni: j})
 		}
 	}
-	for _, p := range bestPairs(i1-i0, j1-j0, func(a, b int) float32 {
-		return blockLikeness(old[i0+a], new[j0+b])
-	}) {
+	if i0 == i1 || j0 == j1 {
+		rest(i1, j1)
+		return out
+	}
+	a, b := pairedBlocks(old[i0:i1]), pairedBlocks(new[j0:j1])
+	for _, p := range bestPairs(len(a), len(b),
+		func(i, j int) float32 { return a[i].likeness(b[j]) },
+		func(i, j int) (bool, int) { return a[i].readsAs(b[j]) }) {
 		rest(i0+p[0], j0+p[1])
 		before, after := alike(old[i], new[j])
 		out = append(out, comparedUnit{kind: unitChanged, old: before, new: after, oi: i, ni: j})
@@ -831,10 +862,24 @@ func matchChanged(old, new []*document.Block, i0, i1, j0, j1 int) []comparedUnit
 }
 
 // bestPairs picks pairs in order so that their likeness adds up to the most. A
-// likeness of 0 is no pair.
-func bestPairs(n, m int, likeness func(i, j int) float32) [][2]int {
-	if n == 0 || m == 0 || n*m > 40_000 {
+// likeness of 0 is no pair. Nor is a pair that is likely but does not fit; as
+// that takes long to find out, fits is only asked about pairs that would be
+// picked, says how much work it was, and is not asked for ever.
+func bestPairs(n, m int, likeness func(i, j int) float32, fits func(i, j int) (ok bool, work int)) [][2]int {
+	if n == 0 || m == 0 {
 		return nil
+	}
+	if n*m > 250_000 && n > 1 && m > 1 {
+		// Too many to compare each with each: those in the first half of one
+		// have their pairs in the first half of the other.
+		n1, m1 := n/2, m/2
+		out := bestPairs(n1, m1, likeness, fits)
+		for _, p := range bestPairs(n-n1, m-m1,
+			func(i, j int) float32 { return likeness(n1+i, m1+j) },
+			func(i, j int) (bool, int) { return fits(n1+i, m1+j) }) {
+			out = append(out, [2]int{n1 + p[0], m1 + p[1]})
+		}
+		return out
 	}
 	like := make([]float32, n*m)
 	for i := range n {
@@ -844,57 +889,98 @@ func bestPairs(n, m int, likeness func(i, j int) float32) [][2]int {
 	}
 	best := make([]float32, (n+1)*(m+1))
 	at := func(i, j int) int { return i*(m+1) + j }
-	for i := n - 1; i >= 0; i-- {
-		for j := m - 1; j >= 0; j-- {
-			best[at(i, j)] = max(best[at(i+1, j)], best[at(i, j+1)])
-			if l := like[i*m+j]; l > 0 {
-				best[at(i, j)] = max(best[at(i, j)], l+best[at(i+1, j+1)])
+	pick := func() (out [][2]int) {
+		for i := n - 1; i >= 0; i-- {
+			for j := m - 1; j >= 0; j-- {
+				best[at(i, j)] = max(best[at(i+1, j)], best[at(i, j+1)])
+				if l := like[i*m+j]; l > 0 {
+					best[at(i, j)] = max(best[at(i, j)], l+best[at(i+1, j+1)])
+				}
 			}
 		}
-	}
-	var out [][2]int
-	for i, j := 0, 0; i < n && j < m; {
-		l := like[i*m+j]
-		switch {
-		case l > 0 && best[at(i, j)] == l+best[at(i+1, j+1)]:
-			out = append(out, [2]int{i, j})
-			i, j = i+1, j+1
-		case best[at(i, j)] == best[at(i+1, j)]:
-			i++
-		default:
-			j++
+		for i, j := 0, 0; i < n && j < m; {
+			l := like[i*m+j]
+			switch {
+			case l > 0 && best[at(i, j)] == l+best[at(i+1, j+1)]:
+				out = append(out, [2]int{i, j})
+				i, j = i+1, j+1
+			case best[at(i, j)] == best[at(i+1, j)]:
+				i++
+			default:
+				j++
+			}
 		}
+		return out
+	}
+	fit := make([]bool, n*m)
+	for done := 0; ; done += n * m {
+		pairs := pick()
+		picked := len(pairs)
+		pairs = slices.DeleteFunc(pairs, func(p [2]int) bool {
+			at := p[0]*m + p[1]
+			if !fit[at] {
+				ok, work := fits(p[0], p[1])
+				done += work
+				if !ok {
+					like[at] = 0
+				}
+				fit[at] = ok
+			}
+			return !fit[at]
+		})
+		if len(pairs) == picked || done > 100_000_000 {
+			return pairs
+		}
+	}
+}
+
+// pairedBlock is a block that may be a version of another one.
+type pairedBlock struct {
+	*document.Block
+	family string
+	words  words
+	tokens []textToken
+}
+
+func pairedBlocks(blocks []*document.Block) []*pairedBlock {
+	out := make([]*pairedBlock, len(blocks))
+	for i, b := range blocks {
+		out[i] = &pairedBlock{Block: b, family: comparedFamily(b), words: wordsOf(allText(b))}
 	}
 	return out
 }
 
-// blockLikeness is how much of two blocks is the same, 0 when they are not two
+// likeness is how much of two blocks may be the same, 0 when they are not two
 // versions of one block.
-func blockLikeness(a, b *document.Block) float32 {
-	a, b = alike(a, b)
-	family := comparedFamily(a)
-	if family != comparedFamily(b) {
+func (a *pairedBlock) likeness(b *pairedBlock) float32 {
+	family := a.family
+	if a.IsQuoteContainer() != b.IsQuoteContainer() {
+		x, y := alike(a.Block, b.Block)
+		if family = comparedFamily(x); family != comparedFamily(y) {
+			return 0
+		}
+	} else if family != b.family {
 		return 0
 	}
 	switch family {
 	case "rule", "embed":
+		return 0
+	case "database":
+		x, _, _ := ParseDatabaseEmbed(a.Text())
+		y, _, _ := ParseDatabaseEmbed(b.Text())
+		if x.Target == y.Target {
+			return 1
+		}
 		return 0
 	case "image":
 		if a.URL == b.URL || a.Text() != "" && a.Text() == b.Text() {
 			return 1
 		}
 		return .35
-	case "math", "diagram":
-		return .35 + .65*textLikeness(a.Text(), b.Text())
-	case "columns":
-		return .35 + .65*textLikeness(allText(a), allText(b))
-	case "table", "blockquote":
-		if l := textLikeness(allText(a), allText(b)); l >= .2 {
-			return l
-		}
-		return 0
-	case "code":
-		if l := textLikeness(a.Text(), b.Text()); l >= .2 {
+	case "math", "diagram", "columns":
+		return .35 + .65*a.words.likeness(b.words)
+	case "table", "blockquote", "code":
+		if l := a.words.likeness(b.words); l >= .2 {
 			return l
 		}
 		return 0
@@ -902,18 +988,28 @@ func blockLikeness(a, b *document.Block) float32 {
 	if a.Text() == b.Text() {
 		return 1.05
 	}
-	l := textLikeness(a.Text(), b.Text())
+	l := a.words.likeness(b.words)
 	if l < sameText {
-		return 0
-	}
-	x, y := blockTokens(a), blockTokens(b)
-	if commonShare(x, y, editTokens(x, y)) < sameText {
 		return 0
 	}
 	if a.Kind == b.Kind {
 		l += .05
 	}
 	return l
+}
+
+// readsAs reports whether two blocks have so much in common that one of both
+// versions reads well, and how much work it was to find out.
+func (a *pairedBlock) readsAs(b *pairedBlock) (ok bool, work int) {
+	if a.family != "text" || b.family != "text" || a.Text() == b.Text() {
+		return true, 0
+	}
+	for _, p := range []*pairedBlock{a, b} {
+		if p.tokens == nil {
+			p.tokens = blockTokens(p.Block)
+		}
+	}
+	return commonShare(a.tokens, b.tokens, editTokens(a.tokens, b.tokens)) >= sameText, len(a.tokens) * len(b.tokens)
 }
 
 func allText(b *document.Block) string {
@@ -930,32 +1026,58 @@ func allText(b *document.Block) string {
 	return out.String()
 }
 
-// textLikeness is the share of words two texts have in common, in any order.
-func textLikeness(a, b string) float32 {
-	x, y := plainTokens(a), plainTokens(b)
-	count := make(map[string]int, len(x))
-	total := 0
-	for _, t := range x {
+// words are the words of a text in any order, each once with the length of all
+// that are the same.
+type words struct {
+	each  []wordLength
+	total int
+}
+
+type wordLength struct {
+	hash   uint64
+	length int
+}
+
+func wordsOf(text string) words {
+	var w words
+	for _, t := range plainTokens(text) {
 		if strings.TrimSpace(t.text) != "" {
-			count[t.text] += t.size()
-			total += t.size()
+			w.each = append(w.each, wordLength{fnvMixString(14695981039346656037, t.text), t.size()})
+			w.total += t.size()
 		}
 	}
-	common := 0
-	for _, t := range y {
-		if strings.TrimSpace(t.text) == "" {
-			continue
-		}
-		total += t.size()
-		if count[t.text] > 0 {
-			count[t.text] -= t.size()
-			common += t.size()
+	slices.SortFunc(w.each, func(a, b wordLength) int { return cmp.Compare(a.hash, b.hash) })
+	n := 0
+	for _, e := range w.each {
+		if n > 0 && w.each[n-1].hash == e.hash {
+			w.each[n-1].length += e.length
+		} else {
+			w.each[n] = e
+			n++
 		}
 	}
-	if total == 0 {
+	w.each = w.each[:n]
+	return w
+}
+
+// likeness is the share of words two texts have in common.
+func (w words) likeness(other words) float32 {
+	if w.total+other.total == 0 {
 		return 1
 	}
-	return 2 * float32(common) / float32(total)
+	common := 0
+	for a, b := w.each, other.each; len(a) > 0 && len(b) > 0; {
+		switch {
+		case a[0].hash < b[0].hash:
+			a = a[1:]
+		case a[0].hash > b[0].hash:
+			b = b[1:]
+		default:
+			common += min(a[0].length, b[0].length)
+			a, b = a[1:], b[1:]
+		}
+	}
+	return 2 * float32(common) / float32(w.total+other.total)
 }
 
 // PageChanges lists what changed about the page itself.
@@ -980,8 +1102,12 @@ func PageChanges(old, new *document.Document) []PageChange {
 		if name, ok := strings.CutPrefix(cover, "gradient:"); ok {
 			return coverName(name)
 		}
+		if imageName(old.Cover) == imageName(new.Cover) {
+			return cover // the same name in another folder
+		}
 		return imageName(cover)
 	}
+	percent := func(part float64) string { return strconv.Itoa(int(math.Round(part*100))) + "%" }
 	goal := func(words int) string {
 		if words == 0 {
 			return ""
@@ -997,6 +1123,8 @@ func PageChanges(old, new *document.Document) []PageChange {
 	add(i18n.T("页面图标"), old.Icon, new.Icon)
 	if old.Cover != new.Cover {
 		add(i18n.T("封面"), cover(old.Cover), cover(new.Cover))
+	} else {
+		add(i18n.T("封面位置"), percent(old.CoverY), percent(new.CoverY))
 	}
 	add(i18n.T("字数目标"), goal(old.Goal), goal(new.Goal))
 	add(i18n.T("标题编号"), numbering(old.HeadingNumbering), numbering(new.HeadingNumbering))
@@ -1022,11 +1150,20 @@ func blockNotes(old, new *document.Block) []string {
 	} else if old.Indent > new.Indent {
 		out = append(out, i18n.T("减少缩进"))
 	}
-	if old.Align != new.Align {
+	if old.Kind == "numbered" && new.Kind == "numbered" && old.Start != new.Start && max(old.Start, new.Start) > 1 {
+		out = append(out, i18n.T("起始编号"))
+	}
+	if old.Kind == "footnote" && new.Kind == "footnote" && old.NoteLabel != new.NoteLabel {
+		out = append(out, "[^"+old.NoteLabel+"] → [^"+new.NoteLabel+"]")
+	}
+	if old.Align != new.Align || old.VAlign != new.VAlign {
 		out = append(out, i18n.T("对齐方式"))
 	}
 	if old.Background != new.Background {
 		out = append(out, i18n.T("背景颜色"))
+	}
+	if old.ColSpan != new.ColSpan || old.RowSpan != new.RowSpan {
+		out = append(out, i18n.T("合并的单元格"))
 	}
 	if old.Kind == "callout" && new.Kind == "callout" {
 		if old.Color != new.Color {
@@ -1039,7 +1176,25 @@ func blockNotes(old, new *document.Block) []string {
 	return out
 }
 
-func imageNote(old, new *document.Block) string {
+// databaseNotes says what changed about where a database is shown. Its records
+// are not in the document, which has only a table of them for other programs.
+func databaseNotes(old, new *document.Block) []string {
+	a, before, _ := ParseDatabaseEmbed(old.Text())
+	b, after, _ := ParseDatabaseEmbed(new.Text())
+	var out []string
+	if a.ViewID != b.ViewID {
+		out = append(out, i18n.T("视图"))
+	}
+	if a.Height != b.Height {
+		out = append(out, i18n.T("高度"))
+	}
+	if len(out) == 0 && before != after {
+		out = append(out, i18n.T("快照"))
+	}
+	return out
+}
+
+func imageNotes(old, new *document.Block) []string {
 	var out []string
 	if old.ImageWidth != new.ImageWidth || old.ImageHeight != new.ImageHeight {
 		out = append(out, i18n.T("图片大小"))
@@ -1047,5 +1202,5 @@ func imageNote(old, new *document.Block) string {
 	if old.Align != new.Align {
 		out = append(out, i18n.T("对齐方式"))
 	}
-	return strings.Join(out, i18n.T("、"))
+	return out
 }

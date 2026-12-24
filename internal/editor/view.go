@@ -906,6 +906,8 @@ type Options struct {
 	Placeholder string
 	// OnDocumentChange wakes the host after a content or selection change.
 	OnDocumentChange func()
+	// OnHeight hears how high the whole page is each time that changed.
+	OnHeight func(float32)
 	// Resizing keeps offscreen shaping cached during an interactive resize.
 	// Hosts must clear it on release; the final layout is always exact.
 	Resizing             bool
@@ -1739,6 +1741,13 @@ func View(e *Editor, o Options) ui.Element {
 				lastVScroll := false
 				contentStyled := false
 				lastContentW, lastContentH, lastLeftReserve := float32(0), float32(0), float32(0)
+				lastHeight := float32(0)
+				tellHeight := func(height float32) {
+					if height != lastHeight && o.OnHeight != nil {
+						o.OnHeight(height)
+					}
+					lastHeight = height
+				}
 				hasPrev := false
 				bookmarkScroll := ui.NewSignal(uint64(0))
 				lastBookmarkBucket := 0
@@ -1802,6 +1811,7 @@ func View(e *Editor, o Options) ui.Element {
 							e.trimShapeCache(e.virtualWindow())
 							height := e.scrollContentHeight(o.Footer != nil)
 							e.outlineState.scrollMax = max(0, height-e.viewport)
+							tellHeight(height)
 							targetH := max(height, e.viewport)
 							if abs32(targetH-lastContentH) >= 0.5 {
 								lastContentH = targetH
@@ -1935,6 +1945,7 @@ func View(e *Editor, o Options) ui.Element {
 					e.syncViewportImages(o)
 					height := e.scrollContentHeight(o.Footer != nil)
 					e.outlineState.scrollMax = max(0, height-e.viewport)
+					tellHeight(height)
 					e.revealPending()
 					e.runPendingScroll()
 					targetH := max(height, e.viewport)
@@ -2361,10 +2372,10 @@ func (e *Editor) layout(o Options) {
 	e.fontRevision = o.FontRevision
 	e.compactMargins, e.hideHeader = o.CompactMargins, o.HideHeader
 	e.pdfBodyFont, e.pdfBodyLatinFont, e.pdfCodeFont = o.PDFBodyFont, o.PDFBodyLatinFont, o.PDFCodeFont
-	e.setSlots(o.Slots)
 	e.staticPreview = o.StaticPreviewHeight > 0
 	e.pageZoom = clampPageZoom(o.Zoom)
 	z := e.zoomFactor()
+	e.setSlots(o.Slots)
 	defer func() { e.laidInline, e.laidEscape = e.inlineEditing, e.showingEscape() }()
 	pageKey := layoutPageKey{
 		has:             true,
@@ -2434,7 +2445,7 @@ func (e *Editor) layout(o Options) {
 	if o.Header != nil {
 		headerSlotH = e.headerSlotH
 	}
-	same := !finishResize && !refreshResize && !embedStale && e.ready && e.width == o.Width && e.cacheTheme == *o.Theme && pageSame && e.laidFM == fmKey && e.laidHeaderSlotH == headerSlotH && e.laidMath == e.mathEditing && e.laidMermaid == e.mermaidEditing && e.laidBoard == e.boardEditing && e.laidModalBoard == e.boardModalID && e.laidPDF == e.pdfBrowsing && e.laidModalPDF == e.pdfModalID && e.laidBook == e.bookBrowsing && e.laidModalBook == e.bookModalID && e.laidFindKey == findKey && e.laidInline == e.inlineEditing && maps.Equal(e.laidNotes, e.changes.Notes)
+	same := !finishResize && !refreshResize && !embedStale && e.ready && e.width == o.Width && e.cacheTheme == *o.Theme && pageSame && e.laidFM == fmKey && e.laidHeaderSlotH == headerSlotH && e.laidMath == e.mathEditing && e.laidMermaid == e.mermaidEditing && e.laidBoard == e.boardEditing && e.laidModalBoard == e.boardModalID && e.laidPDF == e.pdfBrowsing && e.laidModalPDF == e.pdfModalID && e.laidBook == e.bookBrowsing && e.laidModalBook == e.bookModalID && e.laidFindKey == findKey && e.laidInline == e.inlineEditing && maps.Equal(e.laidNotes, e.changes.Notes) && e.layoutInputs.own == e.changes.Numbers
 	if same && slotsSame && e.cacheRevision == e.Revision() && e.laidEscape == e.showingEscape() {
 		return
 	}
@@ -2469,7 +2480,7 @@ func (e *Editor) layout(o Options) {
 		e.Engine.InvalidateIndex()
 	}
 	inputs := &e.layoutInputs
-	inputs.refresh(e.Engine, e.ready)
+	inputs.refresh(e.Engine, e.ready, e.changes.Numbers)
 	e.resizePending = false
 	e.resizeScroll = e.Scroll.Y()
 	e.ready, e.width, e.cacheRevision, e.cacheTheme, e.laidPage = true, o.Width, e.Revision(), *o.Theme, pageKey
@@ -2746,8 +2757,10 @@ func (e *Editor) layout(o Options) {
 				hx = fx - marginBtnStep
 			}
 		}
-		if b.Kind == "heading" && b.VisibleText() != "" {
-			e.outline = append(e.outline, outlineItem{b.ID, b.VisibleText(), b.Level, y, 0})
+		if b.Kind == "heading" {
+			if title := e.outlineBlock(b).VisibleText(); title != "" {
+				e.outline = append(e.outline, outlineItem{b.ID, title, b.Level, y, 0})
+			}
 		}
 		e.handles = append(e.handles, blockHandle{
 			id:    b.ID,

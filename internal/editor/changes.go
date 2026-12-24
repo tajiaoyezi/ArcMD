@@ -84,6 +84,8 @@ type Changes struct {
 	// CodeNumbers replaces the line numbers of a code block, by block ID: one
 	// number a line, 0 for none.
 	CodeNumbers map[string][]int
+	// Numbers replaces the numbers a page would count by itself.
+	Numbers *Numbers
 	// Progress scales marker reveal in [0, 1]. When HasProgress is false and
 	// Progress is zero, markers render at full progress (1).
 	Progress    float32
@@ -95,7 +97,7 @@ type Changes struct {
 }
 
 func (c Changes) empty() bool {
-	return len(c.Spans) == 0 && len(c.Blocks) == 0 && len(c.Bars) == 0 && len(c.Notes) == 0 && len(c.CodeNumbers) == 0
+	return len(c.Spans) == 0 && len(c.Blocks) == 0 && len(c.Bars) == 0 && len(c.Notes) == 0 && len(c.CodeNumbers) == 0 && c.Numbers == nil
 }
 
 func (c Changes) revealProgress() float32 {
@@ -108,6 +110,7 @@ func (c Changes) revealProgress() float32 {
 func sameChanges(a, b Changes) bool {
 	return a.Progress == b.Progress &&
 		a.HasProgress == b.HasProgress &&
+		a.Numbers == b.Numbers &&
 		a.Since.Equal(b.Since) &&
 		slices.Equal(a.Spans, b.Spans) &&
 		slices.Equal(a.Blocks, b.Blocks) &&
@@ -145,12 +148,16 @@ func (e *Editor) setChanges(c Changes) {
 	if sameChanges(e.changes, c) {
 		return
 	}
+	if e.changes.Numbers != c.Numbers {
+		e.notesDoc = nil
+	}
 	e.changes = Changes{
 		Spans:       slices.Clone(c.Spans),
 		Blocks:      slices.Clone(c.Blocks),
 		Bars:        slices.Clone(c.Bars),
 		Notes:       maps.Clone(c.Notes),
 		CodeNumbers: maps.Clone(c.CodeNumbers),
+		Numbers:     c.Numbers,
 		Progress:    c.Progress,
 		HasProgress: c.HasProgress,
 		Since:       c.Since,
@@ -706,8 +713,11 @@ func (e *Editor) changeBlockVisualRect(r row) ui.Rect {
 	} else if b.Kind == "code" || b.Kind == "callout" || b.Kind == "quote" || b.Kind == "raw" || b.Kind == "rule" {
 		top = r.rect.Y
 		bottom = r.rect.Y + r.rect.H - gap
-	} else if r.picture != nil && !e.captionVisible(b) {
-		return r.picture.bounds
+	} else if r.picture != nil {
+		if !e.captionVisible(b) {
+			return r.picture.bounds
+		}
+		top = r.picture.bounds.Y
 	}
 	if bottom < top {
 		bottom = max(top, r.rect.Y+r.rect.H)
@@ -733,7 +743,7 @@ func (e *Editor) paintWholeBlockChangeFills(p *ui.Painter, bounds ui.Rect, rowSl
 		}
 		b := r.leaf.Block
 		// Cells, callouts, quotes, and code blocks paint fills inside their own decorations.
-		if b.Kind == "cell" || b.Kind == "callout" || b.Kind == "quote" || b.Kind == "code" {
+		if b.Kind == "cell" || b.Kind == "callout" || b.Kind == "quote" || isNormalCodeBlock(b) {
 			continue
 		}
 		cb, ok := e.changeIdx.wholeBlocks[b.ID]
@@ -1110,6 +1120,18 @@ func (e *Editor) paintRowChangeSpansForeground(p *ui.Painter, bounds ui.Rect, r 
 	dotStep := max(float32(3), 5.0*z)
 
 	for _, sp := range spans {
+		if sp.Kind != ChangeFormat {
+			// A picture covers what is painted behind the text.
+			frame := e.page.Changes.AddedBar
+			if sp.Kind == ChangeRemoved {
+				frame = e.page.Changes.RemovedBar
+			}
+			for i := range r.layout.objects {
+				if o := &r.layout.objects[i]; o.hasImage && o.start >= sp.Start && o.end <= sp.End {
+					p.Border(o.imageBounds(baseX, baseY), scaleColorAlpha(frame, 0.70*progress), 2*z, 3*z)
+				}
+			}
+		}
 		switch sp.Kind {
 		case ChangeRemoved:
 			if wholeRemoved {
@@ -1156,7 +1178,8 @@ type Slot struct {
 	Before string  // ID of top-level block it stands before; "" appends at the end
 	Height float32 // height to reserve in unzoomed DIPs
 	// Fit takes the height of what Build mounted once it was laid out; Height
-	// stands in until then.
+	// stands in until then. What is mounted has its own size at any zoom of the
+	// page, so here Height, Lead and Tail are DIPs of the window.
 	Fit bool
 	// Lead and Tail are the room above and below the content that Height
 	// includes: a Place starts and ends inside them.
@@ -1214,8 +1237,11 @@ func (e *Editor) setSlots(slots []Slot) {
 		}
 		seen[sl.Key] = true
 		sl.Height = sanitizeSlotHeight(sl.Height)
-		if fit := e.slotFit[sl.Key]; sl.Fit && fit > 0 {
-			sl.Height = fit
+		if sl.Fit {
+			if fit := e.slotFit[sl.Key]; fit > 0 {
+				sl.Height = fit
+			}
+			sl.Height /= e.zoomFactor()
 		}
 		clean = append(clean, sl)
 		if sl.Build != nil {

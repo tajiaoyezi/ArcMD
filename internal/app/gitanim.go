@@ -142,6 +142,9 @@ func (fx *gitFX) sweeps(el ui.Element, start func() time.Time, delay, row float3
 			return
 		}
 		q := fx.part(at, delay, ms)
+		if q < 1 {
+			fx.until(at, delay+ms) // a long name takes longer than its row
+		}
 		if q <= 0 || q >= 1 {
 			if on {
 				on = false

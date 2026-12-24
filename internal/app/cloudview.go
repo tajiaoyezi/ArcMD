@@ -293,7 +293,7 @@ func (v *cloudView) file(files *ui.Memo[*cloudFiles], id, rel string, enter s.At
 		shown: func() bool { a.watchModel(); return a.cloudReviewing(id, rel) },
 		open:  func() { a.cloudReview(id, rel) },
 		menu: func(m *editor.PopupMenu, _ ui.Element, gone bool) {
-			menuItem(m, iconFile, i18n.T("打开")).Disabled(gone).OnClick(func() { a.cloudOpen(id, rel) })
+			menuItem(m, iconFile, i18n.T("打开")).Disabled(gone).OnClick(func() { a.openSpaceFile(id, rel) })
 			v.copyPath(m, rel)
 		},
 		enter: enter,
