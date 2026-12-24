@@ -1,7 +1,14 @@
 package app
 
 import (
+	"bytes"
 	"cmp"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -791,6 +798,80 @@ func TestReviewGoesBackFurtherThanTheList(t *testing.T) {
 	d.settle()
 	if p := &d.a.gitPanel; p.snap.HeadHash != old {
 		t.Fatalf("it is at %+v", p.snap)
+	}
+}
+
+// A picture from the network may come when the page is there already, also one
+// that another page asked for.
+func TestReviewShowsAPictureThatComesLater(t *testing.T) {
+	red := image.NewRGBA(image.Rect(0, 0, 64, 48))
+	draw.Draw(red, red.Bounds(), image.NewUniform(color.RGBA{230, 20, 20, 255}), image.Point{}, draw.Src)
+	var picture bytes.Buffer
+	if err := png.Encode(&picture, red); err != nil {
+		t.Fatal(err)
+	}
+	const rel = "远程图片.md"
+	for name, c := range map[string]struct {
+		change [2]string
+		open   bool // its document shows first
+	}{
+		"in the text":               {[2]string{"最后一段", "改过的一段"}, false},
+		"side by side":              {[2]string{"/a.png", "/b.png"}, false},
+		"asked for by the document": {[2]string{"最后一段", "改过的一段"}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			release := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				<-release
+				w.Header().Set("Content-Type", "image/png")
+				_, _ = w.Write(picture.Bytes())
+			}))
+			defer srv.Close()
+			d := newDocDemo(t)
+			d.a.pluginsUI.httpClient = srv.Client()
+			old := "# 远程图片\n\n第一段。\n\n![图](" + srv.URL + "/a.png)\n\n最后一段。\n"
+			d.write(rel, old)
+			d.commit("图", "", "林夏", d.now)
+			d.write(rel, strings.Replace(old, c.change[0], c.change[1], 1))
+			d.a.refreshTree()
+			d.a.refreshGitState(true)
+			d.settle()
+			posted := make(chan func(), 64)
+			d.a.search.async, d.a.runAsync = true, func(fn func()) { posted <- fn }
+			defer func() { d.a.search.async, d.a.runAsync = false, nil }()
+			if c.open {
+				d.a.open(rel)
+				d.tt.Frame()
+			}
+			d.a.gitReview(rel, "")
+			for range 5 {
+				d.tt.Frame()
+			}
+			shows := func() (points int) {
+				img := d.tt.Image()
+				for i := 0; i < len(img.Pix); i += 4 {
+					if img.Pix[i] > 200 && img.Pix[i+1] < 40 && img.Pix[i+2] < 40 {
+						points++
+					}
+				}
+				return points
+			}
+			if d.review(); shows() > 1000 {
+				t.Fatal("the picture is there already")
+			}
+			close(release)
+			for shows() < 1000 {
+				select {
+				case fn := <-posted:
+					fn()
+					for range 3 {
+						d.tt.Frame()
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("the picture does not show")
+				}
+			}
+		})
 	}
 }
 

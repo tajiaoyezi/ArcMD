@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -668,16 +669,21 @@ func (r *docReview) picture(url string, probe bool) editor.ImageResource {
 	return v.pictures[key]
 }
 
+// reviews are the pages of changes there are.
+func (a *App) reviews() []*docReview {
+	all := []*docReview{a.homeReview}
+	for _, d := range a.residentDocuments() {
+		all = append(all, d.review)
+	}
+	return slices.DeleteFunc(all, func(r *docReview) bool { return r == nil })
+}
+
 // refreshReviews reads the files whose changes since the last commit show
 // again, as after a save or a commit. A file without changes shows as itself.
 func (a *App) refreshReviews() {
 	sp := a.gitSpace()
-	shown := []*docReview{a.homeReview}
-	for _, d := range a.residentDocuments() {
-		shown = append(shown, d.review)
-	}
-	for _, r := range shown {
-		if r == nil || r.hash != "" || r.space != sp {
+	for _, r := range a.reviews() {
+		if r.hash != "" || r.space != sp {
 			continue
 		}
 		if r.mine && (!r.own() || r.over.shownReview() == nil) {
