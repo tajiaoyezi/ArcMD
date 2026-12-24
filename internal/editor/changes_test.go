@@ -2261,3 +2261,69 @@ func TestChangeMarksReachWhatIsDrawn(t *testing.T) {
 		}
 	})
 }
+
+// Rows of a long page are laid out as they come into view, which moves what is
+// below them. The slots there move along, and a row has room for its note.
+func TestSlotsAndNotesOfALongPageWhileScrolling(t *testing.T) {
+	doc := &document.Document{}
+	notes := map[string]string{}
+	for i := range 900 {
+		b := document.NewBlock("paragraph", strings.Repeat("一段有好几行的文字，mixed with a few words. ", 1+i%9))
+		b.ID = fmt.Sprintf("b%d", i)
+		doc.Blocks = append(doc.Blocks, b)
+		if i%7 == 3 {
+			notes[b.ID] = "说明 " + b.ID
+		}
+	}
+	var slots []Slot
+	for i := 5; i < 900; i += 10 {
+		key := fmt.Sprintf("slot-%d", i)
+		slots = append(slots, Slot{Key: key, Before: fmt.Sprintf("b%d", i), Height: 30, Build: func() { ui.Text(key) }})
+	}
+	e, tt, _, _ := newChangesTester(doc, false, 900, 700, func(o *Options) {
+		o.Slots = slots
+		o.Changes = Changes{Notes: notes}
+	})
+	if !e.shouldVirtualize() {
+		t.Fatal("the page is not long enough")
+	}
+	seen, noted := 0, 0
+	for step := range 160 {
+		by := float32(260)
+		if step == 80 {
+			by = 30000 // over many rows nobody has seen, and then back to them
+		} else if step > 80 {
+			by = -260
+		}
+		tt.Wheel(ui.Point{X: 450, Y: 350}, 0, by, false, 0)
+		if step == 80 {
+			tt.Frame() // what comes into view at once is there a frame later
+		}
+		for _, sl := range slots {
+			want, _ := e.SlotRect(sl.Key)
+			want.Y -= e.Scroll.Y()
+			if want.Y < 0 || want.Y+want.H > 700 {
+				continue
+			}
+			got, ok := tt.Find(sl.Key)
+			if !ok || abs32(got.Y-want.Y) > 12 {
+				t.Fatalf("step %d: %s is at %v (%v), its place at %v", step, sl.Key, got.Y, ok, want.Y)
+			}
+			seen++
+		}
+		for id := range notes {
+			r := e.indexedRow(e.rowIDs[id])
+			if y := r.rect.Y - e.Scroll.Y(); y < 0 || y+r.rect.H > 700 {
+				continue
+			}
+			note, ok := e.rowNotes[id]
+			if !ok || r.y+note.rect.Y+note.rect.H > r.rect.Y+r.rect.H {
+				t.Fatalf("step %d: the note of %s is at %+v (%v) in %+v", step, id, note.rect, ok, r.rect)
+			}
+			noted++
+		}
+	}
+	if seen < 100 || noted < 100 {
+		t.Fatalf("only %d slots and %d notes were in view", seen, noted)
+	}
+}

@@ -436,6 +436,7 @@ type Editor struct {
 	laidSlotsDisabled           bool
 	staticPreview               bool
 	slotLayoutRev               uint64
+	rowsLaid                    uint64 // grows as deferred rows are laid out, which may move the slots below
 	pendingScroll               Place
 	codeMaxHeight               float32
 	imageMaxHeight              float32
@@ -1751,6 +1752,7 @@ func View(e *Editor, o Options) ui.Element {
 				hasPrev := false
 				bookmarkScroll := ui.NewSignal(uint64(0))
 				lastBookmarkBucket := 0
+				lastRowsLaid := uint64(0)
 				type layoutTrigger struct {
 					rev                    uint64
 					reduceMotion           bool
@@ -1819,8 +1821,12 @@ func View(e *Editor, o Options) ui.Element {
 								surface.Style(s.Width(o.Width), s.Height(targetH))
 							}
 						}
-						if e.hasDBEmbeds || e.hasMediaEmbeds {
+						if e.hasDBEmbeds || e.hasMediaEmbeds || len(e.laidSlots) > 0 {
 							e.materializeViewport(o)
+						}
+						if len(e.laidSlots) > 0 && e.rowsLaid != lastRowsLaid {
+							lastRowsLaid = e.rowsLaid
+							layoutUpdate.Set(layoutUpdate.Peek() + 1)
 						}
 						if e.syncViewportImages(o) {
 							surface.Repaint()
@@ -3131,8 +3137,8 @@ func (e *Editor) blockLayouter(o Options, leafOf func(string) document.Leaf, hid
 			e.hasLayoutImages = true
 		}
 		total := e.applyCodeCompact(&row, top, bottom, gap, h)
-		if note := e.changes.Notes[b.ID]; note != "" && !literalBlock(b.Kind) {
-			total += e.layoutChangeNote(row, note, shapeWidth)
+		if more := e.layoutChangeNote(row, shapeWidth); more > 0 {
+			total += more
 			row.rect.H = total
 		}
 		if isNoteSectionEmbed(b) {

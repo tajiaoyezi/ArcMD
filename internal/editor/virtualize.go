@@ -1512,6 +1512,10 @@ func (e *Editor) materializeRows(targets []int, theme *ui.Theme) int {
 		h = max(h, m.font.Size*m.font.LineHeight)
 		newH := e.applyCodeCompact(r, m.top, m.bottom, m.gap, h)
 		r.y = origY + m.top
+		if more := e.layoutChangeNote(*r, m.shapeWidth); more > 0 {
+			newH += more
+			r.rect.H = newH
+		}
 		if b.Kind == "math" {
 			newH = e.mathRow(r, h)
 			r.rect.H = newH
@@ -1566,6 +1570,9 @@ func (e *Editor) materializeRows(targets []int, theme *ui.Theme) int {
 		e.syncMotionAfterShift(b.ID, origY+origH, dy)
 	}
 	e.restoreResizeAnchor(anchor)
+	if shaped > 0 {
+		e.rowsLaid++
+	}
 	return shaped
 }
 
