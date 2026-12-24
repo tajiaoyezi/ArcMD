@@ -659,9 +659,16 @@ func (a *App) trashDatabaseBackingPath(sp *space.Space, rel string) bool {
 	if sp == nil || sp.IsExternal() || rel == "" {
 		return false
 	}
+	doc := a.residentDocument(sp.ID, rel)
 	if a.autosaveEnabled() {
 		_ = a.flush()
 	}
+	// The row has gone already, so nobody is asked: what was written in its
+	// document goes along to Recently Deleted.
+	if !a.flushDocs(a.documentsIn(sp, doc.relOr(rel))) {
+		return false
+	}
+	rel = doc.relOr(rel)
 	p, err := resolveFile(sp, rel)
 	if err != nil {
 		a.notify("将 %s 移到废纸篓失败。%v", path.Base(rel), err)

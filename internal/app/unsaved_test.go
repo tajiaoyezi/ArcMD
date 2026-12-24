@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -76,6 +77,125 @@ func TestClosingADocumentWithEdits(t *testing.T) {
 					t.Fatalf("saved %v: %q", saved, text)
 				}
 			})
+		}
+	}
+}
+
+// Saving a new document names its file for its title. What was asked for goes on
+// with the file of that name.
+func TestLeavingADocumentNamedForItsTitle(t *testing.T) {
+	for how, end := range map[string]func(a *App, sp *space.Space, rel string){
+		"to the trash":                func(a *App, _ *space.Space, rel string) { a.trash(rel) },
+		"closing a pinned one":        (*App).closeOpen,
+		"closing it in a pane":        (*App).closeOpen,
+		"closing it behind another":   (*App).closeOpen,
+		"unpinning it behind another": (*App).togglePin,
+	} {
+		for _, autosave := range []bool{false, true} {
+			behind := strings.HasSuffix(how, "behind another")
+			if behind && autosave {
+				continue // leaving it saves it
+			}
+			t.Run(fmt.Sprintf("%s, autosave %v", how, autosave), func(t *testing.T) {
+				a, tt := newTestApp(t)
+				a.trashFile = os.Remove
+				a.prefs.NoAutosave = !autosave
+				sp := a.state.ActiveSpace()
+				a.newDoc("")
+				settle(tt)
+				d := a.doc
+				if how != "to the trash" {
+					a.togglePin(sp, d.rel)
+				}
+				if how == "closing it in a pane" {
+					a.openSplit(sp, "Welcome.md", true, false)
+					a.activateDocument(d)
+				}
+				tt.Frame()
+				d.ed.Focus()
+				tt.Frame()
+				tt.Type("Spring")
+				if behind {
+					a.open("Welcome.md")
+				}
+				tt.Frame()
+				if d.rel != "未命名.md" || !d.hasUnsavedChanges() {
+					t.Fatalf("%s is saved already", d.rel)
+				}
+
+				end(a, sp, d.rel)
+				if !autosave {
+					settle(tt)
+					if err := tt.Click("保存"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				tt.Frame()
+				if tt.HasText("失败") || a.unsaved.open {
+					t.Fatalf("told %q", tt.Texts())
+				}
+				settle(tt)
+				if a.residentDocument(sp.ID, "Spring.md") != nil {
+					t.Fatal("the document is still open")
+				}
+				at := filepath.Join(sp.Root, "Spring.md")
+				if how == "to the trash" {
+					items, err := a.bin.List(time.Now())
+					if err != nil || len(items) != 1 || items[0].Path != "Spring.md" {
+						t.Fatalf("copies that are kept: %+v, %v", items, err)
+					}
+					at = filepath.Join(a.bin.Dir, items[0].ID, "item")
+				}
+				if text, err := os.ReadFile(at); err != nil || !strings.Contains(string(text), "Spring") {
+					t.Fatalf("saved %q, %v", text, err)
+				}
+				if pinned := strings.HasPrefix(how, "closing"); sp.IsPinned("Spring.md") != pinned || len(sp.Pins) > 1 {
+					t.Fatalf("pins: %v", sp.Pins)
+				}
+			})
+		}
+	}
+}
+
+// The row of a table takes its document along, with what was written in it.
+func TestDeletingARowWhoseDocumentHasEdits(t *testing.T) {
+	for _, pinned := range []bool{false, true} {
+		a, tt := newTestApp(t)
+		a.trashFile = os.Remove
+		sp := a.state.ActiveSpace()
+		if err := os.MkdirAll(filepath.Join(sp.Root, "Tasks"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(sp.Root, "Tasks", "One.md"), []byte("# One\n\nText\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		a.newDatabaseNamed("", "Tasks")
+		settle(tt)
+		table := a.doc
+		if table == nil || !table.isDatabase() || len(table.dbView.Store.Records()) != 1 {
+			t.Fatalf("no table with a row")
+		}
+		a.prefs.NoAutosave = true
+		if pinned {
+			a.togglePin(sp, "Tasks/One.md")
+		}
+		a.openSplit(sp, "Tasks/One.md", false, false)
+		settle(tt)
+		caretAtEnd(a, tt)
+		tt.Type(" unsaved text")
+		settle(tt)
+
+		a.databaseOptionsFor(table).OnTrashRecords([]string{"Tasks/One.md"})
+		settle(tt)
+		if a.unsaved.open || a.split != nil || a.doc != table {
+			t.Fatalf("pinned %v: asked %v, in panes %v", pinned, a.unsaved.open, a.split != nil)
+		}
+		items, err := a.bin.List(time.Now())
+		if err != nil || len(items) != 1 {
+			t.Fatalf("pinned %v: %d copies are kept, %v", pinned, len(items), err)
+		}
+		if text, err := os.ReadFile(filepath.Join(a.bin.Dir, items[0].ID, "item")); err != nil || !strings.Contains(string(text), "unsaved text") {
+			t.Fatalf("pinned %v: the copy is %q, %v", pinned, text, err)
 		}
 	}
 }
