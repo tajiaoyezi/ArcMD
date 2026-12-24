@@ -885,6 +885,7 @@ func (a *App) Run() error {
 		// finds text at once.
 		a.search.async = true
 		a.refreshSearch()
+		a.findCloudCopies()
 		_ = a.startAgentIPC()
 		a.win.OnClose(func(event *mygo.CloseEvent) {
 			if !a.closeMain(a.win, runtime.GOOS) {

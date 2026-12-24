@@ -3936,6 +3936,7 @@ var en = map[string]string{
 	"服务器地址没有加密。请换成 https 开头的地址，或者在云端同步设置里打开「允许非加密 HTTP」。": "The server address isn't encrypted. Use one that starts with https, or turn on “Allow Insecure HTTP” in the Cloud Sync settings.",
 	"云端的安全证书没有通过检查，所以没有连接。":                               "The cloud's security certificate isn't trusted, so ArcMD didn't connect.",
 	"云端没有回应，请检查网络，稍后再试一次。":                                "The cloud did not answer. Check your network and try again later.",
+	"同步到一半时插件停止了运行，请再试一次。":                                "The plugin stopped halfway through the sync. Please try again.",
 	"连接不上云端，请检查网络和服务器地址。":                                 "Couldn't connect to the cloud. Check your network and the server address.",
 	"读取改动失败":               "Couldn't read what changed",
 	"这个空间没有加入云端同步":         "This space is not part of the cloud sync",

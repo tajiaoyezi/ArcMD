@@ -4,15 +4,19 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/fsutil"
 	"github.com/Ciao1019/ArcMD/internal/history"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/merge"
@@ -58,6 +62,7 @@ func (c conflict) id() conflictID { return conflictID{c.source, place{c.space.ID
 type cloudPanelState struct {
 	open     bool
 	spaces   map[string]cloudSpace // as they were read last
+	looked   map[string]bool       // those findCloudCopies went through
 	complete bool                  // all were read since the panel opened
 	checked  bool                  // the conflict copies are still there
 
@@ -67,8 +72,9 @@ type cloudPanelState struct {
 	asks    int                  // how often the user asked to read again
 	writes  *plugin.FolderSpaces // what a sync under way writes
 
-	failed string // why the last sync did not work
-	synced bool   // a sync ended, and what it left is still to be read
+	failed   string            // why the last sync did not work
+	synced   bool              // a sync ended, and what it left is still to be read
+	syncedTo map[string]string // what cloudSyncedToFile holds, nil until it is read
 	// sent are the files it took. Their rows leave one after another, and
 	// sending says that they do.
 	sent    []cloudSent
@@ -191,6 +197,57 @@ func (a *App) cloudFollows(d *document, now time.Time) {
 func (a *App) onCloudSpace() {
 	a.cloudSettles()
 	a.refreshCloud(cloudAll)
+	a.findCloudCopies()
+}
+
+// findCloudCopies looks once through each synced space for conflict copies that
+// wait since ArcMD ran before. The panel finds them when it opens, but the
+// button in the toolbar and the strip over a document tell of them without it.
+// It does nothing before the window is there, for the start waits for no files.
+func (a *App) findCloudCopies() {
+	p := &a.cloud
+	if p.open || a.cfg.Phone || !a.search.async {
+		return
+	}
+	var roots []cloudRoot
+	for _, sp := range a.state.Spaces {
+		if a.cloudSyncs(sp.ID) && !p.looked[sp.ID] {
+			root := cloudRoot{Space: *sp}
+			root.ExternalFiles = maps.Clone(sp.ExternalFiles)
+			roots = append(roots, root)
+		}
+	}
+	if len(roots) == 0 {
+		return
+	}
+	if p.looked == nil {
+		p.looked = map[string]bool{}
+	}
+	for _, r := range roots {
+		p.looked[r.ID] = true
+	}
+	a.inBackground(func() func() {
+		var found []plugin.SpaceFileKey
+		var failed []string
+		for _, r := range roots {
+			files, err := r.files()
+			if err != nil {
+				failed = append(failed, r.ID)
+			}
+			for _, f := range files {
+				if _, ok := parseConflictCopyPath(f.Path); ok {
+					found = append(found, plugin.SpaceFileKey{SpaceID: r.ID, Path: f.Path})
+				}
+			}
+		}
+		return func() {
+			for _, id := range failed {
+				delete(p.looked, id) // its folder may be back when it is opened next
+			}
+			a.cloudCopied(found)
+			a.modelChanged()
+		}
+	})
 }
 
 // refreshCloud reads what changed on this device. The current space shows
@@ -351,25 +408,88 @@ func (a *App) cloudSyncs(id string) bool {
 	return p != nil && slices.Contains(stringSliceValue(a.pluginConfig(p)["spaces"]), id)
 }
 
-// cloudMovedKey is the setting that holds when the user last had the files
-// synced to another place, in milliseconds. What the sync kept before is about
-// the place they were in.
-const cloudMovedKey = "movedAtMs"
+// cloudPlace tells where settings have the space id synced to: the server and
+// the folder on it.
+func cloudPlace(settings map[string]any, id string) string {
+	c := cloudConnectionOf(settings).files()
+	return textSum(fmt.Sprintf("%q", []string{c.provider, c.endpoint, c.root, c.bucket, c.user, pluginSpaceBindingsMap(settings)[id].RemoteFolder}))
+}
 
-func (a *App) cloudMoved() time.Time {
-	if ms, ok := a.pluginConfig(a.cloudPlugin())[cloudMovedKey].(float64); ok {
-		return time.UnixMilli(int64(ms))
+// cloudSyncedToFile holds, beside what the sync keeps, the place each space was
+// last synced to: what the sync keeps of a space is about that place. A space
+// that is missing in it was synced before ArcMD wrote this file, to where it is
+// synced now.
+const cloudSyncedToFile = "synced_to.json"
+
+func (a *App) cloudSyncedTo() map[string]string {
+	p := &a.cloud
+	if p.syncedTo == nil {
+		if data, err := os.ReadFile(filepath.Join(a.cloudSyncStateDir(), cloudSyncedToFile)); err == nil {
+			_ = json.Unmarshal(data, &p.syncedTo)
+		}
+		if p.syncedTo == nil {
+			p.syncedTo = map[string]string{}
+		}
 	}
-	return time.Time{}
+	return p.syncedTo
+}
+
+func (a *App) keepCloudSyncedTo(places map[string]string) {
+	now := maps.Clone(a.cloudSyncedTo())
+	maps.Copy(now, places)
+	maps.DeleteFunc(now, func(id, _ string) bool { return a.state.Get(id) == nil })
+	if maps.Equal(now, a.cloud.syncedTo) {
+		return
+	}
+	a.cloud.syncedTo = now
+	if data, err := json.Marshal(now); err == nil {
+		_ = fsutil.WriteFileAtomic(filepath.Join(a.cloudSyncStateDir(), cloudSyncedToFile), data, 0o600)
+	}
+}
+
+// cloudMayMove is told that the user changes settings, which were in force
+// when the spaces that are missing in the file were synced.
+func (a *App) cloudMayMove(settings map[string]any) {
+	known, places := a.cloudSyncedTo(), map[string]string{}
+	for _, sp := range a.state.Spaces {
+		if _, ok := known[sp.ID]; !ok && !lastCloudSync(a.cloudSyncStateDir(), sp.ID).IsZero() {
+			places[sp.ID] = cloudPlace(settings, sp.ID)
+		}
+	}
+	a.keepCloudSyncedTo(places)
+}
+
+// cloudSyncBegins notes where a sync takes the spaces, for the user may change
+// that before it is over. The result is to be called then.
+func (a *App) cloudSyncBegins() (over func()) {
+	dir, settings := a.cloudSyncStateDir(), a.pluginConfig(a.cloudPlugin())
+	was, to := map[string]time.Time{}, map[string]string{}
+	for _, sp := range a.state.Spaces {
+		was[sp.ID], to[sp.ID] = lastCloudSync(dir, sp.ID), cloudPlace(settings, sp.ID)
+	}
+	return func() {
+		maps.DeleteFunc(to, func(id, _ string) bool {
+			at := lastCloudSync(dir, id)
+			return at.IsZero() || at.Equal(was[id])
+		})
+		a.keepCloudSyncedTo(to)
+	}
+}
+
+// cloudElsewhere reports whether the space id was last synced to another place
+// than it is synced to now.
+func (a *App) cloudElsewhere(id string) bool {
+	p := a.cloudPlugin()
+	to, known := a.cloudSyncedTo()[id]
+	return p != nil && known && to != cloudPlace(a.pluginConfig(p), id)
 }
 
 // cloudSyncedAt is when the space id was last synced to where it is synced now.
 func (a *App) cloudSyncedAt(id string) time.Time {
-	at := lastCloudSync(a.cloudSyncStateDir(), id)
-	if at.Before(a.cloudMoved()) {
+	if a.cloudElsewhere(id) {
 		return time.Time{}
 	}
-	return at
+	return lastCloudSync(a.cloudSyncStateDir(), id)
 }
 
 // cloudSync syncs all spaces now.
@@ -392,6 +512,7 @@ func (a *App) cloudTells(trigger string, failed bool) bool {
 // toolbar's button.
 func (a *App) cloudSyncEnds(reason, trigger string, quiet bool) {
 	p := &a.cloud
+	works := reason == ""
 	reason = cloudReason(reason)
 	if a.cloudPlugin() == nil {
 		reason = "" // the user turned it off meanwhile, which ended the sync
@@ -414,7 +535,7 @@ func (a *App) cloudSyncEnds(reason, trigger string, quiet bool) {
 		see, look = "", nil
 	}
 	switch {
-	case reason != "":
+	case !works:
 		if merged && !shows {
 			a.gitToast(i18n.T("合并结果已经保存，还没有上传"), reason, see, look)
 		}
@@ -447,6 +568,8 @@ func cloudReason(said string) string {
 		return i18n.T("云端没有回应，请检查网络，稍后再试一次。")
 	case has("dial tcp", ": EOF", "connection reset", "forcibly closed", "server gave HTTP response"):
 		return i18n.T("连接不上云端，请检查网络和服务器地址。")
+	case has("module closed"): // the plugin got a new version meanwhile
+		return i18n.T("同步到一半时插件停止了运行，请再试一次。")
 	}
 	return said
 }
@@ -532,11 +655,11 @@ func (a *App) cloudOthers() []string {
 // only the window knows.
 type cloudRoot struct {
 	space.Space
-	current  bool
-	syncs    bool
-	moved    time.Time // what the sync did before was with another place
-	stateDir string    // where the sync keeps what it did
-	versions string    // where the older versions of its documents are
+	current   bool
+	syncs     bool
+	elsewhere bool   // what the sync did was with another place
+	stateDir  string // where the sync keeps what it did
+	versions  string // where the older versions of its documents are
 
 	writes    *plugin.FolderSpaces
 	unsaved   map[string][]byte // what the open documents would write
@@ -560,7 +683,7 @@ func (a *App) cloudRoots(extent cloudExtent) []cloudRoot {
 
 func (a *App) cloudRoot(sp *space.Space) cloudRoot {
 	r := cloudRoot{
-		Space: *sp, current: sp == a.state.ActiveSpace(), syncs: a.cloudSyncs(sp.ID), moved: a.cloudMoved(), stateDir: a.cloudSyncStateDir(), versions: a.historyRoot(sp),
+		Space: *sp, current: sp == a.state.ActiveSpace(), syncs: a.cloudSyncs(sp.ID), elsewhere: a.cloudElsewhere(sp.ID), stateDir: a.cloudSyncStateDir(), versions: a.historyRoot(sp),
 		writes: a.cloud.writes, unsaved: map[string][]byte{}, disk: map[string][3]string{},
 	}
 	r.ExternalFiles = maps.Clone(sp.ExternalFiles)
@@ -672,7 +795,7 @@ func (r *cloudRoot) read(ctx context.Context) cloudSpace {
 // baseline is how the files of the space were when it was last synced. ok is
 // false when it never was, or not to where it is synced now.
 func (r *cloudRoot) baseline() (last persistedBaseline, ok bool) {
-	if !r.syncs || lastCloudSync(r.stateDir, r.ID).Before(r.moved) {
+	if !r.syncs || r.elsewhere {
 		return persistedBaseline{}, false
 	}
 	return readCloudBaseline(r.stateDir, r.ID)
@@ -980,12 +1103,12 @@ func (a *App) syncedConflicts() []persistedConflict {
 	return out
 }
 
-// cloudCopied notes the conflict copies among the files a sync wrote. It makes
-// one of a file whose sides it does not put together, or gets the one that
-// another device made.
-func (a *App) cloudCopied(wrote []plugin.SpaceFileKey) {
+// cloudCopied notes the conflict copies among files, such as those a sync
+// wrote. It makes one of a file whose sides it does not put together, or gets
+// the one that another device made.
+func (a *App) cloudCopied(files []plugin.SpaceFileKey) {
 	p := &a.cloud
-	for _, f := range wrote {
+	for _, f := range files {
 		rel, ok := parseConflictCopyPath(f.Path)
 		sp := a.state.Get(f.SpaceID)
 		if !ok || sp == nil || !fileThere(sp, rel) || !fileThere(sp, f.Path) {

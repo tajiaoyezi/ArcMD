@@ -905,6 +905,69 @@ func TestCloudConflictInADrawing(t *testing.T) {
 	}
 }
 
+// TestCloudCopiesFromTheLastRun starts ArcMD anew while conflict copies wait.
+// It tells of them without the panel, once it looked through the folders in the
+// background.
+func TestCloudCopiesFromTheLastRun(t *testing.T) {
+	const rel, other = "草图.excalidraw.svg", "封面.png"
+	d := newCloudDemo(t)
+	d.bothChange(rel, [3]string{demoBoard(t, rel, 10), demoBoard(t, rel, 150), demoBoard(t, rel, 300)})
+	for _, name := range []string{other, "封面 (冲突副本 2026-10-15 1430).png"} {
+		d.must(os.WriteFile(filepath.Join(d.work.Root, name), encodePNG(t, 8, 8), 0o644))
+	}
+	d.a.refreshTree()
+	d.settle()
+	const strip = "这篇文档在本机和云端都改过"
+	waits := func(n int) {
+		t.Helper()
+		if got := d.a.cloudBadge().count; got != n || d.a.sideShows() == sideCloud {
+			t.Fatalf("the button shows %d, expected %d", got, n)
+		}
+	}
+
+	start := func() {
+		d.a.cloud, d.a.search.async = cloudPanelState{}, false
+		d.a.invalidateConflictsCache()
+		d.a.modelChanged()
+	}
+	start()
+	d.a.reloadPlugins() // as New does, before there is a window
+	d.a.open(rel)
+	settleMerge(d.tt)
+	waits(0)
+	folder, away := d.work.Root, d.work.Root+"-away"
+	d.must(os.Rename(folder, away))
+	d.a.search.async = true
+	var looks []func() func()
+	d.a.gitPanel.background = func(look func() func()) { looks = append(looks, look) }
+	d.a.findCloudCopies()
+	d.a.findCloudCopies()
+	d.a.gitPanel.background = nil
+	if waits(0); len(looks) != 1 {
+		t.Fatalf("it looks through the folders %d times", len(looks))
+	}
+	looks[0]()()
+	settleMerge(d.tt)
+	waits(1)
+	d.has(strip, "解决冲突")
+
+	d.must(os.Rename(away, folder))
+	d.a.switchSpace(d.work.ID)
+	settleMerge(d.tt)
+	waits(2)
+
+	// Nobody is asked about a space the sync does not take.
+	start()
+	d.takes(d.a.state.Spaces[0])
+	d.a.search.async = true
+	d.a.findCloudCopies()
+	settleMerge(d.tt)
+	waits(1)
+	d.takes(d.a.state.Spaces[0], d.work)
+	settleMerge(d.tt)
+	waits(2)
+}
+
 // TestCloudConflictWhileItIsDrawn has the user go on with a drawing whose
 // other side they take then. What they drew is kept.
 func TestCloudConflictWhileItIsDrawn(t *testing.T) {
@@ -1405,6 +1468,64 @@ func TestCloudTurnedOffWhileItSyncs(t *testing.T) {
 	d.foot("上次同步 14:20", "2 篇文档等待上传", "立即同步")
 }
 
+// TestCloudTurnedOffUnseen turns the plugin off while a sync runs and the panel
+// is closed: nothing says that the sync went well, or in what way it did not.
+func TestCloudTurnedOffUnseen(t *testing.T) {
+	broken := func(d *cloudDemo) {
+		d.a.pluginsUI.instances[cloudSyncPluginID] = syncPlugin(func(plugin.SpaceService) (*plugin.Response, error) {
+			d.a.setPluginEnabled(cloudSyncPluginID, false)
+			return nil, errors.New("module closed with exit_code(4022250974)")
+		})
+	}
+	quiet := func(d *cloudDemo) {
+		t.Helper()
+		if len(d.a.notices) > 0 || len(d.a.undos) > 0 || d.a.pluginRunState(cloudSyncPluginID).err != "" {
+			t.Fatalf("it says %q %+v %q", d.a.notices, d.a.undos, d.a.pluginRunState(cloudSyncPluginID).err)
+		}
+	}
+	start := func() *cloudDemo {
+		d := newCloudDemo(t)
+		d.conflicts(gitDemoRoadmap)
+		d.sync()
+		d.settle()
+		d.a.closeGitToast()
+		d.a.notices, d.a.undos = nil, nil
+		broken(d)
+		return d
+	}
+
+	d := start()
+	d.sync()
+	quiet(d)
+
+	d = start()
+	d.a.runPluginCommand(d.a.cloudPlugin(), "sync-now", map[string]any{"trigger": "post-merge"}, true)
+	if !d.soon("合并结果已经保存，还没有上传") || d.tt.HasText("已经上传到云端") || d.tt.HasText("需要你决定") || d.tt.HasText("exit_code") {
+		t.Fatalf("after a merge: %q", d.tt.Texts())
+	}
+
+	d = start()
+	d.a.openPluginSettings(cloudSyncPluginID)
+	items := []remoteSpaceItem{{Name: "归档", Folder: "归档"}}
+	d.a.setCloudSyncRemoteSpaces(items)
+	d.a.pullAllRemoteSpaces(items)
+	if d.soon("执行失败") || d.tt.HasText("exit_code") {
+		t.Fatalf("after fetching a space: %q", d.tt.Texts())
+	}
+}
+
+// TestCloudPluginUpdatedWhileItSyncs has the plugin replaced under a sync.
+func TestCloudPluginUpdatedWhileItSyncs(t *testing.T) {
+	d := newCloudDemo(t)
+	d.show()
+	d.a.pluginsUI.instances[cloudSyncPluginID] = syncPlugin(func(plugin.SpaceService) (*plugin.Response, error) {
+		return nil, errors.New("module closed with exit_code(4022250974)")
+	})
+	d.sync()
+	d.settle()
+	d.foot("同步失败", "改动还在本机，没有丢", "重试", "同步到一半时插件停止了运行，请再试一次。")
+}
+
 // TestCloudPullFails checks that a space that could not be fetched is told of
 // beside the panel too, for it says nothing of that.
 func TestCloudPullFails(t *testing.T) {
@@ -1454,13 +1575,98 @@ func TestCloudAnotherServer(t *testing.T) {
 			t.Fatalf("%s: the button shows %+v", change[0], got)
 		}
 		d.now = d.now.Add(time.Minute)
-		d.syncedAt(d.a.state.ActiveSpace(), d.now.Hour(), d.now.Minute())
-		d.syncedAt(d.work, d.now.Hour(), d.now.Minute())
-		d.click("重新读取")
+		d.syncTakesNothing(nil)
+		d.sync()
 		settleGit(d.tt)
 		d.has("和云端一致")
 		d.now = d.now.Add(time.Minute)
 	}
+}
+
+// syncTakesNothing has the next syncs find nothing to do on any server, and
+// note that. meanwhile is what the user does while they run.
+func (d *cloudDemo) syncTakesNothing(meanwhile func()) {
+	d.a.pluginsUI.instances[cloudSyncPluginID] = syncPlugin(func(plugin.SpaceService) (*plugin.Response, error) {
+		if meanwhile != nil {
+			meanwhile()
+		}
+		d.syncedAt(d.a.state.ActiveSpace(), d.now.Hour(), d.now.Minute())
+		d.syncedAt(d.work, d.now.Hour(), d.now.Minute())
+		return &plugin.Response{Toast: "云端同步完成：没有变化", Status: "云端同步完成：没有变化"}, nil
+	})
+}
+
+// TestCloudServerWhileItIsTyped goes through the settings as the user does, who
+// types an address, looks at the other kind of server, or gives a space another
+// folder. What is synced is so again once the settings are as they were.
+func TestCloudServerWhileItIsTyped(t *testing.T) {
+	d := newCloudDemo(t)
+	d.changes(2)
+	// Synced by an ArcMD that did not keep where to.
+	d.must(os.Remove(filepath.Join(d.a.cloudSyncStateDir(), cloudSyncedToFile)))
+	d.a.cloud = cloudPanelState{}
+	d.show()
+	synced := func() { t.Helper(); d.foot("上次同步 14:20", "2 篇文档等待上传", "立即同步") }
+	moved := func() {
+		t.Helper()
+		d.foot("还没有同步过", "先和版本历史对照", "立即同步")
+		if !d.a.cloudSyncedAt(d.work.ID).IsZero() {
+			t.Fatal("the other space counts as synced")
+		}
+	}
+	synced()
+	ss := &d.a.pluginsUI.settings
+	set := func(change func()) {
+		t.Helper()
+		d.a.openPluginSettings(cloudSyncPluginID)
+		change()
+		if !d.a.savePluginSettings() {
+			t.Fatal("the settings were not saved")
+		}
+		ss.open = false
+		d.settle()
+	}
+	address, server := *ss.strBufs["webdavURL"], *ss.segBufs["provider"]
+	for _, change := range [][2]func(){
+		{func() { *ss.strBufs["webdavURL"] = address + "x" }, func() { *ss.strBufs["webdavURL"] = address }},
+		{func() { *ss.segBufs["provider"] = 1 - server }, func() { *ss.segBufs["provider"] = server }},
+	} {
+		set(change[0])
+		moved()
+		d.a.cloud = cloudPanelState{} // the next start
+		d.show()
+		moved()
+		d.a.pluginsUI.instances[cloudSyncPluginID] = syncPlugin(func(plugin.SpaceService) (*plugin.Response, error) {
+			return nil, errors.New("云端没有回应")
+		})
+		d.sync()
+		d.settle()
+		if d.a.cloud.failed == "" || !d.a.cloudSyncedAt(d.here()).IsZero() {
+			t.Fatal("a sync that failed counts")
+		}
+		d.a.cloud.failed = ""
+		set(change[1])
+		synced()
+	}
+	bind := func(folder string) func() {
+		return func() { setPluginSpaceBinding(ss.values, d.here(), folder, "") }
+	}
+	set(bind("别的文件夹"))
+	d.foot("还没有同步过", "先和版本历史对照", "立即同步")
+	if d.a.cloudSyncedAt(d.work.ID).IsZero() {
+		t.Fatal("the other space counts as moved")
+	}
+	set(bind(""))
+	synced()
+
+	// A sync under way still goes to where it began.
+	d.now = d.now.Add(time.Minute)
+	d.syncTakesNothing(func() { set(func() { *ss.strBufs["webdavURL"] = "https://other.example.com/dav/" }) })
+	d.sync()
+	settleGit(d.tt)
+	moved()
+	set(func() { *ss.strBufs["webdavURL"] = address })
+	d.foot("上次同步 刚刚", "2 篇文档等待上传", "立即同步")
 }
 
 // TestCloudMergeOfASpaceNotSynced has the user take a space out of the sync

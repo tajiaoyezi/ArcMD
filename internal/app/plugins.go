@@ -1433,9 +1433,7 @@ func (a *App) savePluginSettings() bool {
 			ss.cloudConnection = connection
 			a.invalidateCloudDiscovery()
 		}
-		if was := cloudConnectionOf(a.pluginConfig(p)).files(); was.endpoint != "" && was != connection.files() {
-			ss.values[cloudMovedKey] = float64(a.gitNow().UnixMilli())
-		}
+		a.cloudMayMove(a.pluginConfig(p))
 	}
 	if err := a.pluginsUI.cfg.Save(p.Manifest, ss.values); err != nil {
 		ss.err = err.Error()
@@ -2255,7 +2253,9 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 		}
 	}
 	st.err = ""
+	var over func()
 	if isCloudSync {
+		over = a.cloudSyncBegins()
 		a.cloud.writes = spaceSvc
 		a.modelChanged()
 	}
@@ -2267,6 +2267,7 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 		st.busyLabel = ""
 		defer a.runQueuedPluginSync(p.Manifest.ID, st)
 		if isCloudSync {
+			over()
 			a.cloud.writes = nil
 			a.tellSettled()
 			a.cloudCopied(spaceSvc.Touched())
@@ -2274,12 +2275,15 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 		}
 		showDiscovery := p.Manifest.ID == cloudSyncPluginID && cmdID == "test-connection" && a.cloudDiscoveryCurrent(discoveryGen)
 		if err != nil {
-			st.err = err.Error()
+			off := a.enabledPluginVersion(p.Manifest) == nil // the user turned it off meanwhile, which ended it
+			if !off {
+				st.err = err.Error()
+			}
 			if isPull {
 				a.pluginsUI.settings.pullingFolders = nil
 				a.finalizePendingPulls(onlySpaceIDs, nil, len(onlySpaceIDs) == 1)
 			}
-			if !quiet && !(isCloudSync && !isPull && a.cloudTells(trigger, true)) {
+			if !quiet && !off && !(isCloudSync && !isPull && a.cloudTells(trigger, true)) {
 				a.notify("插件「%s」执行失败。%v", i18n.T(p.Manifest.Name), err)
 			}
 			if isCloudSync && !isPull {
@@ -2696,7 +2700,7 @@ func cloudConnectionOf(vals map[string]any) cloudConnectionSettings {
 
 // files is the part of c that tells where the synced files are.
 func (c cloudConnectionSettings) files() cloudConnectionSettings {
-	at := cloudConnectionSettings{provider: c.provider, endpoint: strings.TrimRight(strings.TrimSpace(c.endpoint), "/"), root: strings.Trim(c.root, "/ "), bucket: strings.TrimSpace(c.bucket)}
+	at := cloudConnectionSettings{provider: cmp.Or(c.provider, "s3"), endpoint: strings.TrimRight(strings.TrimSpace(c.endpoint), "/"), root: strings.Trim(c.root, "/ "), bucket: strings.TrimSpace(c.bucket)}
 	if c.provider == "webdav" {
 		at.user = c.user // each account has files of its own
 	}
