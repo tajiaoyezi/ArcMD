@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/database"
 	model "github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/history"
@@ -89,6 +90,16 @@ func (a *App) openVersions() {
 	v.versions, v.err = history.List(a.historyRoot(d.space), d.rel)
 }
 
+// showVersions shows the history of d, which was opened for that. Its window
+// stands in the main one.
+func (a *App) showVersions(d *document) {
+	if w := a.windowOf(d.space.ID, d.rel); w != nil {
+		a.backToMain(w, a.showVersions)
+	} else if a.doc == d && d.loadErr == nil {
+		a.openVersions()
+	}
+}
+
 // selectVersion reads the version at i and compares it with the document
 // as it is.
 func (a *App) selectVersion(i int) {
@@ -121,11 +132,17 @@ func (a *App) selectVersion(i int) {
 		}
 		thenText = scene.PlainText()
 	} else if vault.IsDatabase(ver.File) || v.for_.isDatabase() {
-		v.dbText = text
-		if v.for_.isDatabase() {
-			nowText = extractDatabaseSearchText(v.for_.rel, v.for_.text()).Text
+		if _, err := database.DecodeDatabaseMarkdown(text); err != nil {
+			// The user was not done with it when it was kept. It can be read, but
+			// not take the place of the database.
+			nowText, thenText = v.for_.text(), text
+		} else {
+			v.dbText = text
+			if v.for_.isDatabase() {
+				nowText = extractDatabaseSearchText(v.for_.rel, v.for_.text()).Text
+			}
+			thenText = extractDatabaseSearchText(ver.File, text).Text
 		}
-		thenText = extractDatabaseSearchText(ver.File, text).Text
 	} else {
 		if strings.EqualFold(path.Ext(ver.File), ".arcmd") {
 			v.doc, err = model.Decode(text)
@@ -333,7 +350,7 @@ func (a *App) versionContents(t *ui.Theme) {
 				v.createLabel = ""
 				v.createFocused = false
 			})
-			if v.doc != nil || v.boardScene != nil {
+			if v.doc != nil || v.boardScene != nil || v.dbText != "" {
 				a.button("version-restore", i18n.T("恢复此版本"), sbtnPrimary, false).OnClick(func() {
 					a.restoreVersion()
 				})
@@ -482,7 +499,7 @@ func (a *App) versionContents(t *ui.Theme) {
 				case v.err != nil:
 					ui.Text(i18n.T("无法读取这个版本。") + v.err.Error()).Style(s.TextColor(t.Danger))
 					return
-				case v.doc == nil && v.boardScene == nil:
+				case v.diff == nil:
 					return
 				case v.added == 0 && v.gone == 0:
 					ui.Text(i18n.T("与当前内容相同。")).Style(s.FontSize(12), s.TextColor(t.TextMuted))
