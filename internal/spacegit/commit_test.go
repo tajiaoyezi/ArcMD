@@ -394,6 +394,31 @@ func TestFileBeingWrittenIsNotCommitted(t *testing.T) {
 	}
 }
 
+// A document may get the name a folder had, and the other way around.
+func TestCommitOfAFileForAFolder(t *testing.T) {
+	t.Parallel()
+	for _, note := range []string{"plain\n", "of\r\nWindows\r\n"} {
+		root, _ := remotePair(t)
+		var made []string
+		for _, rel := range []string{"notes/a.md", "notes", "notes/a.md"} {
+			must(t, os.RemoveAll(filepath.Join(root, "notes")))
+			made = append(made, commitFile(t, root, rel, note, "Notes"))
+			got := filesAt(t, root, made[len(made)-1])
+			if len(got) != 3 || got[rel] != note {
+				t.Fatalf("%s is committed as %q", rel, got)
+			}
+			push(t, root)
+		}
+		for i, c := range made {
+			_, _, err := RewindToCommit(root, c)
+			must(t, err)
+			if st, err := Status(root); err != nil || len(st.Changes) != 0 {
+				t.Fatalf("version %d: %+v, %v", i, st.Changes, err)
+			}
+		}
+	}
+}
+
 // Another repository inside the space is a commit in ours. Which one is for
 // other Git programs to say.
 func TestSubmoduleStaysAsItIs(t *testing.T) {
@@ -423,5 +448,34 @@ func TestSubmoduleStaysAsItIs(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(b, "lib")); err == nil {
 		t.Fatal("the empty folder stays")
+	}
+}
+
+// A document that has the name of such a folder is one like any other.
+func TestFileForASubmodule(t *testing.T) {
+	t.Parallel()
+	root, _ := remotePair(t)
+	before := headOf(t, root)
+	inner := onRemote(t, root, map[string]*object.TreeEntry{"unrelated.md": text("a commit of its own\n")})
+	onRemote(t, root, map[string]*object.TreeEntry{"unrelated.md": nil, "lib": {Mode: filemode.Submodule, Hash: inner}})
+	pull(t, root)
+	with := headOf(t, root)
+	must(t, os.Remove(filepath.Join(root, "lib")))
+	writeTestFile(t, root, "lib", "mine\n")
+	_, _, err := RewindToCommit(root, before)
+	must(t, err)
+	if got := readTestFile(t, root, "lib"); got != "mine\n" {
+		t.Fatalf("after a switch: %q", got)
+	}
+	must(t, os.Remove(filepath.Join(root, "lib")))
+	_, _, err = RewindToCommit(root, with)
+	must(t, err)
+	must(t, os.Remove(filepath.Join(root, "lib")))
+	inTerminalIndex(t, root, func(idx *index.Index) { // git rm --cached lib
+		idx.Entries = slices.DeleteFunc(idx.Entries, func(e *index.Entry) bool { return e.Name == "lib" })
+	})
+	c := commitFile(t, root, "lib", "mine\n", "A document")
+	if got := filesAt(t, root, c)["lib"]; got != "mine\n" {
+		t.Fatalf("committed %q", got)
 	}
 }

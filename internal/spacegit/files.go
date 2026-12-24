@@ -84,7 +84,9 @@ func (ch *fileChange) apply(root string, repo *git.Repository) error {
 	}
 	if from.Mode == filemode.Submodule {
 		ch.made, from = true, object.TreeEntry{}
-		_ = os.Remove(dst)
+		if info, err := os.Lstat(dst); err == nil && info.IsDir() {
+			_ = os.Remove(dst)
+		}
 		if to.Hash.IsZero() {
 			return nil
 		}
@@ -219,7 +221,7 @@ func (f *diskFile) store(repo *git.Repository, old object.TreeEntry, modes bool)
 		return object.TreeEntry{}, err
 	}
 	switch {
-	case modes:
+	case modes, mode == filemode.Symlink:
 	case !old.Hash.IsZero():
 		mode = old.Mode
 	case mode == filemode.Executable:
