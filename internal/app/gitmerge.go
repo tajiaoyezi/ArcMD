@@ -23,7 +23,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-var conflictCopyPattern = regexp.MustCompile(`^(.+) \(冲突副本 [^)]+\)(-\d+)?$`)
+var conflictCopyPattern = regexp.MustCompile(`^(.+) \(冲突副本 \d{4}-\d\d-\d\d \d{4}\)(-\d+)?$`)
 
 // persistedConflict matches plugins/cloud-sync's conflicts.json schema.
 type persistedConflict struct {
@@ -70,8 +70,8 @@ type persistedBaselineRow struct {
 	RemoteModUnix int64  `json:"remoteModUnix,omitempty"`
 }
 
-// parseConflictCopyPath checks whether rel is a "(冲突副本 ...)" file and
-// returns the original target document path if so.
+// parseConflictCopyPath checks whether rel has the name FolderSpaces gives to
+// a conflict copy, and returns the file it is a copy of if so.
 func parseConflictCopyPath(rel string) (origRel string, ok bool) {
 	base := path.Base(rel)
 	ext := vault.FileExt(base)

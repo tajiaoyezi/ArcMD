@@ -471,7 +471,7 @@ func TestCloudPanelCardBesideAnother(t *testing.T) {
 // sync left is offered beside its document, until it is gone.
 func TestCloudPanelFindsConflictCopies(t *testing.T) {
 	d := newCloudDemo(t)
-	const kept = "Journal/周会纪要 (冲突副本 2026-10-15).md"
+	const kept = "Journal/周会纪要 (冲突副本 2026-10-15 1001).md"
 	d.a.trashFile = os.Remove
 	d.write(gitDemoMinutes, mergeDemoMinutes[1])
 	d.write(kept, mergeDemoMinutes[2])
@@ -501,7 +501,7 @@ func TestCloudPanelFindsConflictCopies(t *testing.T) {
 func TestCloudCopyOfWhatWasSynced(t *testing.T) {
 	for _, take := range []string{"本机", "云端"} {
 		d := newCloudDemo(t)
-		const kept = "Journal/周会纪要 (冲突副本 2026-10-15).md"
+		const kept = "Journal/周会纪要 (冲突副本 2026-10-15 1001).md"
 		d.a.trashFile = os.Remove
 		sides := map[string]string{"本机": mergeDemoMinutes[1], "云端": mergeDemoMinutes[2]}
 		d.write(gitDemoMinutes, sides["本机"])
@@ -827,7 +827,7 @@ func TestConflictCopyNames(t *testing.T) {
 			}
 		}
 	}
-	for _, rel := range []string{"周会纪要.md", "周会纪要 (冲突副本).md", " (冲突副本 2026-10-15).md", "关于 (冲突副本 2026-10-15) 的说明.md"} {
+	for _, rel := range []string{"周会纪要.md", "周会纪要 (冲突副本).md", "合同 (冲突副本 给法务看).md", " (冲突副本 2026-10-15 1001).md", "关于 (冲突副本 2026-10-15 1001) 的说明.md"} {
 		if got, ok := parseConflictCopyPath(rel); ok {
 			t.Fatalf("%q is taken for a copy of %q", rel, got)
 		}
