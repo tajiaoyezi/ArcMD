@@ -142,7 +142,8 @@ func TestAuthorOfAFolder(t *testing.T) {
 		"onbranch:main":     false,
 		"hasconfig:remote.*.url:git@example.invalid:firm/**": true,
 		"hasconfig:remote.*.url:git@example.invalid:me/**":   false,
-		"another:work/": false,
+		"hasconfig:git@example.invalid:firm/**":              false,
+		"another:work/":                                      false,
 	} {
 		writeTestFile(t, home, ".gitconfig", "[user]\n\tname = Me\n\temail = me@home.com\n[includeIf \""+when+"\"]\n\tpath = settings/work\n")
 		want := "Me <me@home.com>"
@@ -151,6 +152,22 @@ func TestAuthorOfAFolder(t *testing.T) {
 		}
 		if got := authorOf(root); got != want {
 			t.Errorf("%s: author %s, want %s", when, got, want)
+		}
+	}
+
+	// The later one counts of what has the same name, wherever it stands.
+	in := "[includeIf \"gitdir:~/work/\"]\n\tpath = settings/work\n"
+	me := "[user]\n\tname = Me\n\temail = me@home.com\n"
+	for text, want := range map[string]string{
+		in + me:      "Me <me@home.com>",
+		in + me + in: "Me <me@firm.com>",
+		me + in + "[user]\n\temail = me@home.com\n":                               "Me <me@home.com>",
+		"[includeIf \"gitdir:~/other/\"]\n\tpath = gone\n" + me + in:              "Me <me@firm.com>",
+		"[include]\n\tpath = gone\n" + me + "[include]\n\tpath = settings/work\n": "Me <me@firm.com>",
+	} {
+		writeTestFile(t, home, ".gitconfig", text)
+		if got := authorOf(root); got != want {
+			t.Errorf("author %s, want %s, with\n%s", got, want, text)
 		}
 	}
 
