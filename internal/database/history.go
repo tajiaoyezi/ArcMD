@@ -6,6 +6,7 @@ type historyStep struct {
 	label string
 	undo  func(s *Store) []string
 	redo  func(s *Store) []string
+	moved int // the moves in History before the step
 }
 
 // History maintains a bounded undo/redo stack for database cell edits,
@@ -14,6 +15,14 @@ type History struct {
 	entries []historyStep
 	pos     int
 	seq     uint64
+	moved   []followedMove
+	since   int // the moves before the step being undone or redone
+}
+
+// followedMove is a move and the path that the database had before it.
+type followedMove struct {
+	Moved
+	rel string
 }
 
 // CanUndo reports whether there is a step to undo.
@@ -38,6 +47,7 @@ func (h *History) push(step historyStep) {
 	if h.pos < len(h.entries) {
 		h.entries = h.entries[:h.pos]
 	}
+	step.moved = len(h.moved)
 	h.entries = append(h.entries, step)
 	if len(h.entries) > maxHistoryEntries {
 		drop := len(h.entries) - maxHistoryEntries
@@ -53,15 +63,69 @@ func (h *History) undo(s *Store) ([]string, bool) {
 		return nil, false
 	}
 	h.pos--
-	paths := h.entries[h.pos].undo(s)
-	return paths, true
+	return h.run(s, h.entries[h.pos].undo, h.entries[h.pos].moved), true
 }
 
 func (h *History) redo(s *Store) ([]string, bool) {
 	if !h.CanRedo() {
 		return nil, false
 	}
-	paths := h.entries[h.pos].redo(s)
 	h.pos++
-	return paths, true
+	return h.run(s, h.entries[h.pos-1].redo, h.entries[h.pos-1].moved), true
+}
+
+// follow notes a move for the steps there are.
+func (h *History) follow(m Moved, rel string) {
+	if len(h.entries) > 0 {
+		h.moved = append(h.moved, followedMove{m, rel})
+		h.since = len(h.moved)
+	}
+}
+
+// run undoes or redoes a step from before the later moves in h: it finds the
+// records under their names now, and what it brings back gets the names of
+// now. What the database has already keeps its names.
+func (h *History) run(s *Store, change func(s *Store) []string, moved int) []string {
+	later := h.moved[moved:]
+	if len(later) == 0 || s.db == nil {
+		return change(s)
+	}
+	known := map[string]bool{}
+	note := func(name string) string {
+		known[name] = true
+		return name
+	}
+	s.renameLocked(names{note, note, note})
+	title := s.db.Title
+
+	h.since = moved
+	paths := change(s)
+	h.since = len(h.moved)
+
+	now := func(name func(Moved, string) string) func(string) string {
+		return func(ref string) string {
+			if known[ref] {
+				return ref
+			}
+			for _, m := range later {
+				ref = name(m.Moved, ref)
+			}
+			return ref
+		}
+	}
+	s.renameLocked(names{now(Moved.Target), now(Moved.path), now(Moved.record)})
+	if s.db.Title != title {
+		for _, m := range later {
+			s.db.Title = m.title(m.rel, s.db.Title)
+		}
+	}
+	return paths
+}
+
+// now is the name of a record that the step being undone or redone knows.
+func (h *History) now(id string) string {
+	for _, m := range h.moved[h.since:] {
+		id = m.path(id)
+	}
+	return id
 }

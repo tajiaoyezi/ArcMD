@@ -422,6 +422,7 @@ func (a *App) placeEntries(group []string, dir string, index int) {
 }
 
 func (a *App) placeEntriesWithUndo(group []string, dir string, index int, withUndo bool) {
+	group = withoutRecords(group)
 	if len(group) == 0 {
 		return
 	}
@@ -550,6 +551,7 @@ func (a *App) moveIntoGroup(rel, dir string) {
 // moveGroupAcross moves every item in group from fromID into dir of toID,
 // preserving order and offering a batch undo toast.
 func (a *App) moveGroupAcross(fromID string, group []string, toID, dir string) []string {
+	group = withoutRecords(group)
 	if len(group) == 0 {
 		return nil
 	}
@@ -561,57 +563,56 @@ func (a *App) moveGroupAcross(fromID string, group []string, toID, dir string) [
 		}
 		return []string{to}
 	}
+	items := make([]acrossItem, len(group))
+	for i, rel := range group {
+		items[i] = acrossItem{rel, dir}
+	}
+	return a.moveItemsAcross(fromID, items, toID)
+}
+
+// acrossItem is a file or folder and the folder of another space that it goes to.
+type acrossItem struct{ rel, dir string }
+
+func (a *App) moveItemsAcross(fromID string, items []acrossItem, toID string) []string {
 	src, dst := a.state.Get(fromID), a.state.Get(toID)
 	if src == nil || dst == nil || src == dst {
 		return nil
 	}
-	group, ok := a.flushFor(src, group...)
+	rels := make([]string, len(items))
+	for i, item := range items {
+		rels[i] = item.rel
+	}
+	rels, ok := a.flushFor(src, rels...)
 	if !ok {
 		return nil
 	}
-	type crossMoved struct {
-		oldDir string
-		to     string
-	}
-	var movedList []crossMoved
+	var back []acrossItem // in the order for undoing it
 	var out []string
+	var moves vault.Moves
+	var moved []relocated
 	follow := false
-	for _, rel := range group {
-		oldDir := parentDir(rel)
-		to, copied, err := a.moveWithResources(src, rel, dst, dir)
+	for i, item := range items {
+		rel := rels[i]
+		went, err := a.relocateInto(src, rel, dst, item.dir)
 		if err != nil {
 			a.notify("移动 %s 到「%s」失败。%v", path.Base(rel), dst.Name, err)
 			continue
 		}
-		if copied {
-			if p, err := resolveFile(src, rel); err == nil {
-				if err := a.trashDocOrItem(src, rel, p); err != nil {
-					a.notify("已复制 %s 到「%s」，但未能将原件移到废纸篓。%v", path.Base(rel), dst.Name, err)
-				}
-			}
+		shown, err := a.movedAcross(src, rel, dst, went)
+		if err != nil {
+			a.notify("已复制 %s 到「%s」，但未能将原件移到废纸篓。%v", path.Base(rel), dst.Name, err)
 		}
-		if a.split == nil && a.doc != nil && a.doc.space == src && within(a.doc.rel, rel) {
-			follow = true
+		follow = follow || shown
+		if item.dir != "" {
+			dst.SetExpanded(item.dir, true)
 		}
-		a.state.MovedAcross(fromID, rel, toID, to)
-		if a.dragGrab.active && a.dragGrab.space == fromID && a.dragGrab.rel == rel {
-			a.dragGrab.space, a.dragGrab.rel = toID, to
-		}
-		if src.IsExternal() {
-			delete(src.ExternalFiles, rel)
-		}
-		a.followOpen(fromID, rel, toID, to)
-		a.followCopied(fromID, rel, toID, to)
-		a.followSplitPaths(fromID, rel, toID, to)
-		movedList = append(movedList, crossMoved{oldDir: oldDir, to: to})
-		out = append(out, to)
+		back = append([]acrossItem{{went.disk[0].To, parentDir(rel)}}, back...)
+		out = append(out, went.disk[0].To)
+		moves, moved = append(moves, went.disk...), append(moved, went)
 	}
 	a.clearPicks("")
 	if len(out) == 0 {
 		return nil
-	}
-	if dir != "" {
-		dst.SetExpanded(dir, true)
 	}
 	a.saveState()
 	if a.doc != nil && a.state.IsFavorite(a.doc.space.ID, a.doc.rel) {
@@ -623,16 +624,18 @@ func (a *App) moveGroupAcross(fromID string, group []string, toID, dir string) [
 	delete(a.pageTrees, fromID)
 	delete(a.pageTrees, toID)
 	a.refreshTree()
+	if src.IsExternal() {
+		for _, went := range moved { // each has the paths below its own folder
+			a.followDatabases(src, dst, dst.Root, went.disk)
+		}
+	} else {
+		a.followDatabases(src, dst, dst.Root, moves)
+	}
 	if follow && a.state.ActiveSpace() != dst {
 		a.followTo(dst)
 	}
 	if !src.IsExternal() {
-		a.offerUndo(i18n.T("已移到空间「")+dst.Name+"」", countLabel(out), func() {
-			for i := len(movedList) - 1; i >= 0; i-- {
-				m := movedList[i]
-				a.moveAcross(toID, m.to, fromID, m.oldDir)
-			}
-		})
+		a.offerUndo(i18n.T("已移到空间「")+dst.Name+"」", countLabel(out), func() { a.moveItemsAcross(toID, back, fromID) })
 	}
 	return out
 }

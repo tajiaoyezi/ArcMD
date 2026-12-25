@@ -670,3 +670,63 @@ func TestWindowBackToMainWithEdits(t *testing.T) {
 		})
 	}
 }
+
+// A database takes its records along to where it moves. What was written in one
+// of them is saved first, as it is in a document that moves.
+func TestMovingADatabaseWhoseRecordHasEdits(t *testing.T) {
+	for how, c := range map[string]struct {
+		move func(a *App, sp, other *space.Space)
+		to   string
+	}{
+		"to a folder":             {func(a *App, _, _ *space.Space) { a.moveInto("Tasks.db.md", "Work") }, "Work/Tasks/a.md"},
+		"to a folder with others": {func(a *App, _, _ *space.Space) { a.placeEntries([]string{"Tasks.db.md", "Welcome.md"}, "Work", 0) }, "Work/Tasks/a.md"},
+		"to another space":        {func(a *App, sp, other *space.Space) { a.moveAcross(sp.ID, "Tasks.db.md", other.ID, "") }, "other/Tasks/a.md"},
+		"to another space with others": {func(a *App, sp, other *space.Space) {
+			a.moveGroupAcross(sp.ID, []string{"Tasks.db.md", "Welcome.md"}, other.ID, "")
+		}, "other/Tasks/a.md"},
+		"by an agent": {func(a *App, sp, other *space.Space) {
+			agentDoes("move", `"toDir":"Work"`)(a, sp, other, "Tasks.db.md")
+		}, "Work/Tasks/a.md"},
+		"to another name": {func(a *App, _, _ *space.Space) { renameInList(a, "Tasks.db.md", "Jobs") }, "Jobs/a.md"},
+	} {
+		t.Run(how, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			sp := a.state.ActiveSpace()
+			other := a.state.Add("Other", filepath.Join(t.TempDir(), "other"))
+			seedAppDatabase(t, a, "Tasks")
+			writeSpaceFiles(t, sp, map[string]string{"Tasks/a.md": "# Task a\n\nText\n"})
+			for _, dir := range []string{other.Root, filepath.Join(sp.Root, "Work")} {
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a.refreshTree()
+			a.prefs.NoAutosave = true
+			a.open("Tasks/a.md")
+			settle(tt)
+			caretAtEnd(a, tt)
+			tt.Type(" unsaved text")
+			settle(tt)
+			d := a.doc
+			if !d.hasUnsavedChanges() {
+				t.Fatal("it is saved already")
+			}
+
+			c.move(a, sp, other)
+			settle(tt)
+			file := filepath.Join(sp.Root, c.to)
+			if rel, ok := strings.CutPrefix(c.to, "other/"); ok {
+				file = filepath.Join(other.Root, rel)
+			}
+			text, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatalf("told %q; %v", tt.Texts(), err)
+			}
+			// A new name leaves the text for the user to save.
+			saved := strings.Contains(string(text), "unsaved text")
+			if !strings.Contains(d.text(), "unsaved text") || saved == d.hasUnsavedChanges() || !saved && how != "to another name" {
+				t.Errorf("saved %v, to be saved %v; the editor has %q", saved, d.hasUnsavedChanges(), d.text())
+			}
+		})
+	}
+}

@@ -84,8 +84,14 @@ func renameFile(sp *space.Space, rel, name string) (string, error) {
 		return "", err
 	}
 	wasTemp := sp.IsTemporaryExternal(rel)
+	records := recordNames(sp, rel)
 	to, err := vault.Rename(root, disk, name)
 	if err == nil && sp.IsExternal() {
+		for _, name := range records {
+			if in, err := filepath.Rel(filepath.Join(root, vault.RecordsDir(disk)), sp.ExternalFiles[name]); err == nil {
+				sp.ExternalFiles[name] = filepath.Join(root, vault.RecordsDir(to), in)
+			}
+		}
 		joined := filepath.Join(root, to)
 		if wasTemp {
 			to = sp.AddExternalTemporary(joined)
@@ -94,6 +100,30 @@ func renameFile(sp *space.Space, rel, name string) (string, error) {
 		}
 	}
 	return to, err
+}
+
+// recordNames are the paths in the list of sp of the records of the database
+// at rel that go along with it: the folder with them, or for an external
+// database those of its records that are in the list.
+func recordNames(sp *space.Space, rel string) []string {
+	if sp == nil || vault.RecordsDir(rel) == "" {
+		return nil
+	}
+	if !sp.IsExternal() {
+		return []string{vault.RecordsDir(rel)}
+	}
+	root, disk, err := fileLocation(sp, rel)
+	if err != nil {
+		return nil
+	}
+	folder := filepath.Join(root, vault.RecordsDir(disk))
+	var names []string
+	for name, full := range sp.ExternalFiles {
+		if in, err := filepath.Rel(folder, full); err == nil && filepath.IsLocal(in) {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 func (d *document) localImage(url string) (string, error) {

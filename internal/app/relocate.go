@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/Ciao1019/ArcMD/internal/comments"
@@ -24,39 +26,86 @@ import (
 
 type movingDocument struct {
 	rel, original string
+	disk, to      string // its path below the folder it leaves, and in the space it comes to
 	urls          map[string]string
 	live          *document
 }
 
-// moveWithResources keeps pictures, covers, undo states and snapshots with
-// their documents. Shared source images are copied, never removed. File moves
-// are rolled back if a resource cannot be published; originals on another disk
-// remain untouched until the caller trashes them after this function succeeds.
+// relocated is what a move took along: the file or folder, and with a
+// database the folder of its records. Named are the paths in the lists of the
+// two spaces, disk those below the folder that it left. They are the same
+// except for external files, which are in their list one by one.
+type relocated struct {
+	named, disk vault.Moves
+	copied      bool
+}
+
+// moveWithResources moves the file or folder at rel of src into the folder dir
+// of dst with all that belongs to it, as relocate does.
 func (a *App) moveWithResources(src *space.Space, rel string, dst *space.Space, dir string) (to string, copied bool, err error) {
+	went, err := a.relocateInto(src, rel, dst, dir)
+	if len(went.disk) > 0 {
+		to = went.disk[0].To
+	}
+	return to, went.copied, err
+}
+
+func (a *App) relocateInto(src *space.Space, rel string, dst *space.Space, dir string) (relocated, error) {
+	if records := vault.RecordsDir(rel); src == dst && records != "" && within(dir, records) {
+		return relocated{}, errors.New(i18n.T("数据库不能移到存放自己记录的文件夹里。"))
+	}
+	return a.relocate(src, rel, dst, func(root, rel string) (string, bool, error) {
+		if src.ID == dst.ID {
+			to, err := vault.Move(root, rel, dir)
+			return to, false, err
+		}
+		return vault.MoveTo(root, rel, dst.Root, dir)
+	})
+}
+
+// relocate keeps pictures, covers, undo states and snapshots with their
+// documents as move takes the file or folder at rel of src into dst. Shared
+// source images are copied, never removed. File moves are rolled back if a
+// resource cannot be published; originals on another disk remain untouched
+// until the caller trashes them after this function succeeds.
+func (a *App) relocate(src *space.Space, rel string, dst *space.Space, move func(root, rel string) (to string, copied bool, err error)) (went relocated, err error) {
 	if dst.IsExternal() {
-		return "", false, errors.New(i18n.T("外部空间只记录文件，不能作为移动目标。"))
+		return went, errors.New(i18n.T("外部空间只记录文件，不能作为移动目标。"))
 	}
-	if !a.flushIn(src, rel) {
-		return "", false, errors.New(i18n.T("请先保存文档并解决文件冲突"))
+	if !a.flushIn(src, append(recordNames(src, rel), rel)...) {
+		return went, errors.New(i18n.T("请先保存文档并解决文件冲突"))
 	}
-	docs, err := a.movingDocuments(src, rel)
+	sourceRoot, sourcePath, err := fileLocation(src, rel)
 	if err != nil {
-		return "", false, err
+		return went, err
+	}
+	along := vault.MovesIn(sourceRoot, sourcePath, sourcePath)
+	docs, listed, err := a.movingDocuments(src, sourceRoot, along)
+	if err != nil {
+		return went, err
+	}
+	names := []string{rel}
+	for _, m := range along[1:] {
+		names = append(names, m.From)
+	}
+	if src.IsExternal() {
+		names = names[:1]
+		for _, d := range docs {
+			if d.rel != rel {
+				names = append(names, d.rel)
+			}
+		}
 	}
 	sectionTargets := map[*movingDocument]map[string]place{}
 	for _, doc := range docs {
 		for raw := range doc.urls {
-			if sp, target, _, err := a.resolveNoteSection(&document{space: src, rel: doc.rel}, raw); err == nil {
+			if sp, target, _, err := a.resolveNoteSection(&document{space: listed, rel: doc.rel}, raw); err == nil {
 				if sectionTargets[doc] == nil {
 					sectionTargets[doc] = map[string]place{}
 				}
 				sectionTargets[doc][raw] = place{sp.ID, target}
 			}
 		}
-	}
-	sourceRoot, sourcePath, err := fileLocation(src, rel)
-	if err != nil {
-		return "", false, err
 	}
 	_, oldExclusiveAssetsFull, hasExclusiveAssets := vault.ExclusiveDocAssets(sourceRoot, sourcePath)
 	var oldExclusiveSubdirFull string
@@ -67,15 +116,34 @@ func (a *App) moveWithResources(src *space.Space, rel string, dst *space.Space, 
 			oldExclusiveSubdirFull = af
 		}
 	}
-	a.releasePDFHandles(src, rel)
-	if src.ID == dst.ID {
-		to, err = vault.Move(sourceRoot, sourcePath, dir)
-	} else {
-		to, copied, err = vault.MoveTo(sourceRoot, sourcePath, dst.Root, dir)
+	for _, name := range names {
+		a.releasePDFHandles(listed, name)
 	}
-	if err != nil || to == rel && src.Root == dst.Root {
-		a.reopenResidentPDFs(src, rel)
-		return to, copied, err
+	reopen := func() {
+		for _, name := range names {
+			a.reopenResidentPDFs(listed, name)
+		}
+	}
+	to, copied, err := move(sourceRoot, sourcePath)
+	if err != nil {
+		reopen()
+		return went, err
+	}
+	went = relocated{disk: vault.MovesOf(sourcePath, to)[:len(along)], copied: copied}
+	for _, d := range docs {
+		d.to, _ = went.disk.Path(d.disk)
+	}
+	if went.named = went.disk; src.IsExternal() {
+		went.named = vault.Moves{{From: rel, To: to}}
+		for _, d := range docs {
+			if d.rel != rel {
+				went.named = append(went.named, vault.Moved{From: d.rel, To: d.to})
+			}
+		}
+	}
+	if to == rel && src.Root == dst.Root {
+		reopen()
+		return went, nil
 	}
 	var created []string
 	var rewritten []*movingDocument
@@ -85,42 +153,37 @@ func (a *App) moveWithResources(src *space.Space, rel string, dst *space.Space, 
 		}
 		// Restore only files written by this operation before moving back.
 		for _, d := range rewritten {
-			if restoreErr := vault.Write(dst.Root, to+d.rel[len(rel):], d.original); restoreErr != nil {
+			if restoreErr := vault.Write(dst.Root, d.to, d.original); restoreErr != nil {
 				err = errors.Join(err, fmt.Errorf(i18n.T("恢复原文：%w"), restoreErr))
 			}
 		}
 		for _, p := range created {
 			_ = os.Remove(p)
 		}
-		if !copied {
-			old, _ := vault.Resolve(sourceRoot, sourcePath)
-			moved, _ := vault.Resolve(dst.Root, to)
-			if _, statErr := os.Lstat(old); errors.Is(statErr, fs.ErrNotExist) {
-				if rollbackErr := os.Rename(moved, old); rollbackErr != nil {
-					err = errors.Join(err, fmt.Errorf(i18n.T("移回原位置：%w"), rollbackErr))
-				} else {
-					a.reopenResidentPDFs(src, rel)
-				}
-			} else {
+		for _, m := range went.disk {
+			old, _ := vault.Resolve(sourceRoot, m.From)
+			moved, _ := vault.Resolve(dst.Root, m.To)
+			if copied {
+				// This is an unpublished copy; the user's original still exists.
+				_ = os.RemoveAll(moved)
+			} else if _, statErr := os.Lstat(old); !errors.Is(statErr, fs.ErrNotExist) {
 				err = errors.Join(err, errors.New(i18n.T("原位置已被占用，文档仍保留在目标位置")))
+			} else if rollbackErr := os.Rename(moved, old); rollbackErr != nil {
+				err = errors.Join(err, fmt.Errorf(i18n.T("移回原位置：%w"), rollbackErr))
 			}
-		} else {
-			// This is an unpublished copy; the user's original still exists.
-			p, _ := vault.Resolve(dst.Root, to)
-			_ = os.RemoveAll(p)
-			a.reopenResidentPDFs(src, rel)
 		}
+		reopen()
 	}()
 	var migratedFromExclusive []string
 	for _, d := range docs {
-		target := to + d.rel[len(rel):]
+		target := d.to
 		targetDir := path.Dir(target)
 		for old := range d.urls {
 			if _, _, section := wiki.ParseSectionRef(old); section {
 				if source, ok := sectionTargets[d][old]; ok {
 					sp, targetRel := a.state.Get(source.space), source.rel
-					if sp == src && within(targetRel, rel) {
-						sp, targetRel = dst, to+targetRel[len(rel):]
+					if now, ok := went.named.Path(targetRel); ok && sp == src {
+						sp, targetRel = dst, now
 					}
 					d.urls[old] = noteSectionURL(old, sp, targetRel, dst)
 				}
@@ -133,13 +196,13 @@ func (a *App) moveWithResources(src *space.Space, rel string, dst *space.Space, 
 					continue
 				}
 			}
-			file, resolveErr := resolveSpaceImage(src, d.rel, oldBase)
+			file, resolveErr := resolveSpaceImage(listed, d.rel, oldBase)
 			if resolveErr != nil {
 				continue
 			}
 			asset, relErr := filepath.Rel(sourceRoot, file)
 			if relErr != nil {
-				return to, copied, relErr
+				return went, relErr
 			}
 			asset = filepath.ToSlash(asset)
 			// Whether the picture belongs to the space's attachment folder,
@@ -147,11 +210,11 @@ func (a *App) moveWithResources(src *space.Space, rel string, dst *space.Space, 
 			// live at its new path, the others stay put.
 			inFolder := underAttachmentFolder(asset, attachmentFolder(src))
 			destRel := asset
-			if !copied && within(asset, sourcePath) {
-				destRel = to + asset[len(sourcePath):]
+			if now, ok := went.disk.Path(asset); ok && !copied {
+				destRel = now
 				file, resolveErr = vault.Resolve(dst.Root, destRel)
 				if resolveErr != nil {
-					return to, copied, resolveErr
+					return went, resolveErr
 				}
 			}
 			data, readErr := os.ReadFile(file)
@@ -159,7 +222,7 @@ func (a *App) moveWithResources(src *space.Space, rel string, dst *space.Space, 
 				continue
 			} // an already missing picture stays missing
 			if readErr != nil {
-				return to, copied, readErr
+				return went, readErr
 			}
 			var newURL string
 			switch {
@@ -171,7 +234,7 @@ func (a *App) moveWithResources(src *space.Space, rel string, dst *space.Space, 
 			default:
 				_, made, copiedURL, _, copyErr := copyDocAssetForRelocate(src, dst, d.rel, targetDir, target, oldBase, asset, data)
 				if copyErr != nil {
-					return to, copied, copyErr
+					return went, copyErr
 				}
 				if made != "" {
 					created = append(created, made)
@@ -196,7 +259,7 @@ func (a *App) moveWithResources(src *space.Space, rel string, dst *space.Space, 
 			return relocateText(d.rel, text, d.urls)
 		})
 		if rewriteErr != nil {
-			return to, copied, rewriteErr
+			return went, rewriteErr
 		}
 		if changed {
 			rewritten = append(rewritten, d)
@@ -205,41 +268,41 @@ func (a *App) moveWithResources(src *space.Space, rel string, dst *space.Space, 
 	// Publish discussions before the move becomes visible to the app. Only
 	// unwind files that this operation created, even on a partial folder move.
 	if !src.IsExternal() && src.ID != dst.ID {
-		var transferred []string
+		var transferred []*movingDocument
 		defer func() {
 			if err == nil {
 				return
 			}
-			for _, from := range transferred {
-				target := to + from[len(rel):]
+			for _, d := range transferred {
 				if copied {
-					err = errors.Join(err, comments.DeleteDoc(dst.Root, target))
+					err = errors.Join(err, comments.DeleteDoc(dst.Root, d.to))
 				} else {
-					err = errors.Join(err, comments.RenameDoc(dst.Root, target, src.Root, from))
+					err = errors.Join(err, comments.RenameDoc(dst.Root, d.to, src.Root, d.rel))
 				}
 			}
 		}()
-		for _, doc := range docs {
-			target := to + doc.rel[len(rel):]
-			created, transferErr := comments.TransferDoc(src.Root, doc.rel, dst.Root, target, copied)
+		for _, d := range docs {
+			created, transferErr := comments.TransferDoc(src.Root, d.rel, dst.Root, d.to, copied)
 			if transferErr != nil {
-				return to, copied, transferErr
+				return went, transferErr
 			}
 			if created {
-				transferred = append(transferred, doc.rel)
+				transferred = append(transferred, d)
 			}
 		}
 	}
-	err = history.CopyTo(a.historyRoot(src), rel, a.historyRoot(dst), to, func(name, text string) (string, error) {
-		for _, d := range docs {
-			if d.rel == name {
-				return relocateText(name, text, d.urls)
+	for _, m := range went.named {
+		err = history.CopyTo(a.historyRoot(src), m.From, a.historyRoot(dst), m.To, func(name, text string) (string, error) {
+			for _, d := range docs {
+				if d.rel == name {
+					return relocateText(name, text, d.urls)
+				}
 			}
+			return text, nil
+		})
+		if err != nil {
+			return went, err
 		}
-		return text, nil
-	})
-	if err != nil {
-		return to, copied, err
 	}
 	for _, d := range docs {
 		if d.live == nil {
@@ -261,8 +324,10 @@ func (a *App) moveWithResources(src *space.Space, rel string, dst *space.Space, 
 			d.live.refreshSourceFromModel()
 		}
 	}
-	if cleanupErr := history.Forget(a.historyRoot(src), rel); cleanupErr != nil {
-		a.notify("文档和历史已移动；原位置的历史副本未能清理。%v", cleanupErr)
+	for _, m := range went.named {
+		if cleanupErr := history.Forget(a.historyRoot(src), m.From); cleanupErr != nil {
+			a.notify("文档和历史已移动；原位置的历史副本未能清理。%v", cleanupErr)
+		}
 	}
 	if !copied && hasExclusiveAssets {
 		finishMovedExclusiveDocAssets(oldExclusiveAssetsFull, dst.Root, to, attachmentFolder(dst) == "" && !besideDocSubdirAssets(dst), migratedFromExclusive)
@@ -271,98 +336,120 @@ func (a *App) moveWithResources(src *space.Space, rel string, dst *space.Space, 
 		finishMovedExclusiveDocSubdirAssets(oldExclusiveSubdirFull, migratedFromExclusive)
 	}
 	a.invalidateResolvedImages()
-	a.relinkNoteSectionFiles(noteSectionMove{src, dst, rel, to}, true)
-	return to, copied, nil
+	for _, m := range went.named {
+		a.relinkNoteSectionFiles(noteSectionMove{src, dst, m.From, m.To}, true)
+	}
+	return went, nil
 }
 
-func (a *App) movingDocuments(sp *space.Space, rel string) ([]*movingDocument, error) {
-	file, err := resolveFile(sp, rel)
-	if err != nil {
-		return nil, err
-	}
-	info, err := os.Stat(file)
-	if err != nil {
-		return nil, err
-	}
-	paths := []vault.Doc{{Path: rel}}
-	if info.IsDir() {
-		paths, err = vault.List(file)
-		if err != nil {
-			return nil, err
-		}
-		for i := range paths {
-			paths[i].Path = path.Join(rel, paths[i].Path)
+// movingDocuments reads the documents in what is to move from below root, and
+// returns the space that lists them all: sp itself, or for an external
+// database a copy of it, as the records may not be in the list of sp.
+func (a *App) movingDocuments(sp *space.Space, root string, moves vault.Moves) ([]*movingDocument, *space.Space, error) {
+	name := func(disk string) string { return disk }
+	if sp.IsExternal() {
+		listed := *sp
+		listed.ExternalFiles, listed.TemporaryExternal = maps.Clone(sp.ExternalFiles), maps.Clone(sp.TemporaryExternal)
+		sp = &listed
+		name = func(disk string) string {
+			return sp.AddExternalTemporary(filepath.Join(root, filepath.FromSlash(disk)))
 		}
 	}
 	var docs []*movingDocument
-	for _, p := range paths {
-		if !vault.IsDocument(p.Path) {
-			continue
+	for _, m := range moves {
+		file, err := vault.Resolve(root, m.From)
+		if err != nil {
+			return nil, nil, err
 		}
-		live := a.residentDocument(sp.ID, p.Path)
-		if live != nil {
-			live.waitAsyncSave()
-			if live.sourceHasPendingEdits() {
-				live.syncSourceToModel()
+		info, err := os.Stat(file)
+		if err != nil {
+			return nil, nil, err
+		}
+		paths := []vault.Doc{{Path: m.From}}
+		if info.IsDir() {
+			if paths, err = vault.List(file); err != nil {
+				return nil, nil, err
+			}
+			for i := range paths {
+				paths[i].Path = path.Join(m.From, paths[i].Path)
 			}
 		}
-		if vault.IsPDF(p.Path) || vault.IsBook(p.Path) || vault.IsMDZ(p.Path) {
-			docs = append(docs, &movingDocument{rel: p.Path, urls: map[string]string{}, live: live})
-			continue
+		for _, p := range paths {
+			if !vault.IsDocument(p.Path) {
+				continue
+			}
+			d, err := a.movingDocument(sp, name(p.Path))
+			if err != nil {
+				return nil, nil, err
+			}
+			d.disk = p.Path
+			docs = append(docs, d)
 		}
-		text, err := readFile(sp, p.Path)
+	}
+	return docs, sp, nil
+}
+
+func (a *App) movingDocument(sp *space.Space, rel string) (*movingDocument, error) {
+	d := &movingDocument{rel: rel, urls: map[string]string{}, live: a.residentDocument(sp.ID, rel)}
+	if d.live != nil {
+		d.live.waitAsyncSave()
+		if d.live.sourceHasPendingEdits() {
+			d.live.syncSourceToModel()
+		}
+	}
+	if vault.IsPDF(rel) || vault.IsBook(rel) || vault.IsMDZ(rel) {
+		return d, nil
+	}
+	text, err := readFile(sp, rel)
+	if err != nil {
+		return nil, err
+	}
+	d.original = text
+	if vault.IsWhiteboard(rel) || vault.IsDatabase(rel) {
+		return d, nil
+	}
+	collect := func(text string) error {
+		doc, err := imageDocument(rel, text)
+		if err != nil {
+			return err
+		}
+		doc.MapImages(func(url string) string { d.urls[url] = url; return url })
+		doc.MapLinks(func(url string) string {
+			if a.isAttachmentLink(sp, rel, url) {
+				d.urls[url] = url
+			}
+			return url
+		})
+		return nil
+	}
+	if err := collect(text); err != nil {
+		return nil, err
+	}
+	if d.live != nil {
+		for _, url := range d.live.ed.ImageURLs() {
+			d.urls[url] = url
+		}
+		for _, url := range d.live.ed.LinkURLs() {
+			if a.isAttachmentLink(sp, rel, url) {
+				d.urls[url] = url
+			}
+		}
+	}
+	histRoot := a.historyRoot(sp)
+	versions, err := history.List(histRoot, rel)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range versions {
+		text, err := history.Read(histRoot, rel, v)
 		if err != nil {
 			return nil, err
-		}
-		d := &movingDocument{rel: p.Path, original: text, urls: map[string]string{}, live: live}
-		if vault.IsWhiteboard(p.Path) || vault.IsDatabase(p.Path) {
-			docs = append(docs, d)
-			continue
-		}
-		collect := func(text string) error {
-			doc, err := imageDocument(p.Path, text)
-			if err != nil {
-				return err
-			}
-			doc.MapImages(func(url string) string { d.urls[url] = url; return url })
-			doc.MapLinks(func(url string) string {
-				if a.isAttachmentLink(sp, p.Path, url) {
-					d.urls[url] = url
-				}
-				return url
-			})
-			return nil
 		}
 		if err := collect(text); err != nil {
 			return nil, err
 		}
-		if d.live != nil {
-			for _, url := range d.live.ed.ImageURLs() {
-				d.urls[url] = url
-			}
-			for _, url := range d.live.ed.LinkURLs() {
-				if a.isAttachmentLink(sp, p.Path, url) {
-					d.urls[url] = url
-				}
-			}
-		}
-		histRoot := a.historyRoot(sp)
-		versions, err := history.List(histRoot, p.Path)
-		if err != nil {
-			return nil, err
-		}
-		for _, v := range versions {
-			text, err := history.Read(histRoot, p.Path, v)
-			if err != nil {
-				return nil, err
-			}
-			if err := collect(text); err != nil {
-				return nil, err
-			}
-		}
-		docs = append(docs, d)
 	}
-	return docs, nil
+	return d, nil
 }
 
 func imageDocument(rel, text string) (*model.Document, error) {
@@ -690,7 +777,22 @@ func finishMovedExclusiveDocAssets(oldAssetsFull, dstRoot, dstDocRel string, kee
 // with an exclusive sibling "<oldStem>.assets", "<assets>/<oldStem>", or
 // space-level "<folder>/<oldSub>" directory, renames/merges that directory and
 // rebases image, cover, history, and live editor references accordingly.
-func (a *App) renameWithResources(sp *space.Space, rel, name string) (string, error) {
+func (a *App) renameWithResources(sp *space.Space, rel, name string) (to string, err error) {
+	if records := recordNames(sp, rel); len(records) > 0 {
+		for _, name := range records {
+			a.releasePDFHandles(sp, name)
+		}
+		defer func() {
+			if err == nil && to != rel && !sp.IsExternal() {
+				return // moved follows the folder
+			}
+			for _, d := range a.residentDocuments() {
+				if d.space == sp && slices.ContainsFunc(records, func(name string) bool { return within(d.rel, name) }) {
+					d.syncMovedPath()
+				}
+			}
+		}()
+	}
 	if sp == nil || sp.IsExternal() || !vault.IsDocument(rel) {
 		return renameFile(sp, rel, name)
 	}
@@ -731,7 +833,7 @@ func (a *App) renameWithResources(sp *space.Space, rel, name string) (string, er
 		}
 	}
 
-	to, err := renameFile(sp, rel, name)
+	to, err = renameFile(sp, rel, name)
 	if err != nil || to == rel || vault.Title(rel) == vault.Title(to) {
 		return to, err
 	}

@@ -643,8 +643,18 @@ func (s *State) OpenPropertyConfig(prop database.Property) {
 	s.EditRelationBackName = ""
 }
 
-// StartEditCell opens inline text editing for (recordID, propID).
-func (s *State) StartEditCell(recordID, propID, initial string) {
+// refuseEdit reports whether the document of recordID is read-only, after
+// telling the user: no field opens whose text could not be saved.
+func (s *State) refuseEdit(recordID string) bool {
+	return s.Store != nil && s.Store.RefuseEdit(recordID)
+}
+
+// StartEditCell opens inline text editing for (recordID, propID). It reports
+// whether that record can be edited.
+func (s *State) StartEditCell(recordID, propID, initial string) bool {
+	if s.refuseEdit(recordID) {
+		return false
+	}
 	s.clearTableIME()
 	s.CloseToolbarPopovers()
 	s.tableFocusPending = false
@@ -659,12 +669,14 @@ func (s *State) StartEditCell(recordID, propID, initial string) {
 	s.EditRecordID.Set(recordID)
 	s.EditPropID.Set(propID)
 	s.Editing.Set(true)
+	return true
 }
 
 // OpenCellPopover opens the anchored property popover for (recordID, propID).
-func (s *State) OpenCellPopover(rec *database.Record, prop database.Property, now time.Time) {
-	if rec == nil {
-		return
+// It reports whether that record can be edited.
+func (s *State) OpenCellPopover(rec *database.Record, prop database.Property, now time.Time) bool {
+	if rec == nil || s.refuseEdit(rec.ID) {
+		return false
 	}
 	s.clearTableIME()
 	s.CloseToolbarPopovers()
@@ -695,6 +707,7 @@ func (s *State) OpenCellPopover(rec *database.Record, prop database.Property, no
 			s.EditDateCursor = now
 		}
 	}
+	return true
 }
 
 // CancelEdit aborts any active inline text edit or cell popover without saving.

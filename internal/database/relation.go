@@ -127,13 +127,19 @@ func ListSpaceDatabases(spaceRoot string) ([]SpaceDBInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if strings.ToLower(out[i].Title) != strings.ToLower(out[j].Title) {
-			return strings.ToLower(out[i].Title) < strings.ToLower(out[j].Title)
-		}
-		return out[i].RelPath < out[j].RelPath
-	})
+	SortSpaceDatabases(out)
 	return out, nil
+}
+
+// SortSpaceDatabases puts databases in the order of ListSpaceDatabases: by
+// title, then by path.
+func SortSpaceDatabases(databases []SpaceDBInfo) {
+	sort.Slice(databases, func(i, j int) bool {
+		if strings.ToLower(databases[i].Title) != strings.ToLower(databases[j].Title) {
+			return strings.ToLower(databases[i].Title) < strings.ToLower(databases[j].Title)
+		}
+		return databases[i].RelPath < databases[j].RelPath
+	})
 }
 
 // RecordLinkRef returns the canonical stable reference string written into a
@@ -604,7 +610,7 @@ func (s *Store) runExternalRelationSync(syncs []pendingExternalRelationSync) {
 	}
 	s.mu.RLock()
 	spaceRoot := s.spaceRoot
-	syncer := s.relationSyncer
+	syncer, guard := s.relationSyncer, s.guard
 	s.mu.RUnlock()
 
 	for _, ps := range syncs {
@@ -637,6 +643,7 @@ func (s *Store) runExternalRelationSync(syncs []pendingExternalRelationSync) {
 		if err != nil {
 			continue
 		}
+		extStore.guard = guard
 		affected, err := extStore.ApplySymmetricRelationDelta(ps.syncedPropID, ps.sourceRef, ps.addTargets, ps.removeTargets)
 		if err == nil {
 			for _, p := range affected {

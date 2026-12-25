@@ -589,6 +589,7 @@ func (a *App) attachRelationHost(sp *space.Space, st *database.Store) {
 		host := &appRelationHost{app: a, sp: sp, src: st}
 		st.SetRelationResolver(host)
 		st.SetRelationSyncer(host)
+		st.SetRecordGuard(host)
 	}
 }
 
@@ -1078,6 +1079,9 @@ func (a *App) ctlDatabaseRecords(raw []byte) (any, error) {
 		rec, fErr := resolveDBRecord(st, p.Record)
 		if fErr != nil {
 			return nil, fErr
+		}
+		if st.RecordReadOnly(rec.ID) {
+			return nil, fmt.Errorf("record %q is locked; unlock %s in ArcMD to change it", rec.Title, rec.Path)
 		}
 		var edits []database.CellEdit
 		if strings.TrimSpace(p.Title) != "" {
