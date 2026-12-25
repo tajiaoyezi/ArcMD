@@ -17,6 +17,7 @@ import (
 func newTestCLIConfig(t *testing.T) app.Config {
 	t.Helper()
 	base := t.TempDir()
+	t.Setenv("ARCMD_HOME", base) // else what a test deletes goes to the system's trash
 	return app.Config{
 		ConfigDir:    filepath.Join(base, "config"),
 		DocumentsDir: filepath.Join(base, "spaces"),
