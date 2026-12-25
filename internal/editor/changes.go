@@ -1262,7 +1262,7 @@ func (e *Editor) setSlots(slots []Slot) {
 		seen[sl.Key] = true
 		sl.Height = sanitizeSlotHeight(sl.Height)
 		if sl.Fit {
-			if fit := e.slotFit[sl.Key]; fit > 0 {
+			if fit, ok := e.slotFit[sl.Key]; ok {
 				sl.Height = fit
 			}
 			sl.Height /= e.zoomFactor()

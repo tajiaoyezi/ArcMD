@@ -330,15 +330,17 @@ func (e *Editor) slotFits(key string) bool {
 
 // fitSlot makes the slot as high as box, which holds its content.
 func (e *Editor) fitSlot(key string, box ui.Element) {
-	size := box.Size()
-	ui.Watch(func() float32 { return size.Get().Height }, func(h, _ float32) {
-		if h <= 0 || abs32(h-e.slotFit[key]) < .25 {
+	ui.Watch(box.Size().Get, func(size, _ ui.Size) {
+		if size.Width <= 0 {
+			return // it is not laid out yet
+		}
+		if fit, ok := e.slotFit[key]; ok && abs32(size.Height-fit) < .25 {
 			return
 		}
 		if e.slotFit == nil {
 			e.slotFit = make(map[string]float32)
 		}
-		e.slotFit[key] = h
+		e.slotFit[key] = size.Height
 		e.updateAfter(0)
 	})
 }

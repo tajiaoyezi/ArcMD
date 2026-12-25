@@ -54,10 +54,16 @@ func (m *docMerge) view(width float32) {
 }
 
 func (m *docMerge) options(width float32, dark bool) editor.Options {
+	o := m.look(width, dark)
+	o.Changes, o.Slots = m.changes(), m.slots(dark)
+	return o
+}
+
+// look is how a text of the file shows.
+func (m *docMerge) look(width float32, dark bool) editor.Options {
 	o := m.a.coverOptions(m, m.files, m.host(), width, dark)
 	o.LoadImage = func(url string) editor.ImageResource { return m.a.imageResourceFor(m.files, url) }
 	o.ProbeImage = func(url string) editor.ImageResource { return m.a.probeImageResourceFor(m.files, url) }
-	o.Changes, o.Slots = m.changes(), m.slots()
 	o.Placeholder = " " // a page that is all in conflict does not invite to write
 	return o
 }
@@ -79,19 +85,21 @@ func (m *docMerge) changes() editor.Changes {
 	return ch
 }
 
-func (m *docMerge) slots() []editor.Slot {
+func (m *docMerge) slots(dark bool) []editor.Slot {
 	slots := make([]editor.Slot, 0, len(m.page.slots))
 	for _, sl := range m.page.slots {
 		slot := editor.Slot{Key: m.slotKey(sl), Before: sl.before, Fit: true}
 		switch {
 		case sl.place != nil:
-			slot.Height, slot.Lead, slot.Tail = m.guess(sl.place), 4, 16
+			slot.Height, slot.Lead, slot.Tail = m.guess(sl.place, dark), 4, 16
 			slot.Build = func() { m.placeView(sl.place) }
 		case sl.beside:
 			slot.Fit = false
 			slot.Build = func() { m.autoMark(sl.auto, sl.before, slot.Key) }
 		default:
-			slot.Height = 26
+			if m.begun {
+				slot.Height = 26
+			}
 			slot.Build = func() { m.autoRow(sl.auto) }
 		}
 		slots = append(slots, slot)
@@ -99,15 +107,34 @@ func (m *docMerge) slots() []editor.Slot {
 	return slots
 }
 
-// guess is about how high a place is before it shows.
-func (m *docMerge) guess(p *mergePlace) float32 {
-	zoom := m.a.pageZoomFor(m.host())
+// textWidth is how wide the text of the page is, 0 before that is known.
+func (m *docMerge) textWidth() float32 {
+	for _, d := range []*editor.Editor{m.ed, m.covered()} {
+		if d != nil && d.Padding() > 0 {
+			return d.BodyWidth()
+		}
+	}
+	return 0
+}
+
+// guess is about how high a place is before it shows. Where it is about to
+// open it is as high as its text in the document.
+func (m *docMerge) guess(p *mergePlace, dark bool) float32 {
+	zoom, width := m.a.pageZoomFor(m.host()), m.textWidth()
 	text := func(v mergeVersion) float32 {
-		h, per := float32(0), max(10, m.ed.BodyWidth()/16/zoom)
+		h, per := float32(0), max(10, width/16/zoom)
 		for _, line := range plainLines(v.blocks) {
 			h += 8 + 26*float32(math.Ceil(float64(max(1, float32(len([]rune(line)))/per))))
 		}
 		return h * zoom
+	}
+	if !m.begun {
+		v := &p.sides[0]
+		if len(v.blocks) == 0 || width == 0 || len(m.places) > 20 { // more take a while
+			return text(*v)
+		}
+		ps := m.lay(p, "a", v, m.atWidth(v, width, false, dark))
+		return ps.height + ps.below
 	}
 	switch p.choice {
 	case chooseNone:
@@ -161,7 +188,10 @@ func (m *docMerge) stateOf(p *mergePlace) placeState {
 func (m *docMerge) placeView(p *mergePlace) {
 	a := m.a
 	state := ui.NewMemo(func() placeState { a.watchModel(); return m.stateOf(p) })
-	box := ui.Column().Style(s.Padding(2, 0, 12))
+	// told is how much there is besides the text, which alone stands as it does
+	// in the document.
+	told := opens(func() bool { st := state.Get(); return st.asks || st.done }, 220, 220)
+	box := ui.Column().Style(s.PaddingTop(func() float32 { return 2 * told.Get() }), s.PaddingBottom(func() float32 { return 12 * told.Get() }))
 	size := box.Size()
 	width := func() float32 {
 		if w := size.Get().Width; w > 0 {
@@ -173,11 +203,11 @@ func (m *docMerge) placeView(p *mergePlace) {
 		folds(func() bool { return state.Get().asks }, func() { m.oldText(p) })
 		folds(func() bool { return state.Get().writes }, func() { m.sideLines(p) })
 		for _, k := range p.order() {
-			m.sideCard(p, k, state.Get, width)
+			m.sideCard(p, k, state.Get, told.Get, width)
 		}
 		folds(func() bool { return state.Get().own }, func() {
 			ui.DynamicOn(func() int { a.watchModel(); return m.wrote[p] }, func(n int) {
-				m.passageView(p, "own"+strconv.Itoa(n), &p.own, func() bool { return false }, width)
+				m.passageView(p, "own"+strconv.Itoa(n), &p.own, func() bool { return false }, func() float32 { return 0 }, told.Get, width)
 			})
 		})
 		folds(func() bool { return state.Get().cards }, func() { m.otherWays(p) })
@@ -266,7 +296,7 @@ func plainLines(blocks []*model.Block) []string {
 }
 
 // sideCard shows the text of a side in a card with the button that takes it.
-func (m *docMerge) sideCard(p *mergePlace, k int, state func() placeState, width func() float32) {
+func (m *docMerge) sideCard(p *mergePlace, k int, state func() placeState, told, width func() float32) {
 	a, side, w := m.a, &p.sides[k], m.words()[k]
 	q := opens(func() bool { return state().cards }, 220, 220)
 	card := ui.Column().Key("merge-side-"+strconv.Itoa(k)).Style(
@@ -318,7 +348,7 @@ func (m *docMerge) sideCard(p *mergePlace, k int, state func() placeState, width
 			}
 			// A text that folds away keeps its lines.
 			card := func() bool { return !state().text[k] || state().cards }
-			m.passageView(p, [2]string{"a", "b"}[k], side, card, func() float32 {
+			m.passageView(p, [2]string{"a", "b"}[k], side, card, q.Get, told, func() float32 {
 				if card() {
 					return width() - 30
 				}
@@ -457,8 +487,13 @@ type passage struct {
 	passageCut
 }
 
-// passageCut is what shows of the page of a passage, which is width by page.
-type passageCut struct{ top, height, width, page float32 }
+// passageCut is what shows of the page of a passage, which is width by page: as
+// a part of the document, with the room that has below it, and in a card.
+type passageCut struct {
+	width, page         float32
+	top, height, below  float32
+	cardTop, cardHeight float32
+}
 
 // passageAt is what a passage was laid out for.
 type passageAt struct {
@@ -484,6 +519,20 @@ func passageRoom(width float32) float32 {
 		return room
 	}
 	return max((width+passageMargin)/.88, width+passageMargin+24)
+}
+
+// atWidth is what the text of v is to be laid out for.
+func (m *docMerge) atWidth(v *mergeVersion, width float32, card, dark bool) passageAt {
+	numbers := ""
+	if m.name != "" {
+		numbers = strconv.Itoa(v.first)
+	}
+	for _, b := range v.blocks {
+		if b.Kind == "numbered" {
+			numbers += strconv.Itoa(b.Start) + " "
+		}
+	}
+	return passageAt{width, m.a.pageZoomFor(m.host()), m.a.optionsRevision, m.pictures, numbers, m.page.marks.Numbers, card, m.a.pageResizing(), dark}
 }
 
 func (m *docMerge) lay(p *mergePlace, name string, v *mergeVersion, at passageAt) *passage {
@@ -518,10 +567,9 @@ func (m *docMerge) lay(p *mergePlace, name string, v *mergeVersion, at passageAt
 	if ps.at.pictures != at.pictures {
 		ps.ed.InvalidateImage("")
 	}
-	o := m.options(passageRoom(at.width), at.dark)
+	o := m.look(passageRoom(at.width), at.dark)
 	o.FullWidth, o.HideHeader, o.HideFrontmatter, o.DisableFind = true, true, true, true
-	o.Outline, o.SetOutline, o.OnZoom, o.Slots = false, nil, nil, nil
-	o.Changes = editor.Changes{}
+	o.Outline, o.SetOutline, o.OnZoom = false, nil, nil
 	if at.card {
 		o.Changes = v.marks
 	}
@@ -540,17 +588,18 @@ func (ps *passage) cut(page float32) {
 	if blocks[0].ID == passageLead {
 		blocks = blocks[1:]
 	}
-	first := blocks[0].ID
+	first, last := blocks[0].ID, blocks[len(blocks)-1].ID
 	ps.width, ps.page = ps.options.Width, page
-	if y, h, _, ok := ps.ed.PlaceView(editor.Place{Blocks: []string{first, blocks[len(blocks)-1].ID}}); ok {
+	if y, h, _, ok := ps.ed.PlaceView(editor.Place{Blocks: []string{first, last}}); ok {
 		y += ps.ed.Scroll.Y()
-		ps.top, ps.height = y, h+16
-		if !ps.at.card {
-			// The room over a heading belongs to the page.
-			if r, ok := ps.ed.BlockRect(first); ok {
-				ps.top = min(y, r.Y)
-			}
-			ps.height = y + h - ps.top + 6
+		ps.cardTop, ps.cardHeight = y, h+16
+		ps.top = y
+		if r, ok := ps.ed.BlockRect(first); ok {
+			ps.top = min(y, r.Y) // the room over a heading belongs to the page
+		}
+		ps.height, ps.below = y+h-ps.top+6, 0
+		if r, ok := ps.ed.BlockRect(last); ok {
+			ps.below = max(0, r.Y+r.H-ps.top-ps.height)
 		}
 	}
 }
@@ -570,24 +619,15 @@ func (m *docMerge) opensPage(p *mergePlace) bool {
 }
 
 // passageView shows the blocks of v. card tells whether they stand in a card,
-// where what is new in them has marks.
-func (m *docMerge) passageView(p *mergePlace, name string, v *mergeVersion, card func() bool, width func() float32) {
+// where what is new in them has marks, and carded how much of the card is there.
+func (m *docMerge) passageView(p *mergePlace, name string, v *mergeVersion, card func() bool, carded, told, width func() float32) {
 	if len(v.blocks) == 0 {
 		return
 	}
-	a, c := m.a, ui.Current()
+	c := ui.Current()
 	at := func() passageAt {
-		a.watchModel()
-		numbers := ""
-		if m.name != "" {
-			numbers = strconv.Itoa(v.first)
-		}
-		for _, b := range v.blocks {
-			if b.Kind == "numbered" {
-				numbers += strconv.Itoa(b.Start) + " "
-			}
-		}
-		return passageAt{width(), a.pageZoomFor(m.host()), a.optionsRevision, m.pictures, numbers, m.page.marks.Numbers, card(), a.pageResizing(), c.Theme().Dark}
+		m.a.watchModel()
+		return m.atWidth(v, width(), card(), c.Theme().Dark)
 	}
 	ps := m.lay(p, name, v, ui.Untrack(at))
 	cut := ui.NewSignal(ps.passageCut)
@@ -607,9 +647,11 @@ func (m *docMerge) passageView(p *mergePlace, name string, v *mergeVersion, card
 			cut.Set(ps.passageCut)
 		}
 	})
-	box := ui.Column().Style(s.NoShrink(true), s.Overflow(s.Clip), s.Margin(0, -passageSlack), s.Height(func() s.Length { return s.Px(cut.Get().height) }))
+	box := ui.Column().Style(s.NoShrink(true), s.Overflow(s.Clip), s.Margin(0, -passageSlack),
+		s.MarginBottom(func() float32 { return cut.Get().below * (1 - told()) }),
+		s.Height(func() s.Length { return s.Px(lerp(cut.Get().height, cut.Get().cardHeight, carded())) }))
 	box.Children(func() {
-		ui.Column().Style(s.Position(s.Absolute), s.Left(passageSlack-passageMargin), s.Top(func() float32 { return -cut.Get().top }),
+		ui.Column().Style(s.Position(s.Absolute), s.Left(passageSlack-passageMargin), s.Top(func() float32 { return -lerp(cut.Get().top, cut.Get().cardTop, carded()) }),
 			s.Width(func() float32 { return cut.Get().width }), s.Height(func() float32 { return cut.Get().page })).Children(func() {
 			editor.View(ps.ed, options())
 		})
@@ -697,9 +739,9 @@ func (m *docMerge) writeBox(p *mergePlace, width func() float32) {
 	changed := ui.NewSignal(0)
 	var high *ui.Signal[float32]
 	options := func(w float32) editor.Options {
-		o := m.options(w-4-2*padX, dark)
+		o := m.look(w-4-2*padX, dark)
 		o.FullWidth, o.CompactMargins, o.HideHeader, o.HideFrontmatter, o.DisableFind = true, true, true, true, true
-		o.Outline, o.SetOutline, o.OnZoom, o.Slots, o.Changes = false, nil, nil, nil, editor.Changes{}
+		o.Outline, o.SetOutline, o.OnZoom = false, nil, nil
 		o.NoAutoPair, o.AutoSpace = a.prefs.NoAutoPair, a.prefs.AutoSpace
 		o.Placeholder = i18n.T("写下这一段")
 		o.OnDocumentChange = func() { changed.Set(changed.Peek() + 1) }

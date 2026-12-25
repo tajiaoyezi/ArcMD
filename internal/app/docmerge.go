@@ -439,6 +439,14 @@ func (m *docMerge) host() *document {
 	return m.a.residentDocument(m.onto.space, m.onto.rel)
 }
 
+// covered is the editor of the page that m takes the place of, if any.
+func (m *docMerge) covered() *editor.Editor {
+	if d := m.host(); d != nil {
+		return d.ed
+	}
+	return nil
+}
+
 // waits reports whether there still is something to decide.
 func (m *docMerge) waits() bool {
 	a := m.a
