@@ -514,8 +514,9 @@ func (a *App) cloudTells(trigger string, failed bool) bool {
 }
 
 // cloudSyncEnds is told that a sync of all spaces ended. reason is why it did
-// not work, no news when the plugin has gone since. A sync the user did not ask
-// for leaves it at the number on the toolbar's button.
+// not work, no news when the plugin has gone since: the panel then tells of
+// another one. A sync the user did not ask for leaves it at the number on the
+// toolbar's button.
 func (a *App) cloudSyncEnds(reason, trigger string, quiet, gone bool) {
 	p := &a.cloud
 	works := reason == ""
@@ -523,7 +524,9 @@ func (a *App) cloudSyncEnds(reason, trigger string, quiet, gone bool) {
 	if gone || a.cloudPlugin() == nil {
 		reason = ""
 	}
-	p.failed, p.synced = reason, p.open
+	if !gone {
+		p.failed, p.synced = reason, p.open
+	}
 	a.invalidateConflictsCache()
 	a.refreshReviews(true)
 	a.refreshCloud(cloudAll)

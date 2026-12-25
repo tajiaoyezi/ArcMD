@@ -2306,7 +2306,12 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 			}
 			return
 		}
+		failed := ""
+		if resp != nil && (strings.HasPrefix(resp.Status, "连接失败") || strings.HasPrefix(resp.Status, "同步失败")) {
+			failed = resp.Status
+		}
 		if resp != nil {
+			stopped := gone && failed != "" // by the user, who knows
 			editNotice := ""
 			if len(resp.Edits) > 0 && canWriteDoc {
 				// The user can disable or remove a plugin while its result is
@@ -2321,17 +2326,14 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 			if showDiscovery && resp.Data != nil {
 				a.applyCloudDiscoveryResult(resp.Data)
 			}
-			if resp.Status != "" {
-				st.status = resp.Status
-				if strings.HasPrefix(resp.Status, "连接失败") || strings.HasPrefix(resp.Status, "同步失败") {
-					st.err = resp.Status
-				}
+			if resp.Status != "" && !stopped {
+				st.status, st.err = resp.Status, failed
 			}
 			if editNotice != "" {
 				if !quiet {
 					a.notify("%s", i18n.T(editNotice))
 				}
-			} else if resp.Toast != "" && !(isCloudSync && !isPull && a.cloudTells(trigger, st.err != "")) && (!quiet || strings.Contains(resp.Toast, "失败") || strings.Contains(resp.Toast, "冲突") ||
+			} else if resp.Toast != "" && !stopped && !(isCloudSync && !isPull && a.cloudTells(trigger, failed != "")) && (!quiet || strings.Contains(resp.Toast, "失败") || strings.Contains(resp.Toast, "冲突") ||
 				strings.Contains(resp.Toast, "上传") || strings.Contains(resp.Toast, "下载") || strings.Contains(resp.Toast, "删除")) {
 				a.notify("%s", plain(resp.Toast))
 			}
@@ -2344,7 +2346,7 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 			}
 		}
 		if isCloudSync {
-			if st.err == "" {
+			if failed == "" {
 				st.lastSyncAt = time.Now()
 			}
 			if isPull {
@@ -2357,13 +2359,13 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 					synced = stringSliceValue(resp.Data["syncedSpaceIds"])
 					known = synced != nil
 				}
-				if !known && st.err == "" {
+				if !known && failed == "" {
 					synced, known = onlySpaceIDs, true
 				}
 				a.finalizePendingPulls(onlySpaceIDs, synced, known || len(onlySpaceIDs) == 1)
 			}
 		}
-		if showDiscovery && st.err == "" &&
+		if showDiscovery && failed == "" &&
 			(resp == nil || resp.Data == nil || resp.Data["remoteSpaces"] == nil) &&
 			pluginHasCommand(p.Manifest, "list-remote-spaces") {
 			a.fetchCloudSyncRemoteSpaces(true)
@@ -2393,7 +2395,7 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 		}
 		switch {
 		case isCloudSync && !isPull:
-			a.cloudSyncEnds(strings.TrimPrefix(st.err, "同步失败："), trigger, quiet, gone)
+			a.cloudSyncEnds(strings.TrimPrefix(failed, "同步失败："), trigger, quiet, gone)
 		case len(touched) > 0 || isPull:
 			a.refreshReviews(true)
 			a.refreshCloud(cloudAll)

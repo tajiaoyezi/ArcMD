@@ -1842,6 +1842,62 @@ func TestCloudSyncAfterAStoppedOne(t *testing.T) {
 	second()
 }
 
+// TestCloudStoppedSyncEndsLast hears of the sync that ended with the old plugin
+// only after one of the new plugin did not work. The panel goes on telling why.
+func TestCloudStoppedSyncEndsLast(t *testing.T) {
+	d := newCloudDemo(t)
+	d.show()
+	first := d.syncWaits()
+	d.a.uninstallPlugin(cloudSyncPluginID)
+	d.a.search.async = false
+	installCloudSyncViaUI(t, d.a, d.tt)
+	d.a.pluginsUI.settings.open = false
+	second := d.syncWaits()
+	d.a.pluginsUI.stops[cloudSyncPluginID]()
+	second()
+	said := d.a.cloudFoot()
+	if said.title != "同步失败" {
+		t.Fatalf("setup: the panel says %+v", said)
+	}
+	first()
+	if got := d.a.cloudFoot(); got.title != said.title || got.reason != said.reason {
+		t.Fatalf("the panel says %+v, before %+v", got, said)
+	}
+}
+
+// TestCloudAnswerOfAStoppedSync has the plugin answer after the user turned it
+// off and on again. What it says did not work is no news then, but a merge that
+// did not go up is.
+func TestCloudAnswerOfAStoppedSync(t *testing.T) {
+	const status = "同步失败：请求已取消"
+	start := func() *cloudDemo {
+		d := newCloudDemo(t)
+		d.changes(2)
+		d.a.pluginsUI.instances[cloudSyncPluginID] = syncPlugin(func(plugin.SpaceService) (*plugin.Response, error) {
+			d.a.setPluginEnabled(cloudSyncPluginID, false)
+			d.a.setPluginEnabled(cloudSyncPluginID, true)
+			return &plugin.Response{Status: status, Toast: status}, nil
+		})
+		return d
+	}
+	for _, open := range []bool{false, true} {
+		d := start()
+		if open {
+			d.show()
+		}
+		d.sync()
+		d.settle()
+		if st := d.a.pluginRunState(cloudSyncPluginID); st.err != "" || st.status == status || len(d.a.notices) > 0 || d.a.cloud.failed != "" {
+			t.Fatalf("with the panel open %v: %q %q %q %q", open, st.err, st.status, d.a.notices, d.a.cloud.failed)
+		}
+	}
+	d := start()
+	d.a.runPluginCommand(d.a.cloudPlugin(), "sync-now", map[string]any{"trigger": "post-merge"}, true)
+	if !d.soon("合并结果已经保存，还没有上传") || d.tt.HasText("已经上传到云端") {
+		t.Fatalf("after a merge: %q", d.tt.Texts())
+	}
+}
+
 // TestCloudSyncForgottenWithItsPlugin has the user turn the plugin off and on
 // again. How the last sync went, and that this ended one, is no news then.
 func TestCloudSyncForgottenWithItsPlugin(t *testing.T) {
