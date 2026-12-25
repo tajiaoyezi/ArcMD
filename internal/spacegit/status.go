@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -138,7 +139,7 @@ func loadPendingMergeUnlocked(root string) (*PendingMerge, error) {
 	}
 	var pm PendingMerge
 	if err := json.Unmarshal(raw, &pm); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s: %w", pendingMergePath(root), err)
 	}
 	// The user may have given a file that waits a name that differs in case. On
 	// many disks it is still the same file.
@@ -209,8 +210,8 @@ func Status(root string) (RepoSnapshot, error) {
 		snap.Branches = branches
 	}
 
-	if pm, err := loadPendingMergeUnlocked(root); err == nil && pm != nil {
-		snap.PendingMerge = pm
+	if snap.PendingMerge, err = loadPendingMergeUnlocked(root); err != nil {
+		return snap, err
 	}
 
 	conflictSet := make(map[string]bool)

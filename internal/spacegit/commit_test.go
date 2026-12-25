@@ -239,20 +239,39 @@ func TestSettledMergeWaitsForItsCommit(t *testing.T) {
 	if res := pull(t, b); len(res.Conflicts) != 1 {
 		t.Fatalf("pull: %+v", res)
 	}
+	stays := func(when string, as error) {
+		t.Helper()
+		_, change := SwitchBranch(b, "side")
+		_, _, rewind := RewindToCommit(b, first)
+		_, again := Pull(t.Context(), b, RemoteConfig{Name: "origin"})
+		for what, err := range map[string]error{"switch": change, "rewind": rewind, "pull": again, "create": CreateBranch(b, "new")} {
+			if err == nil || as != nil && !errors.Is(err, as) {
+				t.Errorf("%s, %s: %v", when, what, err)
+			}
+		}
+		repo, err := openRepo(b)
+		must(t, err)
+		if head, err := repo.Head(); err != nil || head.Name().Short() != "main" || head.Hash().String() != mine {
+			t.Errorf("%s: now at %v, %v", when, head, err)
+		}
+	}
+	stays("with a conflict", ErrDirtyWorktree)
 	writeTestFile(t, b, "doc.md", "one\nlocal\nthree\nfour\nfive\n")
 	left, err := MarkConflictResolved(b, "doc.md")
 	must(t, err)
 	if len(left) != 0 {
 		t.Fatalf("left: %+v", left)
 	}
-	_, change := SwitchBranch(b, "side")
-	_, _, rewind := RewindToCommit(b, first)
-	_, again := Pull(t.Context(), b, RemoteConfig{Name: "origin"})
-	for what, err := range map[string]error{"switch": change, "rewind": rewind, "pull": again} {
-		if !errors.Is(err, ErrDirtyWorktree) {
-			t.Errorf("%s: %v", what, err)
-		}
+	stays("with none left", ErrDirtyWorktree)
+
+	// While the state of the merge cannot be read, there is one.
+	state := readTestFile(t, b, ".git/arcmd-merge.json")
+	writeTestFile(t, b, ".git/arcmd-merge.json", state[:len(state)/2])
+	stays("not to be read", nil)
+	if snap, err := Status(b); err == nil {
+		t.Errorf("read as %+v", snap)
 	}
+	writeTestFile(t, b, ".git/arcmd-merge.json", state)
 	c, err := CommitAll(b, "", "", "", "")
 	must(t, err)
 	if !slices.Equal(c.Parents, []string{mine, theirs}) {
