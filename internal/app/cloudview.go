@@ -144,8 +144,8 @@ func (v *cloudView) titleRow() {
 
 // list makes the content of a card: all of it scrolls when it is too long.
 func (v *cloudView) list(key, label string, count func() int, rows func()) {
-	at := ui.NewScrollState()
-	list := ui.ScrollView().Key(key).Label(label).TrackScroll(at).Style(s.MinHeight(0), s.Grow(1), v.f.settles())
+	list := ui.ScrollView().Key(key).Label(label).Style(s.MinHeight(0), s.Grow(1), v.f.settles())
+	at := v.a.keepsPlace(key, list)
 	fadesEdge(list, 0, func() float32 { return at.MaxY() - at.Y() })
 	list.Children(func() {
 		ui.Column().Children(func() {

@@ -103,6 +103,9 @@ type gitQuestion struct {
 	danger              bool
 	left                bool // it is aligned with the left of what it points to
 	run                 func()
+	// at is what it points to in the panel, once it was shown: a panel that is
+	// made anew has nothing there yet.
+	at ui.Rect
 }
 
 type gitDraft struct {
@@ -177,7 +180,8 @@ type gitPanelState struct {
 	noteOpen              bool
 	pushAfter             bool // committing also pushes
 	drafts                map[string]gitDraft
-	allFiles              bool
+	allFiles, allMerged   bool   // the lists show all their files
+	allOf                 string // and so does this version
 
 	branchOpen  bool
 	branchFocus bool // the name of the new branch takes the keys
@@ -187,7 +191,6 @@ type gitPanelState struct {
 	asker       string     // the version whose button asked it
 	branchBtn   ui.Element
 	message     ui.Element
-	fields      map[string]gitField // as they were built last
 
 	remote gitRemoteModalState
 	saves  sync.Map // the *gitSaved of each space
@@ -304,7 +307,6 @@ func (p *gitPanelState) ensure() {
 		p.drafts, p.checked = map[string]gitDraft{}, map[string]time.Time{}
 		p.running, p.missed, p.awayPins = map[string]int{}, map[string][]string{}, map[string]string{}
 		p.away = map[string]gitAway{}
-		p.fields = map[string]gitField{}
 	}
 }
 
@@ -411,7 +413,7 @@ func (a *App) leaveGitSpace(next string) {
 	p.snap, p.edited, p.changeAt, p.loadErr = spacegit.RepoSnapshot{}, nil, nil, ""
 	p.timeline, p.branch, p.pending, p.brought, p.log = spacegit.Timeline{}, "", nil, nil, nil
 	p.commits, p.events = newGitList(false), newGitList(true)
-	p.sides, p.limit, p.expanded, p.allFiles = map[string]gitSide{}, gitPage, "", false
+	p.sides, p.limit, p.expanded, p.allFiles, p.allMerged = map[string]gitSide{}, gitPage, "", false, false
 	p.busy, p.op, p.failed, p.cancelOp, p.canceled, p.stopCheck = gitIdle, nil, nil, nil, false, nil
 	if p.left = p.running[next] > 0; p.left {
 		p.busy = gitWorking
@@ -424,7 +426,6 @@ func (a *App) leaveGitSpace(next string) {
 	p.reading, p.again, p.whole = 0, false, false
 	p.stale, p.look, p.after = time.Time{}, p.open, nil
 	p.branchOpen, p.branchName, p.question = false, "", nil
-	p.fields = map[string]gitField{} // the caret was in another text
 	for _, fn := range leaving {
 		fn()
 	}
@@ -472,7 +473,7 @@ func (a *App) openGitPanel() {
 	p := &a.gitPanel
 	p.ensure()
 	if !p.open {
-		p.sides, p.limit, p.expanded, p.allFiles = map[string]gitSide{}, gitPage, "", false
+		p.sides, p.limit, p.expanded, p.allFiles, p.allMerged = map[string]gitSide{}, gitPage, "", false, false
 		p.commits.placed, p.events.placed = false, false
 	}
 	p.open, p.look = true, true

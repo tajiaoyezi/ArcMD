@@ -322,7 +322,6 @@ func (v *gitView) branchCard() {
 						ui.Text(i18n.T("从当前版本新开一个分支")).Style(s.FontSize(12.5), s.FixedLineHeight(18), s.TextColor(v.pal.dim), s.Padding(9, 12, 0, 12))
 						in := a.textInput(&p.branchName).Placeholder(i18n.T("分支名")).OnSubmit(a.gitCreateBranch)
 						v.bare(in.Element).Key("git-branch-name").Label(i18n.T("分支名")).Style(s.Padding(11, 12, 8, 12))
-						v.resumes("branch", in, func(start, end int) { in.SetTextSelection(start, end) })
 						ui.Effect(func() {
 							a.watchModel()
 							if p.branchFocus {
@@ -339,21 +338,6 @@ func (v *gitView) branchCard() {
 			})
 		})
 	})
-}
-
-// gitField is a field of the panel that takes text.
-type gitField interface {
-	Focused() bool
-	TextSelection() (start, end int)
-}
-
-// resumes has a field that is made anew under the user's hands, as when the
-// desktop turns dark, go on with the caret where it was. sel puts it there.
-func (v *gitView) resumes(key string, in gitField, sel func(start, end int)) {
-	if was := v.p.fields[key]; was != nil && ui.Untrack(was.Focused) {
-		sel(was.TextSelection())
-	}
-	v.p.fields[key] = in
 }
 
 // bare takes the look of an input away: what is around it draws one.
@@ -811,7 +795,7 @@ func (v *gitView) open(list *gitList, key string) {
 	if p.expanded == key {
 		p.expanded = ""
 	} else {
-		p.expanded = key
+		p.expanded, p.allOf = key, ""
 		list.hold(v.fx, 170)
 		v.c.After(170*time.Millisecond, func() {
 			if p.expanded == key {
@@ -840,7 +824,7 @@ func (v *gitView) details(n spacegit.CommitNode) {
 		v.note(n.Body).Style(comes())
 	}
 	const few = 12
-	all := ui.NewSignal(false)
+	all := func() bool { a.watchModel(); return v.p.allOf == n.Hash }
 	ui.Row().Style(s.Wrap(true), s.Gap(6), comes()).Children(func() {
 		chip := func(f spacegit.FileChange) {
 			b := ui.ButtonBase().Key(f.Path).Style(s.Height(22), s.Radius(6), s.Padding(0, 7), s.Gap(5), s.Align(s.Center), s.Background(pal.chip),
@@ -869,7 +853,7 @@ func (v *gitView) details(n spacegit.CommitNode) {
 		}, func() {
 			more := gitPlural("还有 %d 个文件", len(n.Files)-few)
 			ui.ButtonBase().Style(s.Height(22), s.Radius(6), s.Padding(0, 7), s.Align(s.Center), s.FontSize(12.5), s.TextColor(pal.dim),
-				s.Hover(s.Background(pal.chip)), s.Cursor(s.CursorPointer)).OnClick(func() { all.Set(true) }).
+				s.Hover(s.Background(pal.chip)), s.Cursor(s.CursorPointer)).OnClick(func() { v.p.allOf = n.Hash; a.modelChanged() }).
 				Children(func() { ui.Text(more).Style(s.NoWrap(true)) })
 		})
 	})
@@ -1098,13 +1082,13 @@ func (v *gitView) files(comes func(int) s.Attr) {
 			v.subhead(i18n.T("改动"), func() string { a.watchModel(); return fmt.Sprint(len(p.snap.Changes)) }, func() {
 				ui.DynamicOn(func() [2]int { a.watchModel(); return [2]int{p.snap.TotalAdded, p.snap.TotalRemoved} }, func(n [2]int) { v.numbers(n[0], n[1]) })
 			}, comes(0))
-			at := ui.NewScrollState()
-			list := ui.ScrollView().Key("git-files").Label(i18n.T("改动")).TrackScroll(at).Style(s.MinHeight(0), s.Shrink(1), s.MaxHeight(func() s.Length {
+			list := ui.ScrollView().Key("git-files").Label(i18n.T("改动")).Style(s.MinHeight(0), s.Shrink(1), s.MaxHeight(func() s.Length {
 				if v.below() {
 					return s.Auto
 				}
 				return 204
 			}), comes(1))
+			at := a.keepsPlace("git-files", list)
 			// Beside the document it is six whole rows high at most.
 			fadesEdge(list, 0, func() float32 {
 				if !v.below() {
@@ -1259,7 +1243,6 @@ func (v *gitView) message(line, tall func() bool) {
 				}
 				return s.Auto
 			}))
-		v.resumes("message", in, func(start, end int) { in.SetTextSelection(start, end) })
 		p.message = in.Element
 		noted := func() bool { a.watchModel(); return p.noteOpen }
 		shown := opens(noted, 140, 130)
@@ -1287,7 +1270,6 @@ func (v *gitView) message(line, tall func() bool) {
 					}
 					return shown.Get()
 				})
-				v.resumes("note", area, func(start, end int) { area.SetTextSelection(start, end) })
 				if !ui.Untrack(func() bool { return shown.Get() == 1 }) {
 					note.Focus(ui.FocusOptions{PreventScroll: true})
 				}
@@ -1428,8 +1410,8 @@ func (a *App) gitConflictCards() map[string]sideConflict {
 
 func (v *gitView) conflicts(comes func(int) s.Attr) {
 	a, p := v.a, v.p
-	at := ui.NewScrollState()
-	list := ui.ScrollView().Key("git-conflicts").Label(i18n.T("需要你决定")).TrackScroll(at).Style(s.MinHeight(0), s.Grow(1), v.f.settles())
+	list := ui.ScrollView().Key("git-conflicts").Label(i18n.T("需要你决定")).Style(s.MinHeight(0), s.Grow(1), v.f.settles())
+	at := a.keepsPlace("git-conflicts", list)
 	fadesEdge(list, 0, func() float32 { return at.MaxY() - at.Y() })
 	list.Children(func() {
 		ui.Column().Children(func() {
@@ -1471,18 +1453,18 @@ func (v *gitView) conflicts(comes func(int) s.Attr) {
 				})
 			}
 			const few = 12
-			all := ui.NewSignal(false)
+			all := func() bool { a.watchModel(); return p.allMerged }
 			ui.Show(func() bool { return len(merged()) > 0 }, func() {
 				v.subhead(i18n.T("已自动合并"), func() string { return fmt.Sprint(len(merged())) }, nil, comes(2))
 				ui.For(func() []string {
 					rels := merged()
-					if !all.Get() {
+					if !all() {
 						rels = rels[:min(few, len(rels))]
 					}
 					return rels
 				}, func(rel string) string { return rel }, func(rel string) { v.gitFile(rel, true, false) })
 				ui.Show(func() bool { return len(merged()) > few }, func() {
-					v.moreFiles("git-more-merged", sideChanges, all.Get, func() int { return len(merged()) - few }, func() { all.Set(!all.Peek()) })
+					v.moreFiles("git-more-merged", sideChanges, all, func() int { return len(merged()) - few }, func() { p.allMerged = !p.allMerged })
 				})
 				ui.Box().Style(s.Height(7))
 			})
@@ -1735,27 +1717,31 @@ func (a *App) gitQuestionPopup(l *sideLayout) {
 		if p.question != q {
 			return
 		}
-		at := l.parts[sideFoot].Bounds()
-		if p.from.Valid() {
-			if b := p.from.Bounds(); b.W > 0 {
-				at = b
+		if q.at.W == 0 {
+			at := l.parts[sideFoot].Bounds()
+			if p.from.Valid() {
+				if b := p.from.Bounds(); b.W > 0 {
+					at = b
+				}
+			} else if l.footBtn.Valid() {
+				at = l.footBtn.Bounds()
 			}
-		} else if l.footBtn.Valid() {
-			at = l.footBtn.Bounds()
-		}
-		if at.W == 0 || !l.f.open.Settled() {
-			stop = c.After(gitFrame, func() { show(q) }) // the panel opens for it
-			return
+			if at.W == 0 || !l.f.open.Settled() {
+				stop = c.After(gitFrame, func() { show(q) }) // the panel opens for it
+				return
+			}
+			q.at = l.within(at)
+			// Below the document a question must not cross the sidebar.
+			q.left = q.left || a.sideBelow() && at.X+at.W-gitAskWidth < l.layer.Bounds().X
 		}
 		align := s.End
-		// Below the document a question must not cross the sidebar.
-		if q.left || a.sideBelow() && at.X+at.W-gitAskWidth < l.layer.Bounds().X {
+		if q.left {
 			align = s.Start
 		}
 		asked = q
 		open.Set(false)
 		place.Set(align)
-		l.pointAt(at)
+		l.pointAt(q.at)
 		open.Set(true)
 	}
 	ui.Watch(func() *gitQuestion { a.watchModel(); return p.question }, func(q, _ *gitQuestion) {

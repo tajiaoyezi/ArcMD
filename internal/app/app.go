@@ -304,6 +304,7 @@ type App struct {
 	settingsTab          string
 	settingsSpaceOffline map[string]bool
 	shortcutQuery        string
+	typing               typedText // has the keyboard, or had it last
 	moreMenuOpen         bool
 	codeMaxHBuf          string
 	imageMaxHBuf         string
