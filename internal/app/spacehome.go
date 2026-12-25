@@ -209,6 +209,12 @@ type spaceHomeState struct {
 	beaverNodAt      time.Time
 	justCaptured     string
 
+	// morphField is the composer's field, as it was built last.
+	morphField interface {
+		Focused() bool
+		TextSelection() (start, end int)
+	}
+
 	unlinkedOpen bool
 	hoverBarIdx  int
 	hoverCalIdx  int
@@ -728,8 +734,7 @@ func (a *App) spaceHomeView(sp *space.Space, cardWidth float32) {
 		shortcut(ui.KeyN, func() { a.setMorphView(homeMorphComposer, homeActNote) })
 		shortcut(ui.KeyC, func() { a.setMorphView(homeMorphMenu, h.morphAction) })
 	})
-	pal := spaceDeskColors(a.look.Dark, a.look)
-	root := ui.ScrollView().Key("space-desk-scroll").Style(style.Grow(1), style.MinHeight(0), style.Background(pal.deskBg)).TrackScroll(h.scroll.Track())
+	root := ui.ScrollView().Key("space-desk-scroll").Style(style.Grow(1), style.MinHeight(0)).TrackScroll(h.scroll.Track())
 	size := root.Size()
 	ui.Watch(h.scroll.Y, func(y, _ float32) {
 		if h.revealActive && !h.revealPending && math.Abs(float64(y-h.revealLastY)) > 1.5 {
@@ -740,6 +745,7 @@ func (a *App) spaceHomeView(sp *space.Space, cardWidth float32) {
 		width   float32
 		cache   spaceHomeCacheKey
 		loading bool
+		shade   shade
 	}
 	root.Children(func() {
 		ui.DynamicOn(func() deskData {
@@ -749,8 +755,11 @@ func (a *App) spaceHomeView(sp *space.Space, cardWidth float32) {
 			if width <= 0 {
 				width = cardWidth
 			}
-			return deskData{width, h.cacheKey, data.loading}
+			return deskData{width, h.cacheKey, data.loading, a.paperShade}
 		}, func(state deskData) {
+			// The page belongs to the space the pager moves to, so it takes
+			// that space's own look, not the mixed one on the way there.
+			pal := spaceDeskColors(a.paperLook.Dark, a.paperLook)
 			cardWidth := state.width
 			data := a.ensureSpaceHomeData(sp, now)
 			compact := cardWidth < 940
@@ -1321,6 +1330,13 @@ func (a *App) renderActionMorphOverlay(sp *space.Space, slot ui.Element, hasDocs
 							borderCol = pal.accent
 						}
 						submit := func() { a.submitHomeMorph(sp, activeSpec); a.modelChanged() }
+						// Built anew under the user's hands, as when the desktop turns
+						// dark, the field goes on where the one before it was.
+						typing, caret, end := false, 0, 0
+						if f := h.morphField; f != nil && ui.Untrack(f.Focused) {
+							typing, h.morphFocus = true, true
+							caret, end = f.TextSelection()
+						}
 						if activeSpec.multiline {
 							in := a.textArea(&draft.text).Lines(activeSpec.lines, activeSpec.lines).Placeholder(activeSpec.placeholder)
 							in.Label(activeSpec.label).Style(style.FontSize(14), style.TextColor(pal.ink), style.Background(pal.morphFieldBg), style.Radius(12), style.BorderWidth(1), style.BorderColor(borderCol), style.Padding(9, 12), style.Width(style.Percent(100)))
@@ -1335,9 +1351,11 @@ func (a *App) renderActionMorphOverlay(sp *space.Space, slot ui.Element, hasDocs
 								in.Focus(ui.FocusOptions{PreventScroll: true})
 								h.morphFocus = false
 							}
-							if in.Focused() {
-								in.Style(style.Background(pal.morphFieldFocusBg)).Style(style.BorderColor(pal.accent))
+							if typing {
+								in.SetTextSelection(caret, end)
 							}
+							h.morphField = in
+							in.Style(style.Focused(style.Background(pal.morphFieldFocusBg), style.BorderColor(pal.accent)))
 							ui.Effect(func() {
 								a.watchModel()
 								if h.morphFocus {
@@ -1360,9 +1378,11 @@ func (a *App) renderActionMorphOverlay(sp *space.Space, slot ui.Element, hasDocs
 								in.Focus(ui.FocusOptions{PreventScroll: true})
 								h.morphFocus = false
 							}
-							if in.Focused() {
-								in.Style(style.Background(pal.morphFieldFocusBg)).Style(style.BorderColor(pal.accent))
+							if typing {
+								in.SetTextSelection(caret, end)
 							}
+							h.morphField = in
+							in.Style(style.Focused(style.Background(pal.morphFieldFocusBg), style.BorderColor(pal.accent)))
 							ui.Effect(func() {
 								a.watchModel()
 								if h.morphFocus {
@@ -1597,7 +1617,7 @@ func (a *App) renderHomeRecentDocs(sp *space.Space, data spaceHomeData, pal spac
 			ui.Row().Key("recent-meta").Style(style.Wrap(true), style.Align(style.Center), style.Gap(8)).Children(func() {
 				if len(data.tags) > 0 {
 					paper := documentTheme(pal.dark).Background
-					deskBadges := spaceTagBadges(a.activeLookForBadges(pal.dark), paper, pal.ink, pal.dark)
+					deskBadges := spaceTagBadges(a.paperLook, paper, pal.ink, pal.dark)
 					maxTags := min(5, len(data.tags))
 					for i := 0; i < maxTags; i++ {
 						tc := data.tags[i]

@@ -273,9 +273,14 @@ func (a *App) stripRow(doc func() *document, strip func() docStrip, fx *gitFX) {
 		ui.Show(func() bool { return steps() && !follows() }, func() {
 			a.stripSteps(doc, strip).Style(comes(2, 30, 4))
 		})
+		// A window of its own has its own paper.
+		type colors struct {
+			shade shade
+			dark  bool
+		}
 		ui.DynamicOn(func() [3]stripButton { return strip().buttons }, func(buttons [3]stripButton) {
 			in := comes(3, 30, 4)
-			a.inSpaceColor(func() {
+			modelView(a, func() colors { return colors{a.paperShade, a.paperDarkForDoc(doc())} }, func() {
 				ui.Row().Style(s.Gap(8), s.Shrink(1), s.MinWidth(0), s.Wrap(true), s.Justify(s.End), s.Dynamic(func() s.Attr {
 					if st := strip(); st.place != "" && !follows() {
 						return s.PaddingLeft(8)
@@ -304,7 +309,7 @@ func (a *App) stripButton(doc func() *document, b stripButton) {
 				c.menu(b.do, m)
 			}
 		}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.End, Offset: 6}})
-		t, look := ui.Untrack(ui.Current().Theme), a.look
+		t, look := ui.Untrack(ui.Current().Theme), a.paperLook // as button's
 		look.Dark = t.Dark
 		dressButton(btn, settingsColors(t, look), "strip-"+b.do, b.label, variant, b.off, iconChevronDown)
 		return

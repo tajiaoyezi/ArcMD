@@ -888,7 +888,7 @@ func (a *App) whatsNewDocumentView(cardWidth float32) {
 				updated.CodeMaxHeight = a.prefs.CodeMaxHeight
 				updated.ImageMaxHeight = a.prefs.ImageMaxHeight
 				updated.Resizing = next.resizing
-				updated.Theme = c.Theme()
+				updated.Theme = a.documentTheme(a.paperDark)
 				updated.Page = a.pageStyle(a.paperDark)
 				updated.DrawAnnotations = a.prefs.DrawAnnotations
 				updated.Bindings = a.editorBindings()

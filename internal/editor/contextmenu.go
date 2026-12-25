@@ -312,24 +312,20 @@ func GlassPopoverMenuButtonOptions(t *ui.Theme, pg Page, base ...ui.PopoverMenuB
 	opts.Item = s.Of(s.Height(contextRowHeight), s.Radius(contextRowRadius), s.Padding(0, 10))
 	return opts
 }
-func GlassTextInput(el ui.Element, _ *ui.Theme, pg Page) ui.Element {
-	return GlassTextInputPage(el, func() Page { return pg })
+func GlassTextInput(el ui.Element, _ *ui.Theme, _ Page) ui.Element {
+	return GlassTextInputPage(el)
 }
 
-// GlassTextInputPage attaches a glass edit menu whose theme and paper look are
-// evaluated each time the menu opens.
-func GlassTextInputPage(el ui.Element, page func() Page) ui.Element {
+// GlassTextInputPage attaches a glass edit menu that takes the theme of the
+// page or dialog its field is on, as the labels in it do.
+func GlassTextInputPage(el ui.Element) ui.Element {
 	el.OnMenuPress(func(ui.Point) {
 		if !el.Focused() {
 			el.Focus(ui.FocusOptions{PreventScroll: true})
 		}
 	})
 	return el.PopoverMenu(func(m *ui.Menu) {
-		var pg Page
-		if page != nil {
-			pg = page()
-		}
-		m.Style(GlassPopoverMenuOptions(ui.Current().Theme(), pg), s.Width(204))
+		m.Style(uimenu.Panel(), s.Width(204))
 		DismissNativeIME()
 		m.EditItems()
 	})
@@ -424,7 +420,7 @@ func GlassColorMenuItem[I contentItem[I]](m itemMenu[I], fill s.Color, none bool
 			}
 			dot.Style(s.BorderWidth(w), s.BorderColor(func() s.Color {
 				if mc.Highlighted.Get() {
-					return uimenu.Highlight(ui.Current().Theme().Dark).OnFill.Alpha(over)
+					return uimenu.HighlightInk.Alpha(over)
 				}
 				return s.Palette.Text.Alpha(normal)
 			}))

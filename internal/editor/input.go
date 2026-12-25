@@ -158,6 +158,9 @@ func (e *Editor) input(ev canvasinput.Event, read func() string, write func(stri
 		e.clickSeq++
 		e.clickPoint = ui.Point{X: ev.X, Y: ev.Y}
 	}
+	// Shift extends from a text anchor only when the previous selection was
+	// text. A handle or deletion marker may retain a caret outside the table.
+	fromLine := e.tableSel.ok || e.tableHint.ok
 	if e.structuralPointer(ev) {
 		return true
 	}
@@ -244,6 +247,9 @@ func (e *Editor) input(ev canvasinput.Event, read func() string, write func(stri
 			if run, ok := e.annotationAt(at); ok && e.pointInTextRange(ev.X, ev.Y, run.start, run.end) {
 				e.openMarkPopover(at)
 			}
+		}
+		if fromLine {
+			ev.Mods &^= ui.Shift
 		}
 		e.startTextSelection(ev, at)
 		if ev.Clicks == 2 {
@@ -423,20 +429,24 @@ func (e *Editor) CopyPlainText() {
 }
 
 func (e *Editor) command(command string, read func() string, write func(string)) bool {
+	if (e.tableSel.ok || e.tableHint.ok) && (command == "undo" || command == "redo") {
+		if e.ReadOnly || (command == "undo" && !e.Engine.CanUndo()) || (command == "redo" && !e.Engine.CanRedo()) {
+			return true
+		}
+		e.tableSel = tableSelection{}
+	}
 	if e.tableSel.ok {
 		switch command {
 		case "copy", "copyPlain", "cut", "paste", "pasteAndMatchStyle":
 			// Clipboard commands have no row or column representation yet.
 			return true
-		case "undo", "redo":
-			if e.ReadOnly || (command == "undo" && !e.Engine.CanUndo()) || (command == "redo" && !e.Engine.CanRedo()) {
-				return true
-			}
-			e.tableSel = tableSelection{}
 		}
 	}
 	if e.tableHint.ok && command != "undo" && command != "redo" {
-		if command != "selectAll" && e.passiveTableHint() {
+		if e.passiveTableHint() {
+			if command == "selectAll" {
+				e.selectDocumentText()
+			}
 			return true
 		}
 		e.tableHint = tableSelection{}

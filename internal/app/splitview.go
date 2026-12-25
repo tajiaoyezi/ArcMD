@@ -570,22 +570,20 @@ func (a *App) splitDropTargetFor(target ui.Element, index int) {
 }
 
 func (a *App) splitSidebarRow(sp *space.Space, live bool) {
-	c := ui.Current()
-	t := spaceTheme(a.baseTheme(c), a.columnLook(sp))
 	s := a.session(sp.ID).split
 	if s == nil || len(s.panes) < 2 {
 		return
 	}
 	row := ui.Row().Key("split-row").Style(style.Height(a.sidebarRowHeight()), style.Padding(4), style.Gap(4), style.Radius(a.sidebarRowRadius()), style.Margin(2, 0, 4, 0))
 	if a.split == s {
-		row.Style(style.Background(glass(t)))
+		row.Style(style.Background(glassTone))
 	} else if live {
-		row.Style(style.Hover(style.Background(hoverFill(t))))
+		row.Style(style.Hover(style.Background(hoverTone)))
 	}
 	row.Children(func() {
 		for i, p := range slices.Clone(s.panes) {
 			if i > 0 {
-				ui.Box().Style(style.Width(1), style.Height(18), style.AlignSelf(style.Center), style.Background(separator(t)))
+				ui.Box().Style(style.Width(1), style.Height(18), style.AlignSelf(style.Center), style.Background(separatorTone))
 			}
 			name := i18n.T("新分屏")
 			if p.doc != nil {
@@ -596,7 +594,7 @@ func (a *App) splitSidebarRow(sp *space.Space, live bool) {
 				cell.Style(style.Cursor(style.CursorPointer))
 			}
 			if a.split == s && s.active == i {
-				cell.Style(style.Background(hoverFill(t)))
+				cell.Style(style.Background(hoverTone))
 			}
 			cell.Children(func() {
 				if p.doc != nil {

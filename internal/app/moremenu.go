@@ -62,11 +62,10 @@ func (a *App) moreMenu() {
 	trig.Style(s.Width(30), s.Height(30)).Style(s.Radius(8)).Style(s.Align(s.Center), s.Justify(s.Center)).Style(s.Cursor(s.CursorPointer)).
 		Label(i18n.T("更多")).Tooltip(i18n.T("更多"))
 	trig.Style(s.Dynamic(func() s.Attr {
-		th := ui.Current().Theme()
 		if open.Get() {
-			return s.Background(glass(th))
+			return s.Background(glassTone)
 		}
-		return s.Hover(s.Background(hoverFill(th)))
+		return s.Hover(s.Background(hoverTone))
 	}))
 	trig.Children(func() {
 		ui.Icon(iconEllipsis).Style(s.FontSize(16), s.TextColor(func() s.Color {

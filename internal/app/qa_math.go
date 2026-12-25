@@ -161,7 +161,7 @@ func qaInlineMathBox(key any, src string, fontSize float32, ink style.Color, fad
 	}
 
 	el.Draw(func(p *ui.Painter, r ui.Rect) {
-		t := ui.Current().Theme()
+		t := p.Theme()
 		alpha := float32(1)
 		if fade != nil {
 			at := p.Now()
@@ -240,7 +240,7 @@ func (a *App) qaMathBlockView(turn *qaTurn, b *qaBlock) {
 						style.NoShrink(true),
 					).Role(ui.RoleImage).Label(src)
 					canvas.Draw(func(p *ui.Painter, r ui.Rect) {
-						curTheme := ui.Current().Theme()
+						curTheme := p.Theme()
 						topPad := (r.H - (box.Ascent + box.Descent)) / 2
 						editor.PaintMathScaled(p, box, r.X+padX, r.Y+topPad+box.Ascent, 1, curTheme.Text, curTheme.Danger)
 					})

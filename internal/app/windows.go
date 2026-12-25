@@ -34,6 +34,9 @@ type windowHandle interface {
 type docWindow struct {
 	win windowHandle
 	doc *document
+	// paper is the theme of the window's page: that of the document's own
+	// space, which need not be the one the main window shows.
+	paper *ui.Signal[*ui.Theme]
 }
 
 // windowOf is the window showing the document at rel of the space with
@@ -252,6 +255,7 @@ func (a *App) windowView(w *docWindow) {
 		return a.documentTheme(dark)
 	}
 	paperTheme := ui.NewSignalFunc(paperFor(c.Theme()), func(x, y *ui.Theme) bool { return reflect.DeepEqual(x, y) })
+	w.paper = paperTheme
 	type themeKey struct {
 		rev  uint64
 		base *ui.Theme

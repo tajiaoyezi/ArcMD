@@ -918,7 +918,7 @@ func (a *App) sideGrip(f *sideFrame) ui.Element {
 	grip.Children(func() {
 		ui.Box().Style(
 			s.Width(bar(true)), s.Height(bar(false)), s.Radius(1.5), s.NoShrink(true),
-			s.Background(func() s.Color { a.watchModel(); return accentFill(a.look) }),
+			s.Background(a.accentNow),
 			s.Opacity(func() float32 {
 				a.watchModel()
 				if a.side.dragging || hovered.Get() || grip.FocusVisible() {

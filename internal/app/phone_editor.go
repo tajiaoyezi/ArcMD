@@ -174,7 +174,7 @@ func (p *phoneUI) editBar(d *document) {
 			p.modelChanged()
 		}).KeepFocus().Checked(active).Style(s.Background(func() s.Color {
 			if active() {
-				return glass(ui.Current().Theme())
+				return glassTone
 			}
 			return s.Transparent
 		}))
@@ -194,7 +194,7 @@ func (p *phoneUI) editBar(d *document) {
 		}).KeepFocus().Checked(active).Style(s.MinHeight(56), s.Radius(12), s.Padding(6, 2), s.Gap(4), s.Justify(s.Center),
 			s.Background(func() s.Color {
 				if active() {
-					return glass(ui.Current().Theme())
+					return glassTone
 				}
 				return s.Transparent
 			}))
@@ -245,7 +245,7 @@ func (p *phoneUI) editBar(d *document) {
 		}).KeepFocus().Expanded(expanded.Get).Style(s.Width(48), s.Height(48), s.NoShrink(true), s.Radius(24), s.Justify(s.Center),
 			s.Background(func() s.Color {
 				if expanded.Get() {
-					return glass(ui.Current().Theme())
+					return glassTone
 				}
 				return s.Transparent
 			}))

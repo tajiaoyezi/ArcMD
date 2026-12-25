@@ -58,7 +58,7 @@ func dbColorMenuItem(m *ui.Menu, dark bool, colorName string) *ui.MenuItem {
 			}
 			dot.Style(s.BorderWidth(border), s.BorderColor(func() s.Color {
 				if mc.Highlighted.Get() {
-					return uimenu.Highlight(ui.Current().Theme().Dark).OnFill.Alpha(highlighted)
+					return uimenu.HighlightInk.Alpha(highlighted)
 				}
 				return s.Palette.Text.Alpha(normal)
 			}))

@@ -136,7 +136,7 @@ func (a *App) bookOptionsFor(d *document) editor.BookOptions {
 	}
 	return editor.BookOptions{
 		Theme:           c.Theme(),
-		Page:            a.withMenuAccent(pageStyle(a.paperDark)),
+		Page:            a.withMenuAccent(pageStyle(a.paperDarkForDoc(d))),
 		Title:           d.title(),
 		Async:           a.win != nil,
 		FontSize:        a.prefs.ReadingSize(),

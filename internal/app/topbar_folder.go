@@ -108,7 +108,7 @@ func (a *App) topFolderTab(sp *space.Space, n *vault.Node, limit func() float32)
 					a.nodeMenu(m, sp, n)
 				})
 				tab.Children(func() {
-					folderGlyph(a.paperLook, false, holdsDoc)
+					folderGlyph(func() spaceLook { return a.paperLook }, false, holdsDoc)
 					ui.Text(n.Title()).Style(
 						s.FontSize(13),
 						s.FontWeight(500),
@@ -155,7 +155,7 @@ func (a *App) topFolderTab(sp *space.Space, n *vault.Node, limit func() float32)
 					a.nodeMenu(m, sp, n)
 				})
 				head.Children(func() {
-					folderGlyph(a.paperLook, true, false)
+					folderGlyph(func() spaceLook { return a.paperLook }, true, false)
 					ui.Text(n.Title()).Style(
 						s.FontSize(13),
 						s.FontWeight(600),
@@ -335,7 +335,7 @@ func (a *App) topSubfolderTreeButton(sp *space.Space, dir *vault.Node, label str
 	}
 	trig.Children(func() {
 		if !isOverflow {
-			folderGlyph(a.paperLook, open.Get(), holdsDoc, open.Get)
+			folderGlyph(func() spaceLook { return a.paperLook }, open.Get(), holdsDoc, open.Get)
 		}
 		ui.Text(label).Style(
 			s.FontSize(12.5),
@@ -459,7 +459,7 @@ func (a *App) renderTopSubtreeNodes(
 					chev = iconChevronDown
 				}
 				ui.Icon(chev).Style(s.FontSize(11), s.TextColor(t.TextMuted), s.NoShrink(true))
-				folderGlyph(a.look, isOpen, holdsDoc)
+				folderGlyph(func() spaceLook { return a.look }, isOpen, holdsDoc)
 				ui.Text(n.Title()).Style(
 					s.FontSize(13),
 					s.FontWeight(500),

@@ -1385,7 +1385,7 @@ func TestGlassMenuOpaqueUnderReduceTransparency(t *testing.T) {
 		})
 	}
 
-	// Non-Material GlassPopoverMenuOptions (used by GlassTextInputPage) must
+	// Non-Material GlassPopoverMenuOptions (used by drawn menu buttons) must
 	// also be opaque so text behind edit menus never bleeds through.
 	for _, tc := range []struct {
 		name  string

@@ -150,8 +150,10 @@ func TestTableDeleteLastRowHintHistory(t *testing.T) {
 	checkTableHint(t, e, id, true, 1)
 	tt.Key(ui.Cmd, ui.KeyZ)
 	tt.Frame()
-	if e.tableHint.ok || len(e.Doc.Blocks[1].Children) != 3 {
-		t.Fatal("undo retained marker")
+	// The marker follows the restored line, not the previous deletion gap.
+	checkTableHint(t, e, id, true, 2)
+	if len(e.Doc.Blocks[1].Children) != 3 {
+		t.Fatal("undo did not restore the last row")
 	}
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyZ)
 	tt.Frame()

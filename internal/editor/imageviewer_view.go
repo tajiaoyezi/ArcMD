@@ -570,6 +570,7 @@ func (v *ImageViewer) renderCropBars(page Page, updates *ui.Signal[uint64], open
 
 func (v *ImageViewer) renderStage(w, h float32, updates *ui.Signal[uint64], open *ui.Signal[bool], cache map[string]ImageResource) {
 	c := ui.Current()
+	dark := c.Theme().Dark
 	changed := func() { updates.Set(updates.Peek() + 1) }
 
 	canvas := ui.Box().Key("preview-canvas").
@@ -791,7 +792,7 @@ func (v *ImageViewer) renderStage(w, h float32, updates *ui.Signal[uint64], open
 					v.enterCrop(false)
 				}
 			case ui.KeyA:
-				v.enterAnnotate(c.Theme().Dark)
+				v.enterAnnotate(dark)
 			default:
 				return false
 			}
@@ -871,13 +872,13 @@ func (v *ImageViewer) renderStage(w, h float32, updates *ui.Signal[uint64], open
 
 		drawImage := func() {
 			p.Shadow(dst, 6, 0, 12, 34, 0, s.RGBA(0, 0, 0, 0.26))
-			if bitmap := v.bitmapFor(c.Theme().Dark); bitmap != nil {
+			if bitmap := v.bitmapFor(p.Theme().Dark); bitmap != nil {
 				if !annotating && awake && !reduceMotion {
 					res := ImageResource{Bitmap: bitmap, Frames: v.frames, Delays: v.delays, LoopCount: v.loopCount, LoadedAt: v.openedAt}
 					bitmap = res.playbackBitmap(p, bitmap)
 				}
 				p.Image(bitmap, dst, ui.Contain)
-			} else if svg := v.svgFor(c.Theme().Dark); svg != nil {
+			} else if svg := v.svgFor(p.Theme().Dark); svg != nil {
 				p.Image(svg, snapSVGRect(dst), ui.Contain)
 			}
 			if annotating {
@@ -887,7 +888,7 @@ func (v *ImageViewer) renderStage(w, h float32, updates *ui.Signal[uint64], open
 						paintAnnotationItem(p, v.ann.draft, ui.Point{X: dst.X, Y: dst.Y}, scale)
 					}
 				})
-				p.Border(dst, c.Theme().Accent.Alpha(0.55), 1, 2)
+				p.Border(dst, p.Theme().Accent.Alpha(0.55), 1, 2)
 			}
 		}
 
@@ -1212,7 +1213,7 @@ func (v *ImageViewer) renderViewBars(page Page, w, h float32, updates *ui.Signal
 					})
 				}
 				viewerIconBtn("viewer-annotate", iconPencil, i18n.T("批注"), i18n.T("批注")+" (A)", look, pal, false, false, func() {
-					if v.enterAnnotate(c.Theme().Dark) {
+					if v.enterAnnotate(t.Dark) {
 						changed()
 					}
 				})

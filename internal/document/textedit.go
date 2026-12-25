@@ -22,6 +22,7 @@ func (e *Engine) TextChangeSince(revision uint64) (TextChange, bool) {
 // Text-only history owns a copy of the affected runs. Structural transactions
 // retain full snapshots; neither representation aliases mutable document data.
 type historyEntry struct {
+	tableLine    *TableLineFocus
 	txID         uint64
 	state        Snapshot
 	blockID      string

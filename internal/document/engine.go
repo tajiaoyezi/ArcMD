@@ -43,7 +43,10 @@ type Engine struct {
 	preeditEnd           int
 	txListeners          []txListenerEntry
 	// OnChange schedules observers after a content or selection change.
-	OnChange           func()
+	OnChange func()
+	// CaptureTableLine records a structural selection that text offsets cannot
+	// represent. Only structural edits need this extra history context.
+	CaptureTableLine   func() *TableLineFocus
 	OnBeforeChange     func()
 	OnBeforeLeafChange func(id string, runs []Run)
 }
@@ -141,12 +144,16 @@ func (e *Engine) Edit(change func()) {
 	e.notifyBeforeChange()
 	beforeRev, beforeVer := e.revision, e.version
 	before := e.Capture()
+	var line *TableLineFocus
+	if e.CaptureTableLine != nil {
+		line = e.CaptureTableLine()
+	}
 	change()
 	dropStrayColors(e.Doc.Blocks)
 	if SameDocument(before.Doc, e.Doc) {
 		return
 	}
-	histID := e.recordUndo(historyEntry{state: before})
+	histID := e.recordUndo(historyEntry{state: before, tableLine: line})
 	e.version++
 	e.changed()
 	var afterDoc *Document
@@ -300,6 +307,7 @@ func (e *Engine) Undo() {
 	entry := e.undo[len(e.undo)-1]
 	redoEntry := e.captureHistory(entry.blockID)
 	redoEntry.txID = entry.txID
+	redoEntry.tableLine = entry.tableLine
 	if entry.hasEditRange {
 		redoEntry.hasEditRange = true
 		redoEntry.editStart = entry.editStart
@@ -348,6 +356,7 @@ func (e *Engine) Redo() {
 	entry := e.redo[len(e.redo)-1]
 	undoEntry := e.captureHistory(entry.blockID)
 	undoEntry.txID = entry.txID
+	undoEntry.tableLine = entry.tableLine
 	if entry.hasEditRange {
 		undoEntry.hasEditRange = true
 		undoEntry.editStart = entry.editStart

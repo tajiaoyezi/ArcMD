@@ -49,9 +49,10 @@ func (p *phoneUI) recentView() {
 	type listing struct {
 		size ui.Size
 		rev  uint64
+		dark bool
 	}
 	c := ui.Current()
-	modelView(p.App, func() listing { return listing{c.Size().Get(), p.sidebarRevision} }, func() {
+	modelView(p.App, func() listing { return listing{c.Size().Get(), p.sidebarRevision, p.docTheme.Dark} }, func() {
 		docs := p.recentDocuments()
 		if len(docs) == 0 {
 			libraryEmpty(iconLayers, i18n.T("这里还没有文档"), "")

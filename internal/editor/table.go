@@ -1423,8 +1423,8 @@ func (e *Editor) tableDeleteOrigin(id string) (string, bool) {
 func (e *Editor) deleteTableLine() {
 	sel := e.tableSel
 	original, visible := e.tableDeleteOrigin(sel.id)
-	e.tableSel, e.tableDanger = tableSelection{}, false
 	e.Engine.TableDeleteLines(sel.id, sel.rows, sel.indices())
+	e.tableSel, e.tableDanger = tableSelection{}, false
 	e.sync()
 	e.RequestFocus = true
 	e.focusAfterTableDelete(sel, original, visible)
@@ -1463,20 +1463,27 @@ func (e *Editor) focusAfterTableDelete(sel tableSelection, original string, visi
 
 // Recover the deleted lines from the surviving row or column IDs on
 // redo. A merged cell's anchor can be on a different line.
-func (e *Editor) restoreTableDeleteFocus(before *document.Document, original string, visible bool) {
+func (e *Editor) restoreTableDeleteFocus(before *document.Document, old *document.Block, original string, visible bool) {
 	e.tableHint = tableSelection{}
 	if e.tableCellSel.focusOnly {
 		e.clearTableCellSel()
 	}
+	// The caret captured for redo can be in another paragraph if the
+	// user clicked away before undo. Prefer the transaction's table.
 	leaf := e.Engine.LeafAt(e.Caret)
-	if leaf.Block.Kind != "cell" || e.Anchor != e.Caret {
-		return
+	if old == nil {
+		if leaf.Block.Kind != "cell" || e.Anchor != e.Caret {
+			return
+		}
+		old, _, _, _ = before.CellAt(leaf.Block.ID)
+		if old == nil || old.ID != leaf.Owner {
+			return
+		}
 	}
-	old, _, _, ok := before.CellAt(leaf.Block.ID)
-	if !ok || old.ID != leaf.Owner {
-		return
+	if leaf.Owner != old.ID || e.Anchor != e.Caret {
+		original, visible = "", false
 	}
-	table := e.Engine.BlockByID(leaf.Owner)
+	table := e.Engine.BlockByID(old.ID)
 	if table == nil || len(table.Children) == 0 {
 		return
 	}

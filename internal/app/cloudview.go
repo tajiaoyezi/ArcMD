@@ -37,7 +37,13 @@ type cloudView struct {
 func (a *App) cloudView(l *sideLayout, pal gitPalette) {
 	v := &cloudView{p: &a.cloud, space: a.state.ActiveSpace()}
 	v.sideView = a.newSideView(l, pal, func(time.Time) {}, func() {})
-	ui.Watch(func() int { a.watchModel(); return v.p.asks }, func(int, int) { v.readsAgain() })
+	asks := v.p.asks
+	ui.Watch(func() int { a.watchModel(); return v.p.asks }, func(now, _ int) {
+		if now != asks { // not for a panel that is made, as in other colors
+			asks = now
+			v.readsAgain()
+		}
+	})
 	l.lay = v.lay
 	v.titleRow()
 

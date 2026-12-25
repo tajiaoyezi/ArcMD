@@ -1421,7 +1421,7 @@ func (a *App) commentFloatingPopover(d *document) {
 		return
 	}
 	c := ui.Current()
-	pal := commentColors(a.paperDark, a.look)
+	colors := func() commentPalette { a.watchModel(); return commentColors(a.paperDark, a.look) }
 	winW, winH := c.Size().Peek().Width, c.Size().Peek().Height
 	pw := min(commentsPopoverWidth, max(0, winW-24))
 
@@ -1455,9 +1455,11 @@ func (a *App) commentFloatingPopover(d *document) {
 		}).Children(func() {
 			pop := ui.Column().Key("comment-floating-popover").Style(
 				s.Position(s.Absolute), s.Left(px), s.Width(pw), s.MaxHeight(maxHeight),
-				s.Radius(14), s.Background(pal.popoverBg),
-				s.BorderWidth(1), s.BorderColor(pal.popoverBorder),
-				s.Shadow(s.BoxShadow{X: 0, Y: 10, Blur: 28, Spread: -4, Color: pal.popoverShadow}),
+				s.Radius(14), s.BorderWidth(1),
+				s.Dynamic(func() s.Attr {
+					pal := colors()
+					return s.Of(s.Background(pal.popoverBg), s.BorderColor(pal.popoverBorder), s.Shadow(s.BoxShadow{X: 0, Y: 10, Blur: 28, Spread: -4, Color: pal.popoverShadow}))
+				}),
 				s.Overflow(s.Clip),
 				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true, Pose: true}),
 				s.Enter(s.Opacity(0.88), s.Scale(0.97), s.Y(4)),
@@ -1467,7 +1469,8 @@ func (a *App) commentFloatingPopover(d *document) {
 			} else {
 				pop.Style(s.Bottom(offset))
 			}
-			pop.Children(func() {
+			body := func() {
+				pal := ui.Untrack(colors)
 				if d.commentsComposing {
 					a.commentDraftCard(d, pal, true)
 					return
@@ -1522,7 +1525,9 @@ func (a *App) commentFloatingPopover(d *document) {
 						ui.Text(i18n.T("在侧栏查看全部")).Style(s.FontSize(11.5), s.FontWeight(500), s.TextColor(pal.accent))
 					})
 				})
-			})
+			}
+			// The popover stays in other colors, and what is typed in it.
+			pop.Children(func() { modelView(a, func() shade { return a.paperShade }, body) })
 		})
 	})
 }
@@ -1540,8 +1545,6 @@ func (a *App) commentsPanelTargetWidth(winW, docked float32) float32 {
 // chrome (46px DragWindow header, rounded 10px card, segmented Open/Resolved tabs).
 func (a *App) commentsPanel(d *document, targetW, shown func() float32) {
 	c := ui.Current()
-	t := c.Theme()
-	pal := commentColors(a.paperDark, a.look)
 	col := ui.Column().Key("comments-dock").Style(s.NoShrink(true), s.Overflow(s.Clip))
 	col.Style(s.Width(shown)).Hidden(func() bool { return shown() < .5 }).Children(func() {
 		if d == nil || !d.supportsComments() {
@@ -1575,7 +1578,7 @@ func (a *App) commentsPanel(d *document, targetW, shown func() float32) {
 
 			ui.Column().Key("comments-card").Style(
 				s.Grow(1), s.MinHeight(0), s.Radius(10),
-				s.Background(glass(t)),
+				s.Background(glassTone),
 				s.BorderWidth(1), s.BorderColor(s.Palette.Border.Alpha(0.35)),
 				s.Overflow(s.Clip),
 			).Children(func() {
@@ -1584,6 +1587,7 @@ func (a *App) commentsPanel(d *document, targetW, shown func() float32) {
 					filter      string
 					openCnt     int
 					resolvedCnt int
+					shade       shade
 				}
 				ui.DynamicOn(func() commentsFilterKey {
 					a.watchModel()
@@ -1596,8 +1600,10 @@ func (a *App) commentsPanel(d *document, targetW, shown func() float32) {
 						filter:      curFilter,
 						openCnt:     openCnt,
 						resolvedCnt: resolvedCnt,
+						shade:       a.shade,
 					}
 				}, func(st commentsFilterKey) {
+					pal := commentColors(a.paperDark, a.look)
 					ui.Box().Style(s.Padding(10, 12, 8, 12), s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.line)).Children(func() {
 						ui.Row().Style(
 							s.Height(30), s.Padding(2.5), s.Gap(2), s.Radius(8.5),
@@ -1641,72 +1647,80 @@ func (a *App) commentsPanel(d *document, targetW, shown func() float32) {
 					uiscroll.Attach(commentsScroll, uiscroll.Options{Vertical: true})
 				})
 				commentsScroll.Children(func() {
-					ui.Column().Style(s.Padding(10, 10, 14, 10), s.Gap(10)).Children(func() {
-						ui.DynamicOn(func() *editor.CommentSelection {
-							a.watchModel()
-							if d.commentsComposing && !d.commentsPopoverOpen {
-								return d.commentsDraftSel
-							}
-							return nil
-						}, func(sel *editor.CommentSelection) {
-							if sel != nil {
-								a.commentDraftCard(d, pal, false)
-							}
-						})
-
-						ui.Show(func() bool {
-							a.watchModel()
-							return d.commentsErr != nil
-						}, func() {
-							ui.Textf(i18n.T("批注同步异常：%v"), d.commentsErr).Style(s.FontSize(11.5), s.TextColor(pal.warnText))
-						})
-
-						idsSig := ui.NewMemoFunc(func() []string {
-							a.watchModel()
-							return append([]string(nil), a.visibleThreadIDs(d)...)
-						}, func(a, b []string) bool {
-							if len(a) != len(b) {
-								return false
-							}
-							for i := range a {
-								if a[i] != b[i] {
-									return false
-								}
-							}
-							return true
-						})
-
-						ui.For(idsSig, func(id string) string { return id }, func(threadID string) {
-							a.commentThreadView(d, threadID, false, pal)
-						})
-
-						ui.DynamicOn(func() string {
-							a.watchModel()
-							if d.commentsComposing || len(a.visibleThreadIDs(d)) != 0 {
-								return ""
-							}
-							if d.commentsFilter == "resolved" {
-								return "resolved"
-							}
-							return "open"
-						}, func(emptyKind string) {
-							if emptyKind == "" {
-								return
-							}
-							ui.Column().Style(s.Padding(44, 16), s.Gap(8), s.Align(s.Center)).Children(func() {
-								ui.Icon(iconMessageSquareText).Style(s.FontSize(22), s.TextColor(pal.muted.Alpha(0.55)))
-								emptyTitle := i18n.T("暂无未解决批注")
-								emptyHint := i18n.T("选中正文文字后点击批注按钮即可添加")
-								if emptyKind == "resolved" {
-									emptyTitle = i18n.T("暂无已解决批注")
-									emptyHint = i18n.T("解决批注后会归档在这里")
-								}
-								ui.Text(emptyTitle).Style(s.FontSize(13), s.FontWeight(500), s.TextColor(pal.subtle))
-								ui.Text(emptyHint).Style(s.FontSize(11.5), s.TextColor(pal.muted))
-							})
-						})
-					})
+					modelView(a, a.currentShade, func() { a.commentCards(d) })
 				})
+			})
+		})
+	})
+}
+
+// commentCards are the panel's draft and threads. The scroll view around
+// them stays, and with it the reader's place, when they are built anew in
+// another shade.
+func (a *App) commentCards(d *document) {
+	pal := commentColors(a.paperDark, a.look)
+	ui.Column().Style(s.Padding(10, 10, 14, 10), s.Gap(10)).Children(func() {
+		ui.DynamicOn(func() *editor.CommentSelection {
+			a.watchModel()
+			if d.commentsComposing && !d.commentsPopoverOpen {
+				return d.commentsDraftSel
+			}
+			return nil
+		}, func(sel *editor.CommentSelection) {
+			if sel != nil {
+				a.commentDraftCard(d, pal, false)
+			}
+		})
+
+		ui.Show(func() bool {
+			a.watchModel()
+			return d.commentsErr != nil
+		}, func() {
+			ui.Textf(i18n.T("批注同步异常：%v"), d.commentsErr).Style(s.FontSize(11.5), s.TextColor(pal.warnText))
+		})
+
+		idsSig := ui.NewMemoFunc(func() []string {
+			a.watchModel()
+			return append([]string(nil), a.visibleThreadIDs(d)...)
+		}, func(a, b []string) bool {
+			if len(a) != len(b) {
+				return false
+			}
+			for i := range a {
+				if a[i] != b[i] {
+					return false
+				}
+			}
+			return true
+		})
+
+		ui.For(idsSig, func(id string) string { return id }, func(threadID string) {
+			a.commentThreadView(d, threadID, false, pal)
+		})
+
+		ui.DynamicOn(func() string {
+			a.watchModel()
+			if d.commentsComposing || len(a.visibleThreadIDs(d)) != 0 {
+				return ""
+			}
+			if d.commentsFilter == "resolved" {
+				return "resolved"
+			}
+			return "open"
+		}, func(emptyKind string) {
+			if emptyKind == "" {
+				return
+			}
+			ui.Column().Style(s.Padding(44, 16), s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Icon(iconMessageSquareText).Style(s.FontSize(22), s.TextColor(pal.muted.Alpha(0.55)))
+				emptyTitle := i18n.T("暂无未解决批注")
+				emptyHint := i18n.T("选中正文文字后点击批注按钮即可添加")
+				if emptyKind == "resolved" {
+					emptyTitle = i18n.T("暂无已解决批注")
+					emptyHint = i18n.T("解决批注后会归档在这里")
+				}
+				ui.Text(emptyTitle).Style(s.FontSize(13), s.FontWeight(500), s.TextColor(pal.subtle))
+				ui.Text(emptyHint).Style(s.FontSize(11.5), s.TextColor(pal.muted))
 			})
 		})
 	})

@@ -131,8 +131,7 @@ func (f *spaceForm) openIconPicker() {
 
 // iconPicker is anchored above the space switcher, or below a new draft's icon.
 func (a *App) iconPicker(f *spaceForm, anchor ui.Element) {
-	c := ui.Current()
-	fill, _, rim := spaceEditorSurface(f.theme, c.Theme().Dark)
+	dark := ui.Current().Theme().Dark
 	open := ui.NewSignal(f.iconsOpen)
 	f.picker.open = open
 	ui.OnCleanup(func() {
@@ -164,7 +163,14 @@ func (a *App) iconPicker(f *spaceForm, anchor ui.Element) {
 		panel.Key("space-icons").OverlayShortcut(0, ui.KeyEscape, func() { open.Set(false) })
 		a.observeModel(panel)
 		panel.Style(s.Width(pickerW)).Style(s.Height(310)).Style(s.Padding(10, 10, 8, 10)).Style(s.Radius(18)).
-			Style(ui.GradientFill(fill)).Style(s.BorderWidth(0.5), s.BorderColor(rim)).Style(s.Shadow(s.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: black.Alpha(0.20)})).
+			Style(s.Dynamic(func() s.Attr {
+				a.watchModel()
+				if a.chromeTheme != nil {
+					dark = a.chromeTheme.Dark
+				}
+				fill, _, rim := spaceEditorSurface(f.theme, dark)
+				return s.Of(ui.GradientFill(fill), s.BorderColor(rim))
+			})).Style(s.BorderWidth(0.5)).Style(s.Shadow(s.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: black.Alpha(0.20)})).
 			Role(ui.RoleDialog).Label(i18n.T("选择空间图标"))
 		tab := ui.NewSignal(f.picker.symbols)
 		panel.Children(func() {
@@ -186,6 +192,7 @@ func (a *App) iconPicker(f *spaceForm, anchor ui.Element) {
 				tail.MoveTo(x-9, r.Y+r.H-1)
 				tail.LineTo(x, r.Y+r.H+9)
 				tail.LineTo(x+9, r.Y+r.H-1)
+				fill, _, _ := spaceEditorSurface(f.theme, dark)
 				p.FillPath(&tail, fill.To)
 			})
 		}

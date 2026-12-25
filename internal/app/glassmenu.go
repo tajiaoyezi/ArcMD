@@ -43,7 +43,7 @@ func (a *App) menuButton(build func(*editor.PopupMenu), base ...ui.PopoverMenuBu
 
 func (a *App) iconMenuButton(key string, icon *ui.SVG, label, tip string, disabled bool, build func(*editor.PopupMenu), base ...ui.PopoverMenuButtonOptions) ui.Element {
 	b := a.menuButton(build, base...)
-	return styleIconButton(b, ui.Untrack(func() *ui.Theme { return ui.Current().Theme() }), key, icon, label, tip, disabled)
+	return styleIconButtonInk(b, style.Palette.Text, style.Hover(style.Background(hoverTone)), key, icon, label, tip, disabled)
 }
 
 func menuItem(m *editor.PopupMenu, icon *ui.SVG, label string) *editor.PopupItem {
@@ -69,7 +69,7 @@ func submenuItem(m *editor.PopupMenu, icon *ui.SVG, label string, build func(*ed
 }
 
 func (a *App) glassInput(el ui.Element) ui.Element {
-	return editor.GlassTextInputPage(el, func() editor.Page { return a.pageStyle(ui.Current().Theme().Dark) })
+	return editor.GlassTextInputPage(el)
 }
 
 func (a *App) textInput(value *string) *ui.TextInputElement {

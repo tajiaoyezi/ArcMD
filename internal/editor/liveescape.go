@@ -82,12 +82,20 @@ func (e *Editor) Undo() {
 	rev, s := e.Revision(), e.escapes
 	// OnChange compacts the live offsets in place.
 	s.offsets = slices.Clone(s.offsets)
+	// Canceling IME preedit changes the revision without consuming an undo entry.
+	var line *document.TableLineFocus
+	if !e.Composing() {
+		line = e.Engine.HistoryTableLine(false)
+	}
 	e.Buffer.Undo()
 	if e.tableHint.ok && rev != e.Revision() {
 		e.tableHint = tableSelection{}
 	}
 	if e.tableCellSel.focusOnly && rev != e.Revision() {
 		e.clearTableCellSel()
+	}
+	if line != nil && rev != e.Revision() {
+		e.restoreTableLine(line)
 	}
 	c, ok := e.TextChangeSince(rev)
 	if !ok || c.ID != s.blockID || len(c.Before) != len(c.After) || e.Caret <= c.Start {
@@ -104,9 +112,17 @@ func (e *Editor) Redo() {
 	before := e.Doc
 	owner := e.Engine.LeafAt(e.Caret).Owner
 	original, visible := e.tableDeleteOrigin(owner)
+	line := e.Engine.HistoryTableLine(true)
+	var oldTable *document.Block
+	if line != nil {
+		oldTable = e.Engine.BlockByID(line.TableID)
+	}
 	e.Buffer.Redo()
 	if before != e.Doc {
-		e.restoreTableDeleteFocus(before, original, visible && owner == e.Engine.LeafAt(e.Caret).Owner)
+		e.restoreTableDeleteFocus(before, oldTable, original, visible && owner == e.Engine.LeafAt(e.Caret).Owner)
+		if line != nil && !e.tableHint.ok {
+			e.restoreTableLine(line)
+		}
 	}
 	c, ok := e.TextChangeSince(rev)
 	if !ok || pending <= c.Start || pending != e.Caret || len(c.Before) != len(c.After) || c.ID != e.escapes.blockID {

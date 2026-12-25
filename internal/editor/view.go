@@ -1159,6 +1159,7 @@ func newEditorWithBuffer(buf *Buffer) *Editor {
 	// The color button starts out as a yellow highlighter.
 	e := &Editor{Buffer: buf, cache: make(map[string]cachedShape), images: make(map[string]ImageResource), lastAnnotation: "wavy",
 		wiki: wikiState{dismissed: -1}, complete: completion{dismissed: -1}}
+	buf.CaptureTableLine = e.captureTableLine
 	buf.OnChange = func() {
 		e.trackLiveEscapes()
 		e.RefreshResources()

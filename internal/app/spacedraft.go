@@ -16,9 +16,8 @@ import (
 // spaceNameField occupies the title's original bounds. Enter or blur
 // commits a nonempty name; Escape restores the saved name.
 func (a *App) spaceNameField(f *spaceForm) {
-	c := ui.Current()
 	in := uimenu.RenameInput(&f.name, a.submitSpace, a.finishSpaceEdit, a.cancelSpaceForm)
-	in.AutoFocus().Key("space-name-input").Label(i18n.T("空间名称")).Style(s.Grow(1), s.MinWidth(0), s.Height(30), s.Margin(0, 0, 0, 5), s.Padding(2, 0), s.FontSize(13), s.FontWeight(600), s.Radius(5), s.Background(field(c.Theme())), s.BorderWidth(0))
+	in.AutoFocus().Key("space-name-input").Label(i18n.T("空间名称")).Style(s.Grow(1), s.MinWidth(0), s.Height(30), s.Margin(0, 0, 0, 5), s.Padding(2, 0), s.FontSize(13), s.FontWeight(600), s.Radius(5), s.Background(fieldTone), s.BorderWidth(0))
 	in.SetTextSelection(0, utf8.RuneCountInString(f.name))
 }
 
@@ -29,8 +28,6 @@ func (a *App) spaceNameField(f *spaceForm) {
 // up. The whole column anchors the theme card, which floats beside the
 // sidebar at its middle, so presses in the column do not dismiss it.
 func (a *App) spaceDraft(f *spaceForm) {
-	c := ui.Current()
-	t := c.Theme()
 	ui.Shortcut(0, ui.KeyEscape, func() {
 		if !f.iconsOpen {
 			a.cancelSpaceForm()
@@ -41,9 +38,9 @@ func (a *App) spaceDraft(f *spaceForm) {
 	// tile is a filled box of the draft's fields, a little brighter under
 	// the pointer when it acts.
 	tile := func(e ui.Element, acts bool) ui.Element {
-		e.Style(s.Height(fieldH)).Style(s.Radius(fieldR)).Style(s.Background(field(t)))
+		e.Style(s.Height(fieldH)).Style(s.Radius(fieldR)).Style(s.Background(fieldTone))
 		if acts {
-			e.Style(s.Hover(s.Background(field(t).Mix(hoverFill(t), 0.6))))
+			e.Style(s.Hover(s.Background(fieldHoverTone)))
 		}
 		return e
 	}
@@ -64,9 +61,9 @@ func (a *App) spaceDraft(f *spaceForm) {
 			icon.Style(s.Dynamic(func() s.Attr {
 				a.watchModel()
 				if f.iconsOpen {
-					return s.Background(hoverFill(ui.Current().Theme()))
+					return s.Background(hoverTone)
 				}
-				return s.Hover(s.Background(hoverFill(ui.Current().Theme())))
+				return s.Hover(s.Background(hoverTone))
 			}))
 			icon.Draw(func(p *ui.Painter, r ui.Rect) {
 				if f.icon == "" && f.symbol == "" {
@@ -111,9 +108,9 @@ func (a *App) spaceDraft(f *spaceForm) {
 			tile(ui.Row().Key("draft-folder-row"), false).Style(s.Padding(0, 5, 0, 12)).Style(s.Gap(8)).Style(s.Align(s.Center)).Children(func() {
 				ui.Text(i18n.T("文件夹")).Style(s.FontSize(13), s.TextColor(s.Palette.Text), s.NoShrink(true))
 				ui.Spacer()
-				pill := ui.Row().Key("draft-folder").Style(s.Height(fieldH-12), s.MinWidth(0), s.Shrink(1), s.Padding(0, 10, 0, 10), s.Gap(5), s.Radius(8), s.Align(s.Center), s.Cursor(s.CursorPointer), s.Background(hoverFill(t))).Focusable().Role(ui.RoleButton).
+				pill := ui.Row().Key("draft-folder").Style(s.Height(fieldH-12), s.MinWidth(0), s.Shrink(1), s.Padding(0, 10, 0, 10), s.Gap(5), s.Radius(8), s.Align(s.Center), s.Cursor(s.CursorPointer), s.Background(hoverTone)).Focusable().Role(ui.RoleButton).
 					Label(i18n.T("选择文件夹…")).Tooltip(shortPath(root) + " · " + i18n.T("点击更改或选择已有文件夹"))
-				pill.Style(s.Hover(s.Background(hoverFill(t).Mix(t.Text, 0.08))))
+				pill.Style(s.Hover(s.Background(pillHoverTone)))
 				pill.Children(func() {
 					ui.Icon(iconFolder).Style(s.FontSize(13), s.TextColor(s.Palette.Accent), s.NoShrink(true))
 					ui.Text(filepath.Base(root)).Style(s.FontSize(12), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
@@ -138,7 +135,7 @@ func (a *App) spaceDraft(f *spaceForm) {
 				})
 			} else {
 				info := f.folderInfo
-				ui.Column().Key("draft-folder-info").Style(s.Radius(fieldR), s.Background(field(t)), s.Padding(9, 11), s.Gap(6)).Children(func() {
+				ui.Column().Key("draft-folder-info").Style(s.Radius(fieldR), s.Background(fieldTone), s.Padding(9, 11), s.Gap(6)).Children(func() {
 					ui.Text(shortPath(root)).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).Tooltip(root)
 					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 						if info.existingSpace != nil {
@@ -167,7 +164,7 @@ func (a *App) spaceDraft(f *spaceForm) {
 							Role(ui.RoleCheckBox).Checked(f.externalHistory).
 							Label(i18n.T("历史记录外置（不写入 .arcmd）")).
 							Tooltip(i18n.T("版本历史保存在 ArcMD 数据目录，不修改共享文件夹或 Git 仓库"))
-						extRow.Style(s.Hover(s.Background(hoverFill(t))))
+						extRow.Style(s.Hover(s.Background(hoverTone)))
 						extRow.Children(func() {
 							box := ui.Box().Style(s.Width(15), s.Height(15)).Style(s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true))
 							if f.externalHistory {
@@ -189,10 +186,14 @@ func (a *App) spaceDraft(f *spaceForm) {
 
 		})
 		theme := tile(ui.Box().Key("space-theme"), true).Style(s.Align(s.Center), s.Justify(s.Center)).Style(s.Cursor(s.CursorPointer)).Focusable().
-			Role(ui.RoleButton).Label(i18n.T("编辑主题")).Expanded(f.cardOpen)
-		if f.cardOpen {
-			theme.Style(s.Background(field(t).Mix(t.Accent, 0.12)))
-		}
+			Role(ui.RoleButton).Label(i18n.T("编辑主题")).Expanded(func() bool { a.watchModel(); return f.cardOpen })
+		theme.Style(s.Background(func() s.Color {
+			a.watchModel()
+			if t := a.chromeTheme; f.cardOpen && t != nil {
+				return field(t).Mix(t.Accent, 0.12)
+			}
+			return fieldTone
+		}))
 		theme.Children(func() { ui.Text(i18n.T("编辑主题")).Style(s.FontSize(13), s.TextColor(s.Palette.Text)) })
 		theme.OnClick(func() {
 			f.cardOpen = !f.cardOpen

@@ -282,18 +282,40 @@ func dateCellPopover(
 		now = time.Now()
 	}
 
-	commitDate := func() {
+	commitDate := func() bool {
 		start := strings.TrimSpace(st.EditDateStart)
 		end := ""
 		if st.EditDateHasEnd {
 			end = strings.TrimSpace(st.EditDateEnd)
 		}
 		if start == "" {
-			st.setCellAndNotify(rec.ID, prop.ID, database.EmptyValue(), opts)
-			return
+			return st.setCellAndNotify(rec.ID, prop.ID, database.EmptyValue(), opts)
 		}
 		val := database.DateRangeValue(start, end, st.EditDateIncludeTime)
-		st.setCellAndNotify(rec.ID, prop.ID, val, opts)
+		return st.setCellAndNotify(rec.ID, prop.ID, val, opts)
+	}
+
+	date := ui.NewSignal(st.EditDateCursor)
+	// Start navigation from the active endpoint, including after manual entry.
+	syncCalendar := func(value string, end bool) {
+		st.EditDateEditingEnd = end
+		if day, _, ok := database.ParseDateString(value, now.Location()); ok {
+			st.EditDateCursor = day
+			date.Set(day)
+		}
+	}
+	bindDateField := func(input *ui.TextInputElement, value *string, end bool) {
+		input.OnFocus(func(focused bool) {
+			if focused {
+				syncCalendar(*value, end)
+			}
+		})
+		// Tab can move straight to the calendar without submitting the field.
+		input.OnChange(func() { syncCalendar(*value, end) })
+		input.OnSubmit(func() {
+			syncCalendar(*value, end)
+			commitDate()
+		})
 	}
 
 	ui.Column().Key("date-pop").Style(style.Width(272), style.Gap(8), style.Padding(6)).Children(func() {
@@ -302,37 +324,49 @@ func dateCellPopover(
 			startIn.
 				Placeholder("YYYY-MM-DD").Label(i18n.T("开始日期")).
 				Style(style.Grow(1), style.MinWidth(0), style.Height(28), style.Padding(2, 8), style.Radius(6), style.Background(pal.Surface), style.TextColor(pal.Text))
-			if startIn.Focused() {
-				st.EditDateEditingEnd = false
-			}
-			startIn.OnSubmit(func() {
-				commitDate()
-			})
+			bindDateField(startIn, &st.EditDateStart, false)
 			if st.EditDateHasEnd {
 				ui.Text("→").Style(style.FontSize(12), style.TextColor(pal.TextMuted))
 				endIn := uimenu.TextInput(&st.EditDateEnd)
 				endIn.
 					Placeholder("YYYY-MM-DD").Label(i18n.T("结束日期")).
 					Style(style.Grow(1), style.MinWidth(0), style.Height(28), style.Padding(2, 8), style.Radius(6), style.Background(pal.Surface), style.TextColor(pal.Text))
-				if endIn.Focused() {
-					st.EditDateEditingEnd = true
-				}
-				endIn.OnSubmit(func() {
-					commitDate()
-				})
+				bindDateField(endIn, &st.EditDateEnd, true)
 			}
 		})
 
-		date := ui.NewSignal(st.EditDateCursor)
-		cal := ui.Calendar(date).Key("date-cal").OnChange(func() { st.EditDateCursor = date.Peek() })
-		cal.OnChange(func() {
-			chosen := st.EditDateCursor.Format("2006-01-02")
+		// MyGo runs our key handler before the calendar chooses the day.
+		// Only keyboard confirmation should dismiss the popover.
+		confirmKey := false
+		cal := ui.Calendar(date).Browse()
+		cal.Key("date-cal").OnKey(func(ev ui.KeyEvent) bool {
+			confirmKey = ev.Mods == 0 && (ev.Key == ui.KeyEnter || ev.Key == ui.KeySpace)
+			return false
+		})
+		cal.OnChoose(func(day time.Time) {
+			closeAfter := confirmKey
+			confirmKey = false
+			target := &st.EditDateStart
 			if st.EditDateHasEnd && st.EditDateEditingEnd {
-				st.EditDateEnd = chosen
-			} else {
-				st.EditDateStart = chosen
+				target = &st.EditDateEnd
 			}
-			commitDate()
+			// Keep a typed time when confirming the same calendar day.
+			st.EditDateCursor = day
+			typed, _, ok := database.ParseDateString(*target, now.Location())
+			if !ok || typed.Format(time.DateOnly) != day.Format(time.DateOnly) {
+				*target = day.Format(time.DateOnly)
+			}
+			// The calendar follows unsaved input. Only the stored range can
+			// tell us whether this choice has already been committed.
+			saved := rec.ValueFor(prop).Date
+			if strings.TrimSpace(st.EditDateStart) != saved.Start || strings.TrimSpace(st.EditDateEnd) != saved.End {
+				if !commitDate() {
+					return
+				}
+			}
+			if closeAfter {
+				st.CloseCellPopoverToTable()
+			}
 		})
 
 		ui.Row().Style(style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
@@ -342,6 +376,7 @@ func dateCellPopover(
 			sw.OnChange(func() {
 				if !st.EditDateHasEnd {
 					st.EditDateEnd = ""
+					syncCalendar(st.EditDateStart, false)
 				} else if st.EditDateEnd == "" {
 					st.EditDateEnd = st.EditDateStart
 				}

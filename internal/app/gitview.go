@@ -1304,7 +1304,7 @@ func gitCommitWord() string {
 func (v *gitView) commitButton() {
 	a, p := v.a, v.p
 	t := ui.Untrack(v.c.Theme)
-	look := a.look
+	look := a.paperLook // as button's
 	look.Dark = t.Dark
 	pal := settingsColors(t, look)
 	const r = float32(8.5)

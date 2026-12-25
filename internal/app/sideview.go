@@ -206,9 +206,9 @@ func (a *App) sideTheme() *ui.Theme {
 }
 
 // inSpaceColor makes what has the color of the space, and makes it anew as
-// that changes: on the way to another space, or while the theme is edited.
+// that changes: in another space, or while the theme is edited.
 func (a *App) inSpaceColor(build func()) {
-	ui.DynamicOn(func() s.Color { a.watchModel(); return accentFill(a.look) }, func(s.Color) { build() })
+	modelView(a, func() shade { return a.paperShade }, build)
 }
 
 // swaps shows a text that comes in anew whenever it changes.
@@ -729,7 +729,7 @@ func (v *sideView) autoCount(m *docMerge) {
 // primary gives a menu's button the look of a primary button.
 func (v *sideView) primary(b ui.Element, label string) ui.Element {
 	t := ui.Untrack(v.c.Theme)
-	look := v.a.look
+	look := v.a.paperLook // as button's
 	look.Dark = t.Dark
 	pal := settingsColors(t, look)
 	const r = float32(8.5)
@@ -960,7 +960,7 @@ func (a *App) paintSideBadge(dark bool, get func() gitBadge) {
 			dot(pal.failed)
 		case gitBadgeChanges, gitBadgeConflicts:
 			ink := white
-			bg := func() s.Color { a.watchModel(); return accentFill(a.look) }
+			bg := a.accentNow
 			if b.kind == gitBadgeConflicts {
 				ink, bg = pal.badgeInk, func() s.Color { return pal.badge }
 			}

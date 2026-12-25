@@ -326,13 +326,14 @@ func (a *App) libraryView(width float32) {
 				page     libraryPage
 				dark     bool
 				darkness int
+				shade    shade
 			}
 			ui.DynamicOn(func() pageState {
 				a.watchModel()
 				if l.page == libSpaces {
 					return pageState{page: libSpaces}
 				}
-				return pageState{l.page, a.look.Dark, int(a.look.darkness*100 + 0.5)}
+				return pageState{l.page, a.look.Dark, int(a.look.darkness*100 + 0.5), a.shade}
 			}, func(s pageState) {
 				switch s.page {
 				case libSpaces:
