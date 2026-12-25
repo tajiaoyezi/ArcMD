@@ -746,7 +746,7 @@ func (r *cloudRoot) read(ctx context.Context) cloudSpace {
 		listed[f.Path] = true
 	}
 	for _, f := range files {
-		if rel, ok := parseConflictCopyPath(f.Path); ok && listed[rel] && !waits[f.Path] {
+		if rel, ok := copiedFrom(&r.Space, f.Path); ok && listed[rel] && !waits[f.Path] {
 			cf := persistedConflict{SpaceID: r.ID, SpaceName: r.Name, Path: rel, ConflictCopyPath: f.Path}
 			out.copies = append(out.copies, cf)
 			decide(cf)
@@ -1088,9 +1088,14 @@ func (a *App) syncedConflicts() []persistedConflict {
 		p.checked = true
 		for _, sp := range a.state.Spaces {
 			if known, ok := p.spaces[sp.ID]; ok && len(known.copies) > 0 {
-				known.copies = slices.DeleteFunc(slices.Clone(known.copies), func(cf persistedConflict) bool {
-					return !fileThere(sp, cf.Path) || !fileThere(sp, cf.ConflictCopyPath)
-				})
+				was := known.copies
+				known.copies = nil
+				for _, cf := range was {
+					if rel, ok := copiedFrom(sp, cf.ConflictCopyPath); ok {
+						cf.Path = rel
+						known.copies = append(known.copies, cf)
+					}
+				}
 				p.spaces[sp.ID] = known
 			}
 		}
@@ -1114,9 +1119,12 @@ func (a *App) syncedConflicts() []persistedConflict {
 func (a *App) cloudCopied(files []plugin.SpaceFileKey) {
 	p := &a.cloud
 	for _, f := range files {
-		rel, ok := parseConflictCopyPath(f.Path)
 		sp := a.state.Get(f.SpaceID)
-		if !ok || sp == nil || !fileThere(sp, rel) || !fileThere(sp, f.Path) {
+		if sp == nil {
+			continue
+		}
+		rel, ok := copiedFrom(sp, f.Path)
+		if !ok {
 			continue
 		}
 		known := p.spaces[sp.ID]
@@ -1132,11 +1140,22 @@ func (a *App) cloudCopied(files []plugin.SpaceFileKey) {
 	}
 }
 
-func fileThere(sp *space.Space, rel string) bool {
-	full, err := vault.Resolve(sp.Root, rel)
-	if err != nil {
-		return false
+// copiedFrom returns the file of sp that the file rel is a conflict copy of,
+// while both are there. Its case may have changed since: it is returned as the
+// disk spells it. The external space is in no sync, which makes the copies.
+func copiedFrom(sp *space.Space, rel string) (string, bool) {
+	from, ok := parseConflictCopyPath(rel)
+	if !ok || sp.IsExternal() {
+		return "", false
 	}
-	info, err := os.Stat(full)
-	return err == nil && info.Mode().IsRegular()
+	for _, rel := range []string{rel, from} {
+		full, err := vault.Resolve(sp.Root, rel)
+		if err != nil {
+			return "", false
+		}
+		if info, err := os.Stat(full); err != nil || !info.Mode().IsRegular() {
+			return "", false
+		}
+	}
+	return vault.Spelling(sp.Root, from), true
 }

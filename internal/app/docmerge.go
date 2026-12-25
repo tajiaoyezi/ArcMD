@@ -172,18 +172,9 @@ func (a *App) cloudConflictOf(d *document) (persistedConflict, bool) {
 			return it, true
 		}
 	}
-	rel, ok := parseConflictCopyPath(d.rel)
+	rel, ok := copiedFrom(d.space, d.rel)
 	if !ok {
 		return persistedConflict{}, false
-	}
-	if a.residentDocument(d.space.ID, rel) == nil {
-		full, err := vault.Resolve(d.space.Root, rel)
-		if err != nil {
-			return persistedConflict{}, false
-		}
-		if info, err := os.Stat(full); err != nil || !info.Mode().IsRegular() {
-			return persistedConflict{}, false
-		}
 	}
 	return persistedConflict{SpaceID: d.space.ID, SpaceName: d.space.Name, Path: rel, ConflictCopyPath: d.rel}, true
 }

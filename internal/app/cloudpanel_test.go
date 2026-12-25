@@ -1152,6 +1152,75 @@ func TestCloudSecondCopy(t *testing.T) {
 	}
 }
 
+// TestCloudCopyOfANameInOtherCase checks that a copy is offered beside its
+// document where the disk ignores case, whether the panel is open or not.
+func TestCloudCopyOfANameInOtherCase(t *testing.T) {
+	d := newCloudDemo(t)
+	d.a.trashFile = os.Remove
+	const kept = "Journal/notes (冲突副本 2026-10-15 1001).md"
+	d.write("Journal/Notes.md", mergeDemoMinutes[1])
+	if _, err := os.Stat(filepath.Join(d.root, "Journal", "notes.md")); err != nil {
+		t.Skip("this disk has both")
+	}
+	d.sync()
+	d.write(kept, mergeDemoMinutes[2])
+	d.a.cloudCopied([]plugin.SpaceFileKey{{SpaceID: d.here(), Path: kept}})
+	asks := func(when, rel string) conflict {
+		t.Helper()
+		waits := d.a.cloudConflicts()
+		if len(waits) != 1 || waits[0].rel != rel || waits[0].cloud.ConflictCopyPath != kept {
+			t.Fatalf("%s: got %+v", when, waits)
+		}
+		for _, open := range []string{rel, kept} {
+			d.a.refreshTree()
+			d.a.open(open)
+			settleMerge(d.tt)
+			if c, ok := d.a.conflictOf(d.a.doc); !ok || c.rel != rel || c.copy != (open == kept) {
+				t.Fatalf("%s, over %q: got %+v", when, open, c)
+			}
+		}
+		return waits[0]
+	}
+	asks("with the panel closed", "Journal/Notes.md")
+	d.show()
+	asks("with the panel open", "Journal/Notes.md")
+	if files := d.files(d.here()); len(files) != 0 {
+		t.Fatalf("the panel lists %+v", files)
+	}
+	d.a.closeCloudPanel()
+	settleGit(d.tt)
+	d.moves("Journal/Notes.md", "Journal/NOTES.md")
+	d.a.openConflict(asks("renamed since", "Journal/NOTES.md"))
+	settleMerge(d.tt)
+	for len(d.merge().left()) > 0 {
+		d.tap("采用云端")
+	}
+	d.tap("完成合并")
+	settleGit(d.tt)
+	if got := d.read("Journal/NOTES.md"); got != mergeDemoMinutes[2] || d.exists(kept) || len(d.a.cloudConflicts()) != 0 {
+		t.Fatalf("got %q, the copy is there: %v", got, d.exists(kept))
+	}
+}
+
+// TestCloudCopyAmongExternalFiles checks files that were opened one by one and
+// are in no sync.
+func TestCloudCopyAmongExternalFiles(t *testing.T) {
+	a, tt := newExternalTestApp(t)
+	dir := t.TempDir()
+	for _, name := range []string{"说明.md", "说明 (冲突副本 2026-10-15 1001).md"} {
+		file := filepath.Join(dir, name)
+		if err := os.WriteFile(file, []byte("# "+name+"\n"), 0o644); err != nil || !a.openSystemFile(file) {
+			t.Fatalf("setup: %v", err)
+		}
+	}
+	settleMerge(tt)
+	a.openCloudPanel()
+	settleMerge(tt)
+	if waits := a.cloudConflicts(); len(waits) != 0 {
+		t.Fatalf("got %+v", waits)
+	}
+}
+
 func TestConflictCopyNames(t *testing.T) {
 	folder := plugin.NewFolderSpaces([]plugin.SpaceSnapshot{{ID: "a", Root: t.TempDir()}}, nil, nil)
 	for _, rel := range []string{"周会纪要.md", "Journal/例会 (一).md", "任务.db.md", "图/草图.excalidraw.svg"} {
