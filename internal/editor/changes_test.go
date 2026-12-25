@@ -1720,6 +1720,45 @@ func TestSlotsIncrementalEditsMatchFullRelayout(t *testing.T) {
 	t.Run("virtualized", func(t *testing.T) { runCase(t, 900) })
 }
 
+// A note that is wider than its cell or column goes on in the next line
+// instead of over the text beside it.
+func TestNotesStayInNarrowCells(t *testing.T) {
+	const head = "| 任务 | 负责人 | 开始 | 结束 | 进度 | 说明 |\n| --- | --- | --- | --- | --- | --- |\n"
+	column := func(text string) string {
+		return "<div class=\"arcmd-column\">\n\n" + text + "\n\n</div>\n\n"
+	}
+	columns := func(a, b, c string) string {
+		return "\n<div class=\"arcmd-columns\">\n\n" + column(a) + column(b) + column(c) + "</div>\n"
+	}
+	old := head + "| 内测 | 林夏 | 十月 | 十一月 | 一半 | 没有 |\n" + columns("左边的文字", "中间的文字", "右边的文字")
+	new := head + "| 内测 | ***~~林夏~~*** | 十月 | <u>***~~十一月~~***</u> | 一半 | <u>***~~没有~~***</u> |\n" + columns("<u>***~~左边的文字~~***</u>", "<u>***~~中间的文字~~***</u>", "右边的文字")
+	more := strings.Repeat("\n一段文字。\n", 900)
+	for name, c := range map[string]*Comparison{"page": compareMarkdown(old, new), "long page": compareMarkdown(old+more, new+more)} {
+		e, _, _, _ := newChangesTester(c.Doc, false, 700, 900, func(o *Options) { o.Changes = c.Changes })
+		wrapped := 0
+		for id := range c.Changes.Notes {
+			r := e.indexedRow(e.rowIDs[id])
+			note, ok := e.rowNotes[id]
+			if !ok {
+				t.Errorf("%s: no note for %s", name, id)
+				continue
+			}
+			if right, end := r.x+note.rect.X+note.rect.W, r.rect.X+r.rect.W; right > end+.5 {
+				t.Errorf("%s: the note of %s ends at %.1f, its cell at %.1f", name, id, right, end)
+			}
+			if bottom, end := r.y+note.rect.Y+note.rect.H, r.rect.Y+r.rect.H; bottom > end+.5 {
+				t.Errorf("%s: the note of %s goes down to %.1f, its cell to %.1f", name, id, bottom, end)
+			}
+			if len(note.layout.Lines()) > 1 {
+				wrapped++
+			}
+		}
+		if wrapped < 3 {
+			t.Errorf("%s: only %d notes had to wrap", name, wrapped)
+		}
+	}
+}
+
 // Whatever moves a page's rows down moves the embeds in them, too.
 func TestEmbedsMoveWithTheirRows(t *testing.T) {
 	embeds := []*document.Block{

@@ -834,7 +834,8 @@ func (e *Editor) paintWholeBlockChangeFills(p *ui.Painter, bounds ui.Rect, rowSl
 }
 
 // paintChangeLeftBars draws vertical margin bars beside marked blocks, table
-// rows, code line ranges, or continuously across the whole document.
+// rows, or continuously across the whole document. Marked lines of code have
+// signs of their own.
 func (e *Editor) paintChangeLeftBars(p *ui.Painter, bounds ui.Rect, rowSlack float32, plan dragPlan, draggedOnly bool, t *ui.Theme, progress float32) {
 	if !e.hasChanges || !e.changeIdx.hasLeftBars || progress <= 0 {
 		return
@@ -944,41 +945,6 @@ func (e *Editor) paintChangeLeftBars(p *ui.Painter, bounds ui.Rect, rowSlack flo
 					}, col, barRad)
 				}
 				drawn[d.id] = true
-			}
-			if d.kind == "code" && !d.codeFolded {
-				if list := e.changeIdx.codeLines[d.id]; len(list) > 0 {
-					if idx, ok := e.rowIDs[d.id]; ok {
-						r := e.ensureRow(idx)
-						if r.layout != nil && r.leaf.Block != nil {
-							starts := e.codeBlockLineStarts(r.leaf.Block)
-							_, _, _, _, scrollY, _ := e.codeVScrollFor(*r)
-							for _, cb := range list {
-								if cb.LeftBar == ChangeBarNone {
-									continue
-								}
-								col, ok := e.changeBarColor(cb.LeftBar, t, progress)
-								if !ok {
-									continue
-								}
-								l0 := max(0, cb.LineStart)
-								l1 := min(len(starts), cb.LineEnd)
-								if l0 >= l1 {
-									continue
-								}
-								topY, _, _ := codeLogicalLineSpan(r, starts, l0, 22*z)
-								_, botY, _ := codeLogicalLineSpan(r, starts, l1-1, 22*z)
-								y0 := r.y + topY - scrollY
-								h := max(2, botY-topY) * progress
-								p.Fill(ui.Rect{
-									X: bounds.X + d.rect.X + ddx - barOffset,
-									Y: bounds.Y + y0 + ddy,
-									W: barW,
-									H: h,
-								}, col, barRad)
-							}
-						}
-					}
-				}
 			}
 		}
 	}

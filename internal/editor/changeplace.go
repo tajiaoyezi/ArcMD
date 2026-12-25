@@ -95,16 +95,17 @@ type rowNote struct {
 	rect   ui.Rect
 }
 
-// layoutChangeNote places the note about r after its last line, or on a line
-// of its own when it does not fit, and returns the height that adds.
+// layoutChangeNote places the note about r after its last line, or on lines of
+// its own when it does not fit, and returns the height that adds.
 func (e *Editor) layoutChangeNote(r row, width float32) float32 {
 	note := e.changes.Notes[r.leaf.Block.ID]
 	if note == "" || literalBlock(r.leaf.Block.Kind) {
 		return 0
 	}
 	z := e.zoomFactor()
-	n := rowNote{layout: e.cachedTextLayout(note, textlayout.Font{Family: "system-ui", Size: 11.5 * z})}
-	w, _ := n.layout.Size()
+	font := textlayout.Font{Family: "system-ui", Size: 11.5 * z}
+	n := rowNote{layout: e.cachedTextLayout(note, font)}
+	w, lineH := n.layout.Size()
 	w += 14 * z
 	h := 20 * z
 	var last ui.Rect
@@ -119,6 +120,11 @@ func (e *Editor) layoutChangeNote(r row, width float32) float32 {
 	if x+w <= width {
 		n.rect = ui.Rect{X: x, Y: last.Y + (last.H-h)/2, W: w, H: h}
 	} else {
+		if w > width { // as in a narrow column of a table
+			n.layout = textlayout.ShapeText(note, font.Style(), max(24*z, width-14*z))
+			textW, textH := n.layout.Size()
+			w, h = textW+14*z, h+textH-lineH
+		}
 		_, textH := r.layout.Size()
 		n.rect = ui.Rect{Y: textH + 4*z, W: w, H: h}
 		more = 4*z + h
