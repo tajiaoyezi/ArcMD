@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"path/filepath"
 	"slices"
@@ -27,13 +28,16 @@ type gitRemoteModalState struct {
 	sshPass     string
 	authorName  string
 	authorEmail string
-	author      [2]string // the name and the email as the dialog opened
 	testing     bool
 	testMsg     string
 	testOK      bool
 	cancelTest  context.CancelFunc
 	tests       uint64 // numbers them, so that an old answer is not taken for a new one
 	saving      bool
+
+	// The name and email the repository itself has, and those it has without
+	// them.
+	ownAuthor, userAuthor [2]string
 }
 
 func (rm *gitRemoteModalState) stopTest() {
@@ -108,10 +112,16 @@ func (a *App) saveGitRemoteConfig(sp *space.Space, rm *gitRemoteModalState) erro
 		if err := spacegit.SetRemote(sp.Root, remName, rm.url); err != nil {
 			return err
 		}
-		// A name nobody chose stays out of the repository: other Git
-		// programs would take it instead of the user's own.
-		if now := [2]string{rm.authorName, rm.authorEmail}; now != rm.author {
-			if err := spacegit.SetAuthor(sp.Root, rm.authorName, rm.authorEmail); err != nil {
+		// What nobody changed here stays out of the repository: other Git
+		// programs would take it instead of what the user sets there later.
+		author := rm.ownAuthor
+		for i, now := range []string{rm.authorName, rm.authorEmail} {
+			if now != cmp.Or(rm.ownAuthor[i], rm.userAuthor[i]) {
+				author[i] = now
+			}
+		}
+		if author != rm.ownAuthor {
+			if err := spacegit.SetAuthor(sp.Root, author[0], author[1]); err != nil {
 				return err
 			}
 		}
@@ -148,7 +158,9 @@ func (a *App) openGitRemoteModal() {
 	}
 	a.gitPanel.remote.stopTest()
 	cfg := a.loadGitRemoteConfig(sp)
-	name, email := spacegit.Author(sp.Root)
+	var own, user [2]string
+	own[0], own[1] = spacegit.OwnAuthor(sp.Root)
+	user[0], user[1] = spacegit.UserAuthor(sp.Root)
 	a.gitPanel.remote = gitRemoteModalState{
 		open:        true,
 		spaceID:     sp.ID,
@@ -159,9 +171,10 @@ func (a *App) openGitRemoteModal() {
 		token:       cfg.Token,
 		sshKeyPath:  cfg.SSHKeyPath,
 		sshPass:     cfg.SSHPassphrase,
-		authorName:  name,
-		authorEmail: email,
-		author:      [2]string{name, email},
+		authorName:  cmp.Or(own[0], user[0]),
+		authorEmail: cmp.Or(own[1], user[1]),
+		ownAuthor:   own,
+		userAuthor:  user,
 		tests:       a.gitPanel.remote.tests,
 	}
 	a.modelChanged()
@@ -348,8 +361,8 @@ func (a *App) gitRemoteModalView() {
 			if a.gitPanel.snap.IsRepo {
 				ui.Box().Style(s.Height(1), s.Width(s.Fill), s.Background(pal.line), s.Margin(2, 0, 12, 0))
 				two(func() {
-					input("git-author-name", i18n.T("提交时的名字"), &rm.authorName).Placeholder("ArcMD").OnSubmit(a.submitGitRemote)
-					input("git-author-email", i18n.T("提交时的邮箱"), &rm.authorEmail).Placeholder("you@example.com").OnSubmit(a.submitGitRemote)
+					input("git-author-name", i18n.T("提交时的名字"), &rm.authorName).Placeholder(rm.userAuthor[0]).OnSubmit(a.submitGitRemote)
+					input("git-author-email", i18n.T("提交时的邮箱"), &rm.authorEmail).Placeholder(rm.userAuthor[1]).OnSubmit(a.submitGitRemote)
 				})
 			}
 			type result struct {

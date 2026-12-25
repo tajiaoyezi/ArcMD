@@ -3362,7 +3362,6 @@ var en = map[string]string{
 	"已完成待恢复评论的迁移。":   "Finished restoring pending comments.",
 	"复制「%s」的评论失败：%v": "Could not copy comments for “%s”. %v",
 	"迁移评论失败：%v":      "Could not move comments. %v",
-	"迁移目录评论失败：%v":    "Could not move comments for this folder. %v",
 
 	// Side-by-side image gallery.
 	"并排显示":   "Side by side",
@@ -3737,6 +3736,7 @@ var en = map[string]string{
 	"另一个 Git 程序在这个文件夹里还有没做完的操作，例如合并。请先在那个程序里完成或取消。":       "Another Git program has something unfinished in this folder, such as a merge. Finish or cancel it there first.",
 	"合并开始以后，另一个 Git 程序换了版本，这次合并接不上了。请放弃合并，再拉取一次。":         "Another Git program changed the version after this merge began, so it can't be finished. Abort the merge and pull again.",
 	"这个文件夹里只有最近的提交，找不到两边共同的版本，所以不能合并。请先用别的 Git 程序取回全部提交。": "This folder has only the latest commits, without the version both sides share, so they can't be merged. Fetch all commits with another Git program first.",
+	"这个仓库的文件要经过 Git LFS 这样的附加程序，ArcMD 还不支持。请改用别的 Git 程序。": "The files of this repository go through an extra program such as Git LFS, which ArcMD does not support yet. Use another Git program for it.",
 	"现在不在任何分支上。请先新建一个分支，再推送或拉取。":                          "The current version is on no branch. Create a branch before you push or pull.",
 	"不能改写「%s」，它可能正被别的程序使用。请关掉那个程序，再试一次。":                  "“%s” can't be written. Another program may be using it. Close that program and try again.",
 	"现在不在任何分支上":               "On no branch",
@@ -3756,8 +3756,8 @@ var en = map[string]string{
 	"现在的内容会先存进「最近删除」":         "What you have now goes to Recently Deleted first",
 	"这个空间不能开启 Git":            "This space can't use Git",
 	"外部空间里的文件来自不同的文件夹，\nGit 只能管理同一个文件夹里的文件。": "The files of this space are in different folders,\nand Git manages those of one folder.",
-	"读不出这个空间的 Git 仓库":   "Couldn't read this space's Git repository",
-	"文档不受影响，仍然可以打开和编辑。": "Your documents are not affected. You can still open and edit them.",
+	"ArcMD 用不了这个空间的 Git 仓库":                  "ArcMD can't use this space's Git repository",
+	"文档不受影响，仍然可以打开和编辑。":                      "Your documents are not affected. You can still open and edit them.",
 
 	// What changed about a document
 	"返回编辑":               "Back to Editing",

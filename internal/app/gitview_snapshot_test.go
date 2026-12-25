@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -98,6 +99,10 @@ var gitShots = []gitShot{
 		d.stuck()
 		d.a.gitPush()
 		d.settle()
+	}},
+	{"filters", newGitDemo, func(d *gitDemo) {
+		d.must(os.WriteFile(filepath.Join(d.root, ".gitattributes"), []byte("*.psd filter=lfs\n"), 0o644))
+		d.show()
 	}},
 	{"narrow", newGitDemo, func(d *gitDemo) { d.changes(3); d.named(); d.tt.Resize(960, 720); d.show() }},
 	{"narrowmany", newGitDemo, func(d *gitDemo) {

@@ -291,9 +291,18 @@ func withCRLF(data []byte) []byte {
 // holds, and which version of it the space goes with, is left to other Git
 // programs. So is what is behind a junction, a folder to them and a link here.
 func workingStatus(root string, repo *git.Repository, wt *git.Worktree) (git.Status, error) {
+	// First, because the files that go through a program can be huge.
+	if err := filtersHere(root, repo); err != nil {
+		return nil, err
+	}
 	st, err := wt.Status()
 	if err != nil {
 		return nil, err
+	}
+	for rel, s := range st {
+		if s.Worktree == git.Untracked && filtersAt(root, rel) {
+			return nil, ErrFilters
+		}
 	}
 	idx, err := repo.Storer.Index()
 	if err != nil {
@@ -647,6 +656,9 @@ func moveTo(root string, repo *git.Repository, wt *git.Worktree, branch plumbing
 	}
 	to, err := commitFiles(repo, commit)
 	if err != nil {
+		return "", err
+	}
+	if err := filtersIn(repo, to); err != nil {
 		return "", err
 	}
 	listed, err := repo.Storer.Index()

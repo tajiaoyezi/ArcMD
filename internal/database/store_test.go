@@ -182,6 +182,34 @@ func TestStoreRenameRecordPath(t *testing.T) {
 	}
 }
 
+func TestStoreRenameFolderOfRecords(t *testing.T) {
+	db := NewDefault("Tasks", SourceConfig{Type: SourceFolder, Recursive: true})
+	db.Properties = append(db.Properties, Property{ID: "p_rel", Key: "rel", Name: "Rel", Type: PropRelation})
+	db.Views[0].ManualOrder = []string{"Tasks/sub/B.md", "Tasks/A.md", "Tasks 2/C.md"}
+
+	st := NewStore("", "Tasks.db.md", db)
+	recA := &Record{ID: "Tasks/A.md", Path: "Tasks/A.md", Title: "A", Props: map[string]Value{"p_rel": ListValue("Tasks/sub/B.md", "Tasks", "Tasks 2/C.md")}}
+	recB := &Record{ID: "Tasks/sub/B.md", Path: "Tasks/sub/B.md", Title: "B", Props: map[string]Value{}}
+	recC := &Record{ID: "Tasks 2/C.md", Path: "Tasks 2/C.md", Title: "C", Props: map[string]Value{}}
+	st.records = []*Record{recA, recB, recC}
+	st.byID = map[string]*Record{recA.ID: recA, recB.ID: recB, recC.ID: recC}
+	st.byPath = map[string]*Record{recA.Path: recA, recB.Path: recB, recC.Path: recC}
+
+	st.RenameRecordPath("Tasks", "Plan")
+	for from, to := range map[string]string{"Tasks/A.md": "Plan/A.md", "Tasks/sub/B.md": "Plan/sub/B.md", "Tasks 2/C.md": "Tasks 2/C.md"} {
+		if st.Record(to) == nil || st.RecordByPath(to) == nil || from != to && (st.Record(from) != nil || st.RecordByPath(from) != nil) {
+			t.Errorf("%s is not at %s", from, to)
+		}
+	}
+	if got := st.Database().Views[0].ManualOrder; !slices.Equal(got, []string{"Plan/sub/B.md", "Plan/A.md", "Tasks 2/C.md"}) {
+		t.Errorf("ManualOrder = %v", got)
+	}
+	// The name of a record that is the folder's too stays.
+	if got := recA.Props["p_rel"].List; !slices.Equal(got, []string{"Plan/sub/B.md", "Tasks", "Tasks 2/C.md"}) {
+		t.Errorf("relation links = %v", got)
+	}
+}
+
 func TestStoreRandomizedUndoRedoInvariants(t *testing.T) {
 	db := NewDefault("Invariants", SourceConfig{Type: SourceInline})
 	db.Properties = append(db.Properties,

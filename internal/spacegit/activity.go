@@ -70,9 +70,7 @@ func LogActivity(root string, act Activity) error {
 	unlock := lockRepo(root)
 	defer unlock()
 	if act.Author == "" {
-		if repo, err := openRepo(root); err == nil {
-			act.Author, _ = authorFromRepo(repo)
-		}
+		act.Author, _ = Author(root)
 	}
 	log := append(readActivityUnlocked(root), act)
 	if n := len(log) - maxActivities; n > 0 {

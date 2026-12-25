@@ -447,7 +447,7 @@ func TestGitRepositoryThatCannotBeRead(t *testing.T) {
 	d.must(err)
 	d.must(os.WriteFile(config, []byte("[core\nnonsense"), 0o644))
 	d.show()
-	d.has("读不出这个空间的 Git 仓库", "文档不受影响，仍然可以打开和编辑。")
+	d.has("ArcMD 用不了这个空间的 Git 仓库", "文档不受影响，仍然可以打开和编辑。")
 	d.lacks("开启 Git")
 	d.must(os.WriteFile(config, good, 0o644))
 	d.press("重新读取")
@@ -461,6 +461,57 @@ func TestGitRepositoryThatCannotBeRead(t *testing.T) {
 	d.must(os.WriteFile(config, good, 0o644))
 	d.press("重新读取")
 	d.lacks("读取失败")
+}
+
+// A repository that needs Git LFS is not for ArcMD, also when it begins to need
+// it while the panel shows it.
+func TestGitRepositoryWithLargeFiles(t *testing.T) {
+	d := newGitDemo(t)
+	d.changes(3)
+	why := "这个仓库的文件要经过 Git LFS 这样的附加程序，ArcMD 还不支持。请改用别的 Git 程序。"
+	rules := filepath.Join(d.root, ".gitattributes")
+	needs := func() { d.must(os.WriteFile(rules, []byte("*.psd filter=lfs diff=lfs merge=lfs -text\n"), 0o644)) }
+	refused := func() {
+		t.Helper()
+		d.has("ArcMD 用不了这个空间的 Git 仓库", "文档不受影响，仍然可以打开和编辑。", why)
+		d.lacks("开启 Git", "整理上线安排", "提交", "读取失败")
+		if badge := d.a.gitBadge(); badge != (gitBadge{}) {
+			t.Fatalf("the toolbar tells %+v", badge)
+		}
+		d.a.openPalette()
+		d.a.palette.query = "Git："
+		d.tt.Frame()
+		d.has("Git：收起版本控制")
+		d.lacks("Git：在这个空间开启 Git", "Git：提交改动…", "Git：推送")
+		d.a.palette.open = false
+		d.a.modelChanged()
+		d.tt.Frame()
+	}
+	needs()
+	d.show()
+	refused()
+	d.must(os.Remove(rules))
+	d.press("重新读取")
+	d.has("整理上线安排", "提交")
+	needs()
+	d.a.onGitSpaceChanged(d.a.state.Active)
+	settleGit(d.tt)
+	settleGit(d.tt)
+	refused()
+}
+
+// Git is not begun either where the files need it.
+func TestGitStartWithLargeFiles(t *testing.T) {
+	d := newGitSpace(t)
+	d.must(os.WriteFile(filepath.Join(d.root, ".gitattributes"), []byte("*.psd filter=lfs\n"), 0o644))
+	d.show()
+	d.must(d.tt.Click("开启 Git"))
+	if !d.soon("开启 Git 失败。这个仓库的文件要经过 Git LFS 这样的附加程序，ArcMD 还不支持。请改用别的 Git 程序。") {
+		t.Fatalf("told %q", d.tt.Texts())
+	}
+	if spacegit.IsRepo(d.root) {
+		t.Fatal("there is a repository")
+	}
 }
 
 func TestGitExternalSpace(t *testing.T) {
@@ -1342,6 +1393,50 @@ func TestGitRemoteSettingsLeaveTheAuthorAlone(t *testing.T) {
 	d.must(err)
 	if strings.Contains(string(b), "[user]") {
 		t.Fatalf("an author nobody chose was written: %s", b)
+	}
+}
+
+// The dialog starts with the name the user has set for Git. Only what is
+// changed there becomes the repository's own.
+func TestGitRemoteSettingsKnowTheUser(t *testing.T) {
+	d := newGitSpace(t)
+	d.must(os.WriteFile(filepath.Join(d.home, ".gitconfig"), []byte("[user]\n\tname = Lin Xia\n\temail = lin@e.com\n"), 0o644))
+	d.must(spacegit.Init(d.root))
+	d.show()
+	if commits := d.a.gitPanel.timeline.Nodes; len(commits) != 1 || commits[0].Author != "Lin Xia" {
+		t.Fatalf("commits: %+v", commits)
+	}
+	rm := &d.a.gitPanel.remote
+	for _, step := range []struct {
+		change              func()
+		name, email         string // what the dialog shows then
+		wantName, wantEmail string // what the repository has then
+	}{
+		{func() {}, "Lin Xia", "lin@e.com", "", ""},
+		{func() { rm.authorName = "Xia" }, "Xia", "lin@e.com", "Xia", ""},
+		{func() { rm.authorEmail = "xia@firm.com" }, "Xia", "xia@firm.com", "Xia", "xia@firm.com"},
+		{func() { rm.authorName = "" }, "Lin Xia", "xia@firm.com", "", "xia@firm.com"},
+		{func() { rm.authorEmail = " " }, "Lin Xia", "lin@e.com", "", ""},
+	} {
+		d.a.openGitRemoteModal()
+		d.settle()
+		step.change()
+		d.a.modelChanged()
+		d.settle()
+		// An empty field says whose name counts.
+		if field, _ := d.tt.AccessByRole(ui.RoleTextField, "提交时的名字"); field.Value != rm.authorName || field.Placeholder != "Lin Xia" {
+			t.Fatalf("the field has %q, else %q", field.Value, field.Placeholder)
+		}
+		d.press("保存")
+		if name, email := spacegit.OwnAuthor(d.root); name != step.wantName || email != step.wantEmail {
+			t.Fatalf("the repository has %q, %q, want %q, %q", name, email, step.wantName, step.wantEmail)
+		}
+		d.a.openGitRemoteModal()
+		d.settle()
+		if rm.authorName != step.name || rm.authorEmail != step.email {
+			t.Fatalf("the dialog has %q, %q, want %q, %q", rm.authorName, rm.authorEmail, step.name, step.email)
+		}
+		d.press("取消")
 	}
 }
 

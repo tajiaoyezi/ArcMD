@@ -19,7 +19,6 @@ import (
 	"github.com/go-git/go-billy/v5/memfs"
 	"github.com/go-git/go-billy/v5/util"
 	"github.com/go-git/go-git/v5"
-	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
 	format "github.com/go-git/go-git/v5/plumbing/format/config"
 	"github.com/go-git/go-git/v5/plumbing/object"
@@ -96,7 +95,7 @@ func openTree(root string) (*git.Repository, *git.Worktree, error) {
 	}
 	lists := memfs.New()
 	var rules []byte
-	for _, file := range []string{ignoredEverywhere(), filepath.Join(commonDir(root), "info", "exclude")} {
+	for _, file := range []string{ignoredEverywhere(root), filepath.Join(commonDir(root), "info", "exclude")} {
 		if raw, err := os.ReadFile(file); err == nil {
 			rules = slices.Concat(rules, raw, lf)
 		}
@@ -127,12 +126,16 @@ func (t *treeFiles) Open(name string) (billy.File, error) {
 }
 
 // ignoredEverywhere returns the file with what Git ignores in all repositories
-// of the user.
-func ignoredEverywhere() string {
-	if cfg, err := config.LoadConfig(config.GlobalScope); err == nil {
-		if list := cfg.Raw.Section("core").Option("excludesfile"); list != "" {
-			return ExpandHomePath(list)
+// of the user, the one at root among them.
+func ignoredEverywhere(root string) string {
+	list := ""
+	userSettings(root, func(key, value string) {
+		if key == "core.excludesfile" {
+			list = value
 		}
+	})
+	if list != "" {
+		return ExpandHomePath(list)
 	}
 	dir := os.Getenv("XDG_CONFIG_HOME")
 	if dir == "" {
@@ -233,7 +236,7 @@ func firstCommit(root string) error {
 	if err := stageAll(root, repo, wt); err != nil {
 		return err
 	}
-	name, email := authorFromRepo(repo)
+	name, email := Author(root)
 	if _, err := writeCommit(repo, "初始提交", &object.Signature{Name: name, Email: email, When: time.Now()}, nil); err != nil {
 		return fmt.Errorf("initial commit: %w", err)
 	}
@@ -272,43 +275,6 @@ func EnsureGitignore(root string) error {
 		sb.WriteByte('\n')
 	}
 	return fsutil.WriteFileAtomic(p, []byte(sb.String()), 0o644)
-}
-
-// Author returns the local repository author name and email, falling back to
-// defaults. Like GetRemote it waits for nothing.
-func Author(root string) (name, email string) {
-	repo, err := openRepo(root)
-	if err != nil {
-		return defaultAuthorName, defaultAuthorEmail
-	}
-	return authorFromRepo(repo)
-}
-
-func authorFromRepo(repo *git.Repository) (name, email string) {
-	name, email = defaultAuthorName, defaultAuthorEmail
-	if repo == nil {
-		return name, email
-	}
-	cfg, err := repo.Config()
-	if err != nil || cfg == nil {
-		return name, email
-	}
-	if strings.TrimSpace(cfg.User.Name) != "" {
-		name = strings.TrimSpace(cfg.User.Name)
-	}
-	if strings.TrimSpace(cfg.User.Email) != "" {
-		email = strings.TrimSpace(cfg.User.Email)
-	}
-	return name, email
-}
-
-// SetAuthor writes user.name and user.email to the local repository config.
-func SetAuthor(root, name, email string) error {
-	return editConfig(root, func(cfg *format.Config) {
-		user := cfg.Section("user")
-		user.SetOption("name", strings.TrimSpace(name))
-		user.SetOption("email", strings.TrimSpace(email))
-	})
 }
 
 // editConfig changes the repository's configuration and leaves alone what it
