@@ -292,6 +292,7 @@ func (a *App) detachSpace(sp *space.Space) {
 	a.forgetSpaceReadingPositions(sp.ID)
 	delete(a.sessions, sp.ID)
 	delete(a.pageTrees, sp.ID)
+	delete(a.cloud.spaces, sp.ID)
 	a.retireClosedDocuments(docs...)
 	a.saveState()
 	if a.settingsOpen && a.settingsTab == tabSpaces {

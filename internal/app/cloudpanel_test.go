@@ -2220,6 +2220,51 @@ func TestCloudPanelDropsAnotherSpace(t *testing.T) {
 	}
 }
 
+// The user need not switch to another space for it to become the current one.
+func TestCloudPanelWhenItsSpaceGoes(t *testing.T) {
+	for name, goes := range map[string]func(d *cloudDemo) (gone string){
+		"it is removed": func(d *cloudDemo) string {
+			id := d.here()
+			d.a.removeSpace(id)
+			return id
+		},
+		"the external space is hidden": func(d *cloudDemo) string {
+			d.a.openSystemFile(externalFile(t, "外部.md", "# 外部\n"))
+			d.settle()
+			d.a.openCloudPanel()
+			d.settle()
+			id := d.here()
+			d.a.clearAndHideExternal()
+			return id
+		},
+		"another program asks for a document of another one": func(d *cloudDemo) string {
+			d.must(d.a.state.SetActive(d.work.ID))
+			d.a.modelChanged()
+			return ""
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newCloudDemo(t)
+			d.takes(d.a.state.Add("第三个", t.TempDir())) // what is not synced is read while it is the current one
+			d.show()
+			gone := goes(d)
+			d.settle()
+			d.tt.Advance(time.Second)
+			d.settle()
+			if d.here() == gone {
+				t.Fatal("the space is still the current one")
+			}
+			if known := d.a.cloud.spaces[d.here()]; !known.read {
+				t.Fatalf("nothing was read of the space that shows now: %q", d.tt.Texts())
+			}
+			d.lacks("正在读取改动…")
+			if _, ok := d.a.cloud.spaces[gone]; ok {
+				t.Fatal("the panel still knows the space that is gone")
+			}
+		})
+	}
+}
+
 // TestCloudPanelReadsOnceMore checks that what changes while it reads is read
 // after it, once.
 func TestCloudPanelReadsOnceMore(t *testing.T) {

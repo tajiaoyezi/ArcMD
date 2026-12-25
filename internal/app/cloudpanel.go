@@ -61,6 +61,7 @@ func (c conflict) id() conflictID { return conflictID{c.source, place{c.space.ID
 
 type cloudPanelState struct {
 	open     bool
+	space    string                // the current one, as onCloudSpace knows
 	spaces   map[string]cloudSpace // as they were read last
 	looked   map[string]bool       // those findCloudCopies went through
 	complete bool                  // all were read since the panel opened
@@ -195,6 +196,7 @@ func (a *App) cloudFollows(d *document, now time.Time) {
 // onCloudSpace is told that another space is the current one, or that other
 // spaces are synced.
 func (a *App) onCloudSpace() {
+	a.cloud.space = a.state.Active
 	a.cloudSettles()
 	a.refreshReviews(true)
 	a.refreshCloud(cloudAll)

@@ -122,6 +122,9 @@ func (a *App) View() {
 		if a.gitPanel.commits != nil && a.gitPanel.spaceID != id {
 			a.syncGitSpace()
 		}
+		if a.cloud.space != a.state.Active {
+			a.onCloudSpace()
+		}
 	})
 	ui.DynamicOn(func() string {
 		c.Locale()
