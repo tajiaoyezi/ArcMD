@@ -1829,6 +1829,67 @@ func TestEmbedsMoveWithTheirRows(t *testing.T) {
 	}
 }
 
+// A heading between two slots gets its first letter, and loses its last one. Its
+// line in the outline goes with the slots around it.
+func TestOutlineFollowsTheSlots(t *testing.T) {
+	doc := document.New()
+	empty, after, later := document.NewBlock("heading", ""), document.NewBlock("paragraph", "after"), document.NewBlock("heading", "Later")
+	empty.Level, later.Level = 2, 2
+	doc.Blocks = []*document.Block{document.NewBlock("paragraph", "first"), empty, after, later}
+	above, below := float32(40), float32(40)
+	slots := func(o *Options) {
+		o.Slots = []Slot{{Key: "above", Before: empty.ID, Height: above}, {Key: "below", Before: after.ID, Height: below}}
+	}
+	e, tt, _, _ := newChangesTester(doc, false, 780, 600, slots)
+	type line struct {
+		text string
+		y    float32
+	}
+	outline := func() (out []line) {
+		for j := range e.outline {
+			item := e.indexedOutline(j)
+			out = append(out, line{item.text, item.y})
+		}
+		return out
+	}
+	for _, text := range []string{"New", ""} {
+		leaf, _ := e.Engine.LeafByID(empty.ID)
+		e.SetSelection(leaf.Start, leaf.End)
+		e.ReplaceText(nil, text)
+		tt.Frame()
+		above, below = above+100, below+30
+		changeOptions(e, slots)
+		tt.Frame()
+		got := outline()
+		e.ready = false
+		e.layout(e.mount.options)
+		if want := outline(); !slices.Equal(got, want) {
+			t.Errorf("with the heading %q the outline is %v, want %v", text, got, want)
+		}
+	}
+}
+
+// A slot that comes back below the window begins with its own height, not with
+// what it once held.
+func TestSlotThatComesBack(t *testing.T) {
+	doc := placeTestDoc(60)
+	slot := []Slot{{Key: "fit", Before: doc.Blocks[1].ID, Height: 30, Fit: true, Build: func() { ui.Box().Style(s.Height(200)) }}}
+	e, tt, _, _ := newChangesTester(doc, false, 900, 300, func(o *Options) { o.Slots = slot })
+	tt.Frame()
+	tt.Frame()
+	if rc, _ := e.SlotRect("fit"); rc.H != 200 {
+		t.Fatalf("setup: the slot is %.1f high", rc.H)
+	}
+	changeOptions(e, func(o *Options) { o.Slots = nil })
+	tt.Frame()
+	slot[0].Before = doc.Blocks[59].ID
+	changeOptions(e, func(o *Options) { o.Slots = slot })
+	tt.Frame()
+	if rc, _ := e.SlotRect("fit"); rc.H != 30 {
+		t.Fatalf("the slot is %.1f high before it shows, want 30", rc.H)
+	}
+}
+
 func TestSlotsExcludedFromPrintThumbnailAndDocument(t *testing.T) {
 	p0 := document.NewBlock("paragraph", "Alpha paragraph above slot.")
 	p1 := document.NewBlock("paragraph", "Beta paragraph below slot.")

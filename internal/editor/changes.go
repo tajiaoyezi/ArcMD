@@ -1232,9 +1232,8 @@ func sanitizeSlotHeight(h float32) float32 {
 func (e *Editor) setSlots(slots []Slot) {
 	if len(slots) == 0 {
 		e.slots = nil
-		if e.slotBuilds != nil {
-			clear(e.slotBuilds)
-		}
+		clear(e.slotBuilds)
+		clear(e.slotFit)
 		return
 	}
 	seen := make(map[string]bool, len(slots))
