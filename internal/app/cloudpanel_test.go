@@ -329,6 +329,52 @@ func TestCloudPanelManyFiles(t *testing.T) {
 	d.lacks(more)
 }
 
+// TestCloudPanelFillsWhileACardComes checks that a long list beside the document
+// gives way as another card grows, and takes the place back as that one goes.
+func TestCloudPanelFillsWhileACardComes(t *testing.T) {
+	d := newCloudDemo(t)
+	for i := range 60 {
+		d.write(fmt.Sprintf("many/%d.md", i), "# 新\n")
+	}
+	d.tt.Resize(1280, 480)
+	d.show()
+	fills := func(when string) {
+		t.Helper()
+		steps, last := 0, float32(0)
+		for ms := 0; ms < 700; ms += 16 {
+			d.tt.Advance(16 * time.Millisecond)
+			at := d.a.side.layout.at
+			end, bottom := at[sideFoot].Y-sideMargin, float32(0)
+			for _, i := range cloudParts {
+				bottom = max(bottom, at[i].Y+at[i].H)
+			}
+			if end-bottom > 1 {
+				t.Fatalf("%s, after %d ms: the cards end at %.0f, the room at %.0f", when, ms, bottom, end)
+			}
+			if at[sideChanges].H != last {
+				steps, last = steps+1, at[sideChanges].H
+			}
+		}
+		if steps < 5 {
+			t.Fatalf("setup: %s, the list did not move", when)
+		}
+	}
+	waits := func(files ...string) {
+		sp, records := d.a.state.ActiveSpace(), []persistedConflict{}
+		for _, rel := range files {
+			records = append(records, persistedConflict{SpaceID: sp.ID, SpaceName: sp.Name, Path: rel, BaseText: "# 甲\n", LocalText: "# 乙\n", RemoteText: "# 丙\n"})
+		}
+		d.a.savePersistedConflicts(records)
+		d.a.invalidateConflictsCache()
+		d.a.refreshCloud(cloudAll)
+		d.a.modelChanged()
+	}
+	waits(gitDemoRoadmap, gitDemoMinutes, gitDemoIdeas)
+	fills("as the conflicts come")
+	waits()
+	fills("as they go")
+}
+
 // ---- what the user has to decide about
 
 func TestCloudPanelConflicts(t *testing.T) {

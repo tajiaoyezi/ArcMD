@@ -106,8 +106,11 @@ func (v *cloudView) lay(w, h float32) (at [sideParts]ui.Rect) {
 		}
 	}
 	for len(left) > 0 {
-		share := max(0, room) / float32(len(left))
-		n := len(left)
+		n, parts := len(left), float32(0)
+		for _, i := range left {
+			parts += part[i]
+		}
+		share := max(0, room) / parts
 		left = slices.DeleteFunc(left, func(i int) bool {
 			fits := heights[i] <= share
 			if fits {
