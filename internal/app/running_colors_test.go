@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"image"
 	"image/draw"
 	"os"
@@ -499,8 +500,8 @@ func TestTypingGoesOnInNewColors(t *testing.T) {
 	}
 }
 
-// The settings stay open where the reader was when the desktop turns dark.
-// The caret at the start of a source is a place like any other.
+// A source stays where the reader was when the desktop turns dark. The caret at
+// its start is a place like any other.
 func TestSourceStaysInNewColors(t *testing.T) {
 	a, tt := colorsMain(t, followsDesktop, false)
 	sp := a.state.ActiveSpace()
@@ -531,6 +532,55 @@ func TestSourceStaysInNewColors(t *testing.T) {
 	}
 }
 
+// The documents of a folder's preview stay where the wheel left them when the
+// desktop turns dark, and follow the arrow keys and a search after that.
+func TestFolderPreviewStaysInNewColors(t *testing.T) {
+	a, tt := colorsMain(t, followsDesktop, false)
+	sp := a.state.ActiveSpace()
+	for i := range 15 {
+		if err := vault.Write(sp.Root, fmt.Sprintf("Shut/note%02d.md", i), "# Note\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.refreshTree()
+	settle(tt)
+	hoverFolder(t, tt)
+	at := func(i int) ui.Rect {
+		t.Helper()
+		row, ok := tt.AccessByRole(ui.RoleButton, a.preview.items[i].title)
+		if !ok {
+			t.Fatalf("no row %q in %q", a.preview.items[i].title, tt.Texts())
+		}
+		return row.Bounds
+	}
+	top := at(0)
+	tt.Scroll(ui.Point{X: top.X + 100, Y: top.Y + 60}, 0, 120)
+	settle(tt)
+	before := at(0)
+	if before.Y != top.Y-120 {
+		t.Fatalf("the wheel took the list from %v to %v", top, before)
+	}
+	tt.SetDark(true)
+	settle(tt)
+	settle(tt)
+	if after := at(0); after != before {
+		t.Errorf("the list moved from %v to %v", before, after)
+	}
+	for range 12 {
+		tt.Key(0, ui.KeyDown)
+	}
+	settle(tt)
+	if picked := at(12); a.preview.selected != 12 || picked.Y < top.Y || picked.Y+picked.H > top.Y+6*previewRowPitch+previewListInset {
+		t.Errorf("row %d is picked, row 12 is at %v, the first was at %v", a.preview.selected, picked, top)
+	}
+	tt.Type("note")
+	settle(tt)
+	if first := at(0); a.preview.selected != 0 || first.Y != top.Y {
+		t.Errorf("row %d is picked in a search, the first is at %v, was at %v", a.preview.selected, first, top)
+	}
+}
+
+// The settings stay open where the reader was when the desktop turns dark.
 func TestSettingsStayInNewColors(t *testing.T) {
 	a, tt := colorsMain(t, followsDesktop, false)
 	a.openSettings("appearance")

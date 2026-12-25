@@ -103,12 +103,13 @@ type preview struct {
 	closing   bool
 	closingAt time.Time
 	leftAt    time.Time
-	// The folder's documents, the search and the row picked; extended
-	// once typed or arrowed in, when only Escape, a pick or a click
-	// elsewhere closes it.
+	// The folder's documents, the search, the row picked and where the
+	// list is scrolled to; extended once typed or arrowed in, when only
+	// Escape, a pick or a click elsewhere closes it.
 	items    []previewItem
 	query    string
 	selected int
+	scroll   *ui.ScrollState
 	extended bool
 	// thumbs are the documents the thumbnails draw, by space and path,
 	// with the time their file was changed, bounded in LRU order.
@@ -266,6 +267,7 @@ func (a *App) openPreview(t previewTarget) {
 	p.shown, p.closing, p.leftAt = &tt, false, time.Time{}
 	a.modelChanged()
 	p.query, p.selected, p.extended = "", 0, false
+	p.scroll = ui.NewScrollState()
 }
 
 // dismissPreview closes any open preview without restoring focus to the
@@ -750,7 +752,7 @@ func (a *App) folderPreview() {
 		if !p.closing {
 			in.AutoFocus()
 		}
-		in.OnChange(func() { p.extended, p.selected = true, 0; a.modelChanged() })
+		in.OnChange(func() { p.extended, p.selected = true, 0; p.scroll.ScrollTo(0, 0); a.modelChanged() })
 		in.OnTextKey(func(k ui.TextKey) bool {
 			if k.Mods != 0 {
 				return false
@@ -783,8 +785,9 @@ func (a *App) folderPreview() {
 			ui.Text(i18n.T("没有符合搜索的文档 🤔")).Style(s.FontSize(13), s.TextColor(p.col.muted), s.MaxWidth(192), s.TextAlign(s.Center), s.AlignSelf(s.Center), s.Margin(24, 0, 0, 0))
 			return
 		}
-		list := ui.ScrollView().Key("preview-rows").Style(s.Grow(1), s.MinHeight(0), s.Padding(previewListInset, 0, previewListInset, 0))
+		list := ui.ScrollView().Key("preview-rows").TrackScroll(p.scroll).Style(s.Grow(1), s.MinHeight(0), s.Padding(previewListInset, 0, previewListInset, 0))
 		now := c.Now()
+		rows := make([]ui.Element, len(shown))
 		list.Children(func() {
 			for i, it := range shown {
 				row := ui.Row().Key("item:"+it.rel).Style(s.Height(previewRowPitch), s.NoShrink(true), s.Padding(0, previewSideInset, 0, previewSideInset), s.Cursor(s.CursorPointer)).Role(ui.RoleButton).Label(it.title)
@@ -808,9 +811,7 @@ func (a *App) folderPreview() {
 						})
 					})
 				})
-				if i == p.selected {
-					row.ScrollIntoView(ui.ScrollIntoViewOptions{})
-				}
+				rows[i] = row
 				a.contextMenu(row, func(m *editor.PopupMenu) {
 					p.extended = true
 					menuItem(m, iconFile, i18n.T("打开")).OnClick(func() {
@@ -824,6 +825,15 @@ func (a *App) folderPreview() {
 					a.pickPreview(it.rel)
 				})
 			}
+		})
+		// The arrow keys take the list along. Made anew, as when the desktop
+		// turns dark, it stays where it is.
+		picked := p.selected
+		ui.Watch(func() int { a.watchModel(); return p.selected }, func(i, _ int) {
+			if i != picked && i < len(rows) {
+				rows[i].ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
+			}
+			picked = i
 		})
 	})
 }
