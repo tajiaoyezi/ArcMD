@@ -296,6 +296,38 @@ func TestCloudPanelOtherSpaces(t *testing.T) {
 	})
 }
 
+// TestCloudPanelFollowsTheNamesOfSpaces has the spaces get other names while the
+// panel shows them, the current one in the sidebar and another one by the
+// command line, which sets its icon, too.
+func TestCloudPanelFollowsTheNamesOfSpaces(t *testing.T) {
+	d := newCloudDemo(t)
+	const rel, copied = "封面.png", "封面 (冲突副本 2026-10-15 1001).png"
+	sides := mergeDemoText(t, gitDemoPicture)
+	d.workWrites(rel, sides[1])
+	d.workWrites(copied, sides[2])
+	d.others()
+	d.show()
+	here := d.a.state.ActiveSpace()
+	count := func(text string) (n int) {
+		for _, shown := range d.tt.Texts() {
+			n += b2i(shown == text)
+		}
+		return n
+	}
+	was := [3]int{count(here.Name), count(d.work.Name), count(d.work.Icon)}
+	d.a.editSpaceProperty(here, "name")
+	d.a.spaceForm.name = "我的笔记"
+	d.a.submitSpace()
+	d.work.Name = "项目"
+	d.work.SetIcon("🚀", "")
+	d.a.modelChanged()
+	d.settle()
+	if now := [3]int{count("我的笔记"), count("项目"), count("🚀")}; now != was || was[0] < 2 || was[1] < 2 {
+		t.Fatalf("the names show %v times, before %v: %q", now, was, d.tt.Texts())
+	}
+	d.press("项目，3 篇改动")
+}
+
 // TestCloudPanelManyFiles checks that a long list shows its first files, and
 // all of them when asked to.
 func TestCloudPanelManyFiles(t *testing.T) {

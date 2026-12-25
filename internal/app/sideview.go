@@ -600,7 +600,7 @@ func (a *App) placesLeft(of conflict, n int, says conflictSays) sideConflict {
 
 // conflictCard is a file two sides changed. While it is merged on a page, the
 // card shows its places. note is what tells it from others of its name.
-func (v *sideView) conflictCard(key, rel, note string, get func() sideConflict, resolve func()) ui.Element {
+func (v *sideView) conflictCard(key, rel string, note func() string, get func() sideConflict, resolve func()) ui.Element {
 	a, pal := v.a, v.pal
 	settled := func() bool { c := get(); return c.done || c.merge != nil && c.left == 0 }
 	open := func() bool { return get().merge != nil }
@@ -614,7 +614,7 @@ func (v *sideView) conflictCard(key, rel, note string, get func() sideConflict, 
 			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 				ui.Row().Style(s.Gap(7), s.MinWidth(0)).Children(func() {
 					ui.Text(gitFileName(rel)).Style(s.FontWeight(600), s.FixedLineHeight(18), s.SingleLine(true), s.MinWidth(0), s.Shrink(1)).TooltipTruncated()
-					if note != "" {
+					if note != nil {
 						ui.Text(note).Style(s.FontSize(12), s.FixedLineHeight(18), s.SingleLine(true), s.TextColor(pal.dim), s.MinWidth(0), s.Shrink(100))
 					}
 				})

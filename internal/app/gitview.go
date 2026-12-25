@@ -1436,7 +1436,7 @@ func (v *gitView) conflicts(comes func(int) s.Attr) {
 					return rels
 				}, func(rel string) string { return rel }, func(rel string) {
 					last := sideConflict{done: true, says: i18n.T("已合并")} // while it leaves
-					v.conflictCard("git-conflict-"+rel, rel, "", func() sideConflict {
+					v.conflictCard("git-conflict-"+rel, rel, nil, func() sideConflict {
 						if c, ok := says.Get()[rel]; ok {
 							last = c
 						}

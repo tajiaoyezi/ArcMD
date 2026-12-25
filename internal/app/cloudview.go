@@ -139,7 +139,7 @@ func (v *cloudView) titleRow() {
 	a := v.a
 	v.title("cloud-title", iconCloud, i18n.T("收起面板"), a.closeCloudPanel, func(func() float32) {
 		ui.Text(i18n.T("变更")).Style(s.FontWeight(600), s.NoWrap(true), s.NoShrink(true)).IgnoreInput(true)
-		ui.Text(v.space.Name).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MinWidth(0), s.Shrink(1)).IgnoreInput(true)
+		ui.Text(a.nameOf(v.space)).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MinWidth(0), s.Shrink(1)).IgnoreInput(true)
 		ui.Spacer()
 		iconButton("cloud-reload", iconRefresh, i18n.T("重新读取"), i18n.T("重新读取"), false).Style(s.NoShrink(true), s.Margin(0, 1)).OnClick(a.cloudReadAgain)
 	})
@@ -203,9 +203,9 @@ func (v *cloudView) conflicts(order int, stay *sideStay) {
 				return s.Direction(s.Vertical)
 			})).Children(func() {
 				ui.For(cards, func(id conflictID) conflictID { return id }, func(id conflictID) {
-					note := ""
+					var note func() string
 					if sp := a.state.Get(id.space); sp != nil && sp != v.space {
-						note = sp.Name
+						note = a.nameOf(sp)
 					}
 					var last sideConflict // while it leaves
 					v.conflictCard(fmt.Sprintf("cloud-conflict-%d-%s-%s", id.source, id.space, id.rel), id.rel, note, func() sideConflict {
@@ -340,6 +340,11 @@ func (v *cloudView) others(order int, stay *sideStay) {
 	stay.moves(box)
 }
 
+// nameOf is the name of the space sp, which may get another one while it shows.
+func (a *App) nameOf(sp *space.Space) func() string {
+	return func() string { a.watchModel(); return sp.Name }
+}
+
 // other is a space that is not the current one, and its files once it is
 // open.
 func (v *cloudView) other(id string) {
@@ -357,8 +362,8 @@ func (v *cloudView) other(id string) {
 		return last
 	}
 	open := func() bool { a.watchModel(); return p.unfolded[id] }
-	count := func() string { return cloudCount(known().all, "%d 篇改动", "%d 个文件有改动") }
-	row := ui.ButtonBase().Key("cloud-space-" + id).Group().FocusRing(false).Expanded(open).Label(func() string { return sp.Name + i18n.T("，") + count() })
+	name, count := a.nameOf(sp), func() string { return cloudCount(known().all, "%d 篇改动", "%d 个文件有改动") }
+	row := ui.ButtonBase().Key("cloud-space-" + id).Group().FocusRing(false).Expanded(open).Label(func() string { return name() + i18n.T("，") + count() })
 	row.Style(s.Height(34), s.Padding(0, 17, 0, 16), s.Gap(8), s.Align(s.Center), s.Justify(s.Start), s.NoShrink(true), s.Cursor(s.CursorPointer),
 		ui.Animate(v.fileMove), s.Enter(s.Opacity(0), s.Y(6), s.Collapse(true)), s.Exit(s.Opacity(0), s.Collapse(true)))
 	row.OnClick(func() {
@@ -372,13 +377,15 @@ func (v *cloudView) other(id string) {
 	row.Children(func() {
 		v.marked(row, 1, func() bool { return false })
 		ui.Row().Style(s.Width(15), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
-			size := float32(12.5)
-			if lucideIcons[sp.Symbol] != nil {
-				size = 16
-			}
-			spaceGlyph(sp.Icon, sp.Symbol, sp.Name, size, pal.dim)
+			ui.DynamicOn(func() [3]string { return [3]string{sp.Icon, sp.Symbol, name()} }, func(is [3]string) {
+				size := float32(12.5)
+				if lucideIcons[is[1]] != nil {
+					size = 16
+				}
+				spaceGlyph(is[0], is[1], is[2], size, pal.dim)
+			})
 		})
-		ui.Text(sp.Name).Style(s.SingleLine(true), s.MinWidth(0), s.Shrink(1))
+		ui.Text(name).Style(s.SingleLine(true), s.MinWidth(0), s.Shrink(1))
 		ui.Box().Style(s.Grow(1))
 		ui.Text(count).Style(s.FontSize(12), s.TextColor(pal.dim), s.NoWrap(true), s.NoShrink(true))
 		turn := ui.AnimateTo(func() float32 { return 90 * b2f(open()) }, ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut})
