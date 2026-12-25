@@ -841,12 +841,26 @@ func (a *App) renameWithResources(sp *space.Space, rel, name string) (string, er
 
 	entryMap := map[string]string{}
 	renamedAssets := false
-	if _, stErr := os.Lstat(newAssetsFull); errors.Is(stErr, fs.ErrNotExist) {
+	var sources, copies []string // of the files that go into a folder that is there
+	putBack := func() error {
+		for _, f := range copies {
+			_ = os.Remove(f)
+		}
+		return nil
+	}
+	ofi, _ := os.Lstat(oldFull)
+	nfi, stErr := os.Lstat(newAssetsFull)
+	// Where case does not matter, a name in another case is the same folder.
+	if errors.Is(stErr, fs.ErrNotExist) || stErr == nil && os.SameFile(ofi, nfi) {
 		if mvErr := os.Rename(oldFull, newAssetsFull); mvErr == nil {
 			a.markSelfWrite(newAssetsFull)
 			renamedAssets = true
+			putBack = func() error {
+				a.markSelfWrite(oldFull)
+				return os.Rename(newAssetsFull, oldFull)
+			}
 		}
-	} else if nfi, stErr := os.Lstat(newAssetsFull); stErr == nil && nfi.IsDir() {
+	} else if stErr == nil && nfi.IsDir() {
 		if entries, dErr := os.ReadDir(oldFull); dErr == nil {
 			renamedAssets = true
 			for _, e := range entries {
@@ -870,12 +884,10 @@ func (a *App) renameWithResources(sp *space.Space, rel, name string) (string, er
 				}
 				if made != "" {
 					a.markSelfWrite(made)
+					copies = append(copies, made)
 				}
 				entryMap[e.Name()] = path.Base(fileRel)
-				_ = os.Remove(srcFile)
-			}
-			if rem, remErr := os.ReadDir(oldFull); remErr == nil && len(rem) == 0 {
-				_ = os.Remove(oldFull)
+				sources = append(sources, srcFile)
 			}
 		}
 	}
@@ -886,6 +898,7 @@ func (a *App) renameWithResources(sp *space.Space, rel, name string) (string, er
 	live := a.residentDocument(sp.ID, rel)
 	if live != nil {
 		live.waitAsyncSave()
+		live.syncSourceToModel()
 	}
 
 	urls := map[string]string{}
@@ -900,9 +913,9 @@ func (a *App) renameWithResources(sp *space.Space, rel, name string) (string, er
 		}
 	}
 
-	diskText, readErr := vault.Read(sp.Root, to)
-	known := live != nil && readErr == nil && live.diskText == diskText // else another program changed it
-	if readErr == nil {
+	diskText, err := vault.Read(sp.Root, to)
+	known := live != nil && err == nil && live.diskText == diskText // else another program changed it
+	if err == nil {
 		collectFromText(diskText)
 	}
 	if live != nil && !live.isWhiteboard() && !live.isPDF() && !live.isBook() && !live.isMDZ() && !live.isDatabase() {
@@ -921,27 +934,38 @@ func (a *App) renameWithResources(sp *space.Space, rel, name string) (string, er
 		}
 	}
 
-	if len(urls) > 0 {
-		if readErr == nil {
-			var next string
-			changed, _ := vault.Rewrite(sp.Root, to, func(text string) (string, error) {
-				known = live != nil && live.diskText == text
-				var err error
-				diskText = text
-				next, err = relocateText(to, text, urls)
-				return next, err
-			})
-			if changed {
-				diskText = next
-			}
+	if err == nil && len(urls) > 0 {
+		var next string
+		var changed bool
+		changed, err = vault.Rewrite(sp.Root, to, func(text string) (string, error) {
+			known = live != nil && live.diskText == text
+			var err error
+			diskText = text
+			next, err = relocateText(to, text, urls)
+			return next, err
+		})
+		if changed {
+			diskText = next
 		}
+	}
+	if err != nil && putBack() == nil {
+		return to, nil // with the pictures where its text has them
+	}
+	for _, f := range sources {
+		_ = os.Remove(f)
+	}
+	if rem, remErr := os.ReadDir(oldFull); remErr == nil && len(rem) == 0 {
+		_ = os.Remove(oldFull)
+	}
+
+	if len(urls) > 0 {
 		_ = history.CopyTo(histRoot, rel, histRoot, to, func(hName, hText string) (string, error) {
 			return relocateText(hName, hText, urls)
 		})
 		_ = history.Forget(histRoot, rel)
 
 		if live != nil && !live.isWhiteboard() && !live.isPDF() && !live.isBook() && !live.isMDZ() && !live.isDatabase() {
-			wasClean := !live.changed()
+			wasClean := err == nil && !live.changed()
 			live.ed.RelocateImages(urls)
 			if known {
 				live.diskText = diskText
@@ -949,10 +973,8 @@ func (a *App) renameWithResources(sp *space.Space, rel, name string) (string, er
 			if wasClean {
 				live.baseline, _ = live.ed.Committed().Digest()
 				live.rememberBaseline(live.ed.Committed())
-				if live.source {
-					live.refreshSourceFromModel()
-				}
 			}
+			live.refreshSourceFromModel()
 		}
 	}
 	a.invalidateResolvedImages()
