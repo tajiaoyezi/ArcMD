@@ -33,13 +33,14 @@ func (e *Editor) embedBounds(r *row, kind string) ui.Rect {
 	return box
 }
 
-func (e *Editor) mountEmbeddedControls(o Options, m *editorMount) {
+func (e *Editor) mountEmbeddedControls(o Options, m *editorMount, layoutUpdate *ui.Signal[uint64]) {
 	scrollBucket := ui.NewMemo(func() int {
 		step := max(float32(250), e.viewport*0.5)
 		return int(e.Scroll.Y() / step)
 	})
 	visible := func() []embedControl {
 		m.revision.Get()
+		layoutUpdate.Get()
 		if e.printing || !e.hasMediaEmbeds {
 			return nil
 		}
@@ -84,6 +85,7 @@ func (e *Editor) mountEmbeddedControls(o Options, m *editorMount) {
 		r := *e.indexedRow(item.index)
 		bounds := func() ui.Rect {
 			m.revision.Get()
+			layoutUpdate.Get()
 			if item.index >= len(e.rows) {
 				return ui.Rect{}
 			}

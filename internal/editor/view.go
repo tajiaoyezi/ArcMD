@@ -1852,7 +1852,7 @@ func View(e *Editor, o Options) ui.Element {
 								surface.Style(s.Width(o.Width), s.Height(targetH))
 							}
 						}
-						if len(e.laidSlots) > 0 && e.rowsLaid != lastRowsLaid {
+						if e.rowsLaid != lastRowsLaid {
 							lastRowsLaid = e.rowsLaid
 							layoutUpdate.Set(layoutUpdate.Peek() + 1)
 						}
@@ -2081,7 +2081,7 @@ func View(e *Editor, o Options) ui.Element {
 				}, func(metadataState) { e.frontmatterControls() })
 				e.imageControls(surface, &o)
 				e.mountSlotControls(layoutUpdate)
-				e.mountEmbeddedControls(o, mount)
+				e.mountEmbeddedControls(o, mount, layoutUpdate)
 				e.mountEmbedGrips(gripItems)
 			})
 		})
