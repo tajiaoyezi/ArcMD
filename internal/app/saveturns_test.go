@@ -13,6 +13,8 @@ import (
 
 	"github.com/Ciao1019/ArcMD/internal/database"
 	model "github.com/Ciao1019/ArcMD/internal/document"
+	"github.com/Ciao1019/ArcMD/internal/fsutil"
+	"github.com/Ciao1019/ArcMD/internal/history"
 	"github.com/Ciao1019/ArcMD/internal/plugin"
 	"github.com/Ciao1019/ArcMD/internal/whiteboard"
 )
@@ -124,4 +126,32 @@ func TestSaveAndSyncTakeTurns(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The user keeps their own side of a conflict with the file while the sync
+// writes there. What it wrote is not lost either.
+func TestKeepingMineTakesOneTurn(t *testing.T) {
+	d := newDiskDemo(t)
+	const cloud = "# 周会纪要\n\n云端刚写的。\n"
+	rel, full, root := d.a.doc.rel, d.a.doc.fullPath(), d.a.historyRoot(d.a.state.ActiveSpace())
+	before, err := history.List(root, rel)
+	d.must(err)
+	began, synced := make(chan struct{}), make(chan error, 1)
+	go func() {
+		defer fsutil.Exclusive()()
+		close(began)
+		for range 200 { // until a copy of the file is kept, unless that waits for its turn
+			if now, _ := history.List(root, rel); len(now) > len(before) {
+				break
+			}
+		}
+		synced <- os.WriteFile(full, []byte(cloud), 0o644)
+	}()
+	<-began
+	d.a.keepMine()
+	d.must(<-synced)
+	if got := d.read(rel); got == cloud || d.kept(rel, cloud) != 1 {
+		t.Fatalf("%d versions have what the sync wrote, and the file holds %q", d.kept(rel, cloud), got)
+	}
+	fsutil.Exclusive()() // the turn is over
 }

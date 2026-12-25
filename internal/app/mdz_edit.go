@@ -51,6 +51,7 @@ type mdzSaveSnapshot struct {
 	assets          map[string][]byte
 	ver             uint64
 	rev             uint64
+	hasTurn         bool // see document.inOneTurn
 }
 
 type mdzPageSaveInput struct {
@@ -891,7 +892,9 @@ func executeMDZSave(snap mdzSaveSnapshot, force bool) asyncSaveResult {
 	}()
 
 	// Repacking can take time. Check for external edits just before publishing.
-	defer fsutil.Exclusive()()
+	if !snap.hasTurn {
+		defer fsutil.Exclusive()()
+	}
 	if !force {
 		stamp, missing, conflict, err := checkMDZDiskState(snap.fullPath, snap.expectedModNano, snap.expectedSize, snap.expectedHash, snap.hashKnown)
 		switch {
@@ -968,6 +971,7 @@ func (d *document) writeMDZ(force bool) error {
 			rev:             d.mdzRevision(),
 		}
 	}
+	snap.hasTurn = d.hasTurn
 	res := executeMDZSave(snap, force)
 	d.applyMDZSave(res)
 	switch {

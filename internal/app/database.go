@@ -138,7 +138,7 @@ func (d *document) writeDatabase(force bool) error {
 		d.saveErr = nil
 		return nil
 	}
-	defer fsutil.Exclusive()()
+	defer d.exclusive()()
 	if !force {
 		disk, err := readFile(d.space, d.rel)
 		switch {

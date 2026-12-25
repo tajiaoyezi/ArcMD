@@ -81,6 +81,7 @@ type document struct {
 	editInputVer     uint64
 	editInputRev     uint64
 	saveErr          error
+	hasTurn          bool // see inOneTurn
 	failedVersion    uint64
 	baseline         [32]byte
 	baselineSkeleton [32]byte
@@ -1367,6 +1368,23 @@ func (d *document) applyAsyncSave(res asyncSaveResult) {
 
 func (d *document) save() error { return d.write(false) }
 
+// inOneTurn has everything do does with the file of d in one turn
+// (fsutil.Exclusive), with a write of d.
+func (d *document) inOneTurn(do func()) {
+	d.waitAsyncSave() // which waits for a turn itself
+	defer fsutil.Exclusive()()
+	d.hasTurn = true
+	defer func() { d.hasTurn = false }()
+	do()
+}
+
+func (d *document) exclusive() (done func()) {
+	if d.hasTurn {
+		return func() {}
+	}
+	return fsutil.Exclusive()
+}
+
 // write saves the document. Unless force is set, it refuses to overwrite a
 // file that changed since ArcMD last read or wrote it, or to bring back one
 // that went: the file watch may be late or absent, so the file itself is
@@ -1436,7 +1454,7 @@ func (d *document) write(force bool) error {
 			return d.flushPendingCommentsIfClean()
 		}
 	}
-	defer fsutil.Exclusive()()
+	defer d.exclusive()()
 	if !force {
 		disk, err := readFile(d.space, d.rel)
 		switch {
@@ -1515,7 +1533,7 @@ func (d *document) writeSource(force bool) error {
 		d.saveErr = nil
 		return d.flushPendingCommentsIfClean()
 	}
-	defer fsutil.Exclusive()()
+	defer d.exclusive()()
 	if !force {
 		disk, err := readFile(d.space, d.rel)
 		switch {
@@ -1583,7 +1601,7 @@ func (d *document) writeWhiteboard(force bool) error {
 		d.saveErr = nil
 		return nil
 	}
-	defer fsutil.Exclusive()()
+	defer d.exclusive()()
 	if !force {
 		disk, err := readFile(d.space, d.rel)
 		switch {
