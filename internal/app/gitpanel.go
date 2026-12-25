@@ -2219,6 +2219,20 @@ func (a *App) followNames(sp *space.Space) {
 	}
 }
 
+// gitNameConflicts has what a pull left in sp go by the names the files have on
+// the disk now, before the panel reads them again. Only their case can differ.
+func (a *App) gitNameConflicts(sp *space.Space) {
+	p := &a.gitPanel
+	if p.pending == nil || sp != a.gitSpace() {
+		return
+	}
+	for i, cf := range p.pending.Conflicts {
+		name := vault.Spelling(sp.Root, cf.Path)
+		p.pending.Conflicts[i].Path = name
+		p.pending.Places[name], p.pending.Gone[name] = p.pending.Places[cf.Path], p.pending.Gone[cf.Path]
+	}
+}
+
 func (a *App) reloadOpenDocsForSpace(sp *space.Space) {
 	if sp == nil {
 		return

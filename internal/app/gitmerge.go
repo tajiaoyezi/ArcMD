@@ -47,6 +47,25 @@ type persistedConflict struct {
 	RemoteETag       string `json:"remoteEtag,omitempty"`
 	RemoteModUnix    int64  `json:"remoteModUnix,omitempty"`
 	CreatedUnix      int64  `json:"createdUnix"`
+
+	known [2]string // Path and ConflictCopyPath by the names the sync knows
+}
+
+// on returns c with the names its files have in the folder of sp now. Where the
+// disk ignores case, the names the sync knows still lead to those that were
+// renamed only in case since.
+func (c persistedConflict) on(sp *space.Space) persistedConflict {
+	c.known = c.names()
+	c.Path, c.ConflictCopyPath = vault.Spelling(sp.Root, c.Path), vault.Spelling(sp.Root, c.ConflictCopyPath)
+	return c
+}
+
+// names are how the sync calls the file and the conflict copy.
+func (c persistedConflict) names() [2]string {
+	if c.known == [2]string{} {
+		return [2]string{c.Path, c.ConflictCopyPath}
+	}
+	return c.known
 }
 
 // remoteKnown reports whether the sync told which version the cloud has.
@@ -56,7 +75,7 @@ func (c persistedConflict) remoteKnown() bool {
 
 // sameAs reports whether both are about the same versions of a file.
 func (c persistedConflict) sameAs(o persistedConflict) bool {
-	return c.SpaceID == o.SpaceID && c.Path == o.Path && c.ConflictCopyPath == o.ConflictCopyPath &&
+	return c.SpaceID == o.SpaceID && c.names() == o.names() &&
 		c.RemoteETag == o.RemoteETag && c.RemoteModUnix == o.RemoteModUnix && c.RemoteText == o.RemoteText
 }
 
@@ -169,7 +188,10 @@ func (a *App) loadPersistedConflicts() []persistedConflict {
 	var valid []persistedConflict
 	for _, it := range a.recordedConflicts() {
 		sp := a.state.Get(it.SpaceID)
-		if sp == nil || sp.Root == "" || !inSpace(sp, it.Path) || it.ConflictCopyPath != "" && !inSpace(sp, it.ConflictCopyPath) {
+		if sp == nil || sp.Root == "" {
+			continue
+		}
+		if it = it.on(sp); !inSpace(sp, it.Path) || it.ConflictCopyPath != "" && !inSpace(sp, it.ConflictCopyPath) {
 			continue
 		}
 		if slices.ContainsFunc(a.settledUntold, it.sameAs) {
@@ -378,9 +400,8 @@ func (a *App) refreshGitChanges() {
 				remoteText = curRem
 			}
 		}
-		seenConflict[cf.SpaceID+":"+cf.Path] = true
-		if cf.ConflictCopyPath != "" {
-			seenConflict[cf.SpaceID+":"+cf.ConflictCopyPath] = true
+		for _, name := range []string{cf.Path, cf.ConflictCopyPath, cf.known[0], cf.known[1]} {
+			seenConflict[cf.SpaceID+":"+name] = true
 		}
 		key := "sync-conflict:" + cf.SpaceID + ":" + cf.Path
 		addEntry(gitChangeEntry{

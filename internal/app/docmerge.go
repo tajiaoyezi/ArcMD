@@ -186,7 +186,7 @@ func (a *App) cloudConflictOf(d *document) (persistedConflict, bool) {
 			return persistedConflict{}, false
 		}
 	}
-	return persistedConflict{SpaceID: d.space.ID, SpaceName: d.space.Name, Path: rel, ConflictCopyPath: d.rel}, true
+	return persistedConflict{SpaceID: d.space.ID, SpaceName: d.space.Name, Path: rel, ConflictCopyPath: d.rel}.on(d.space), true
 }
 
 // mergesText reports whether two versions of the file rel are put together as
@@ -316,10 +316,15 @@ func (m *docMerge) document() (*space.Space, string) {
 
 // followMerges has the merges go with what moved from one name to another. A
 // pull and the cloud still know a document by its old name, so that something
-// else is left to decide about it, or nothing.
+// else is left to decide about it, or nothing: unless the disk ignores case,
+// and only that changed.
 func (a *App) followMerges(fromID, from, toID, to string) {
 	sp := a.state.Get(toID)
-	if len(a.merges) == 0 || sp == nil || fromID == toID && from == to {
+	if sp == nil || fromID == toID && from == to {
+		return
+	}
+	a.gitNameConflicts(sp)
+	if len(a.merges) == 0 {
 		return
 	}
 	goes := func(p *place) bool {
@@ -332,9 +337,12 @@ func (a *App) followMerges(fromID, from, toID, to string) {
 	for _, m := range a.merges {
 		own := m.own()
 		goes(&m.onto)
+		if m.source == mergeCloud {
+			m.cloud = m.cloud.on(m.space)
+		}
 		switch {
 		case !goes(&m.doc):
-		case m.source == mergeDisk:
+		case m.source == mergeDisk, m.space == sp && vault.Spelling(sp.Root, m.rel) == m.doc.rel:
 			m.space, m.rel = sp, m.doc.rel
 			if m.files != nil {
 				m.files.space, m.files.rel = m.space, m.rel
@@ -496,6 +504,9 @@ func (a *App) settleOn(d *document) {
 
 // openConflict opens the file of c and has the user settle it.
 func (a *App) openConflict(c conflict) {
+	if c.source != mergeDisk { // its name may have changed in case since
+		c.rel, c.cloud = vault.Spelling(c.space.Root, c.rel), c.cloud.on(c.space)
+	}
 	switch {
 	case inSpace(c.space, c.rel):
 		if vault.IsDocument(c.rel) {
@@ -603,7 +614,7 @@ func (m *docMerge) texts() [3]string {
 				out[2] = text
 			}
 			if out[0] == "" {
-				out[0], _ = readCloudBaseSnapshot(a.cloudSyncStateDir(), m.space.ID, m.rel)
+				out[0], _ = readCloudBaseSnapshot(a.cloudSyncStateDir(), m.space.ID, m.cloud.names()[0])
 			}
 		}
 	case mergeDisk:
@@ -1586,7 +1597,7 @@ func (a *App) tellSettled() {
 		}
 		a.savePersistedConflicts(slices.DeleteFunc(left, cf.sameAs))
 		if cf.remoteKnown() {
-			markBaselineResolvedAgainstRemote(a.cloudSyncStateDir(), cf.SpaceID, cf.Path, cf.RemoteSize, cf.RemoteETag, cf.RemoteModUnix)
+			markBaselineResolvedAgainstRemote(a.cloudSyncStateDir(), cf.SpaceID, cf.names()[0], cf.RemoteSize, cf.RemoteETag, cf.RemoteModUnix)
 		}
 	}
 }

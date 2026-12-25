@@ -1579,51 +1579,69 @@ func TestMergeOfAPictureThatComesTooLate(t *testing.T) {
 }
 
 // A folder is renamed only in case while a document in it waits. On many disks
-// that is still the same file, and it opens once.
+// that is still the same file: it opens once, and stays in conflict. A page that
+// shows keeps what was decided, and the sync hears of it by the name it knows.
 func TestConflictOfADocumentRenamedInCase(t *testing.T) {
 	const renamed = "journal/周会纪要.md"
-	for name, demo := range map[string]func(t *testing.T) *gitDemo{
-		"of a pull": func(t *testing.T) *gitDemo { return newMergeDemo(t, gitDemoMinutes) },
-		"of the cloud's": func(t *testing.T) *gitDemo {
-			return newSyncDemo(t, gitDemoMinutes, mergeDemoMinutes, persistedConflict{})
-		},
+	both := mergedMinutes(mergeDecisionMine, mergeTodoTheirs)
+	for name, c := range map[string]struct {
+		open  func(t *testing.T) *gitDemo
+		start string
+		taps  []string
+		want  string
+	}{
+		"of a pull": {func(t *testing.T) *gitDemo { return newMergeDemo(t, gitDemoMinutes) },
+			"解决冲突", []string{"采用本机", "采用远端"}, both},
+		"of the cloud's": {func(t *testing.T) *gitDemo {
+			return newSyncDemo(t, gitDemoMinutes, mergeDemoMinutes, persistedConflict{RemoteETag: "v2"})
+		}, "解决冲突", []string{"采用本机", "采用云端"}, both},
+		"of a copy": {newCopyDemo, "合并到原文档", []string{"采用云端"}, "十月第四周开始灰度，先覆盖 10%"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			d := demo(t)
-			if _, err := os.Stat(filepath.Join(d.root, "JOURNAL")); err != nil {
-				t.Skip("this disk has both")
-			}
-			c, ok := d.a.conflictOf(d.a.doc)
-			if !ok {
-				t.Fatal("setup: no conflict")
-			}
-			d.moves("Journal", "journal")
-			d.a.openConflict(c) // which still says how the folder was called
-			settleMerge(d.tt)
-			for _, r := range d.a.residentDocuments() {
-				if r.rel == gitDemoMinutes {
-					t.Fatal("it is open twice")
+		for _, begun := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, begun %v", name, begun), func(t *testing.T) {
+				d := c.open(t)
+				if _, err := os.Stat(filepath.Join(d.root, "JOURNAL")); err != nil {
+					t.Skip("this disk has both")
 				}
-			}
-			d.a.refreshGitPanel()
-			settleGit(d.tt)
-			if name != "of a pull" { // the next sync sees both names
-				if _, ok := d.a.conflictOf(d.a.doc); ok || len(d.a.loadPersistedConflicts()) != 0 {
-					t.Fatal("still in conflict")
+				d.a.trashFile = os.Remove
+				waits, ok := d.a.conflictOf(d.a.doc)
+				if !ok {
+					t.Fatal("setup: no conflict")
 				}
-				return
-			}
-			d.tap("解决冲突")
-			d.tap("采用本机")
-			d.tap("采用远端")
-			d.tap("完成合并")
-			settleGit(d.tt)
-			d.noMerge()
-			want := mergedMinutes(mergeDecisionMine, mergeTodoTheirs)
-			if got := d.read(renamed); got != want || d.a.doc.rel != renamed || d.a.gitPanel.snap.PendingMerge != nil {
-				t.Fatalf("%q has %q", d.a.doc.rel, got)
-			}
-		})
+				taps := append([]string{c.start}, c.taps...)
+				if begun {
+					for ; len(taps) > 1; taps = taps[1:] {
+						d.tap(taps[0])
+					}
+				}
+				d.moves("Journal", "journal")
+				if !begun {
+					d.a.openConflict(waits) // which still says how the folder was called
+					settleMerge(d.tt)
+					taps = taps[1:]
+				}
+				for _, r := range d.a.residentDocuments() {
+					if !strings.HasPrefix(r.rel, "journal/") {
+						t.Fatalf("%q is open twice", r.rel)
+					}
+				}
+				d.a.refreshGitPanel()
+				settleGit(d.tt)
+				for _, label := range append(taps, "完成合并") {
+					d.tap(label)
+				}
+				settleGit(d.tt)
+				d.noMerge()
+				if got := d.read(renamed); !strings.Contains(got, c.want) || d.a.doc.rel != renamed || d.a.gitPanel.snap.PendingMerge != nil {
+					t.Fatalf("%q has %q", d.a.doc.rel, got)
+				}
+				last, _ := readCloudBaseline(d.a.cloudSyncStateDir(), d.a.state.ActiveSpace().ID)
+				told := last.Files[gitDemoMinutes]
+				if left := d.a.recordedConflicts(); len(left) != 0 || told.RemoteETag != waits.cloud.RemoteETag || (told.LocalSHA256 == "resolved-pending-upload") != (waits.source == mergeCloud) {
+					t.Fatalf("%d are left, and the sync was told %+v", len(left), told)
+				}
+			})
+		}
 	}
 }
 
