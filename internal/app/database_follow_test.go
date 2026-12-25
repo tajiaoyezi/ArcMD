@@ -1,6 +1,7 @@
 package app
 
 import (
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -627,6 +628,38 @@ func TestRecordsFollowADatabaseMovedElsewhere(t *testing.T) {
 				t.Errorf("the picture %s has %q, %v", url, data, err)
 			}
 		}
+	}
+}
+
+// Where the disk takes Tasks and tasks for the same, another program that only
+// writes the name of a database with other letters leaves the folder as it was.
+// What is kept by path stays with the records either way.
+func TestRecordsOfADatabaseWrittenWithOtherLetters(t *testing.T) {
+	for how, rename := range map[string]func(a *App, sp *space.Space){
+		"by ArcMD": func(a *App, _ *space.Space) { renameInList(a, "Tasks.db.md", "tasks") },
+		"elsewhere": func(a *App, sp *space.Space) {
+			if err := os.Rename(filepath.Join(sp.Root, "Tasks.db.md"), filepath.Join(sp.Root, "tasks.db.md")); err != nil {
+				t.Fatal(err)
+			}
+			a.filesChanged(sp.ID, []mygo.FileEvent{{Op: mygo.FileRename, OldPath: "Tasks.db.md", Path: "tasks.db.md"}})
+		},
+	} {
+		t.Run(how, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			sp := a.state.ActiveSpace()
+			relatedDatabases(t, sp, "Tasks", "Goals")
+			a.refreshTree()
+			a.open("Tasks/a.md")
+			a.togglePin(sp, "Tasks/a.md")
+			a.open("Tasks.db.md")
+			tt.Frame()
+			rename(a, sp)
+			tt.Frame()
+			files := spaceFiles(t, sp)
+			if files["tasks.db.md"] == "" || len(sp.Pins) != 1 || files[sp.Pins[0]] == "" || a.residentDocument(sp.ID, sp.Pins[0]) == nil {
+				t.Errorf("pinned are %q; the space has %q", sp.Pins, slices.Sorted(maps.Keys(files)))
+			}
+		})
 	}
 }
 

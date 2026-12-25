@@ -507,7 +507,9 @@ func (a *App) movedRecords(sp *space.Space, root string, db vault.Moved) (record
 	case was == nil || !was.IsDir():
 		return records, is != nil && is.IsDir()
 	case is != nil:
-		return records, os.SameFile(was, is) // only the case of the name is another
+		// Only the case of the name is another, and the folder may still have
+		// the old one.
+		return records, os.SameFile(was, is) && vault.Spelling(root, records.To) == records.To
 	case sp.IsExternal() || !allWent(root, vault.Moves{db}):
 		return records, false
 	}
