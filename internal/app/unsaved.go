@@ -90,6 +90,23 @@ func (d *document) relOr(rel string) string {
 	return rel
 }
 
+// flushFor saves what is open and returns where the files and folders at rels
+// are then.
+func (a *App) flushFor(sp *space.Space, rels ...string) ([]string, bool) {
+	docs := make([]*document, len(rels))
+	for i, rel := range rels {
+		docs[i] = a.residentDocument(sp.ID, rel)
+	}
+	if !a.flush() {
+		return nil, false
+	}
+	now := make([]string, len(rels))
+	for i, rel := range rels {
+		now[i] = docs[i].relOr(rel)
+	}
+	return now, true
+}
+
 // documentsIn lists the open documents that go along with the file or folder
 // at rel.
 func (a *App) documentsIn(sp *space.Space, rel string) []*document {

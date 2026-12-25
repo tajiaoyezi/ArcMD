@@ -435,7 +435,11 @@ func (a *App) placeEntriesWithUndo(group []string, dir string, index int, withUn
 		return
 	}
 	sp := a.state.ActiveSpace()
-	if sp == nil || !a.flush() {
+	if sp == nil {
+		return
+	}
+	group, ok := a.flushFor(sp, group...)
+	if !ok {
 		return
 	}
 	kids := a.childrenOf(dir)
@@ -558,7 +562,11 @@ func (a *App) moveGroupAcross(fromID string, group []string, toID, dir string) [
 		return []string{to}
 	}
 	src, dst := a.state.Get(fromID), a.state.Get(toID)
-	if src == nil || dst == nil || src == dst || !a.flush() {
+	if src == nil || dst == nil || src == dst {
+		return nil
+	}
+	group, ok := a.flushFor(src, group...)
+	if !ok {
 		return nil
 	}
 	type crossMoved struct {
@@ -569,9 +577,6 @@ func (a *App) moveGroupAcross(fromID string, group []string, toID, dir string) [
 	var out []string
 	follow := false
 	for _, rel := range group {
-		if moving := a.residentDocument(src.ID, rel); moving != nil {
-			rel = moving.rel
-		}
 		oldDir := parentDir(rel)
 		to, copied, err := a.moveWithResources(src, rel, dst, dir)
 		if err != nil {
@@ -661,7 +666,11 @@ func (a *App) newFolderWithGroup(group []string) {
 		return
 	}
 	sp := a.state.ActiveSpace()
-	if sp == nil || sp.IsExternal() || !a.flush() {
+	if sp == nil || sp.IsExternal() {
+		return
+	}
+	group, ok := a.flushFor(sp, group...)
+	if !ok {
 		return
 	}
 	allPinned := true
@@ -738,7 +747,8 @@ func (a *App) trashGroup(group []string) {
 		a.clearPicks("")
 		return
 	}
-	if !a.flush() {
+	group, ok := a.flushFor(sp, group...)
+	if !ok {
 		return
 	}
 	// Close or trash the active open document last so the editor does not
@@ -817,8 +827,6 @@ func (a *App) openPickedInSplit(sp *space.Space, docRels []string) {
 	// Release any newly loaded editors if a later file fails to open or the
 	// user defers replacing the group at the unsaved-changes prompt.
 	defer func() { a.retireClosedDocuments(keep...) }()
-	panes := make([]*splitPane, 0, len(docRels))
-	share := 1 / float32(len(docRels))
 	for _, rel := range docRels {
 		if !vault.IsDocument(rel) {
 			continue
@@ -834,16 +842,8 @@ func (a *App) openPickedInSplit(sp *space.Space, docRels []string) {
 			a.restoreReadingPosition(d)
 		}
 		keep = append(keep, d)
-		panes = append(panes, &splitPane{
-			doc:         d,
-			history:     []place{{sp.ID, rel}},
-			at:          0,
-			factor:      share,
-			shownFactor: share,
-			shownReady:  true,
-		})
 	}
-	if len(panes) < 2 {
+	if len(keep) < 2 {
 		return
 	}
 	leaving := a.replacingSplitDocs(keep)
@@ -852,7 +852,17 @@ func (a *App) openPickedInSplit(sp *space.Space, docRels []string) {
 	}
 	a.suspendSplit()
 	a.syncOpen()
-	group := &splitGroup{panes: panes, active: 0}
+	group := &splitGroup{panes: make([]*splitPane, len(keep))}
+	share := 1 / float32(len(docRels))
+	for i, d := range keep {
+		group.panes[i] = &splitPane{
+			doc:         d,
+			history:     []place{{sp.ID, d.rel}}, // saving may have named it for its title
+			factor:      share,
+			shownFactor: share,
+			shownReady:  true,
+		}
+	}
 	a.split = group
 	a.session(a.state.ActiveSpace().ID).split = group
 	a.focus = false

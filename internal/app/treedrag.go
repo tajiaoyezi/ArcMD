@@ -799,6 +799,13 @@ func (a *App) applyDrop(d *listDrop) {
 // among what the folder dir holds, into dir when it is elsewhere.
 func (a *App) placeEntry(rel, dir string, index int) {
 	sp := a.state.ActiveSpace()
+	if parentDir(rel) != dir {
+		now, ok := a.flushFor(sp, rel)
+		if !ok {
+			return
+		}
+		rel = now[0]
+	}
 	kids := a.childrenOf(dir)
 	names := make([]string, len(kids))
 	for i, n := range kids {

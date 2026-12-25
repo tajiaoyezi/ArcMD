@@ -1567,9 +1567,11 @@ func (a *App) ctlDocOrganize(raw []byte) (any, error) {
 		if ext := vault.FileExt(rel); ext != "" && strings.EqualFold(vault.FileExt(newName), ext) {
 			newName = strings.TrimSuffix(newName, vault.FileExt(newName))
 		}
+		open := a.residentDocument(sp.ID, rel)
 		if a.isLiveWindow() && !a.flush() {
 			return nil, errors.New(i18n.T("请先保存文档并解决文件冲突"))
 		}
+		rel = open.relOr(rel)
 		sources := a.renameSources(sp, rel)
 		a.releasePDFHandles(sp, rel)
 		to, renErr := a.renameWithResources(sp, rel, newName)
@@ -1595,9 +1597,11 @@ func (a *App) ctlDocOrganize(raw []byte) (any, error) {
 		if !a.exists(sp, rel) {
 			return nil, fmt.Errorf("%q not found in space %q", rel, sp.Name)
 		}
+		open := a.residentDocument(sp.ID, rel)
 		if a.isLiveWindow() && !a.flush() {
 			return nil, errors.New(i18n.T("请先保存文档并解决文件冲突"))
 		}
+		rel = open.relOr(rel)
 		dst := sp
 		if strings.TrimSpace(p.ToSpace) != "" {
 			dst, err = a.resolveTargetSpace(p.ToSpace)
@@ -1827,15 +1831,17 @@ func (a *App) ctlDocDelete(raw []byte) (any, error) {
 }
 
 func (a *App) safeTrashInSpace(sp *space.Space, rel string) (map[string]any, error) {
+	open := a.residentDocument(sp.ID, rel)
+	if a.isLiveWindow() && !a.flush() {
+		return nil, errors.New(i18n.T("请先保存文档并解决文件冲突"))
+	}
+	rel = open.relOr(rel)
 	full, err := resolveFile(sp, rel)
 	if err != nil {
 		return nil, err
 	}
 	if _, stErr := os.Lstat(full); stErr != nil {
 		return nil, stErr
-	}
-	if a.isLiveWindow() && !a.flush() {
-		return nil, errors.New(i18n.T("请先保存文档并解决文件冲突"))
 	}
 	kept, backedUp, commentArchID, kErr := a.keepDeletedChecked(sp.ID, sp.Name, sp.Root, rel)
 	if kErr != nil {

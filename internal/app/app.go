@@ -1917,6 +1917,9 @@ func (a *App) followTitle() {
 	if _, composing := d.ed.MarkedRange(); composing {
 		return // renaming now would end the input method's composition
 	}
+	if a.renaming == d.rel && a.renameSpace == d.space.ID {
+		return // a name is being typed for it
+	}
 	name := vault.Title(d.rel)
 	if !isUntitled(name) && name != d.named {
 		return
@@ -2121,9 +2124,11 @@ func (a *App) moveInto(rel, dir string) {
 		return
 	}
 	sp := a.state.ActiveSpace()
-	if a.autosaveEnabled() && !a.flush() {
+	now, ok := a.flushFor(sp, rel)
+	if !ok {
 		return
 	}
+	rel = now[0]
 	to, _, err := a.moveWithResources(sp, rel, sp, dir)
 	if err != nil {
 		a.notify("移动 %s 失败。%v", path.Base(rel), err)
