@@ -99,7 +99,7 @@ func MergedText(text, local, remote string) string {
 		}
 	}
 	if schema, err := encodeSchema(db); err == nil {
-		text = withPage(withSchema(text, schema), db)
+		text = withPage(withHeading(withSchema(text, schema), db.Title), db)
 	}
 	return text
 }
@@ -109,7 +109,7 @@ func MergedText(text, local, remote string) string {
 func readMerged(text string) (string, *Database) {
 	_, rest, _ := strings.Cut(text, schemaStartMarker)
 	schema, _, _ := strings.Cut(rest, schemaEndMarker)
-	text = withSchema(text, withCommas(strings.Trim(schema, "\n"), false))
+	text = withSchema(text, withCommas(strings.TrimSpace(schema), false))
 	db, _ := DecodeDatabaseMarkdown(text)
 	return text, db
 }
@@ -121,13 +121,15 @@ func withSchema(text, schema string) string {
 	if !found {
 		return text
 	}
-	return before + schemaStartMarker + "\n" + schema + "\n" + schemaEndMarker + after
+	_, _, _, le := SplitFrontmatter(text)
+	return before + schemaStartMarker + le + strings.ReplaceAll(schema, "\n", le) + le + schemaEndMarker + after
 }
 
-// withCommas returns schema, which has a value or a bracket on each line, with
-// a comma wherever something follows, or with all wherever something ends.
+// withCommas returns schema, which has a value or a bracket on each line that is
+// not empty, with a comma wherever something follows, or with all wherever
+// something ends.
 func withCommas(schema string, all bool) string {
-	lines := strings.Split(schema, "\n")
+	lines := slices.DeleteFunc(strings.Split(schema, "\n"), func(l string) bool { return strings.TrimSpace(l) == "" })
 	for i := range len(lines) - 1 {
 		line := strings.TrimRight(lines[i], ", \t\r")
 		next := strings.TrimSpace(lines[i+1])

@@ -308,6 +308,34 @@ func TestMergeTextsOfTagsWithoutABase(t *testing.T) {
 	}
 }
 
+// What the user writes there by hand may have empty lines and end its lines as
+// Windows does, and the heading says what the database is called.
+func TestMergedTextByHand(t *testing.T) {
+	db := NewDefault("Tasks", SourceConfig{Type: SourceFolder})
+	db.ID, db.Description = "db", "What it is for"
+	text := encoded(t, db)
+	_, side, _, _ := MergeTexts(text, text, text)
+	for name, edit := range map[string]func(string) string{
+		"an empty line at each": func(s string) string { return strings.ReplaceAll(s, "\n", "\n\n") },
+		"empty lines with tabs": func(s string) string { return strings.ReplaceAll(s, "\n", "\n\t \n") },
+		"Windows":               func(s string) string { return strings.ReplaceAll(s, "\n", "\r\n") },
+		"both":                  func(s string) string { return strings.ReplaceAll(s, "\n", "\r\n\r\n") },
+	} {
+		head, rest, _ := strings.Cut(side, schemaStartMarker)
+		schema, tail, _ := strings.Cut(rest, schemaEndMarker)
+		got := MergedText(head+schemaStartMarker+edit(schema)+schemaEndMarker+tail, side, side)
+		if strings.ReplaceAll(got, "\r\n", "\n") != text {
+			t.Errorf("%s:\n%s", name, got)
+		}
+	}
+	if got := MergedText(strings.ReplaceAll(side, "\n", "\r\n"), side, side); got != strings.ReplaceAll(text, "\n", "\r\n") {
+		t.Errorf("a file of Windows became\n%q", got)
+	}
+	if got := MergedText(strings.Replace(side, `"title": "Tasks"`, `"title": "Plan"`, 1), side, side); !strings.HasPrefix(got, "# Plan\n") {
+		t.Errorf("a database called Plan became\n%s", got)
+	}
+}
+
 // The icon, the cover and the description stand in a database file twice. They
 // are asked about once, and are alike in both places after that.
 func TestMergeTextsAskOnce(t *testing.T) {
