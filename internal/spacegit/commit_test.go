@@ -204,6 +204,47 @@ func TestMergeGoesOnAfterACommitMadeElsewhere(t *testing.T) {
 	}
 }
 
+// Once the branch has what was pulled, there is nothing left to merge.
+func TestMergeFinishedElsewhere(t *testing.T) {
+	t.Parallel()
+	a, b := remotePair(t)
+	theirs := commitFile(t, a, "doc.md", "one\nremote\nthree\nfour\nfive\n", "Remote")
+	push(t, a)
+	mine := commitFile(t, b, "doc.md", "one\nlocal\nthree\nfour\nfive\n", "Local")
+	if res := pull(t, b); len(res.Conflicts) != 1 {
+		t.Fatalf("pull: %+v", res)
+	}
+	const both = "one\nboth\nthree\nfour\nfive\n"
+	merged := inTerminal(t, b, func(idx *index.Index) {
+		repo, err := openRepo(b)
+		must(t, err)
+		e, err := idx.Entry("doc.md")
+		must(t, err)
+		e.Hash, err = writeBlob(repo, []byte(both))
+		must(t, err)
+	}, mine, theirs)
+	writeTestFile(t, b, "doc.md", both)
+	if snap, err := Status(b); err != nil || snap.PendingMerge != nil || len(snap.Changes) != 0 {
+		t.Fatalf("status: %+v, %v", snap, err)
+	}
+	if _, err := CommitAll(b, "", "", "", ""); !errors.Is(err, ErrNothingToCommit) {
+		t.Fatalf("commit: %v", err)
+	}
+	writeTestFile(t, b, "doc.md", "more\n")
+	c, err := CommitAll(b, "More", "", "", "")
+	must(t, err)
+	if !slices.Equal(c.Parents, []string{merged}) {
+		t.Fatalf("parents %v, want %s", c.Parents, merged)
+	}
+	// It does not come back with the version it began with.
+	repo, err := openRepo(b)
+	must(t, err)
+	must(t, repo.Storer.SetReference(plumbing.NewHashReference("refs/heads/main", plumbing.NewHash(mine))))
+	if pm, err := LoadPendingMerge(b); err != nil || pm != nil {
+		t.Fatalf("waiting: %+v, %v", pm, err)
+	}
+}
+
 func TestMergeEndsWhenItsVersionIsLeft(t *testing.T) {
 	t.Parallel()
 	a, b := remotePair(t)

@@ -143,6 +143,12 @@ func loadPendingMergeUnlocked(root string) (*PendingMerge, error) {
 	if err := json.Unmarshal(raw, &pm); err != nil {
 		return nil, fmt.Errorf("%s: %w", pendingMergePath(root), err)
 	}
+	// Another program may have brought what was pulled into the branch.
+	if repo, err := openRepo(root); err != nil {
+		return nil, err
+	} else if head, err := repo.Head(); err == nil && reachable(repo, root+"\x00head", []plumbing.Hash{head.Hash()})[plumbing.NewHash(pm.RemoteHash)] {
+		return nil, savePendingMerge(root, nil)
+	}
 	// The user may have given a file that waits a name that differs in case. On
 	// many disks it is still the same file.
 	for i := range pm.Conflicts {

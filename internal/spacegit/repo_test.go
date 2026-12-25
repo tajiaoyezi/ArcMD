@@ -111,7 +111,7 @@ func TestSecondWorkingTree(t *testing.T) {
 		}
 	}
 	// A merge that waits is not.
-	must(t, savePendingMerge(w, &PendingMerge{LocalHash: c, RemoteHash: c, Conflicts: []MergeConflict{{Path: "doc.md"}}}))
+	must(t, savePendingMerge(w, &PendingMerge{LocalHash: c, RemoteHash: strings.Repeat("1", 40), Conflicts: []MergeConflict{{Path: "doc.md"}}}))
 	if pm, err := LoadPendingMerge(a); err != nil || pm != nil {
 		t.Fatalf("the first tree has %+v waiting, %v", pm, err)
 	}
