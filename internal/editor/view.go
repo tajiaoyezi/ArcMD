@@ -1836,6 +1836,9 @@ func View(e *Editor, o Options) ui.Element {
 						!hasOpenOverlay
 					hasPrev = true
 					if pureScroll {
+						if e.hasDBEmbeds || e.hasMediaEmbeds || len(e.laidSlots) > 0 {
+							e.materializeViewport(o) // which changes the height below
+						}
 						if e.shouldVirtualize() && o.Theme != nil {
 							e.ensureVisibleShaped(40, o.Theme)
 							e.trimShapeCache(e.virtualWindow())
@@ -1848,9 +1851,6 @@ func View(e *Editor, o Options) ui.Element {
 								content.Style(s.Width(o.Width), s.Height(targetH), s.MarginStart(leftReserve))
 								surface.Style(s.Width(o.Width), s.Height(targetH))
 							}
-						}
-						if e.hasDBEmbeds || e.hasMediaEmbeds || len(e.laidSlots) > 0 {
-							e.materializeViewport(o)
 						}
 						if len(e.laidSlots) > 0 && e.rowsLaid != lastRowsLaid {
 							lastRowsLaid = e.rowsLaid

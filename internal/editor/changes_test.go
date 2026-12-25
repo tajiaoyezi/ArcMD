@@ -2456,6 +2456,11 @@ func TestSlotsAndNotesOfALongPageWhileScrolling(t *testing.T) {
 			}
 			noted++
 		}
+		tt.Frame()
+		tt.Frame()
+		if got, want := e.Scroll.Track().MaxY(), e.scrollContentHeight(false)-e.viewport; abs32(got-want) > 1 {
+			t.Fatalf("step %d: the page scrolls as far as %v, its end is at %v", step, got, want)
+		}
 	}
 	if seen < 100 || noted < 100 {
 		t.Fatalf("only %d slots and %d notes were in view", seen, noted)
