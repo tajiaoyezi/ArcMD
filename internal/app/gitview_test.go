@@ -1308,6 +1308,45 @@ func TestGitPanelTakesTheColorOfTheSpace(t *testing.T) {
 	}
 }
 
+// What has the color of the space follows it while its theme is edited, too.
+func TestGitPanelTakesTheColorOfAnEditedTheme(t *testing.T) {
+	for _, tc := range []struct {
+		button string
+		open   func(d *gitDemo)
+	}{
+		{"提交", func(d *gitDemo) {}},
+		{"创建并切换", func(d *gitDemo) { d.a.openBranchCard() }},
+		{"提交并拉取", func(d *gitDemo) { d.a.gitPull() }},
+	} {
+		t.Run(tc.button, func(t *testing.T) {
+			shade := func(before bool) color.RGBA {
+				d := newGitDemo(t)
+				d.changes(3)
+				d.named()
+				theme := space.NewTheme(0)
+				theme.Colors = []string{"#E0A86B"}
+				if before {
+					d.a.state.ActiveSpace().SetTheme(theme)
+				}
+				d.show()
+				tc.open(d)
+				d.settle()
+				d.a.state.ActiveSpace().SetTheme(theme)
+				d.a.modelChanged()
+				d.settle()
+				n, ok := d.tt.AccessNamed(tc.button)
+				if !ok {
+					t.Fatalf("no button %q", tc.button)
+				}
+				return d.tt.Image().RGBAAt(int(n.Bounds.X+5), int(n.Bounds.Y+n.Bounds.H/2))
+			}
+			if got, want := shade(false), shade(true); got != want {
+				t.Errorf("%q is %v in the new theme, but %v once opened there", tc.button, got, want)
+			}
+		})
+	}
+}
+
 func TestGitToolbarButton(t *testing.T) {
 	d := newGitDemo(t)
 	tells := func(kind uint8, count int, tip string) {
