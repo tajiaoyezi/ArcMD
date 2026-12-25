@@ -469,6 +469,7 @@ type passageAt struct {
 	whole       *editor.Numbers
 	card        bool // in a card, and not as a part of the page
 	resizing    bool
+	dark        bool
 }
 
 // passageMargin is the editor's margin at the left of a text that fills it.
@@ -485,7 +486,7 @@ func passageRoom(width float32) float32 {
 	return max((width+passageMargin)/.88, width+passageMargin+24)
 }
 
-func (m *docMerge) lay(p *mergePlace, name string, v *mergeVersion, at passageAt, dark bool) *passage {
+func (m *docMerge) lay(p *mergePlace, name string, v *mergeVersion, at passageAt) *passage {
 	name = m.slotOf(p) + name
 	ps := m.passages[name]
 	doc := func() *model.Document {
@@ -517,7 +518,7 @@ func (m *docMerge) lay(p *mergePlace, name string, v *mergeVersion, at passageAt
 	if ps.at.pictures != at.pictures {
 		ps.ed.InvalidateImage("")
 	}
-	o := m.options(passageRoom(at.width), dark)
+	o := m.options(passageRoom(at.width), at.dark)
 	o.FullWidth, o.HideHeader, o.HideFrontmatter, o.DisableFind = true, true, true, true
 	o.Outline, o.SetOutline, o.OnZoom, o.Slots = false, nil, nil, nil
 	o.Changes = editor.Changes{}
@@ -574,8 +575,7 @@ func (m *docMerge) passageView(p *mergePlace, name string, v *mergeVersion, card
 	if len(v.blocks) == 0 {
 		return
 	}
-	a := m.a
-	dark := ui.Untrack(func() bool { return ui.Current().Theme().Dark })
+	a, c := m.a, ui.Current()
 	at := func() passageAt {
 		a.watchModel()
 		numbers := ""
@@ -587,9 +587,9 @@ func (m *docMerge) passageView(p *mergePlace, name string, v *mergeVersion, card
 				numbers += strconv.Itoa(b.Start) + " "
 			}
 		}
-		return passageAt{width(), a.pageZoomFor(m.host()), a.optionsRevision, m.pictures, numbers, m.page.marks.Numbers, card(), a.pageResizing()}
+		return passageAt{width(), a.pageZoomFor(m.host()), a.optionsRevision, m.pictures, numbers, m.page.marks.Numbers, card(), a.pageResizing(), c.Theme().Dark}
 	}
-	ps := m.lay(p, name, v, ui.Untrack(at), dark)
+	ps := m.lay(p, name, v, ui.Untrack(at))
 	cut := ui.NewSignal(ps.passageCut)
 	options := func() editor.Options {
 		o := ps.options
@@ -602,7 +602,7 @@ func (m *docMerge) passageView(p *mergePlace, name string, v *mergeVersion, card
 	}
 	ui.Watch(at, func(next, prev passageAt) {
 		if next != prev {
-			ps = m.lay(p, name, v, next, dark)
+			ps = m.lay(p, name, v, next)
 			ps.ed.SetOptions(options())
 			cut.Set(ps.passageCut)
 		}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"image"
 	"image/png"
 	"net/http"
 	"os"
@@ -1495,5 +1496,37 @@ func TestMergeOfAWholeFileThatGetsLocked(t *testing.T) {
 	settleGit(d.tt)
 	if d.exists(gitDemoRoadmap) || d.a.gitPanel.snap.PendingMerge != nil {
 		t.Fatal("the conflict is still there")
+	}
+}
+
+// The page of a conflict may turn dark, or light again, while it is open. The
+// texts in its places do so too.
+func TestMergeFollowsTheTheme(t *testing.T) {
+	page := func(dark ...bool) *image.RGBA {
+		d := newMergeDemo(t, gitDemoMinutes)
+		d.tt.SetDark(dark[0])
+		d.tap("解决冲突")
+		d.tap("采用本机")
+		d.tap("自己改")
+		for _, now := range dark[1:] {
+			d.tt.SetDark(now)
+			settleMerge(d.tt)
+		}
+		at := d.paper()
+		return d.tt.Image().SubImage(image.Rect(int(at.X), int(at.Y), int(at.X+at.W), int(at.Y+at.H))).(*image.RGBA)
+	}
+	for _, dark := range []bool{true, false} {
+		turned, from := page(!dark, dark), page(dark)
+		differ := 0
+		for y := from.Rect.Min.Y; y < from.Rect.Max.Y; y++ {
+			for x := from.Rect.Min.X; x < from.Rect.Max.X; x++ {
+				if turned.RGBAAt(x, y) != from.RGBAAt(x, y) {
+					differ++
+				}
+			}
+		}
+		if differ > 0 {
+			t.Errorf("dark=%v: %d pixels are not as on a page that opens like that", dark, differ)
+		}
 	}
 }
