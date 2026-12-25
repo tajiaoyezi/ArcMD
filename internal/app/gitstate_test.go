@@ -1505,6 +1505,48 @@ func TestGitStampOfAnArcmdDocument(t *testing.T) {
 	}
 }
 
+// The question about a branch comes after its commits are counted. By then
+// something else may be going on.
+func TestGitLateQuestionAboutABranch(t *testing.T) {
+	const asks = "删除分支 checkpoint-2？"
+	for name, test := range map[string]struct {
+		meanwhile func(d *gitDemo)
+		asked     bool
+	}{
+		"nothing": {func(*gitDemo) {}, true},
+		"closed":  {func(d *gitDemo) { d.a.closeGitPanel() }, false},
+		"another": {func(d *gitDemo) { d.a.gitAskDiscard(gitDemoMinutes, ui.Element{}) }, false},
+		"switched": {func(d *gitDemo) {
+			_, err := spacegit.SwitchBranch(d.root, "checkpoint-2")
+			d.must(err)
+			d.a.refreshGitPanel()
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newGitDemo(t)
+			d.named()
+			if name == "another" {
+				d.changes(2)
+			}
+			d.show()
+			var counted func()
+			d.a.gitPanel.background = func(work func() func()) {
+				counted = work()
+				d.a.gitPanel.background = nil
+			}
+			d.a.gitAskDelete("checkpoint-2")
+			test.meanwhile(d)
+			d.settle()
+			open, before := d.a.sideOpen(), d.a.gitPanel.question
+			counted()
+			d.settle()
+			if d.tt.HasText(asks) != test.asked || d.a.sideOpen() != open || !test.asked && d.a.gitPanel.question != before {
+				t.Fatalf("asked %v, open %v and before %v, %q", d.tt.HasText(asks), d.a.sideOpen(), open, d.tt.Texts())
+			}
+		})
+	}
+}
+
 // A file that waits for its title is discarded under the name it has. What is
 // not saved yet goes along.
 func TestGitDiscardOfAnUntitledFile(t *testing.T) {

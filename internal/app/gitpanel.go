@@ -2161,6 +2161,9 @@ func (a *App) gitAskDelete(name string) {
 		}
 		return n
 	}, func(n int) {
+		if p := &a.gitPanel; !a.sideOpen() || p.question != nil || a.gitReady() == nil || name == p.snap.Branch {
+			return // something else came up meanwhile
+		}
 		text := i18n.T("这个分支上的提交在别的分支上也有，删除以后不会丢内容。")
 		if n > 0 {
 			text = gitPlural("有 %d 个提交只在这个分支上，删除以后就找不回来了。", n)
