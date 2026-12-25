@@ -122,7 +122,7 @@ func holdsFor(root, file, when string) bool {
 			have = append(have, filepath.ToSlash(real))
 		}
 	case "onbranch":
-		if repo, err := openRepo(root); err == nil {
+		if repo, err := openConfig(root); err == nil {
 			if branch, err := currentBranch(repo); err == nil {
 				have = []string{branch}
 			}
@@ -133,7 +133,7 @@ func holdsFor(root, file, when string) bool {
 			return false
 		}
 		pattern = url
-		if repo, err := openRepo(root); err == nil {
+		if repo, err := openConfig(root); err == nil {
 			remotes, _ := repo.Remotes()
 			for _, r := range remotes {
 				have = append(have, r.Config().URLs...)

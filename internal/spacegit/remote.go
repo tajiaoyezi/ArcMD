@@ -100,7 +100,7 @@ var ErrShallow = errors.New("the history is cut off before the common commit")
 // GetRemote reads the configured remote URL (origin preferred). It only reads
 // the configuration and does not wait for a commit or a pull.
 func GetRemote(root string) (name, url string, err error) {
-	repo, err := openRepo(root)
+	repo, err := openConfig(root)
 	if err != nil {
 		return "origin", "", err
 	}

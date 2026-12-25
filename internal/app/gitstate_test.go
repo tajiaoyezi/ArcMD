@@ -863,6 +863,9 @@ func TestGitSaysWhyInPlainWords(t *testing.T) {
 		{spacegit.ErrMergeHeadMoved, "合并开始以后，另一个 Git 程序换了版本"},
 		{spacegit.ErrShallow, "这个文件夹里只有最近的提交"},
 		{spacegit.ErrDetached, "现在不在任何分支上"},
+		{spacegit.ErrBrokenBranch, "有一个分支的记录损坏了"},
+		{spacegit.ErrNotSupported, "这个仓库用了 ArcMD 还不支持的 Git 功能"},
+		{spacegit.ErrSparse, "这个文件夹里只取出了一部分文件"},
 		{errors.Join(errors.New("restore"), held), "不能改写「周会纪要.md」"},
 		{errors.New("something else"), "something else"},
 	} {

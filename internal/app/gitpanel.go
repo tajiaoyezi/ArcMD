@@ -990,6 +990,12 @@ func gitKnown(err error) string {
 		return i18n.T("现在不在任何分支上。请先新建一个分支，再推送或拉取。")
 	case errors.Is(err, spacegit.ErrFilters):
 		return i18n.T("这个仓库的文件要经过 Git LFS 这样的附加程序，ArcMD 还不支持。请改用别的 Git 程序。")
+	case errors.Is(err, spacegit.ErrNotSupported):
+		return i18n.T("这个仓库用了 ArcMD 还不支持的 Git 功能，例如只取回一部分文件。请改用别的 Git 程序。")
+	case errors.Is(err, spacegit.ErrSparse):
+		return i18n.T("这个文件夹里只取出了一部分文件，ArcMD 还不能在这里换版本或拉取。请改用别的 Git 程序。")
+	case errors.Is(err, spacegit.ErrBrokenBranch):
+		return i18n.T("有一个分支的记录损坏了，读不出它停在哪个提交，可能是断电造成的。请先用别的 Git 程序修复。")
 	}
 	if at := gitHeldFile(err); at != "" {
 		return fmt.Sprintf(i18n.T("不能改写「%s」，它可能正被别的程序使用。请关掉那个程序，再试一次。"), at)

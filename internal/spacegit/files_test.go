@@ -818,6 +818,38 @@ func TestCommitWhileAPullTakesIn(t *testing.T) {
 	}
 }
 
+// Git can leave a part of the files out of the folder. They are not deleted.
+func TestFilesLeftOutOfTheFolder(t *testing.T) {
+	t.Parallel()
+	a, b := remotePair(t)
+	first := commitFile(t, b, "out/b.md", "b\n", "First")
+	commitFile(t, b, "out/b.md", "b two\n", "Second")
+	push(t, b)
+	pull(t, a)
+	inTerminalIndex(t, b, func(idx *index.Index) {
+		e, err := idx.Entry("out/b.md")
+		must(t, err)
+		e.SkipWorktree, idx.Version = true, 3
+	})
+	must(t, os.RemoveAll(filepath.Join(b, "out")))
+	last := commitFile(t, b, "doc.md", "mine\n", "Mine")
+	if got := filesAt(t, b, last); got["out/b.md"] != "b two\n" {
+		t.Fatalf("the commit has %q", got)
+	}
+	commitFile(t, a, "out/b.md", "b three\n", "Theirs")
+	push(t, a)
+	_, _, rewind := RewindToCommit(b, first)
+	_, pulled := Pull(t.Context(), b, RemoteConfig{Name: "origin"})
+	for what, err := range map[string]error{"rewind": rewind, "pull": pulled} {
+		if !errors.Is(err, ErrSparse) {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	if snap, err := Status(b); err != nil || snap.HeadHash != last || len(snap.Changes) != 0 || snap.PendingMerge != nil {
+		t.Fatalf("%+v, %v", snap, err)
+	}
+}
+
 // A discard that cannot be written down is taken back.
 func TestDiscardWithoutAnIndex(t *testing.T) {
 	t.Parallel()

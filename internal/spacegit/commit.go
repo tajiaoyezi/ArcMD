@@ -444,11 +444,13 @@ func DiscardFile(root, rel string, was []byte) (undo func() error, err error) {
 	if err := filtersHere(root, repo); err != nil {
 		return nil, err
 	}
-	head := map[string]object.TreeEntry{}
-	if ref, err := repo.Head(); err == nil {
-		if head, err = commitFiles(repo, ref.Hash()); err != nil {
-			return nil, err
-		}
+	var head map[string]object.TreeEntry
+	ref, err := repo.Head()
+	if err == nil {
+		head, err = commitFiles(repo, ref.Hash())
+	}
+	if err != nil && !errors.Is(err, plumbing.ErrReferenceNotFound) {
+		return nil, err
 	}
 	rel = filepath.ToSlash(rel)
 	ch, err := changeOf(rel, object.TreeEntry{Mode: head[rel].Mode}, head[rel])
