@@ -135,6 +135,7 @@ type document struct {
 	commentsErr                error
 	sourceSavedKnown           bool
 	sourceBaselineStale        bool
+	sourceRefreshed            bool // preview has what changed the rich model
 	sourceVersion              uint64
 	sourceComposing            bool
 	sourceFocusPending         bool
@@ -641,24 +642,31 @@ func (d *document) syncSourceToModel() bool {
 		d.sourceSynced = d.preview
 	}
 	if changed || d.sourceBaselineStale {
-		if matchesSaved {
-			committed := d.ed.Committed()
-			d.baseline, _ = committed.Digest()
-			d.rememberBaseline(committed)
-		} else {
-			if d.sourceBaselineStale {
-				d.baselinePending = false
-				d.ed.Engine.OnBeforeChange = nil
-				d.ed.Engine.OnBeforeLeafChange = nil
-				d.baseline = [32]byte{}
-			}
-			d.dirtyKnown = false
-			d.textDirtyKnown = false
-			d.skeletonDirty = false
-		}
-		d.sourceBaselineStale = false
+		d.settleBaseline(matchesSaved)
 	}
 	return changed
+}
+
+// settleBaseline is for the rich model once it has the source shown, and saved
+// tells whether that is what the file has. The model does not know: it lags
+// behind what is written and saved as source.
+func (d *document) settleBaseline(saved bool) {
+	if saved {
+		committed := d.ed.Committed()
+		d.baseline, _ = committed.Digest()
+		d.rememberBaseline(committed)
+	} else {
+		if d.sourceBaselineStale {
+			d.baselinePending = false
+			d.ed.Engine.OnBeforeChange = nil
+			d.ed.Engine.OnBeforeLeafChange = nil
+			d.baseline = [32]byte{}
+		}
+		d.dirtyKnown = false
+		d.textDirtyKnown = false
+		d.skeletonDirty = false
+	}
+	d.sourceBaselineStale = false
 }
 
 // refreshSourceFromModel updates the source editor buffer after an operation
@@ -682,10 +690,13 @@ func (d *document) refreshSourceFromModel() {
 	d.sourceSyncAnchors = nil
 	d.sourceVersion++
 	d.sourcePlainKnown = false
+	d.sourceRefreshed = true
+	if d.sourceBaselineStale {
+		d.settleBaseline(d.sourceSavedKnown && d.preview == d.sourceSavedText)
+	}
 	if !d.modelDirty() {
 		d.sourceSavedText = d.preview
 		d.sourceSavedKnown = true
-		d.sourceBaselineStale = false
 	}
 }
 
