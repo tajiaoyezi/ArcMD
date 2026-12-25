@@ -39,6 +39,41 @@ func TestEditorOffsets(t *testing.T) {
 	}
 }
 
+func TestLinesOfTextAndHeight(t *testing.T) {
+	text := "😀 a line that is long enough to go on below\n\n中 the end"
+	l := ShapeText(text, style.FontSize(18), 160)
+	lines := l.Lines()
+	if len(lines) < 4 {
+		t.Fatalf("the text did not wrap: %+v", lines)
+	}
+	for i, line := range lines {
+		for at := line.Start; at < max(line.End, line.Start+1); at++ {
+			if at == line.Start+1 && i == 0 {
+				continue // Inside the emoji.
+			}
+			if got := l.LineOf(at); got != line.Rect {
+				t.Errorf("offset %d is on %+v, want line %d at %+v", at, got, i, line.Rect)
+			}
+		}
+		for j := i; j < len(lines); j++ {
+			got := l.TextBetween(line.Rect.Y+1, lines[j].Rect.Y+1)
+			if want := (ui.TextInputRange{Start: line.Start, End: lines[j].End}); got != want {
+				t.Errorf("from line %d to %d: %+v, want %+v", i, j, got, want)
+			}
+		}
+	}
+	last := lines[len(lines)-1]
+	if got := l.LineOf(last.End); got != last.Rect {
+		t.Errorf("the end is on %+v, want %+v", got, last.Rect)
+	}
+	if got := l.TextBetween(-50, -10); got != (ui.TextInputRange{}) {
+		t.Errorf("above the text: %+v", got)
+	}
+	if got := l.TextBetween(last.Rect.Y+last.Rect.H+1, 9999); got != (ui.TextInputRange{}) {
+		t.Errorf("below the text: %+v", got)
+	}
+}
+
 func TestInlineObjectAfterEmoji(t *testing.T) {
 	l := ShapeRichText([]ui.Span{{Text: "😀"}, {Text: "\uFFFC", ObjectWidth: 24, ObjectHeight: 14, ObjectDescent: 3, Style: style.BaselineShift(2)}}, style.FontSize(16), 0)
 	objects := l.Objects()

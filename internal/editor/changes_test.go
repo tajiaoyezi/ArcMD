@@ -6,6 +6,8 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"math"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"slices"
@@ -739,7 +741,7 @@ func TestChangeCodeLinesWrapAndHorizontalScroll(t *testing.T) {
 	baseWrap := cloneRGBA(ttWrap.Image())
 	rWrap := eWrap.rows[0]
 	starts := eWrap.codeBlockLineStarts(rWrap.leaf.Block)
-	topY, botY, firstH := codeLogicalLineSpan(&rWrap, starts, rWrap.layout.Lines(), 2, 22)
+	topY, botY, firstH := codeLogicalLineSpan(&rWrap, starts, 2, 22)
 	if botY-topY < firstH*1.5 {
 		t.Fatalf("expected logical line 2 to wrap across >= 2 visual lines, span=%.1f firstH=%.1f", botY-topY, firstH)
 	}
@@ -790,7 +792,7 @@ func TestChangeCodeLinesWrapAndHorizontalScroll(t *testing.T) {
 		t.Fatalf("expected '-' gutter symbol in %+v", gutterProbe)
 	}
 	// Verify '+' gutter symbol renders on logical line 3.
-	top3, _, h3 := codeLogicalLineSpan(&rWrap, starts, rWrap.layout.Lines(), 3, 22)
+	top3, _, h3 := codeLogicalLineSpan(&rWrap, starts, 3, 22)
 	plusProbe := ui.Rect{
 		X: bounds.X + dc.rect.X + 40,
 		Y: bounds.Y + rWrap.y + top3 + 2,
@@ -831,7 +833,7 @@ func TestChangeCodeLinesWrapAndHorizontalScroll(t *testing.T) {
 
 	// Gutter '-' symbol remains fixed on the left despite horizontal scroll.
 	startsNW := eNoWrap.codeBlockLineStarts(rNW.leaf.Block)
-	topNW, _, hNW := codeLogicalLineSpan(&rNW, startsNW, rNW.layout.Lines(), 2, 22)
+	topNW, _, hNW := codeLogicalLineSpan(&rNW, startsNW, 2, 22)
 	gutterNW := ui.Rect{X: boundsNW.X + dcNW.rect.X + 40, Y: boundsNW.Y + rNW.y + topNW + 2, W: 14, H: hNW - 4}
 	if n := countMatchingPixels(nwImg, gutterNW, blendOver(blendOver(pg2.CodeFill, pg2.Changes.RemovedBlock), pg2.Changes.RemovedBar), 85); n == 0 {
 		// Check any warm orange-red glyph pixel in the gutter.
@@ -863,6 +865,68 @@ func TestChangeCodeLinesWrapAndHorizontalScroll(t *testing.T) {
 	wantDeeper := blendOver(blendOver(pg2.CodeFill, pg2.Changes.RemovedBlock), pg2.Changes.RemovedSpan)
 	if n := countMatchingPixels(nwImg, tokScreen, wantDeeper, 10); n == 0 {
 		t.Fatalf("scrolled inline code token missing deeper highlight %+v at %+v (scrollX=%.1f)", wantDeeper, tokScreen, scrollX)
+	}
+}
+
+// The marks of code lines may come in any order and lie over each other: the
+// last one that names a line counts.
+func TestCodeLineKindTakesTheLastMark(t *testing.T) {
+	rng := rand.New(rand.NewSource(14))
+	for round := range 400 {
+		var marks []ChangeBlock
+		for range rng.Intn(9) {
+			from := rng.Intn(14) - 2
+			m := ChangeBlock{BlockID: "c", Target: ChangeCodeLines, LineStart: from, LineEnd: from + rng.Intn(7), Kind: ChangeKind(rng.Intn(3)), BarOnly: rng.Intn(6) == 0}
+			if rng.Intn(12) == 0 {
+				m.LineEnd = math.MaxInt
+			}
+			marks = append(marks, m)
+		}
+		if rng.Intn(3) == 0 {
+			marks = append(marks, ChangeBlock{BlockID: "c", Kind: ChangeKind(rng.Intn(3))})
+		}
+		e := New("")
+		e.setChanges(Changes{Blocks: marks})
+		for line := -2; line < 20; line++ {
+			var want ChangeKind
+			found := false
+			for _, m := range marks {
+				if line >= 0 && !found && m.Target == ChangeBlockWhole && m.Kind != ChangeFormat {
+					want, found = m.Kind, true
+				}
+			}
+			for _, m := range marks {
+				if m.Target == ChangeCodeLines && line >= max(0, m.LineStart) && line < m.LineEnd && !m.BarOnly && m.Kind != ChangeFormat {
+					want, found = m.Kind, true
+				}
+			}
+			if kind, ok := e.codeLineKind("c", line); ok != found || ok && kind != want {
+				t.Fatalf("round %d, line %d: %v %v, want %v %v in %+v", round, line, kind, ok, want, found, marks)
+			}
+		}
+	}
+}
+
+// What a frame of a long file takes must not grow with the changes above and
+// below the screen.
+func TestLongCodeTakesWhatShows(t *testing.T) {
+	work := func(lines int) float64 {
+		var old, now strings.Builder
+		for i := range lines {
+			fmt.Fprintf(&old, "value %d is alpha\n", i)
+			fmt.Fprintf(&now, "value %d is %s\n", i, []string{"alpha", "beta"}[i%2])
+		}
+		c := CompareLines(old.String(), now.String(), "txt", CompareOptions{})
+		e, tt, _, _ := newChangesTester(c.Doc, false, 900, 600, func(o *Options) { o.Changes = c.Changes })
+		y := float32(22 * lines / 2)
+		return testing.AllocsPerRun(5, func() {
+			y += 22
+			e.Scroll.SetY(y)
+			tt.Frame()
+		})
+	}
+	if short, long := work(200), work(1200); long > 1.5*short {
+		t.Errorf("a frame takes %.0f allocations with 1200 lines, %.0f with 200", long, short)
 	}
 }
 
