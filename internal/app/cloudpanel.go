@@ -74,6 +74,7 @@ type cloudPanelState struct {
 	writes  *plugin.FolderSpaces // what a sync under way writes
 
 	failed   string            // why the last sync did not work
+	offs     int               // grows while the plugin is off or removed
 	synced   bool              // a sync ended, and what it left is still to be read
 	syncedTo map[string]string // what cloudSyncedToFile holds, nil until it is read
 	// sent are the files it took. Their rows leave one after another, and
@@ -463,19 +464,21 @@ func (a *App) cloudMayMove(settings map[string]any) {
 }
 
 // cloudSyncBegins notes where a sync takes the spaces, for the user may change
-// that before it is over. The result is to be called then.
-func (a *App) cloudSyncBegins() (over func()) {
-	dir, settings := a.cloudSyncStateDir(), a.pluginConfig(a.cloudPlugin())
+// that before it is over. The result is to be called then, and reports whether
+// the plugin has been off since, which ended the sync.
+func (a *App) cloudSyncBegins() (over func() (gone bool)) {
+	dir, settings, offs := a.cloudSyncStateDir(), a.pluginConfig(a.cloudPlugin()), a.cloud.offs
 	was, to := map[string]time.Time{}, map[string]string{}
 	for _, sp := range a.state.Spaces {
 		was[sp.ID], to[sp.ID] = lastCloudSync(dir, sp.ID), cloudPlace(settings, sp.ID)
 	}
-	return func() {
+	return func() bool {
 		maps.DeleteFunc(to, func(id, _ string) bool {
 			at := lastCloudSync(dir, id)
 			return at.IsZero() || at.Equal(was[id])
 		})
 		a.keepCloudSyncedTo(to)
+		return a.cloud.offs != offs
 	}
 }
 
@@ -511,14 +514,14 @@ func (a *App) cloudTells(trigger string, failed bool) bool {
 }
 
 // cloudSyncEnds is told that a sync of all spaces ended. reason is why it did
-// not work. A sync the user did not ask for leaves it at the number on the
-// toolbar's button.
-func (a *App) cloudSyncEnds(reason, trigger string, quiet bool) {
+// not work, no news when the plugin has gone since. A sync the user did not ask
+// for leaves it at the number on the toolbar's button.
+func (a *App) cloudSyncEnds(reason, trigger string, quiet, gone bool) {
 	p := &a.cloud
 	works := reason == ""
 	reason = cloudReason(reason)
-	if a.cloudPlugin() == nil {
-		reason = "" // the user turned it off meanwhile, which ended the sync
+	if gone || a.cloudPlugin() == nil {
+		reason = ""
 	}
 	p.failed, p.synced = reason, p.open
 	a.invalidateConflictsCache()

@@ -285,6 +285,9 @@ func (a *App) syncPluginInstances() {
 			a.closePluginInstance(id)
 		}
 	}
+	if !active[cloudSyncPluginID] {
+		a.cloud.failed, a.cloud.offs = "", a.cloud.offs+1
+	}
 }
 
 // closePluginInstance ends what the plugin id is doing, too. Closing its
@@ -1302,9 +1305,6 @@ func (a *App) uninstallPlugin(id string) {
 		a.pluginsUI.settings = pluginSettingsState{}
 	}
 	delete(a.pluginsUI.status, id)
-	if id == cloudSyncPluginID {
-		a.cloud.failed = ""
-	}
 	a.reloadPlugins()
 	a.notify("已卸载插件「%s」。", name)
 }
@@ -2143,7 +2143,7 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 			a.notify("%v", err)
 		}
 		if isCloudSync && !isPull {
-			a.cloudSyncEnds(err.Error(), trigger, quiet)
+			a.cloudSyncEnds(err.Error(), trigger, quiet, false)
 		}
 		return
 	}
@@ -2258,7 +2258,7 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 		}
 	}
 	st.err = ""
-	var over func()
+	var over func() (gone bool)
 	if isCloudSync {
 		over = a.cloudSyncBegins()
 		a.cloud.writes = spaceSvc
@@ -2275,8 +2275,9 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 		st.busyCmd = ""
 		st.busyLabel = ""
 		defer a.runQueuedPluginSync(p.Manifest.ID, st)
+		gone := false // the user turned the plugin off since, which ended this
 		if isCloudSync {
-			over()
+			gone = over()
 			if a.cloud.writes == spaceSvc { // installed again, it may sync again by now
 				a.cloud.writes = nil
 			}
@@ -2286,7 +2287,7 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 		}
 		showDiscovery := p.Manifest.ID == cloudSyncPluginID && cmdID == "test-connection" && a.cloudDiscoveryCurrent(discoveryGen)
 		if err != nil {
-			off := a.enabledPluginVersion(p.Manifest) == nil // the user turned it off meanwhile, which ended it
+			off := gone || a.enabledPluginVersion(p.Manifest) == nil
 			if !off {
 				st.err = err.Error()
 			}
@@ -2301,7 +2302,7 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 				a.refreshReviews(true)
 				a.refreshCloud(cloudAll)
 			} else if isCloudSync {
-				a.cloudSyncEnds(err.Error(), trigger, quiet)
+				a.cloudSyncEnds(err.Error(), trigger, quiet, gone)
 			}
 			return
 		}
@@ -2392,7 +2393,7 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 		}
 		switch {
 		case isCloudSync && !isPull:
-			a.cloudSyncEnds(strings.TrimPrefix(st.err, "同步失败："), trigger, quiet)
+			a.cloudSyncEnds(strings.TrimPrefix(st.err, "同步失败："), trigger, quiet, gone)
 		case len(touched) > 0 || isPull:
 			a.refreshReviews(true)
 			a.refreshCloud(cloudAll)

@@ -1943,7 +1943,7 @@ func TestCloudSyncUXImprovements(t *testing.T) {
 		t.Fatalf("expected syncing state inside the changes panel, got %q", tt.Texts())
 	}
 	st.busy, st.busyCmd = false, ""
-	a.cloudSyncEnds("上次同步出错", "", true)
+	a.cloudSyncEnds("上次同步出错", "", true, false)
 	settleGit(tt)
 	if !tt.HasText("同步失败") || !tt.HasText("上次同步出错") || tt.HasText("正在同步…") {
 		t.Fatalf("expected sync error inside the changes panel, got %q", tt.Texts())

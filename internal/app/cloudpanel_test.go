@@ -1542,7 +1542,7 @@ func TestCloudPanelReadsAfterTheSync(t *testing.T) {
 
 	// All is read again when it ends.
 	st.busy, st.busyCmd = false, ""
-	d.a.cloudSyncEnds("", "", false)
+	d.a.cloudSyncEnds("", "", false, false)
 	d.settle()
 	d.has("旧版路线图草稿")
 	d.foot("上次同步 14:20", "4 篇文档等待上传", "立即同步")
@@ -1807,12 +1807,53 @@ func TestCloudSyncAfterAStoppedOne(t *testing.T) {
 	d.a.pluginsUI.settings.open = false
 	second := d.syncWaits()
 	writes := d.a.cloud.writes
+	d.a.notices = nil
 	first()
-	if d.a.cloud.writes != writes || !d.a.cloudRuns() {
-		t.Fatal("the end of the first sync counts for the second")
+	if d.a.cloud.writes != writes || !d.a.cloudRuns() || d.a.cloud.failed != "" || len(d.a.notices) > 0 {
+		t.Fatalf("the end of the first sync counts for the second: %q %q", d.a.cloud.failed, d.a.notices)
 	}
 	d.a.setPluginEnabled(cloudSyncPluginID, false)
 	second()
+}
+
+// TestCloudSyncForgottenWithItsPlugin has the user turn the plugin off and on
+// again. How the last sync went, and that this ended one, is no news then.
+func TestCloudSyncForgottenWithItsPlugin(t *testing.T) {
+	for how, turn := range map[string]func(d *cloudDemo, on bool){
+		"here": func(d *cloudDemo, on bool) { d.a.setPluginEnabled(cloudSyncPluginID, on) },
+		"elsewhere": func(d *cloudDemo, on bool) {
+			d.must(d.a.plugins.SetEnabled(cloudSyncPluginID, on))
+			d.a.reloadPlugins()
+		},
+	} {
+		t.Run(how, func(t *testing.T) {
+			d := newCloudDemo(t)
+			d.changes(2)
+			d.show()
+			fits := func(when string) {
+				t.Helper()
+				d.settle()
+				d.foot("上次同步 14:20", "2 篇文档等待上传", "立即同步")
+				if got := d.a.cloudBadge(); got.kind == gitBadgeFailed || len(d.a.notices) > 0 {
+					t.Fatalf("%s: the button shows %+v, and it says %q", when, got, d.a.notices)
+				}
+			}
+			d.soft("云端拒绝写入。")
+			d.sync()
+			d.settle()
+			d.foot("同步失败", "改动还在本机，没有丢", "重试", "云端拒绝写入。")
+			turn(d, false)
+			d.settle()
+			turn(d, true)
+			fits("after a sync that failed")
+
+			ended := d.syncWaits()
+			turn(d, false)
+			turn(d, true)
+			ended()
+			fits("after a sync that ended")
+		})
+	}
 }
 
 // TestCloudPluginUpdatedWhileItSyncs has the plugin replaced under a sync.
