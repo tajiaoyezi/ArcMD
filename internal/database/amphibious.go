@@ -47,15 +47,7 @@ func EncodeDatabaseMarkdownRelative(dbDir string, db *Database, snapshot *QueryR
 	// Keep YAML frontmatter minimal so external tools (GitHub, Obsidian) stay uncluttered.
 	if db.Icon != "" || db.Cover != "" {
 		fm := &FrontmatterDoc{}
-		if db.Icon != "" {
-			fm.Set("icon", FMValue{Kind: FMScalar, Scalar: db.Icon})
-		}
-		if db.Cover != "" {
-			fm.Set("cover", FMValue{Kind: FMScalar, Scalar: db.Cover})
-			if db.CoverY != 0 {
-				fm.Set("coverY", FMValue{Kind: FMNumber, Number: db.CoverY})
-			}
-		}
+		setPage(fm, db)
 		out.WriteString("---\n")
 		out.WriteString(fm.Format())
 		out.WriteString("\n---\n\n")
@@ -92,6 +84,20 @@ func EncodeDatabaseMarkdownRelative(dbDir string, db *Database, snapshot *QueryR
 	out.WriteByte('\n')
 
 	return out.String(), nil
+}
+
+// setPage has fm say what icon and what cover db has.
+func setPage(fm *FrontmatterDoc, db *Database) {
+	set := func(key string, there bool, val FMValue) {
+		if there {
+			fm.Set(key, val)
+		} else {
+			fm.Delete(key)
+		}
+	}
+	set("icon", db.Icon != "", FMValue{Kind: FMScalar, Scalar: db.Icon})
+	set("cover", db.Cover != "", FMValue{Kind: FMScalar, Scalar: db.Cover})
+	set("coverY", db.Cover != "" && db.CoverY != 0, FMValue{Kind: FMNumber, Number: db.CoverY})
 }
 
 // encodeSchema writes db down as it stands in the comment of its file.

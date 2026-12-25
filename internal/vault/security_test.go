@@ -164,6 +164,7 @@ func TestSpelling(t *testing.T) {
 	}
 	for rel, want := range map[string]string{
 		"notes/plan.md": want, "Notes/Plan.md": "Notes/Plan.md", "Notes/other.md": "Notes/other.md", "none/plan.md": "none/plan.md",
+		"notes/other.md": "notes/other.md", // nothing is there to have another name
 	} {
 		if got := Spelling(root, rel); got != want {
 			t.Errorf("Spelling(%q) = %q, want %q", rel, got, want)

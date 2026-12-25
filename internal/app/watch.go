@@ -212,7 +212,13 @@ func (a *App) filesChanged(id string, events []mygo.FileEvent) {
 	}
 	a.invalidateResolvedImages()
 	defer a.modelChanged()
-	for _, d := range append(a.visibleDocuments(), nil) { // nil is the space's home
+	shown := append(a.visibleDocuments(), nil) // nil is the space's home
+	for _, w := range a.windows {
+		if w.doc != nil {
+			shown = append(shown, w.doc)
+		}
+	}
+	for _, d := range shown {
 		if d != nil && d.ed != nil {
 			d.ed.RefreshResources()
 		}
@@ -517,7 +523,7 @@ func (a *App) replaceDoc(text string) {
 func (a *App) closeMissing() {
 	d := a.doc
 	if a.awayFiles(d.space, d.rel)[d.rel] {
-		seen := slices.Contains(a.visibleDocuments(), d)
+		seen := slices.Contains(a.visibleDocuments(), d) || a.inWindow(d)
 		a.replaceReferences(d, nil)
 		if seen {
 			a.notify("「%s」不在现在这个版本里。", d.title())
@@ -582,7 +588,7 @@ func (a *App) keepSide(d *document, mine bool) (tell func(), ok bool) {
 	switch {
 	case err != nil:
 	case !d.isMDZ() && (!a.cfg.Phone || sp.IsExternal()):
-		err = history.Retain(a.historyRoot(sp), rel, text, time.Now().Add(-time.Second))
+		err = history.Retain(a.historyRoot(sp), rel, text, time.Now())
 		tell = func() { a.tellKept(sp, rel, title, versions, text) }
 	case sp.IsExternal():
 		err = errors.New(i18n.T("MDZ 文件没有版本历史"))

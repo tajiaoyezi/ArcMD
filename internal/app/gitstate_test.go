@@ -239,6 +239,78 @@ func TestGitGoesOnInAnotherSpace(t *testing.T) {
 	})
 }
 
+// What goes wrong in a space is told also when the user is in another one by
+// then, and so is where something was put.
+func TestGitTellsHowItEndedElsewhere(t *testing.T) {
+	noIndex := func(d *gitDemo) {
+		index := filepath.Join(d.root, ".git", "index")
+		d.must(os.Rename(index, index+".away"))
+		d.must(os.Mkdir(index, 0o755))
+	}
+	nothing := func(*gitDemo) {}
+	picture := func(d *gitDemo) {
+		d.conflict()
+		d.a.gitResolve(gitDemoPicture)
+		settleMerge(d.tt)
+	}
+	for want, test := range map[string]struct{ before, run, after func(d *gitDemo) }{
+		"开启 Git 失败。": {func(d *gitDemo) { d.visit(d.a.state.Add("空的", t.TempDir())) },
+			func(d *gitDemo) { d.a.gitInitRepo() },
+			func(d *gitDemo) {
+				d.must(os.Mkdir(filepath.Join(d.a.state.Spaces[len(d.a.state.Spaces)-2].Root, ".gitignore"), 0o755))
+			}},
+		"新建分支失败。": {nothing,
+			func(d *gitDemo) { d.a.gitPanel.branchName = "想法"; d.a.gitCreateBranch() },
+			func(d *gitDemo) { d.must(spacegit.CreateBranch(d.root, "想法")) }},
+		"分支名里不能有": {nothing,
+			func(d *gitDemo) { d.a.gitPanel.branchName = "a..b"; d.a.gitCreateBranch() }, nothing},
+		"删除分支失败。": {nothing,
+			func(d *gitDemo) { d.a.gitDeleteBranch("checkpoint-2") },
+			func(d *gitDemo) {
+				_, err := spacegit.SwitchBranch(d.root, "checkpoint-2")
+				d.must(err)
+			}},
+		"「周会纪要」刚刚又改过，没有放弃它的改动。": {func(d *gitDemo) { d.changes(2); d.show() },
+			func(d *gitDemo) { d.a.gitDiscardFile(gitDemoMinutes) },
+			func(d *gitDemo) { d.write(gitDemoMinutes, "刚刚写的") }},
+		"放弃合并失败。": {(*gitDemo).conflict,
+			func(d *gitDemo) { d.a.gitAbortMerge() }, noIndex},
+		"文档回到了拉取之前的样子，合并时改过的 1 篇在「最近删除」里": {(*gitDemo).conflict,
+			func(d *gitDemo) { d.a.gitAbortMerge() },
+			func(d *gitDemo) { d.write("Welcome.md", "刚刚写的") }},
+		"保存合并结果失败。": {picture, func(d *gitDemo) { d.tap("采用远端") }, noIndex},
+		"「首页截图.png」后来改过的内容在「最近删除」里。": {picture, func(d *gitDemo) { d.tap("采用远端") },
+			func(d *gitDemo) { d.write(gitDemoPicture, "刚刚换的") }},
+		"保存合并结果失败。 (page)": {func(d *gitDemo) {
+			d.conflict()
+			d.a.gitResolve(gitDemoMinutes)
+			settleMerge(d.tt)
+			d.tap("全部采用")
+			d.tap("剩下的都采用远端的写法")
+		}, func(d *gitDemo) { d.tap("完成合并") },
+			func(d *gitDemo) { d.write(".git/arcmd-merge.json", "{") }},
+	} {
+		t.Run(want, func(t *testing.T) {
+			want, _, _ := strings.Cut(want, " (")
+			d := newGitDemo(t)
+			d.show()
+			if test.before(d); d.a.gitReady() == nil && d.a.gitPanel.snap.IsRepo {
+				t.Fatal("the panel is busy")
+			}
+			settleGit(d.tt)
+			release := d.held()
+			test.run(d)
+			d.visit(d.another("工作"))
+			d.lacks(want)
+			test.after(d)
+			release()
+			if !slices.ContainsFunc(d.tt.Texts(), func(s string) bool { return strings.Contains(s, want) }) {
+				t.Fatalf("told %q", d.tt.Texts())
+			}
+		})
+	}
+}
+
 // The user goes to another space while the commit is made, right after it, or
 // goes and comes back.
 func TestGitCommitIsPushedFromAnotherSpace(t *testing.T) {
@@ -1150,6 +1222,61 @@ func TestGitMergeAfterAnotherProgram(t *testing.T) {
 	}
 }
 
+// A merge that another program has ended meanwhile has not failed any more.
+func TestGitFailureGoesWithTheMerge(t *testing.T) {
+	d := newGitDemo(t)
+	d.conflict()
+	d.a.gitResolve(gitDemoPicture)
+	settleMerge(d.tt)
+	d.tap("采用远端")
+	settleGit(d.tt)
+	d.a.gitResolve(gitDemoMinutes)
+	settleMerge(d.tt)
+	for m := d.merge(); len(m.left()) > 0; {
+		d.tap("采用远端")
+	}
+	index, works := filepath.Join(d.root, ".git", "index"), 0
+	d.a.gitPanel.background = func(w func() func()) {
+		if works++; works != 2 { // not the commit
+			w()()
+			return
+		}
+		d.must(os.Rename(index, index+".away"))
+		d.must(os.Mkdir(index, 0o755))
+		then := w()
+		d.must(os.Remove(index))
+		d.must(os.Rename(index+".away", index))
+		then()
+	}
+	d.tap("完成合并")
+	d.a.gitPanel.background = nil
+	settleGit(d.tt)
+	d.has("合并还没有提交")
+	d.must(spacegit.AbortMerge(d.root, func(string) error { return nil }))
+	d.a.refreshGitPanel()
+	settleGit(d.tt)
+	d.lacks("合并还没有提交", "拉取失败")
+	if tip := d.a.gitToolbarTooltip(); strings.Contains(tip, "还没有提交") || strings.Contains(tip, "失败") {
+		t.Fatalf("the button in the toolbar says %q", tip)
+	}
+}
+
+// Another case of a folder's name is no other name of a document that is gone
+// from it.
+func TestGitRestoresInAFolderOfAnotherCase(t *testing.T) {
+	d := newGitDemo(t)
+	d.write("notes/a.md", "one\n")
+	d.write("notes/b.md", "two\n")
+	d.commit("两篇笔记", "", "林夏", d.now)
+	d.must(os.Rename(filepath.Join(d.root, "notes"), filepath.Join(d.root, "Notes")))
+	d.must(os.Remove(filepath.Join(d.root, "Notes", "a.md")))
+	d.show()
+	d.a.gitDiscardFile("notes/a.md")
+	if !d.soon("已放弃「a」的改动") || d.read("notes/a.md") != "one\n" {
+		t.Fatalf("told %q", d.tt.Texts())
+	}
+}
+
 // A document that an older version does not have is there again on the way
 // back, with what the user put on it.
 func TestGitBackAndForthKeepsWhatIsOnDocuments(t *testing.T) {
@@ -1292,6 +1419,165 @@ func TestGitWritingWhileADiscardWaits(t *testing.T) {
 	d.settle()
 	if on := d.read(gitDemoMinutes); !strings.Contains(on, "又写的话") || !strings.Contains(d.a.doc.text(), "又写的话") {
 		t.Fatalf("lost what was written: the file is %q", on)
+	}
+}
+
+// A yes is about what the file held when the question came up.
+func TestGitWritingWhileADiscardIsAsked(t *testing.T) {
+	const later = "问了以后又写的话。"
+	typed := func(d *gitDemo) {
+		end := d.a.doc.ed.Len()
+		d.a.doc.ed.SetSelection(end, end)
+		d.a.doc.ed.ReplaceText(nil, later)
+		d.tt.Advance(2 * time.Second)
+		d.tt.Frame()
+	}
+	written := func(rel string) func(d *gitDemo) {
+		return func(d *gitDemo) { d.write(rel, later) }
+	}
+	for name, test := range map[string]struct {
+		rel           string
+		manual        bool // nothing is saved by itself
+		before, after func(d *gitDemo)
+	}{
+		"elsewhere":                {rel: gitDemoMinutes, after: written(gitDemoMinutes)},
+		"in a new file":            {rel: gitDemoCheck, after: written(gitDemoCheck)},
+		"in place of a deleted":    {rel: gitDemoOld, after: written(gitDemoOld)},
+		"in its document":          {rel: gitDemoMinutes, after: typed},
+		"in its document, unsaved": {rel: gitDemoMinutes, manual: true, after: typed},
+		"before, and saved":        {rel: gitDemoMinutes, before: typed},
+		"before, and unsaved":      {rel: gitDemoMinutes, manual: true, before: typed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newGitDemo(t)
+			d.a.trashFile = os.Remove
+			d.a.prefs.NoAutosave = test.manual
+			d.changes(4)
+			d.show()
+			if test.before != nil {
+				test.before(d)
+			}
+			d.menu(test.rel)
+			d.press("放弃改动…")
+			if test.after != nil {
+				test.after(d)
+			}
+			d.must(d.tt.Click("放弃改动"))
+			if test.after == nil {
+				if !d.soon("已放弃「周会纪要」的改动") {
+					t.Fatalf("told %q", d.tt.Texts())
+				}
+				if d.settle(); d.read(test.rel) != gitDemoMinutesV1 || len(d.deleted()) != 1 {
+					t.Fatalf("the file has %q, and 最近删除 %+v", d.read(test.rel), d.deleted())
+				}
+				return
+			}
+			if !d.soon("「" + gitFileName(test.rel) + "」刚刚又改过，没有放弃它的改动。") {
+				t.Errorf("told %q", d.tt.Texts())
+			}
+			d.settle()
+			if has := d.exists(test.rel) && strings.Contains(d.read(test.rel), later); has == test.manual || len(d.deleted()) != 0 {
+				t.Fatalf("the file has it: %v, and 最近删除 %+v", has, d.deleted())
+			}
+			if test.manual && !strings.Contains(d.a.doc.text(), later) {
+				t.Fatalf("the document has %q", d.a.doc.text())
+			}
+		})
+	}
+}
+
+// Without autosave Git gets what was written in the documents of its space, and
+// those of another one stay unsaved.
+func TestGitSavesOnlyItsSpace(t *testing.T) {
+	for name, do := range map[string]func(d *gitDemo){
+		"commit": func(d *gitDemo) { d.a.gitSubmitCommit() },
+		"pull":   func(d *gitDemo) { d.a.gitPull() },
+		"rewind": func(d *gitDemo) { d.a.gitRewind(d.at("更新灰度范围"), ui.Element{}) },
+		"switch": func(d *gitDemo) { d.a.gitSwitchBranch("checkpoint-2") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newGitDemo(t)
+			home, other := d.a.state.ActiveSpace(), d.another("别处")
+			d.a.prefs.NoAutosave = true
+			d.visit(other)
+			d.a.togglePin(other, "别处 的草稿.md")
+			d.a.open("别处 的草稿.md")
+			d.settle()
+			draft := d.a.doc
+			draft.ed.ReplaceText(nil, "没有保存。")
+			d.visit(home)
+			d.a.open(gitDemoMinutes)
+			d.show()
+			d.a.doc.ed.ReplaceText(nil, "要提交的话。")
+			d.a.gitPanel.commitMsg = "改了纪要"
+			do(d)
+			d.settle()
+			if text, err := os.ReadFile(draft.fullPath()); err != nil || strings.Contains(string(text), "没有保存。") {
+				t.Errorf("the other space has %q, %v", text, err)
+			}
+			if !draft.hasUnsavedChanges() || !strings.Contains(draft.text(), "没有保存。") {
+				t.Error("what was written there is gone")
+			}
+			if !strings.Contains(d.read(gitDemoMinutes), "要提交的话。") {
+				t.Errorf("Git has %q", d.read(gitDemoMinutes))
+			}
+		})
+	}
+}
+
+// A new file goes once Git can do without it, and else stays as it is.
+func TestGitDiscardOfANewFileAsksGitFirst(t *testing.T) {
+	for name, test := range map[string]struct {
+		change func(d *gitDemo)
+		why    string
+	}{
+		"Git cannot be told": {func(d *gitDemo) {
+			index := filepath.Join(d.root, ".git", "index")
+			d.must(os.Rename(index, index+".away"))
+			d.must(os.Mkdir(index, 0o755))
+		}, "放弃「发布清单」的改动失败。"},
+		"committed elsewhere": {func(d *gitDemo) {
+			d.commit("在别处提交", "", "林夏", d.now)
+		}, "放弃「发布清单」的改动失败。另一个 Git 程序刚刚在这个分支上提交过。请再试一次。"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newGitDemo(t)
+			d.a.trashFile = os.Remove
+			d.changes(3)
+			d.show()
+			sp := d.a.state.ActiveSpace()
+			d.a.togglePin(sp, gitDemoCheck)
+			text := d.read(gitDemoCheck)
+			test.change(d)
+			d.a.gitDiscardFile(gitDemoCheck)
+			if !d.soon(test.why) {
+				t.Errorf("told %q", d.tt.Texts())
+			}
+			d.settle()
+			if !d.exists(gitDemoCheck) || d.read(gitDemoCheck) != text || !inPins(sp, gitDemoCheck) || len(d.deleted()) != 0 {
+				t.Fatalf("there: %v, pins: %q, deleted: %+v", d.exists(gitDemoCheck), sp.Pins, d.deleted())
+			}
+		})
+	}
+}
+
+// 撤销 is about the version the changes were discarded in.
+func TestGitUndoOfADiscardEnds(t *testing.T) {
+	d := newGitDemo(t)
+	d.changes(2)
+	d.show()
+	d.a.gitDiscardFile(gitDemoMinutes)
+	if !d.soon("撤销") {
+		t.Fatalf("it cannot be taken back: %q", d.tt.Texts())
+	}
+	d.a.gitPanel.branchName = "想法"
+	d.a.gitCreateBranch()
+	for range 6 {
+		d.tt.Frame()
+	}
+	d.lacks("撤销")
+	if d.settle(); d.a.gitPanel.snap.Branch != "想法" || d.read(gitDemoMinutes) != gitDemoMinutesV1 {
+		t.Fatalf("on %s the file has %q", d.a.gitPanel.snap.Branch, d.read(gitDemoMinutes))
 	}
 }
 
@@ -1491,22 +1777,31 @@ func TestGitNewBranchLeavesTheCaretInTheDocument(t *testing.T) {
 
 // A pinned document stays open behind the one that shows.
 func TestGitSaysNothingOfADocumentBehind(t *testing.T) {
-	for _, shows := range []bool{false, true} {
+	const rel = "访谈提纲.md"
+	for name, test := range map[string]struct {
+		open func(d *gitDemo)
+		told bool
+	}{
+		"behind": {func(d *gitDemo) { d.a.open(rel); d.settle(); d.a.open(gitDemoMinutes) }, false},
+		"shown":  {func(d *gitDemo) { d.a.open(rel) }, true},
+		"in a window": {func(d *gitDemo) {
+			d.a.newWindow = func(string, func(), func() bool) windowHandle { return &fakeWindow{} }
+			d.a.openInWindow(d.a.state.ActiveSpace(), rel)
+		}, true},
+	} {
 		d := newGitDemo(t)
-		const rel = "访谈提纲.md"
 		d.write(rel, gitLines("访谈提纲", 5))
 		d.commit("新文档", "", "林夏", d.now)
 		d.show()
 		d.a.state.ActiveSpace().Pin(rel, 0)
-		d.a.open(rel)
+		test.open(d)
 		d.settle()
-		if !shows {
-			d.a.open(gitDemoMinutes)
-			d.settle()
+		if d.a.residentDocument(d.a.state.Active, rel) == nil {
+			t.Fatalf("%s: it is not open", name)
 		}
 		d.a.gitRewind(d.at("更新灰度范围"), ui.Element{})
-		if d.soon("「访谈提纲」不在现在这个版本里。") != shows {
-			t.Fatalf("shown %v: told %v", shows, !shows)
+		if told := d.soon("「访谈提纲」不在现在这个版本里。"); told != test.told {
+			t.Errorf("%s: told %v", name, told)
 		}
 	}
 }
@@ -1553,6 +1848,11 @@ func TestGitQuestionGoesWithThePanel(t *testing.T) {
 
 // Nothing is left of a document with the last branch that had it.
 func TestGitDeletedBranchTakesRecordsAlong(t *testing.T) {
+	t.Run("at once", func(t *testing.T) { deletedBranchTakesRecordsAlong(t, false) })
+	t.Run("from another space", func(t *testing.T) { deletedBranchTakesRecordsAlong(t, true) })
+}
+
+func deletedBranchTakesRecordsAlong(t *testing.T, left bool) {
 	d := newGitDemo(t)
 	const locked, noted = "访谈提纲.md", "采购清单.md"
 	d.write(locked, gitLines("访谈提纲", 5))
@@ -1562,27 +1862,40 @@ func TestGitDeletedBranchTakesRecordsAlong(t *testing.T) {
 	sp := d.a.state.ActiveSpace()
 	sp.SetReadOnly(locked, true)
 	sp.SetReadOnly(gitDemoMinutes, true)
+	sp.Pin(locked, 0)
+	sp.Pin(gitDemoMinutes, 1)
 	_, err := comments.Update(sp.Root, noted, 0, func(dc *comments.DocumentComments) error {
 		dc.Threads = append(dc.Threads, comments.Thread{ID: comments.NewID(), Status: comments.StatusOpen, CreatedAt: d.now, UpdatedAt: d.now,
 			Replies: []comments.Reply{{ID: comments.NewID(), Author: "周远", Body: "这个问题要改一下", CreatedAt: d.now, UpdatedAt: d.now}}})
 		return nil
 	})
 	d.must(err)
-	records := func() [3]bool {
+	records := func() [5]bool {
 		dc, err := comments.Load(sp.Root, noted)
 		d.must(err)
-		return [3]bool{sp.IsReadOnly(locked), len(dc.Threads) > 0, sp.IsReadOnly(gitDemoMinutes)}
+		return [5]bool{sp.IsReadOnly(locked), len(dc.Threads) > 0, sp.IsPinned(locked), sp.IsReadOnly(gitDemoMinutes), sp.IsPinned(gitDemoMinutes)}
 	}
 	d.a.gitRewind(d.at("更新灰度范围"), ui.Element{})
 	settleGit(d.tt)
-	if got := records(); d.exists(locked) || got != [3]bool{true, true, true} {
+	if got := records(); d.exists(locked) || got != [5]bool{true, true, true, true, true} {
 		t.Fatalf("in the older version: %v", got)
 	}
 	d.a.gitAskDelete("main")
 	d.settle()
-	d.click("删除")
-	settleGit(d.tt)
-	if got := records(); got != [3]bool{false, false, true} {
+	if left {
+		release := d.held()
+		d.click("删除")
+		d.visit(d.another("工作"))
+		release()
+		if got := records(); got[0] || got[1] {
+			t.Fatalf("locked and noted after the end: %v", got)
+		}
+		d.visit(sp)
+	} else {
+		d.click("删除")
+		settleGit(d.tt)
+	}
+	if got := records(); got != [5]bool{false, false, false, true, true} {
 		t.Fatalf("without the branch: %v", got)
 	}
 }

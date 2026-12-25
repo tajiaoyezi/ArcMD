@@ -11,8 +11,9 @@ import (
 // MergeTexts returns three versions of a database file as they are merged.
 // They differ only in what is left for the user to decide, and what one side
 // changed is in all of them. Columns, views and records are told apart by
-// their ids for that, as many of their lines are the same. The heading and the
-// table are made from the rest and never read back, so they are alike too.
+// their ids for that, as many of their lines are the same. What stands above
+// the schema and the table are made from it, so they are alike too, and the
+// icon and the cover, which are read back, are left out.
 // base is empty where the two sides have no version in common. Then what only
 // one of them has is in that one alone: it may have been added there, or
 // deleted on the other side.
@@ -20,7 +21,8 @@ import (
 //
 // Each line of a schema that ends something has a comma, whether anything
 // follows or not, so that a part can be taken or left out without a change to
-// the one before it. MergedText puts that right in what comes of them.
+// the one before it. A value stands on one line, as half of one and half of
+// another make no value. MergedText puts that right in what comes of them.
 func MergeTexts(base, local, remote string) (_, _, _ string, ok bool) {
 	was, err := DecodeDatabaseMarkdown(base)
 	if err != nil {
@@ -38,6 +40,7 @@ func MergeTexts(base, local, remote string) (_, _, _ string, ok bool) {
 	if apart && !fit(here, there) {
 		return "", local, remote, false
 	}
+	said := [3]string{was.Description, here.Description, there.Description}
 	merger{apart: apart}.databases(was, here, there)
 	texts := [3]string{base, local, remote}
 	for i, db := range []*Database{was, here, there} {
@@ -48,7 +51,8 @@ func MergeTexts(base, local, remote string) (_, _, _ string, ok bool) {
 		if err != nil || i > 0 && db.Validate() != nil {
 			return "", local, remote, false
 		}
-		texts[i] = withHeading(withSchema(texts[i], withCommas(schema, true)), here.Title)
+		text := withDescription(withHeading(texts[i], here.Title), said[i], here.Description)
+		texts[i] = withSchema(withPage(text, &Database{}), withCommas(oneLineValues(schema), true))
 	}
 	return withSnapshotOf(texts[0], local), texts[1], withSnapshotOf(texts[2], local), true
 }
@@ -69,10 +73,13 @@ func MergedText(text, local, remote string) string {
 	if db == nil {
 		return text
 	}
-	for _, side := range []string{local, remote} {
+	for i, side := range []string{local, remote} {
 		_, had := readMerged(side)
 		if had == nil {
 			continue
+		}
+		if i == 0 {
+			text = withDescription(text, had.Description, db.Description)
 		}
 		for _, p := range had.Properties {
 			if kept, _ := db.PropertyByID(p.ID); kept != nil {
@@ -81,13 +88,18 @@ func MergedText(text, local, remote string) string {
 			for i := range db.Views {
 				pruneDeletedPropertyFromView(&db.Views[i], p.ID)
 			}
+			for i := range db.Templates {
+				delete(db.Templates[i].Props, p.ID)
+			}
 			for _, r := range db.InlineRows {
-				delete(r.Props, p.ID)
+				if r != nil {
+					delete(r.Props, p.ID)
+				}
 			}
 		}
 	}
 	if schema, err := encodeSchema(db); err == nil {
-		text = withSchema(text, schema)
+		text = withPage(withSchema(text, schema), db)
 	}
 	return text
 }
@@ -127,6 +139,35 @@ func withCommas(schema string, all bool) string {
 	return strings.Join(lines, "\n")
 }
 
+// oneLineValues returns schema with each value of a record, a template, a
+// filter or a form on a line of its own.
+func oneLineValues(schema string) string {
+	var out []string
+	in, value := "", "" // how far in the values stand, and how the one that has begun ends
+	for line := range strings.SplitSeq(schema, "\n") {
+		text := strings.TrimLeft(line, " ")
+		indent := line[:len(line)-len(text)]
+		switch {
+		case value != "":
+			out[len(out)-1] += text
+			if strings.HasPrefix(line, value) {
+				value = ""
+			} else if strings.HasSuffix(text, ",") {
+				out[len(out)-1] += " "
+			}
+			continue
+		case in != "" && len(indent) < len(in):
+			in = ""
+		case in == "" && text == `"props": {`:
+			in = indent + "  "
+		case strings.HasSuffix(text, ": {") && (in != "" || text == `"value": {` || text == `"default": {`):
+			value = indent + "}"
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
+}
+
 // withHeading returns text with title in its first heading.
 func withHeading(text, title string) string {
 	_, body, _, _ := SplitFrontmatter(text)
@@ -135,13 +176,48 @@ func withHeading(text, title string) string {
 		return text
 	}
 	lines := strings.Split(body, "\n")
-	lines[at] = "# " + title
+	end := ""
+	if strings.HasSuffix(lines[at], "\r") {
+		end = "\r"
+	}
+	lines[at] = "# " + title + end
 	return strings.TrimSuffix(text, body) + strings.Join(lines, "\n")
+}
+
+// withDescription returns text with now between its heading and its schema,
+// where was stands there as EncodeDatabaseMarkdown writes it. Anything else
+// was written there by hand and stays.
+func withDescription(text, was, now string) string {
+	_, body, _, le := SplitFrontmatter(text)
+	at, title := findFirstH1Line(body)
+	schema := strings.Index(body, schemaStartMarker)
+	if title == "" || schema < 0 {
+		return text
+	}
+	from := 0
+	for range at + 1 {
+		from += strings.Index(body[from:], "\n") + 1
+	}
+	plain := func(s string) string { return strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n")) }
+	if from > schema || plain(body[from:schema]) != plain(was) {
+		return text
+	}
+	between := "\n"
+	if now = plain(now); now != "" {
+		between += now + "\n\n"
+	}
+	return strings.TrimSuffix(text, body) + body[:from] + strings.ReplaceAll(between, "\n", le) + body[schema:]
+}
+
+// withPage returns text with the icon and the cover of db in its YAML.
+func withPage(text string, db *Database) string {
+	return ApplyFrontmatter(text, func(fm *FrontmatterDoc) { setPage(fm, db) })
 }
 
 // merger makes what is decided alike in three versions of a database.
 type merger struct {
 	apart bool // what only one side has stays there
+	fresh bool // both sides made this part, so base does not tell what changed
 	// The columns that only one side has then. What belongs to one is nothing
 	// to ask about, as it goes with it.
 	columns map[string]bool
@@ -180,18 +256,28 @@ func (m merger) databases(base, local, remote *Database) {
 // values makes a part of a database alike in the three versions where that is
 // decided: one side changed it, or both did in the same way.
 func (m merger) values(base, local, remote reflect.Value) {
+	known := !m.apart && !m.fresh
 	switch {
 	case sameValue(local, remote):
 		base.Set(local)
-	case sameValue(base, local) && !m.apart:
+	case known && sameValue(base, local):
 		base.Set(remote)
 		local.Set(remote)
-	case sameValue(base, remote) && !m.apart:
+	case known && sameValue(base, remote):
 		base.Set(local)
 		remote.Set(local)
 	default:
 		m.parts(base, local, remote)
 	}
+}
+
+// made merges a part that both sides made, and reports whether they are alike
+// then. A setting that only one of them has is off on the other, which the user
+// may have wanted as well, so it is left to them.
+func (m merger) made(local, remote reflect.Value) bool {
+	m.fresh = true
+	m.values(reflect.New(local.Type()).Elem(), local, remote)
+	return sameValue(local, remote)
 }
 
 func sameValue(a, b reflect.Value) bool { return reflect.DeepEqual(a.Interface(), b.Interface()) }
@@ -200,13 +286,13 @@ func sameValue(a, b reflect.Value) bool { return reflect.DeepEqual(a.Interface()
 func (m merger) parts(base, local, remote reflect.Value) {
 	switch local.Kind() {
 	case reflect.Pointer:
-		if local.IsNil() || remote.IsNil() || base.IsNil() && local.Elem().Kind() != reflect.Struct {
-			return
+		switch {
+		case local.IsNil() || remote.IsNil():
+		case !base.IsNil():
+			m.values(base.Elem(), local.Elem(), remote.Elem())
+		case m.made(local.Elem(), remote.Elem()):
+			base.Set(local)
 		}
-		if base.IsNil() {
-			base.Set(reflect.New(base.Type().Elem()))
-		}
-		m.values(base.Elem(), local.Elem(), remote.Elem())
 	case reflect.Struct:
 		m.fields(base, local, remote)
 	case reflect.Map:
@@ -237,8 +323,12 @@ func (m merger) fields(base, local, remote reflect.Value) {
 	}
 	for i := range local.NumField() {
 		b, l, r := base.Field(i), local.Field(i), remote.Field(i)
+		name := local.Type().Field(i).Name
+		if m.apart && (name == "Tags" || name == "TagFilter" || name == "TableProps") {
+			continue // one that only one side has may have been taken out on the other
+		}
 		m.values(b, l, r)
-		switch local.Type().Field(i).Name {
+		switch name {
 		case "Width": // of a column, which suits the screen it was set on
 			b.Set(l)
 			r.Set(l)
@@ -318,12 +408,14 @@ func (m merger) lists(base, local, remote reflect.Value) {
 		}
 	}
 	for _, id := range ids[1] {
-		if at := items[id]; at[2].IsValid() {
-			if !at[0].IsValid() {
-				at[0] = reflect.New(local.Type().Elem()).Elem()
-			}
+		switch at := items[id]; {
+		case at[0].IsValid() && at[2].IsValid():
 			m.values(at[0], at[1], at[2])
-		} else if !at[0].IsValid() {
+		case at[2].IsValid():
+			if m.made(at[1], at[2]) {
+				at[0] = at[1]
+			}
+		case !at[0].IsValid():
 			added(id, at[1])
 		}
 	}
@@ -397,17 +489,22 @@ func mergeOrders(base, local, remote []string) []string {
 			}
 		}
 	}
+	// An empty string is one of them as well: rows without a value are a group.
+	var next []string
 	added := map[string][]string{} // by the one before
-	before := ""
+	before, any := "", false
 	for _, id := range other {
-		if inOrder[id] {
-			before = id
-		} else if !inBase[id] {
+		switch {
+		case inOrder[id]:
+			before, any = id, true
+		case inBase[id]:
+		case any:
 			added[before] = append(added[before], id)
+		default:
+			next = append(next, id)
 		}
 	}
 	var out []string
-	next := added[""]
 	for _, id := range order {
 		if inOther[id] {
 			out = append(out, next...)

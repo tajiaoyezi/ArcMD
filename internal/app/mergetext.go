@@ -407,7 +407,7 @@ func (p *mergeParse) read(m *mergeText) {
 				text = readableLinks(text) // only to look at, unlike what the user may change
 			}
 			b := model.NewBlock("code", text)
-			b.Language = m.name
+			b.Language = editor.FileLanguage(m.name)
 			p.doc.Blocks = append(p.doc.Blocks, b)
 			p.start, p.end = append(p.start, from), append(p.end, end)
 			from = end

@@ -6,6 +6,8 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"math"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"slices"
@@ -739,7 +741,7 @@ func TestChangeCodeLinesWrapAndHorizontalScroll(t *testing.T) {
 	baseWrap := cloneRGBA(ttWrap.Image())
 	rWrap := eWrap.rows[0]
 	starts := eWrap.codeBlockLineStarts(rWrap.leaf.Block)
-	topY, botY, firstH := codeLogicalLineSpan(&rWrap, starts, rWrap.layout.Lines(), 2, 22)
+	topY, botY, firstH := codeLogicalLineSpan(&rWrap, starts, 2, 22)
 	if botY-topY < firstH*1.5 {
 		t.Fatalf("expected logical line 2 to wrap across >= 2 visual lines, span=%.1f firstH=%.1f", botY-topY, firstH)
 	}
@@ -790,7 +792,7 @@ func TestChangeCodeLinesWrapAndHorizontalScroll(t *testing.T) {
 		t.Fatalf("expected '-' gutter symbol in %+v", gutterProbe)
 	}
 	// Verify '+' gutter symbol renders on logical line 3.
-	top3, _, h3 := codeLogicalLineSpan(&rWrap, starts, rWrap.layout.Lines(), 3, 22)
+	top3, _, h3 := codeLogicalLineSpan(&rWrap, starts, 3, 22)
 	plusProbe := ui.Rect{
 		X: bounds.X + dc.rect.X + 40,
 		Y: bounds.Y + rWrap.y + top3 + 2,
@@ -831,7 +833,7 @@ func TestChangeCodeLinesWrapAndHorizontalScroll(t *testing.T) {
 
 	// Gutter '-' symbol remains fixed on the left despite horizontal scroll.
 	startsNW := eNoWrap.codeBlockLineStarts(rNW.leaf.Block)
-	topNW, _, hNW := codeLogicalLineSpan(&rNW, startsNW, rNW.layout.Lines(), 2, 22)
+	topNW, _, hNW := codeLogicalLineSpan(&rNW, startsNW, 2, 22)
 	gutterNW := ui.Rect{X: boundsNW.X + dcNW.rect.X + 40, Y: boundsNW.Y + rNW.y + topNW + 2, W: 14, H: hNW - 4}
 	if n := countMatchingPixels(nwImg, gutterNW, blendOver(blendOver(pg2.CodeFill, pg2.Changes.RemovedBlock), pg2.Changes.RemovedBar), 85); n == 0 {
 		// Check any warm orange-red glyph pixel in the gutter.
@@ -863,6 +865,68 @@ func TestChangeCodeLinesWrapAndHorizontalScroll(t *testing.T) {
 	wantDeeper := blendOver(blendOver(pg2.CodeFill, pg2.Changes.RemovedBlock), pg2.Changes.RemovedSpan)
 	if n := countMatchingPixels(nwImg, tokScreen, wantDeeper, 10); n == 0 {
 		t.Fatalf("scrolled inline code token missing deeper highlight %+v at %+v (scrollX=%.1f)", wantDeeper, tokScreen, scrollX)
+	}
+}
+
+// The marks of code lines may come in any order and lie over each other: the
+// last one that names a line counts.
+func TestCodeLineKindTakesTheLastMark(t *testing.T) {
+	rng := rand.New(rand.NewSource(14))
+	for round := range 400 {
+		var marks []ChangeBlock
+		for range rng.Intn(9) {
+			from := rng.Intn(14) - 2
+			m := ChangeBlock{BlockID: "c", Target: ChangeCodeLines, LineStart: from, LineEnd: from + rng.Intn(7), Kind: ChangeKind(rng.Intn(3)), BarOnly: rng.Intn(6) == 0}
+			if rng.Intn(12) == 0 {
+				m.LineEnd = math.MaxInt
+			}
+			marks = append(marks, m)
+		}
+		if rng.Intn(3) == 0 {
+			marks = append(marks, ChangeBlock{BlockID: "c", Kind: ChangeKind(rng.Intn(3))})
+		}
+		e := New("")
+		e.setChanges(Changes{Blocks: marks})
+		for line := -2; line < 20; line++ {
+			var want ChangeKind
+			found := false
+			for _, m := range marks {
+				if line >= 0 && !found && m.Target == ChangeBlockWhole && m.Kind != ChangeFormat {
+					want, found = m.Kind, true
+				}
+			}
+			for _, m := range marks {
+				if m.Target == ChangeCodeLines && line >= max(0, m.LineStart) && line < m.LineEnd && !m.BarOnly && m.Kind != ChangeFormat {
+					want, found = m.Kind, true
+				}
+			}
+			if kind, ok := e.codeLineKind("c", line); ok != found || ok && kind != want {
+				t.Fatalf("round %d, line %d: %v %v, want %v %v in %+v", round, line, kind, ok, want, found, marks)
+			}
+		}
+	}
+}
+
+// What a frame of a long file takes must not grow with the changes above and
+// below the screen.
+func TestLongCodeTakesWhatShows(t *testing.T) {
+	work := func(lines int) float64 {
+		var old, now strings.Builder
+		for i := range lines {
+			fmt.Fprintf(&old, "value %d is alpha\n", i)
+			fmt.Fprintf(&now, "value %d is %s\n", i, []string{"alpha", "beta"}[i%2])
+		}
+		c := CompareLines(old.String(), now.String(), "txt", CompareOptions{})
+		e, tt, _, _ := newChangesTester(c.Doc, false, 900, 600, func(o *Options) { o.Changes = c.Changes })
+		y := float32(22 * lines / 2)
+		return testing.AllocsPerRun(5, func() {
+			y += 22
+			e.Scroll.SetY(y)
+			tt.Frame()
+		})
+	}
+	if short, long := work(200), work(1200); long > 1.5*short {
+		t.Errorf("a frame takes %.0f allocations with 1200 lines, %.0f with 200", long, short)
 	}
 }
 
@@ -1656,6 +1720,115 @@ func TestSlotsIncrementalEditsMatchFullRelayout(t *testing.T) {
 	t.Run("virtualized", func(t *testing.T) { runCase(t, 900) })
 }
 
+// A note that is wider than its cell or column goes on in the next line
+// instead of over the text beside it.
+func TestNotesStayInNarrowCells(t *testing.T) {
+	const head = "| 任务 | 负责人 | 开始 | 结束 | 进度 | 说明 |\n| --- | --- | --- | --- | --- | --- |\n"
+	column := func(text string) string {
+		return "<div class=\"arcmd-column\">\n\n" + text + "\n\n</div>\n\n"
+	}
+	columns := func(a, b, c string) string {
+		return "\n<div class=\"arcmd-columns\">\n\n" + column(a) + column(b) + column(c) + "</div>\n"
+	}
+	old := head + "| 内测 | 林夏 | 十月 | 十一月 | 一半 | 没有 |\n" + columns("左边的文字", "中间的文字", "右边的文字")
+	new := head + "| 内测 | ***~~林夏~~*** | 十月 | <u>***~~十一月~~***</u> | 一半 | <u>***~~没有~~***</u> |\n" + columns("<u>***~~左边的文字~~***</u>", "<u>***~~中间的文字~~***</u>", "右边的文字")
+	more := strings.Repeat("\n一段文字。\n", 900)
+	for name, c := range map[string]*Comparison{"page": compareMarkdown(old, new), "long page": compareMarkdown(old+more, new+more)} {
+		e, _, _, _ := newChangesTester(c.Doc, false, 700, 900, func(o *Options) { o.Changes = c.Changes })
+		wrapped := 0
+		for id := range c.Changes.Notes {
+			r := e.indexedRow(e.rowIDs[id])
+			note, ok := e.rowNotes[id]
+			if !ok {
+				t.Errorf("%s: no note for %s", name, id)
+				continue
+			}
+			if right, end := r.x+note.rect.X+note.rect.W, r.rect.X+r.rect.W; right > end+.5 {
+				t.Errorf("%s: the note of %s ends at %.1f, its cell at %.1f", name, id, right, end)
+			}
+			if bottom, end := r.y+note.rect.Y+note.rect.H, r.rect.Y+r.rect.H; bottom > end+.5 {
+				t.Errorf("%s: the note of %s goes down to %.1f, its cell to %.1f", name, id, bottom, end)
+			}
+			if len(note.layout.Lines()) > 1 {
+				wrapped++
+			}
+		}
+		if wrapped < 3 {
+			t.Errorf("%s: only %d notes had to wrap", name, wrapped)
+		}
+	}
+}
+
+// Whatever moves a page's rows down moves the embeds in them, too.
+func TestEmbedsMoveWithTheirRows(t *testing.T) {
+	embeds := []*document.Block{
+		{Kind: "code", ID: "board", Language: "excalidraw", Runs: []document.Run{{Text: `{"type":"excalidraw","elements":[]}`}}},
+		{Kind: "image", ID: "board-file", URL: "a.excalidraw.svg"},
+		{Kind: "image", ID: "pdf", URL: "a.pdf"},
+		{Kind: "image", ID: "book", URL: "a.epub"},
+		{Kind: "image", ID: "picture", URL: "a.png"},
+		{Kind: "raw", ID: "database", Runs: []document.Run{{Text: FormatDatabaseEmbed(DatabaseEmbedSpec{Target: "Tasks.db.md", Height: 300}, "")}}},
+	}
+	places := func(t *testing.T, e *Editor) map[string]float32 {
+		t.Helper()
+		out := map[string]float32{}
+		for i := range e.rows {
+			r := e.indexedRow(i)
+			for name, box := range map[string]ui.Rect{"row": r.rect, "board": r.boardRect, "pdf": r.pdfRect, "book": r.bookRect, "database": r.dbRect} {
+				if box.W > 0 {
+					out[r.leaf.Block.ID+" "+name] = box.Y
+				}
+			}
+			if r.picture != nil {
+				out[r.leaf.Block.ID+" picture"] = r.picture.bounds.Y
+			}
+		}
+		for _, name := range []string{"board board", "board-file board", "pdf pdf", "book book", "database database", "picture picture"} {
+			if _, ok := out[name]; !ok {
+				t.Fatalf("%s is not on the page", name)
+			}
+		}
+		return out
+	}
+	for name, count := range map[string]int{"short page": 2, "long page": 900} {
+		t.Run(name, func(t *testing.T) {
+			first := document.NewBlock("paragraph", "first")
+			blocks := append([]*document.Block{first}, embeds...)
+			for i := range count {
+				blocks = append(blocks, document.NewBlock("paragraph", fmt.Sprintf("Paragraph %d.", i)))
+			}
+			height := float32(40)
+			e, tt, _, _ := newChangesTester((&document.Document{Blocks: blocks}).Clone(), false, 780, 4000, func(o *Options) {
+				o.Slots = []Slot{{Key: "slot", Before: first.ID, Height: height}}
+			})
+			for _, step := range []struct {
+				name string
+				do   func()
+			}{
+				{"a taller slot", func() {
+					height = 140
+					changeOptions(e, func(o *Options) { o.Slots = []Slot{{Key: "slot", Before: first.ID, Height: height}} })
+				}},
+				{"a longer paragraph", func() {
+					e.SetSelection(5, 5)
+					e.ReplaceText(nil, strings.Repeat(" more words", 40))
+				}},
+			} {
+				step.do()
+				tt.Frame()
+				got := places(t, e)
+				e.ready = false
+				e.layout(e.mount.options)
+				for name, want := range places(t, e) {
+					if y := got[name]; max(y-want, want-y) > 0.5 {
+						t.Errorf("%s: %s is at %.1f, want %.1f", step.name, name, y, want)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestSlotsExcludedFromPrintThumbnailAndDocument(t *testing.T) {
 	p0 := document.NewBlock("paragraph", "Alpha paragraph above slot.")
 	p1 := document.NewBlock("paragraph", "Beta paragraph below slot.")
@@ -2321,6 +2494,11 @@ func TestSlotsAndNotesOfALongPageWhileScrolling(t *testing.T) {
 				t.Fatalf("step %d: the note of %s is at %+v (%v) in %+v", step, id, note.rect, ok, r.rect)
 			}
 			noted++
+		}
+		tt.Frame()
+		tt.Frame()
+		if got, want := e.Scroll.Track().MaxY(), e.scrollContentHeight(false)-e.viewport; abs32(got-want) > 1 {
+			t.Fatalf("step %d: the page scrolls as far as %v, its end is at %v", step, got, want)
 		}
 	}
 	if seen < 100 || noted < 100 {

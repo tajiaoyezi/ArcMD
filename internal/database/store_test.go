@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/fsutil"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 )
 
@@ -1047,5 +1048,80 @@ func TestForkIsApart(t *testing.T) {
 				t.Fatal("both have the same record")
 			}
 		})
+	}
+}
+
+// The table is written anew with the line endings the file has.
+func TestRefreshSnapshotKeepsLineEndings(t *testing.T) {
+	db := NewDefault("Tasks", SourceConfig{Type: SourceInline})
+	db.InlineRows = []*Record{{ID: "1", Title: "Report"}}
+	want := encoded(t, db)
+	for _, le := range []string{"\n", "\r\n"} {
+		old := strings.Replace(strings.ReplaceAll(want, "\n", le), "| Report |", "| Old |", 1)
+		got, err := RefreshSnapshot(t.TempDir(), "Tasks.db.md", old, time.Now())
+		if err != nil || got == old || got != strings.ReplaceAll(want, "\n", le) {
+			t.Errorf("with %q: %v\n%q", le, err, got)
+		}
+	}
+}
+
+// The sync may write a file while the database changes something in it. Both
+// changes are there after that.
+func TestDatabaseTakesTurns(t *testing.T) {
+	const alpha = "---\nstatus: 未开始\n---\n\n# Alpha\n\nBody.\n"
+	for i := range 8 {
+		root := t.TempDir()
+		write := func(rel, text string) {
+			t.Helper()
+			if err := vault.Write(root, rel, text); err != nil {
+				t.Fatal(err)
+			}
+		}
+		tasks, err := EncodeDatabaseMarkdown(NewDefault("Tasks", SourceConfig{Type: SourceFolder}), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan := NewDefault("Plan", SourceConfig{Type: SourceFolder})
+		plan.Properties = append(plan.Properties, Property{ID: "p_tasks", Key: "tasks", Name: "Tasks", Type: PropRelation, Relation: &RelationConfig{TargetDB: "Tasks.db.md"}})
+		planText, err := EncodeDatabaseMarkdown(plan, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write("Tasks.db.md", tasks)
+		write("Plan.db.md", planText)
+		write("Plan/alpha.md", alpha)
+		st, err := Open(root, "Plan.db.md", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := st.RecordByPath("Plan/alpha.md")
+		if _, err := st.SetCellsBatch([]CellEdit{{RecordID: rec.ID, PropID: "prop_status", Value: TextValue("进行中")}}); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, change := range []struct {
+			rel, synced string
+			by          func() error
+			want        [2]string
+		}{
+			{"Plan/alpha.md", strings.Replace(alpha, "Body", "Synced body", 1), func() error { return st.FlushRecord(rec.ID) }, [2]string{"status: 进行中", "Synced body"}},
+			{"Tasks.db.md", strings.Replace(tasks, `"title": "Tasks"`, `"title": "Synced"`, 1), func() error {
+				_, err := st.SetupTwoWayRelation("p_tasks", "Tasks.db.md", "Back")
+				return err
+			}, [2]string{`"name": "Back"`, `"title": "Synced"`}},
+		} {
+			turn := fsutil.Exclusive()
+			changed := make(chan error, 1)
+			go func() { changed <- change.by() }()
+			write(change.rel, change.synced)
+			turn()
+			if err := <-changed; err != nil {
+				t.Fatal(err)
+			}
+			text, err := vault.Read(root, change.rel)
+			if err != nil || !strings.Contains(text, change.want[0]) || !strings.Contains(text, change.want[1]) {
+				t.Fatalf("round %d: %s lacks %q or %q: %v\n%s", i, change.rel, change.want[0], change.want[1], err, text)
+			}
+		}
 	}
 }

@@ -149,13 +149,17 @@ func comparedPage(old, new *document.Document, units []comparedUnit, o CompareOp
 			c.unit(units[i])
 			continue
 		}
-		end, hidden := i, 0
+		end, hidden, first := i, 0, 0
 		for ; end < len(units) && !keep[end]; end++ {
-			if !emptyParagraph(units[end].new) {
-				hidden++
+			if emptyParagraph(units[end].block()) {
+				continue // it may be of the old version only
 			}
+			if hidden == 0 {
+				first = units[end].ni
+			}
+			hidden++
 		}
-		key := "fold:n" + strconv.Itoa(units[i].ni)
+		key := "fold:n" + strconv.Itoa(first)
 		if o.Open[key] {
 			for ; i < end; i++ {
 				c.unit(units[i])
@@ -287,10 +291,22 @@ func stamp(b *document.Block, id string) *document.Block {
 func (c *comparer) markWhole(b *document.Block, kind ChangeKind) {
 	if b.Kind != "columns" && b.Kind != "column" {
 		c.out.Changes.Blocks = append(c.out.Changes.Blocks, ChangeBlock{BlockID: b.ID, Kind: kind})
+		c.markInside(b, kind)
 		return
 	}
 	for _, child := range b.Children {
 		c.markWhole(child, kind)
+	}
+}
+
+// markInside marks what covers the color behind it in a quote or callout that
+// has a mark.
+func (c *comparer) markInside(b *document.Block, kind ChangeKind) {
+	for _, child := range b.Children {
+		if isNormalCodeBlock(child) || child.Kind == "table" || child.Kind == "callout" {
+			c.out.Changes.Blocks = append(c.out.Changes.Blocks, ChangeBlock{BlockID: child.ID, Kind: kind})
+		}
+		c.markInside(child, kind)
 	}
 }
 
@@ -503,6 +519,9 @@ func (c *comparer) columns(old, new *document.Block, id string) (b *document.Blo
 // code is a code block with the lines of both versions.
 func (c *comparer) code(old, new *document.Block, id string) *document.Block {
 	lines := compareLines(codeLines(old.Text()), codeLines(new.Text()))
+	if len(lines) == 0 {
+		lines = []comparedLine{{number: 1}}
+	}
 	if len(lines) > longCode {
 		lines = nearChanges(lines, codeContext)
 	}
@@ -551,7 +570,14 @@ func (c *comparer) codeText(b *document.Block, lines []comparedLine) {
 	c.out.Changes.CodeNumbers[b.ID] = numbers
 }
 
-func codeLines(text string) []string { return strings.Split(text, "\n") }
+// codeLines are the lines of a code block. An empty one has none that could
+// come or go.
+func codeLines(text string) []string {
+	if text == "" {
+		return nil
+	}
+	return strings.Split(text, "\n")
+}
 
 // comparedLine is a line of either version. number is its number there, 0 for
 // a line that stands for others.
@@ -647,6 +673,16 @@ func CompareLines(old, new, name string, o CompareOptions) *Comparison {
 	return pageOfLines(compareLines(textLines(old), textLines(new)), name, o)
 }
 
+// FileLanguage is the language of a code block that shows the lines of the
+// file name, which heads the block. A name that means a drawing in a document
+// is written as a path: it is the lines that show.
+func FileLanguage(name string) string {
+	if !isNormalCodeBlock(&document.Block{Kind: "code", Language: name}) {
+		return "./" + name
+	}
+	return name
+}
+
 func pageOfLines(lines []comparedLine, name string, o CompareOptions) *Comparison {
 	c := &comparer{out: &Comparison{Doc: document.New()}}
 	c.out.again = func(o CompareOptions) *Comparison { return pageOfLines(lines, name, o) }
@@ -658,7 +694,7 @@ func pageOfLines(lines []comparedLine, name string, o CompareOptions) *Compariso
 		}
 	}
 	card := func(from, to int) {
-		b := &document.Block{ID: "l" + strconv.Itoa(from), Kind: "code", Language: name}
+		b := &document.Block{ID: "l" + strconv.Itoa(from), Kind: "code", Language: FileLanguage(name)}
 		c.codeText(b, lines[from:to])
 		c.block(b)
 		if slices.ContainsFunc(lines[from:to], func(l comparedLine) bool { return l.kind != unitSame }) {
@@ -710,8 +746,8 @@ func shownUnits(units []comparedUnit, pageChanged bool) []bool {
 		}
 	}
 	for i, u := range units {
-		if u.kind == unitSame {
-			continue
+		if u.kind == unitSame || u.kind != unitChanged && emptyParagraph(u.block()) {
+			continue // blank lines that came or went are no change to show
 		}
 		changed = true
 		keep[i] = true
@@ -1002,6 +1038,9 @@ func (a *pairedBlock) likeness(b *pairedBlock) float32 {
 	case "table", "blockquote", "code":
 		if l := a.words.likeness(b.words); l >= .2 {
 			return l
+		}
+		if family == "code" && (a.Text() == "" || b.Text() == "") {
+			return .2 // its first lines, or none any more
 		}
 		return 0
 	}

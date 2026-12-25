@@ -774,6 +774,13 @@ func (l *textLayout) SelectionRects(r ui.TextInputRange) []ui.Rect {
 	return l.TextLayout.SelectionRects(ui.TextInputRange{Start: l.visual(r.Start, false), End: l.visual(r.End, true)})
 }
 
+func (l *textLayout) LineOf(at int) ui.Rect { return l.TextLayout.LineOf(l.visual(at, false)) }
+
+func (l *textLayout) TextBetween(top, bottom float32) ui.TextInputRange {
+	r := l.TextLayout.TextBetween(top, bottom)
+	return ui.TextInputRange{Start: l.model(r.Start), End: l.model(r.End)}
+}
+
 func (l *textLayout) GlyphRuns(r ui.TextInputRange) []textlayout.GlyphRun {
 	runs := l.TextLayout.GlyphRuns(ui.TextInputRange{Start: l.visual(r.Start, false), End: l.visual(r.End, true)})
 	for i := range runs {

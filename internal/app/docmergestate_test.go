@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"image"
 	"image/png"
 	"net/http"
 	"os"
@@ -228,11 +229,17 @@ func TestMergeOfATextInAnotherSpace(t *testing.T) {
 	if m := d.a.openMerge(d.a.doc); m == nil || m.rel != rel || d.a.state.ActiveSpace() != other {
 		t.Fatalf("expected the file in its own space, which is %q", d.a.state.ActiveSpace().Name)
 	}
+	if d.a.isSpaceDeskActive() {
+		t.Fatal("the file is on the glass of the home page, not on paper")
+	}
 	d.tap("采用云端")
 	d.tap("完成合并")
 	b, err := os.ReadFile(filepath.Join(other.Root, rel))
 	if d.must(err); string(b) != theirs {
 		t.Fatalf("got %q", b)
+	}
+	if !d.a.isSpaceDeskActive() {
+		t.Fatal("the home page did not come back")
 	}
 }
 
@@ -939,6 +946,26 @@ func TestMergeOwnTextOfAFileTakenWhole(t *testing.T) {
 	}
 }
 
+// What the user wrote stays in the versions also when an ordinary one, which
+// the next that is taken would replace, has it already.
+func TestMergeOwnTextStaysAVersion(t *testing.T) {
+	const own = "先给内测用户，再给大家用。"
+	d := newMergeDemo(t, gitDemoMinutes)
+	d.tap("解决冲突")
+	d.writeOwn(own, true)
+	text, err := d.merge().recordOwn()
+	d.must(err)
+	root, now := d.a.historyRoot(d.a.state.ActiveSpace()), time.Now()
+	d.must(os.RemoveAll(filepath.Join(root, filepath.FromSlash(history.Dir))))
+	d.must(history.Record(root, gitDemoMinutes, text, now, false))
+	_, err = d.merge().recordOwn()
+	d.must(err)
+	d.must(history.Record(root, gitDemoMinutes, "later", now.Add(time.Minute), false))
+	if n := d.kept(gitDemoMinutes, own); n != 1 {
+		t.Fatalf("%d versions with the text", n)
+	}
+}
+
 // A document gets another name while the cloud's version waits. That is
 // another document to the cloud, so nothing is left to decide.
 func TestMergeOfADocumentThatGetsAnotherName(t *testing.T) {
@@ -1453,6 +1480,106 @@ func TestMergeOfAnotherConflictWithTheDisk(t *testing.T) {
 	}
 }
 
+// It may come while the page of the last one still folds away.
+func TestMergeOfAnotherConflictAtOnce(t *testing.T) {
+	d := newDiskDemo(t)
+	d.tap("逐处选择")
+	d.tap("采用这里的修改")
+	d.must(d.tt.Click("完成合并"))
+	was := d.a.merges[0]
+	d.a.doc.ed.SetSelection(0, 0)
+	d.a.doc.ed.ReplaceText(nil, "又改了")
+	d.write(gitDemoMinutes, "# 别处\n\n完全不同的一篇。\n")
+	d.a.checkDisk()
+	d.a.settleOn(d.a.doc)
+	settleMerge(d.tt)
+	if m := d.merge(); m == was || m.decided() != 0 || len(d.a.merges) != 1 {
+		t.Fatalf("the last one: %v, %d decided, %d merges", m == was, m.decided(), len(d.a.merges))
+	}
+}
+
+// Both versions of a picture take a while to be read. What the user turned to
+// in the meantime stays in front.
+func TestMergeOfAPictureThatComesTooLate(t *testing.T) {
+	for name, goes := range map[string]func(d *gitDemo){
+		"another conflict":             func(d *gitDemo) { d.a.settleOn(d.a.doc) },
+		"what changed in the document": func(d *gitDemo) { d.a.gitReview(gitDemoMinutes, "") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newMergeDemo(t, gitDemoMinutes, gitDemoPicture)
+			d.add(gitDemoMinutes, "再加一条。\n")
+			d.a.checkDisk()
+			release := d.held()
+			d.a.gitResolve(gitDemoPicture)
+			d.a.gitPanel.background = nil
+			goes(d)
+			settleMerge(d.tt)
+			shows := func() (*docMerge, *docReview) { return d.a.openMerge(d.a.doc), d.a.doc.review }
+			merge, review := shows()
+			if merge == nil && review == nil {
+				t.Fatalf("setup: %q", d.tt.Texts())
+			}
+			release()
+			settleMerge(d.tt)
+			if m, r := shows(); m != merge || r != review {
+				t.Fatalf("the picture came over it: %q", d.tt.Texts())
+			}
+			d.a.gitResolve(gitDemoPicture)
+			settleMerge(d.tt)
+			d.has("两边都换过「首页截图.png」")
+		})
+	}
+}
+
+// A folder is renamed only in case while a document in it waits. On many disks
+// that is still the same file, and it opens once.
+func TestConflictOfADocumentRenamedInCase(t *testing.T) {
+	const renamed = "journal/周会纪要.md"
+	for name, demo := range map[string]func(t *testing.T) *gitDemo{
+		"of a pull": func(t *testing.T) *gitDemo { return newMergeDemo(t, gitDemoMinutes) },
+		"of the cloud's": func(t *testing.T) *gitDemo {
+			return newSyncDemo(t, gitDemoMinutes, mergeDemoMinutes, persistedConflict{})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := demo(t)
+			if _, err := os.Stat(filepath.Join(d.root, "JOURNAL")); err != nil {
+				t.Skip("this disk has both")
+			}
+			c, ok := d.a.conflictOf(d.a.doc)
+			if !ok {
+				t.Fatal("setup: no conflict")
+			}
+			d.moves("Journal", "journal")
+			d.a.openConflict(c) // which still says how the folder was called
+			settleMerge(d.tt)
+			for _, r := range d.a.residentDocuments() {
+				if r.rel == gitDemoMinutes {
+					t.Fatal("it is open twice")
+				}
+			}
+			d.a.refreshGitPanel()
+			settleGit(d.tt)
+			if name != "of a pull" { // the next sync sees both names
+				if _, ok := d.a.conflictOf(d.a.doc); ok || len(d.a.loadPersistedConflicts()) != 0 {
+					t.Fatal("still in conflict")
+				}
+				return
+			}
+			d.tap("解决冲突")
+			d.tap("采用本机")
+			d.tap("采用远端")
+			d.tap("完成合并")
+			settleGit(d.tt)
+			d.noMerge()
+			want := mergedMinutes(mergeDecisionMine, mergeTodoTheirs)
+			if got := d.read(renamed); got != want || d.a.doc.rel != renamed || d.a.gitPanel.snap.PendingMerge != nil {
+				t.Fatalf("%q has %q", d.a.doc.rel, got)
+			}
+		})
+	}
+}
+
 // A document that gets locked while the user has to take one side whole stays
 // as it is.
 func TestMergeOfAWholeFileThatGetsLocked(t *testing.T) {
@@ -1495,5 +1622,37 @@ func TestMergeOfAWholeFileThatGetsLocked(t *testing.T) {
 	settleGit(d.tt)
 	if d.exists(gitDemoRoadmap) || d.a.gitPanel.snap.PendingMerge != nil {
 		t.Fatal("the conflict is still there")
+	}
+}
+
+// The page of a conflict may turn dark, or light again, while it is open. The
+// texts in its places do so too.
+func TestMergeFollowsTheTheme(t *testing.T) {
+	page := func(dark ...bool) *image.RGBA {
+		d := newMergeDemo(t, gitDemoMinutes)
+		d.tt.SetDark(dark[0])
+		d.tap("解决冲突")
+		d.tap("采用本机")
+		d.tap("自己改")
+		for _, now := range dark[1:] {
+			d.tt.SetDark(now)
+			settleMerge(d.tt)
+		}
+		at := d.paper()
+		return d.tt.Image().SubImage(image.Rect(int(at.X), int(at.Y), int(at.X+at.W), int(at.Y+at.H))).(*image.RGBA)
+	}
+	for _, dark := range []bool{true, false} {
+		turned, from := page(!dark, dark), page(dark)
+		differ := 0
+		for y := from.Rect.Min.Y; y < from.Rect.Max.Y; y++ {
+			for x := from.Rect.Min.X; x < from.Rect.Max.X; x++ {
+				if turned.RGBAAt(x, y) != from.RGBAAt(x, y) {
+					differ++
+				}
+			}
+		}
+		if differ > 0 {
+			t.Errorf("dark=%v: %d pixels are not as on a page that opens like that", dark, differ)
+		}
 	}
 }

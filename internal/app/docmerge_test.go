@@ -1420,6 +1420,83 @@ func TestMergeWithoutMotion(t *testing.T) {
 	}
 }
 
+// The page begins as the document stood and ends as it stands then. What is
+// below a place moves down while that opens and up while it closes, and never
+// back and forth.
+func TestMergeMovesTheTextOneWay(t *testing.T) {
+	const (
+		head = "---\nicon: %s\n---\n\n# 甲\n\n%s第一段。\n\n"
+		tail = "\n\n最后一段。\n"
+		cut  = "一段本机删掉的文字。\n\n"
+	)
+	for name, texts := range map[string][3]string{
+		"a paragraph": {"第二段。", "第二段，本机。", "第二段，远端。"},
+		"a heading":   {"## 第二节", "## 第二节，本机", "## 第二节，远端"},
+		"a list":      {"- 一\n- 二", "- 一，本机\n- 二，本机", "- 一，远端\n- 二，远端"},
+		"a table":     {"| 甲 | 乙 |\n| --- | --- |\n| 1 | 2 |", "| 甲 | 乙 |\n| --- | --- |\n| 1 | 本机 |", "| 甲 | 乙 |\n| --- | --- |\n| 1 | 远端 |"},
+		"code":        {"```go\na\nb\n```", "```go\na\n本机\n```", "```go\na\n远端\n```"},
+		"a callout":   {"> [!NOTE]\n> 注意。", "> [!NOTE]\n> 注意，本机。", "> [!NOTE]\n> 注意，远端。"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newSyncDemo(t, gitDemoMinutes, [3]string{
+				fmt.Sprintf(head, "🗓", cut) + texts[0] + tail,
+				fmt.Sprintf(head, "🗓", "") + texts[1] + tail,
+				fmt.Sprintf(head, "📌", cut) + texts[2] + tail,
+			}, persistedConflict{})
+			d.settle()
+			last := func() (y float32, covered bool) {
+				ed, c := d.a.doc.ed, d.a.coverFor(d.a.doc)
+				if c != nil {
+					ed = c.pageEditor()
+				}
+				r, ok := ed.BlockRect(ed.Doc.Blocks[len(ed.Doc.Blocks)-1].ID)
+				if !ok {
+					t.Fatal("the last paragraph is not there")
+				}
+				return r.Y, c != nil
+			}
+			frame := func() { d.tt.Advance(16 * time.Millisecond) }
+			was, _ := last()
+			d.must(d.tt.Click("解决冲突"))
+			at, covered := last()
+			if !covered || at < was-2.5 || at > was+2.5 {
+				t.Fatalf("the page begins with its last paragraph at %.1f, the document had it at %.1f", at, was)
+			}
+			for range 20 {
+				before := at
+				frame()
+				if at, _ = last(); at < before-.5 {
+					t.Fatalf("it moved up from %.1f to %.1f while the places opened", before, at)
+				}
+			}
+			if at < was+150 {
+				t.Fatalf("nothing opened: %.1f, before %.1f", at, was)
+			}
+			d.settle()
+			d.merge().chooseRest(1)
+			d.settle()
+			d.merge().finish()
+			at, covered = last()
+			for i := 0; covered; i++ {
+				if i > 60 {
+					t.Fatal("the page did not close")
+				}
+				before := at
+				frame()
+				if at, covered = last(); at > before+.5 {
+					t.Fatalf("it moved down from %.1f to %.1f while the places closed", before, at)
+				}
+				if !covered {
+					frame()
+					if at, _ = last(); at < before-4 {
+						t.Fatalf("it jumped from %.1f to %.1f when the document came back", before, at)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestMergeInEnglish(t *testing.T) {
 	d := newMergeDemo(t, gitDemoMinutes, gitDemoPicture)
 	t.Cleanup(func() { i18n.SetLanguage("zh-Hans") })
@@ -1581,8 +1658,8 @@ func TestMergePlacesFitWhatTheyHold(t *testing.T) {
 				t.Fatalf("%s: no card %q", when, side)
 			}
 			_, h, view, ok := ps.ed.PlaceView(editor.Place{Blocks: []string{ps.ed.Doc.Blocks[1].ID}})
-			if !ok || h < 200 || h > ps.height || h < ps.height-24 || view != ps.page {
-				t.Fatalf("%s: %.0f high in %.0f, on a page %.0f high in %.0f", when, h, ps.height, ps.page, view)
+			if !ok || h < 200 || h > ps.cardHeight || h < ps.cardHeight-24 || view != ps.page {
+				t.Fatalf("%s: %.0f high in %.0f, on a page %.0f high in %.0f", when, h, ps.cardHeight, ps.page, view)
 			}
 		}
 		rc, _ := m.ed.SlotRect(m.slotOf(p))

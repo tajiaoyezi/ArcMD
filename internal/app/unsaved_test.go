@@ -261,6 +261,157 @@ func TestTrashingADocumentNamedForItsTitle(t *testing.T) {
 	}
 }
 
+// Without autosave an action saves or asks about what it is about. What was
+// written in any other document stays there, unsaved.
+func TestEditsElsewhereStayUnsaved(t *testing.T) {
+	both := []string{"Plan.md", "Tasks.md"}
+	agent := func(op, how string) func(a *App, sp, other *space.Space) {
+		return func(a *App, sp, other *space.Space) { agentDoes(op, how)(a, sp, other, "Plan.md") }
+	}
+	for how, do := range map[string]func(a *App, sp, other *space.Space){
+		"moving one by its menu":    func(a *App, _, _ *space.Space) { a.moveInto("Plan.md", "Journal") },
+		"dragging one":              func(a *App, _, _ *space.Space) { a.placeEntry("Plan.md", "Journal", 0) },
+		"dragging two":              func(a *App, _, _ *space.Space) { a.placeEntries(both, "Journal", 0) },
+		"moving one in the library": func(a *App, sp, _ *space.Space) { a.moveInSpace(sp, "Plan.md", "Journal") },
+		"moving one across":         func(a *App, sp, other *space.Space) { a.moveAcross(sp.ID, "Plan.md", other.ID, "") },
+		"moving two across":         func(a *App, sp, other *space.Space) { a.moveGroupAcross(sp.ID, both, other.ID, "") },
+		"a new folder with two":     func(a *App, _, _ *space.Space) { a.newFolderWithGroup(both) },
+		"deleting two":              func(a *App, _, _ *space.Space) { a.trashGroup(both) },
+		"the history":               func(a *App, _, _ *space.Space) { a.openVersions() },
+		"a milestone": func(a *App, _, _ *space.Space) {
+			a.openVersions()
+			a.versions.createLabel = "Spring"
+			a.createMilestone()
+		},
+		"an agent moving one":   agent("move", `"toDir":"Journal"`),
+		"an agent renaming one": agent("rename", `"newName":"Summer"`),
+		"an agent deleting one": func(a *App, sp, _ *space.Space) {
+			a.controlExec = func(fn func() (any, error)) (any, error) { return fn() }
+			if _, err := a.safeTrashInSpace(sp, "Plan.md"); err != nil {
+				a.notify("失败：%v", err)
+			}
+		},
+		"an agent removing a space": func(a *App, _, other *space.Space) {
+			a.controlExec = func(fn func() (any, error)) (any, error) { return fn() }
+			if _, err := a.ctlSpaceRemove([]byte(`{"space":"` + other.ID + `"}`)); err != nil {
+				a.notify("失败：%v", err)
+			}
+		},
+		"opening a folder":        func(a *App, _, other *space.Space) { a.openSystemFile(other.Root) },
+		"a chart as a whiteboard": func(a *App, _, _ *space.Space) { a.saveMermaidAsWhiteboard("graph TD\n  A --> B") },
+	} {
+		t.Run(how, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			a.trashFile = os.RemoveAll
+			sp, other := a.state.ActiveSpace(), a.state.Add("Other", t.TempDir())
+			for _, rel := range both {
+				if err := os.WriteFile(filepath.Join(sp.Root, rel), []byte("# "+rel+"\n\nText\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a.refreshTree()
+			a.prefs.NoAutosave = true
+			a.togglePin(sp, "Welcome.md")
+			a.open("Welcome.md")
+			settle(tt)
+			unrelated := a.doc
+			caretAtEnd(a, tt)
+			tt.Type(" a draft")
+			a.open("Plan.md")
+			settle(tt)
+			caretAtEnd(a, tt)
+			tt.Type(" of the plan")
+			settle(tt)
+
+			do(a, sp, other)
+			tt.Frame()
+			if a.unsaved.open {
+				if !tt.HasText("保存对「Plan」的修改吗？") {
+					t.Fatalf("asked %q", tt.Texts())
+				}
+				if err := tt.Click("保存"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			settle(tt)
+			if tt.HasText("失败") || a.unsaved.open {
+				t.Fatalf("told %q", tt.Texts())
+			}
+			disk, err := os.ReadFile(filepath.Join(sp.Root, "Welcome.md"))
+			if err != nil || strings.Contains(string(disk), "a draft") {
+				t.Errorf("it was saved, too: %q, %v", disk, err)
+			}
+			if a.residentDocument(sp.ID, "Welcome.md") != unrelated || !strings.Contains(unrelated.text(), "a draft") {
+				t.Error("what was written there is gone")
+			}
+			kept := slices.ContainsFunc(a.residentDocuments(), func(d *document) bool { return strings.Contains(d.text(), "of the plan") })
+			files := []string{filepath.Join(sp.Root, "Plan.md")}
+			items, _ := a.bin.List(time.Now())
+			for _, it := range items {
+				files = append(files, filepath.Join(a.bin.Dir, it.ID, "item"))
+			}
+			for _, file := range files {
+				text, _ := os.ReadFile(file)
+				kept = kept || strings.Contains(string(text), "of the plan")
+			}
+			if !kept {
+				t.Error("what was written in the plan is gone")
+			}
+		})
+	}
+}
+
+// Several documents of the external space are asked about once, and before one
+// of them goes.
+func TestRemovingExternalDocumentsWithEdits(t *testing.T) {
+	for _, answer := range []string{"取消", "保存", "不保存"} {
+		t.Run(answer, func(t *testing.T) {
+			a, tt := newExternalTestApp(t)
+			a.prefs.NoAutosave = true
+			one, two := externalFile(t, "One.md", "# One\n"), externalFile(t, "Two.md", "# Two\n")
+			for _, file := range []string{one, two} {
+				a.openSystemFile(file)
+				settle(tt)
+				if file == one {
+					a.togglePin(a.doc.space, a.doc.rel)
+				}
+				caretAtEnd(a, tt)
+				tt.Type(" unsaved text")
+				settle(tt)
+			}
+			sp := a.doc.space
+			a.trashGroup([]string{"One.md", "Two.md"})
+			settle(tt)
+			if !a.unsaved.open || len(a.unsaved.docs) != 2 || len(sp.ExternalFiles) != 2 {
+				t.Fatalf("asked %v about %d, %d are left", a.unsaved.open, len(a.unsaved.docs), len(sp.ExternalFiles))
+			}
+			if err := tt.Click(answer); err != nil {
+				t.Fatal(err)
+			}
+			settle(tt)
+			want := 0
+			if answer == "取消" {
+				want = 2
+			}
+			open := 0
+			for _, d := range a.residentDocuments() {
+				if d.space == sp {
+					open++
+				}
+			}
+			if a.unsaved.open || len(sp.ExternalFiles) != want || open != want {
+				t.Fatalf("asked again %v, %d are left, %d open", a.unsaved.open, len(sp.ExternalFiles), open)
+			}
+			for _, file := range []string{one, two} {
+				text, err := os.ReadFile(file)
+				if saved := strings.Contains(string(text), "unsaved text"); err != nil || saved != (answer == "保存") {
+					t.Fatalf("%s: saved %v, %v", file, saved, err)
+				}
+			}
+		})
+	}
+}
+
 // newDocWithTitle opens a new document and writes its title, which is not saved
 // yet.
 func newDocWithTitle(a *App, tt *ui.Tester, title string) *document {

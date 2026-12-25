@@ -180,6 +180,28 @@ func (l *TextLayout) Lines() []TextLine {
 	return out
 }
 
+// TextBetween returns the text of the lines that show between two heights.
+func (l *TextLayout) TextBetween(top, bottom float32) ui.TextInputRange {
+	lines := native(l).Lines
+	first := sort.Search(len(lines), func(i int) bool { return lines[i].Y+lines[i].Height > top })
+	end := sort.Search(len(lines), func(i int) bool { return lines[i].Y >= bottom })
+	if first >= end {
+		return ui.TextInputRange{}
+	}
+	return ui.TextInputRange{Start: l.utf16Index(lines[first].Start), End: l.utf16Index(lines[end-1].End)}
+}
+
+// LineOf returns the bounds of the line that the text at offset is on.
+func (l *TextLayout) LineOf(offset int) ui.Rect {
+	lines := native(l).Lines
+	if len(lines) == 0 {
+		return ui.Rect{}
+	}
+	at := l.runeOffset(offset)
+	line := lines[max(0, sort.Search(len(lines), func(i int) bool { return lines[i].Start > at })-1)]
+	return ui.Rect{X: line.X, Y: line.Y, W: line.Width, H: line.Height}
+}
+
 func (l *TextLayout) Caret(offset int) ui.Rect {
 	x, y, h := l.geometry.Caret(l.runeIndex(offset, false))
 	return ui.Rect{X: x, Y: y, W: 1, H: h}

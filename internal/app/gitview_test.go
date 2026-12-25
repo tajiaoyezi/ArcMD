@@ -1132,6 +1132,42 @@ func TestGitAbandonedMergeKeepsDecisions(t *testing.T) {
 	})
 }
 
+// A merge can be all decided before the panel hears of it, and leave the files
+// as they were. It still comes first, and the panel says how it goes on.
+func TestGitDecidedMergeComesFirst(t *testing.T) {
+	for name, change := range map[string]func(d *gitDemo){
+		"switch": func(d *gitDemo) { d.a.gitSwitchBranch("checkpoint-2") },
+		"rewind": func(d *gitDemo) { d.a.gitRewind(d.at("新建 Q4 产品路线图"), ui.Element{}) },
+		"pull":   func(d *gitDemo) { d.a.gitPull() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newGitDemo(t)
+			d.mine()
+			d.theirs()
+			d.show()
+			res, err := spacegit.Pull(t.Context(), d.root, spacegit.RemoteConfig{Name: "origin"})
+			d.must(err)
+			for _, c := range res.Conflicts {
+				_, err := spacegit.ResolveBinaryConflict(d.root, c.Path, false, nil)
+				d.must(err)
+			}
+			snap, err := spacegit.Status(d.root)
+			d.must(err)
+			if len(res.Conflicts) != 2 || snap.PendingMerge == nil || len(snap.PendingMerge.Conflicts) != 0 || d.a.gitPanel.snap.PendingMerge != nil {
+				t.Fatalf("setup: %+v", snap.PendingMerge)
+			}
+			change(d)
+			settleGit(d.tt)
+			now := d.a.gitPanel.snap
+			if now.PendingMerge == nil || now.Branch != "main" || now.HeadHash != snap.HeadHash {
+				t.Fatalf("the merge is gone: %+v", now)
+			}
+			d.lacks("先提交现在的")
+			d.has("冲突都解决了", "提交以后合并就完成了")
+		})
+	}
+}
+
 // The side of this device is what the picture is by now, not what the last
 // commit has, and the other side does not replace it without a copy.
 func TestGitWholeFileChoiceKeepsLaterEdits(t *testing.T) {

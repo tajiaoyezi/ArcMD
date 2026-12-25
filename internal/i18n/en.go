@@ -3877,7 +3877,8 @@ var en = map[string]string{
 	"这篇文档在本机和云端都改过": "This document changed on this computer and in the cloud",
 	"解决冲突": "Resolve Conflict",
 	"两边都改过，但这篇文档已锁定，解锁后才能合并": "Both sides changed, but this document is locked. Unlock it to merge",
-	"解锁并解决": "Unlock and Resolve",
+	"解锁并解决":                "Unlock and Resolve",
+	"文档已锁定，解锁后才能恢复":        "This document is locked. Unlock it to restore",
 	"文件在别处改过，这里还有没保存的修改":   "The file was changed elsewhere, and there are unsaved changes here",
 	"用磁盘上的版本":              "Use Version on Disk",
 	"逐处选择":                 "Choose One by One",
@@ -3982,4 +3983,6 @@ var en = map[string]string{
 	"没有等待上传的文档":            "Nothing waiting to upload",
 	"正在同步":                 "Syncing",
 	"%d 篇文档有冲突":            "%d documents in conflict",
+
+	"「%s」刚刚在别处改过，现在显示最新的内容。刚才的改动如果没有了，请再改一次。": "“%s” was just changed elsewhere, and its latest version is shown now. If your change is gone, please make it again.",
 }

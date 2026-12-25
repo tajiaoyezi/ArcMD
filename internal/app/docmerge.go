@@ -230,10 +230,11 @@ type docMerge struct {
 }
 
 // mergeAt is the merge that settles c, open or not. A file can have a conflict
-// of its own and one with every copy of it.
+// of its own and one with every copy of it, and the next one while the last
+// folds away.
 func (a *App) mergeAt(c conflict) *docMerge {
 	for _, m := range a.merges {
-		if m.source == c.source && m.space == c.space && m.rel == c.rel && m.cloud.ConflictCopyPath == c.cloud.ConflictCopyPath {
+		if !m.ended && m.source == c.source && m.space == c.space && m.rel == c.rel && m.cloud.ConflictCopyPath == c.cloud.ConflictCopyPath {
 			return m
 		}
 	}
@@ -366,7 +367,7 @@ func (m *docMerge) recordOwn() (string, error) {
 	if err != nil {
 		text = own // a database that is no longer one, as the user is not done
 	}
-	return text, history.Record(m.a.historyRoot(sp), rel, text, time.Now(), true)
+	return text, history.Retain(m.a.historyRoot(sp), rel, text, time.Now())
 }
 
 // recordMerges keeps what the user wrote for conflicts that are not settled
@@ -437,6 +438,14 @@ func (m *docMerge) host() *document {
 	return m.a.residentDocument(m.onto.space, m.onto.rel)
 }
 
+// covered is the editor of the page that m takes the place of, if any.
+func (m *docMerge) covered() *editor.Editor {
+	if d := m.host(); d != nil {
+		return d.ed
+	}
+	return nil
+}
+
 // waits reports whether there still is something to decide.
 func (m *docMerge) waits() bool {
 	a := m.a
@@ -462,14 +471,15 @@ func (m *docMerge) about(it persistedConflict) bool {
 }
 
 // inSpace reports whether the folder of sp has the file rel, as far as that is
-// known.
+// known. Many disks also find one there whose name differs in case, which is
+// open under the name it has.
 func inSpace(sp *space.Space, rel string) bool {
 	full, err := resolveFile(sp, rel)
 	if err != nil {
 		return false
 	}
 	_, err = os.Stat(full)
-	return !os.IsNotExist(err)
+	return !os.IsNotExist(err) && (sp.IsExternal() || vault.Spelling(sp.Root, rel) == rel)
 }
 
 // settleOn has the user settle the conflict the strip over d offers to.
@@ -1218,7 +1228,7 @@ func missingStrip() docStrip {
 // editor would drop the merged text.
 func (a *App) conflictLocked(c conflict) bool {
 	if d := a.residentDocument(c.space.ID, c.rel); d != nil {
-		return d.isWhiteboard() && d.boardReadOnly || !d.isWhiteboard() && !d.isPDF() && !d.isBook() && !d.isMDZ() && d.ed != nil && d.ed.ReadOnly
+		return d.locked()
 	}
 	return c.space.IsReadOnly(c.rel)
 }
@@ -1504,6 +1514,15 @@ func (m *docMerge) tellGit(resolve func(root string) ([]spacegit.MergeConflict, 
 		left []spacegit.MergeConflict
 		err  error
 	}
+	fails := func(err error, away bool) {
+		m.failed = gitWhy(err)
+		if m.whole != nil {
+			m.whole.chosen = 0
+		}
+		if m.whole != nil || away { // else the strip over the page tells
+			a.notify("保存合并结果失败。%v", m.failed)
+		}
+	}
 	gitRun(a, gitWorking, func(_ context.Context, root string) result {
 		left, err := resolve(root)
 		return result{left, err}
@@ -1517,10 +1536,7 @@ func (m *docMerge) tellGit(resolve func(root string) ([]spacegit.MergeConflict, 
 		a.refreshSearch()
 		a.gitEnd(d, gitCue{})
 		if r.err != nil {
-			if m.failed = gitWhy(r.err); m.whole != nil {
-				m.whole.chosen = 0
-				a.notify("保存合并结果失败。%v", m.failed)
-			}
+			fails(r.err, false)
 			a.modelChanged()
 			return
 		}
@@ -1532,11 +1548,14 @@ func (m *docMerge) tellGit(resolve func(root string) ([]spacegit.MergeConflict, 
 		}
 		a.modelChanged()
 	}, func(r result) { // while another space shows
-		if r.err == nil {
-			m.open = false
-			m.settled(0)
-		} else if m.whole != nil {
-			m.whole.chosen = 0
+		if r.err != nil {
+			fails(r.err, true)
+			return
+		}
+		m.open = false
+		m.settled(0)
+		if done != nil {
+			done()
 		}
 	})
 }
@@ -1661,9 +1680,10 @@ func (w *mergeWhole) text(m *docMerge) string {
 }
 
 // readWhole reads both sides: this device's as the file is by now, and the
-// other one's from its commit, or as the sync kept it.
+// other one's from its commit, or as the sync kept it. done runs unless the
+// user has gone elsewhere since.
 func (m *docMerge) readWhole(done func()) {
-	a, cloud := m.a, m.cloud
+	a, cloud, asked := m.a, m.cloud, m.a.reviewAsked
 	root, rel, copy, hash := m.space.Root, m.rel, cloud.ConflictCopyPath, ""
 	if m.source == mergeGit {
 		pm := a.gitPanel.snap.PendingMerge
@@ -1705,7 +1725,7 @@ func (m *docMerge) readWhole(done func()) {
 			}
 		}
 		return func() {
-			if a.state.Active != in {
+			if a.state.Active != in || asked != a.reviewAsked {
 				return
 			}
 			if err != nil {

@@ -432,7 +432,7 @@ func (a *App) ctlSpaceRemove(raw []byte) (any, error) {
 	removedName := sp.Name
 	wasActive := a.state.ActiveSpace() != nil && a.state.ActiveSpace().ID == removedID
 	if a.isLiveWindow() {
-		if !a.flush() {
+		if !a.flushIn(sp) {
 			return nil, errors.New(i18n.T("请先保存文档并解决文件冲突"))
 		}
 		if wasActive {
@@ -1570,7 +1570,7 @@ func (a *App) ctlDocOrganize(raw []byte) (any, error) {
 			newName = strings.TrimSuffix(newName, vault.FileExt(newName))
 		}
 		open := a.residentDocument(sp.ID, rel)
-		if a.isLiveWindow() && !a.flush() {
+		if a.isLiveWindow() && !a.flushIn(sp, rel) {
 			return nil, errors.New(i18n.T("请先保存文档并解决文件冲突"))
 		}
 		rel = open.relOr(rel)
@@ -1600,7 +1600,7 @@ func (a *App) ctlDocOrganize(raw []byte) (any, error) {
 			return nil, fmt.Errorf("%q not found in space %q", rel, sp.Name)
 		}
 		open := a.residentDocument(sp.ID, rel)
-		if a.isLiveWindow() && !a.flush() {
+		if a.isLiveWindow() && !a.flushIn(sp, rel) {
 			return nil, errors.New(i18n.T("请先保存文档并解决文件冲突"))
 		}
 		rel = open.relOr(rel)
@@ -1821,6 +1821,11 @@ func (a *App) ctlDocDelete(raw []byte) (any, error) {
 			if _, ok := sp.ExternalFiles[rel]; !ok {
 				return nil, fmt.Errorf("document %q not found in External space", rel)
 			}
+			open := a.residentDocument(sp.ID, rel)
+			if a.isLiveWindow() && !a.flushIn(sp, rel) {
+				return nil, errors.New(i18n.T("请先保存文档并解决文件冲突"))
+			}
+			rel = open.relOr(rel)
 			a.releasePDFHandles(sp, rel)
 			a.forgetExternal(sp, rel)
 			return map[string]any{"space": sp.Name, "path": rel, "removedExternalRef": true}, nil
@@ -1834,7 +1839,7 @@ func (a *App) ctlDocDelete(raw []byte) (any, error) {
 
 func (a *App) safeTrashInSpace(sp *space.Space, rel string) (map[string]any, error) {
 	open := a.residentDocument(sp.ID, rel)
-	if a.isLiveWindow() && !a.flush() {
+	if a.isLiveWindow() && !a.flushIn(sp, rel) {
 		return nil, errors.New(i18n.T("请先保存文档并解决文件冲突"))
 	}
 	rel = open.relOr(rel)

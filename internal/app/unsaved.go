@@ -90,27 +90,44 @@ func (d *document) relOr(rel string) string {
 	return rel
 }
 
-// flushFor saves what is open and returns where the files and folders at rels
-// are then.
-func (a *App) flushFor(sp *space.Space, rels ...string) ([]string, bool) {
+// following tells later on where the files and folders are that are at rels now.
+func (a *App) following(sp *space.Space, rels []string) func() []string {
 	docs := make([]*document, len(rels))
 	for i, rel := range rels {
 		docs[i] = a.residentDocument(sp.ID, rel)
 	}
-	if !a.flush() {
-		return nil, false
+	return func() []string {
+		now := make([]string, len(rels))
+		for i, rel := range rels {
+			now[i] = docs[i].relOr(rel)
+		}
+		return now
 	}
-	now := make([]string, len(rels))
-	for i, rel := range rels {
-		now[i] = docs[i].relOr(rel)
-	}
-	return now, true
 }
 
-// documentsIn lists the open documents that go along with the file or folder
-// at rel.
-func (a *App) documentsIn(sp *space.Space, rel string) []*document {
-	return slices.DeleteFunc(a.residentDocuments(), func(d *document) bool { return d.space != sp || !within(d.rel, rel) })
+// flushFor is flushIn, and returns where the files and folders at rels are then.
+func (a *App) flushFor(sp *space.Space, rels ...string) ([]string, bool) {
+	now := a.following(sp, rels)
+	if !a.flushIn(sp, rels...) {
+		return nil, false
+	}
+	return now(), true
+}
+
+// flushIn saves what is open. Without autosave these are only the documentsIn.
+func (a *App) flushIn(sp *space.Space, rels ...string) bool {
+	if a.autosaveEnabled() {
+		return a.flush()
+	}
+	return a.flushDocs(a.documentsIn(sp, rels...))
+}
+
+// documentsIn lists the open documents that go along with the files and folders
+// at rels, or with the whole space when there are none.
+func (a *App) documentsIn(sp *space.Space, rels ...string) []*document {
+	return slices.DeleteFunc(a.residentDocuments(), func(d *document) bool {
+		return d.space != sp || len(rels) > 0 && !slices.ContainsFunc(rels, func(rel string) bool { return within(d.rel, rel) })
+	})
 }
 
 // confirmLeaveDocs flushes immediately when autosave is enabled, or opens the

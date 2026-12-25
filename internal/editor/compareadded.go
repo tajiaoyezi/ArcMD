@@ -100,12 +100,17 @@ func (c *comparer) addedText(old, new *document.Block) (notes []string) {
 
 func (c *comparer) addedLines(old, new *document.Block) {
 	line, at := 0, 0
+	var mark *ChangeBlock
 	for _, l := range compareLines(codeLines(old.Text()), codeLines(new.Text())) {
 		if l.kind == unitRemoved {
 			continue
 		}
 		if l.kind == unitAdded {
-			c.out.Changes.Blocks = append(c.out.Changes.Blocks, ChangeBlock{BlockID: new.ID, Target: ChangeCodeLines, LineStart: line, LineEnd: line + 1})
+			if mark == nil || mark.LineEnd != line {
+				c.out.Changes.Blocks = append(c.out.Changes.Blocks, ChangeBlock{BlockID: new.ID, Target: ChangeCodeLines, LineStart: line})
+				mark = &c.out.Changes.Blocks[len(c.out.Changes.Blocks)-1]
+			}
+			mark.LineEnd = line + 1
 			for _, sp := range l.spans {
 				c.out.Changes.Spans = append(c.out.Changes.Spans, ChangeSpan{BlockID: new.ID, Start: at + sp.Start, End: at + sp.End, Kind: ChangeAdded})
 			}

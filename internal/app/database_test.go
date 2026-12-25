@@ -20,6 +20,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/dbview"
 	model "github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/Ciao1019/ArcMD/internal/editor"
+	"github.com/Ciao1019/ArcMD/internal/fsutil"
 	"github.com/Ciao1019/ArcMD/internal/history"
 	"github.com/Ciao1019/ArcMD/internal/search"
 	"github.com/Ciao1019/ArcMD/internal/vault"
@@ -2818,5 +2819,105 @@ func TestDatabaseSidePeekTypingKeepsLeftViewPixelStable(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("2 条记录") {
 		t.Fatalf("expected top-right badge to update to '2 条记录', texts=%v", tt.Texts())
+	}
+}
+
+// A database that a page shows is changed there just after the sync has written
+// its file, which ArcMD has not heard of yet. The file stays as the sync wrote
+// it, and what the page shows next, and changes, is that.
+func TestDatabaseInAPageKeepsWhatTheSyncWrote(t *testing.T) {
+	for how, storeOf := range map[string]func(a *App) *database.Store{
+		"embedded": func(a *App) *database.Store {
+			st, _, _, err := a.loadDatabaseFor(a.doc, "Tasks.db.md")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return st
+		},
+		"properties": func(a *App) *database.Store {
+			st, _, _ := a.owningDatabaseFor(a.doc)
+			return st
+		},
+	} {
+		t.Run(how, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			sp := a.state.ActiveSpace()
+			_, dbRel := seedAppDatabase(t, a, "Tasks")
+			if err := vault.Write(sp.Root, "Tasks/a.md", "# A\n"); err != nil {
+				t.Fatal(err)
+			}
+			a.refreshTree()
+			a.open("Tasks/a.md")
+			tt.Frame()
+			add := func(name string) {
+				t.Helper()
+				st := storeOf(a)
+				if err := st.AddProperty(database.Property{ID: "prop_" + name, Key: name, Name: name, Type: database.PropText}); err != nil {
+					t.Fatal(err)
+				}
+				a.syncDatabaseEditsToDocs(sp, nil, st, nil)
+			}
+			read := func() string {
+				t.Helper()
+				text, err := vault.Read(sp.Root, dbRel)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return text
+			}
+
+			add("first")
+			synced := strings.Replace(read(), `"title": "Tasks"`, `"title": "Synced"`, 1)
+			if !strings.Contains(synced, `"name": "first"`) || !strings.Contains(synced, "Synced") || len(a.notices) != 0 {
+				t.Fatalf("setup: %q, %v", synced, a.notices)
+			}
+			if err := vault.Write(sp.Root, dbRel, synced); err != nil {
+				t.Fatal(err)
+			}
+			add("second")
+			if now := read(); now != synced || len(a.notices) != 1 {
+				t.Fatalf("the file has %q, notices %v", now, a.notices)
+			}
+			add("third")
+			add("fourth")
+			if now := read(); !strings.Contains(now, "Synced") || !strings.Contains(now, `"name": "third"`) || !strings.Contains(now, `"name": "fourth"`) || len(a.notices) != 1 {
+				t.Fatalf("the file has %q, notices %v", now, a.notices)
+			}
+		})
+	}
+}
+
+// A relation has the other database, which is not open, link back. The sync
+// may write that one at the same moment.
+func TestLinkBackTakesTurns(t *testing.T) {
+	a, _ := newTestApp(t)
+	sp := a.state.ActiveSpace()
+	for i := range 8 {
+		db := database.NewDefault("Tasks", database.SourceConfig{Type: database.SourceInline})
+		db.Properties = append(db.Properties, database.Property{ID: "p_plan", Key: "plan", Name: "Plan", Type: database.PropRelation, Relation: &database.RelationConfig{TargetDB: "Plan.db.md", SyncedPropID: "p_tasks"}})
+		db.InlineRows = []*database.Record{{ID: "r1", Title: "One"}}
+		was, err := database.EncodeDatabaseMarkdown(db, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		synced := strings.Replace(was, `"title": "Tasks"`, `"title": "Synced"`, 1)
+		if err := vault.Write(sp.Root, "Tasks.db.md", was); err != nil {
+			t.Fatal(err)
+		}
+		host := &appRelationHost{app: a, sp: sp}
+		turn := fsutil.Exclusive()
+		linked := make(chan error, 1)
+		go func() {
+			_, err := host.SyncExternalRelation(sp.Root, "Tasks.db.md", "p_plan", "Plan/a.md", []string{"One"}, nil)
+			linked <- err
+		}()
+		err = vault.Write(sp.Root, "Tasks.db.md", synced)
+		turn()
+		if err := errors.Join(err, <-linked); err != nil {
+			t.Fatal(err)
+		}
+		if text, err := vault.Read(sp.Root, "Tasks.db.md"); err != nil || !strings.Contains(text, "Synced") || !strings.Contains(text, "Plan/a.md") {
+			t.Fatalf("round %d: the file has %q, %v", i, text, err)
+		}
 	}
 }

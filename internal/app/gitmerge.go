@@ -349,6 +349,9 @@ func (a *App) currentDocumentText(sp *space.Space, rel string) (string, bool) {
 // saveMerged gives the open document the merged text and saves it. It writes
 // the file first, so that when that fails the editor still has what the user
 // left in it. What another program wrote there since is a new conflict.
+//
+// With that the merge is saved. The rest is a save like any other, which finds
+// what is written meanwhile, and which can fail and be tried again.
 func (d *document) saveMerged(text string) error {
 	var (
 		view *dbview.State
@@ -371,19 +374,22 @@ func (d *document) saveMerged(text string) error {
 			text = editor.NormalizeLineEndings(text, d.targetLineEnding())
 		}
 	}
+	before := d.diskText
 	if err == nil {
 		err = d.replaceKnown(text)
 	}
 	if err != nil {
 		return err
 	}
+	d.recordVersion(before)
 	if view != nil {
 		d.dbView, d.dbDirtySnapshot = view, true
 	} else {
 		d.ed.Engine.ReplaceDocument(doc)
 		d.refreshSourceFromModel()
 	}
-	return d.write(true)
+	_ = d.write(false)
+	return nil
 }
 
 // keepIDs gives the blocks that are in was too the IDs they have there, by
@@ -446,7 +452,13 @@ func (d *document) replaceKnown(text string) error {
 		d.conflict, d.diskNow = true, disk
 		return errConflict
 	}
-	return writeFile(d.space, d.rel, text)
+	if err := writeFile(d.space, d.rel, text); err != nil {
+		return err
+	}
+	d.diskText, d.diskNow, d.conflict, d.missing = text, "", false, false
+	d.savedWrites++
+	d.justSaved = true
+	return nil
 }
 
 // spaceModal is every dialog: a Space-themed frosted glass panel instead of a

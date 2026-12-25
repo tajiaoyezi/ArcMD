@@ -139,9 +139,51 @@ type changeIndex struct {
 	tableCells    map[tableCellKey]ChangeBlock
 	tablesTouched map[string]bool
 	codeLines     map[string][]ChangeBlock
+	codeKinds     map[string][]codeLineRange
 	docChange     *ChangeBlock
 	hasBlockFills bool
 	hasLeftBars   bool
+}
+
+// codeLineRange is a stretch of lines from start to end of one kind.
+type codeLineRange struct {
+	start, end int
+	kind       ChangeKind
+}
+
+// codeLineRanges puts the marks of a code block's lines in order, none of them
+// over another: where marks lie over each other, the last one counts.
+func codeLineRanges(marks []ChangeBlock) []codeLineRange {
+	var edges []int
+	for _, m := range marks {
+		if m.tintsLines() {
+			edges = append(edges, max(0, m.LineStart), m.LineEnd)
+		}
+	}
+	slices.Sort(edges)
+	edges = slices.Compact(edges)
+	kinds, marked := make([]ChangeKind, len(edges)), make([]bool, len(edges))
+	for _, m := range marks {
+		if !m.tintsLines() {
+			continue
+		}
+		from, _ := slices.BinarySearch(edges, max(0, m.LineStart))
+		for i := from; edges[i] < m.LineEnd; i++ {
+			kinds[i], marked[i] = m.Kind, true
+		}
+	}
+	var out []codeLineRange
+	for i := range edges {
+		if marked[i] {
+			out = append(out, codeLineRange{edges[i], edges[i+1], kinds[i]})
+		}
+	}
+	return out
+}
+
+// tintsLines says that b colors the lines it marks.
+func (b ChangeBlock) tintsLines() bool {
+	return !b.BarOnly && b.LineEnd > max(0, b.LineStart) && (b.Kind == ChangeAdded || b.Kind == ChangeRemoved)
 }
 
 func (e *Editor) setChanges(c Changes) {
@@ -241,6 +283,12 @@ func (e *Editor) rebuildChangeIndex() {
 			idx.codeLines[cb.BlockID] = append(idx.codeLines[cb.BlockID], cb)
 		}
 	}
+	if len(idx.codeLines) > 0 {
+		idx.codeKinds = make(map[string][]codeLineRange, len(idx.codeLines))
+		for id, marks := range idx.codeLines {
+			idx.codeKinds[id] = codeLineRanges(marks)
+		}
+	}
 	e.changeIdx = idx
 }
 
@@ -249,6 +297,24 @@ func (e *Editor) changeSpansForBlock(blockID string) []ChangeSpan {
 		return nil
 	}
 	return e.changeIdx.spansByBlock[blockID]
+}
+
+// changeSpansInView returns the changes of row r that show with its text at y
+// in the window. Most of a long code block is above and below the screen.
+func (e *Editor) changeSpansInView(p *ui.Painter, r row, y float32) []ChangeSpan {
+	spans := e.changeSpansForBlock(r.leaf.Block.ID)
+	if len(spans) == 0 {
+		return nil
+	}
+	view := p.Visible()
+	shown := r.layout.TextBetween(view.Y-y, view.Y+view.H-y)
+	var out []ChangeSpan
+	for _, sp := range spans {
+		if sp.End > shown.Start && sp.Start < shown.End {
+			out = append(out, sp)
+		}
+	}
+	return out
 }
 
 func (e *Editor) changeAccentColor(t *ui.Theme) mygostyle.Color {
@@ -314,8 +380,7 @@ func changeSpanRects(r row, sp ChangeSpan) []ui.Rect {
 	if r.layout == nil || r.leaf.Block == nil {
 		return nil
 	}
-	leafLen := document.Len(r.leaf.Block.Text())
-	s0, s1, ok := clampChangeRange(sp.Start, sp.End, leafLen)
+	s0, s1, ok := clampChangeRange(sp.Start, sp.End, r.leaf.End-r.leaf.Start)
 	if !ok {
 		return nil
 	}
@@ -473,13 +538,9 @@ func (e *Editor) codeLineKind(blockID string, lineIdx int) (ChangeKind, bool) {
 	if !e.hasChanges || blockID == "" || lineIdx < 0 {
 		return 0, false
 	}
-	if list := e.changeIdx.codeLines[blockID]; len(list) > 0 {
-		for i := len(list) - 1; i >= 0; i-- {
-			cb := list[i]
-			if !cb.BarOnly && lineIdx >= max(0, cb.LineStart) && lineIdx < cb.LineEnd && (cb.Kind == ChangeAdded || cb.Kind == ChangeRemoved) {
-				return cb.Kind, true
-			}
-		}
+	ranges := e.changeIdx.codeKinds[blockID]
+	if i := sort.Search(len(ranges), func(i int) bool { return ranges[i].end > lineIdx }); i < len(ranges) && ranges[i].start <= lineIdx {
+		return ranges[i].kind, true
 	}
 	if cb, ok := e.changeIdx.wholeBlocks[blockID]; ok && !cb.BarOnly && (cb.Kind == ChangeAdded || cb.Kind == ChangeRemoved) {
 		return cb.Kind, true
@@ -487,54 +548,41 @@ func (e *Editor) codeLineKind(blockID string, lineIdx int) (ChangeKind, bool) {
 	return 0, false
 }
 
-// codeSpanOnMarkedLine reports whether a UTF-16 range inside a code block lies
-// on a logical line already marked with a +/- gutter symbol.
-func (e *Editor) codeSpanOnMarkedLine(b *document.Block, start int) bool {
+// markedLineStarts returns where the lines of code block b begin, nothing when
+// none of them has a +/- gutter symbol.
+func (e *Editor) markedLineStarts(b *document.Block) []int {
 	if b == nil || b.Kind != "code" {
-		return false
+		return nil
 	}
 	if len(e.changeIdx.codeLines[b.ID]) == 0 {
 		if cb, ok := e.changeIdx.wholeBlocks[b.ID]; !ok || cb.BarOnly || (cb.Kind != ChangeAdded && cb.Kind != ChangeRemoved) {
-			return false
+			return nil
 		}
 	}
-	starts := e.codeBlockLineStarts(b)
+	return e.codeBlockLineStarts(b)
+}
+
+// onMarkedLine reports whether the text at UTF-16 offset at of a code block
+// lies on a line with a +/- gutter symbol. starts are its markedLineStarts.
+func (e *Editor) onMarkedLine(blockID string, starts []int, at int) bool {
 	if len(starts) == 0 {
 		return false
 	}
-	lineIdx := sort.Search(len(starts), func(i int) bool { return starts[i] > start }) - 1
-	if lineIdx < 0 {
-		lineIdx = 0
-	}
-	_, marked := e.codeLineKind(b.ID, lineIdx)
+	line := sort.Search(len(starts), func(i int) bool { return starts[i] > at }) - 1
+	_, marked := e.codeLineKind(blockID, max(0, line))
 	return marked
 }
 
 // codeLogicalLineSpan returns the layout-local vertical range [topY, botY) and
 // first visual line height for 0-based logical line lineIdx, accounting for soft
 // wrapping when a single logical line spans multiple visual lines.
-func codeLogicalLineSpan(r *row, starts []int, lines []textlayout.TextLine, lineIdx int, defaultLineH float32) (topY, botY, firstH float32) {
-	s0 := starts[lineIdx]
-	nextStart := math.MaxInt
+func codeLogicalLineSpan(r *row, starts []int, lineIdx int, defaultLineH float32) (topY, botY, firstH float32) {
+	end := r.leaf.End - r.leaf.Start
 	if lineIdx+1 < len(starts) {
-		nextStart = starts[lineIdx+1]
+		end = starts[lineIdx+1] - 1
 	}
-	if len(lines) > 0 {
-		first := sort.Search(len(lines), func(i int) bool { return lines[i].Start >= s0 })
-		if first < len(lines) && lines[first].Start < nextStart {
-			topY = lines[first].Rect.Y
-			firstH = max(lines[first].Rect.H, defaultLineH)
-			last := first
-			for last+1 < len(lines) && lines[last+1].Start < nextStart {
-				last++
-			}
-			botY = lines[last].Rect.Y + max(lines[last].Rect.H, defaultLineH)
-			return topY, botY, firstH
-		}
-	}
-	caret := r.layout.Caret(s0)
-	h := max(caret.H, defaultLineH)
-	return caret.Y, caret.Y + h, h
+	first, last := r.layout.LineOf(starts[lineIdx]), r.layout.LineOf(end)
+	return first.Y, last.Y + max(last.H, defaultLineH), max(first.H, defaultLineH)
 }
 
 // paintCodeLineChanges paints full-width line fills and fixed gutter +/- signs
@@ -566,7 +614,6 @@ func (e *Editor) paintCodeLineChanges(p *ui.Painter, bounds ui.Rect, d decoratio
 	if len(starts) == 0 {
 		return
 	}
-	lines := r.layout.Lines()
 	z := e.zoomFactor()
 	lineH := 22 * z
 	gutterX := max(float32(28), 38*z)
@@ -579,13 +626,24 @@ func (e *Editor) paintCodeLineChanges(p *ui.Painter, bounds ui.Rect, d decoratio
 	visBot := e.Scroll.Y() + e.viewport + 40
 	cs := e.page.Changes
 
+	first := 0
+	if compact || clip {
+		top := visTop - r.y
+		if compact {
+			top = scrollY - 24
+		}
+		first = sort.Search(len(starts), func(li int) bool {
+			_, botY, _ := codeLogicalLineSpan(r, starts, li, lineH)
+			return botY >= top
+		})
+	}
 	drawLines := func() {
-		for li := range starts {
+		for li := first; li < len(starts); li++ {
 			kind, marked := e.codeLineKind(d.id, li)
 			if !marked {
 				continue
 			}
-			topY, botY, firstH := codeLogicalLineSpan(r, starts, lines, li, lineH)
+			topY, botY, firstH := codeLogicalLineSpan(r, starts, li, lineH)
 			lineY := r.y + topY - scrollY
 			h := botY - topY
 			if compact {
@@ -776,7 +834,8 @@ func (e *Editor) paintWholeBlockChangeFills(p *ui.Painter, bounds ui.Rect, rowSl
 }
 
 // paintChangeLeftBars draws vertical margin bars beside marked blocks, table
-// rows, code line ranges, or continuously across the whole document.
+// rows, or continuously across the whole document. Marked lines of code have
+// signs of their own.
 func (e *Editor) paintChangeLeftBars(p *ui.Painter, bounds ui.Rect, rowSlack float32, plan dragPlan, draggedOnly bool, t *ui.Theme, progress float32) {
 	if !e.hasChanges || !e.changeIdx.hasLeftBars || progress <= 0 {
 		return
@@ -887,42 +946,6 @@ func (e *Editor) paintChangeLeftBars(p *ui.Painter, bounds ui.Rect, rowSlack flo
 				}
 				drawn[d.id] = true
 			}
-			if d.kind == "code" && !d.codeFolded {
-				if list := e.changeIdx.codeLines[d.id]; len(list) > 0 {
-					if idx, ok := e.rowIDs[d.id]; ok {
-						r := e.ensureRow(idx)
-						if r.layout != nil && r.leaf.Block != nil {
-							starts := e.codeBlockLineStarts(r.leaf.Block)
-							lines := r.layout.Lines()
-							_, _, _, _, scrollY, _ := e.codeVScrollFor(*r)
-							for _, cb := range list {
-								if cb.LeftBar == ChangeBarNone {
-									continue
-								}
-								col, ok := e.changeBarColor(cb.LeftBar, t, progress)
-								if !ok {
-									continue
-								}
-								l0 := max(0, cb.LineStart)
-								l1 := min(len(starts), cb.LineEnd)
-								if l0 >= l1 {
-									continue
-								}
-								topY, _, _ := codeLogicalLineSpan(r, starts, lines, l0, 22*z)
-								_, botY, _ := codeLogicalLineSpan(r, starts, lines, l1-1, 22*z)
-								y0 := r.y + topY - scrollY
-								h := max(2, botY-topY) * progress
-								p.Fill(ui.Rect{
-									X: bounds.X + d.rect.X + ddx - barOffset,
-									Y: bounds.Y + y0 + ddy,
-									W: barW,
-									H: h,
-								}, col, barRad)
-							}
-						}
-					}
-				}
-			}
 		}
 	}
 
@@ -970,7 +993,9 @@ func (e *Editor) paintRowChangeSpansBackground(p *ui.Painter, bounds ui.Rect, r 
 	if !e.hasChanges || progress <= 0 || !e.rowShowsChangeSpans(r) {
 		return
 	}
-	spans := e.changeSpansForBlock(r.leaf.Block.ID)
+	baseX := bounds.X + r.x + dx - scrollX
+	baseY := bounds.Y + r.y + dy - scrollY
+	spans := e.changeSpansInView(p, r, baseY)
 	if len(spans) == 0 {
 		return
 	}
@@ -982,8 +1007,6 @@ func (e *Editor) paintRowChangeSpansBackground(p *ui.Painter, bounds ui.Rect, r 
 		rad = 3 * z
 		padX = 1 * z
 	}
-	baseX := bounds.X + r.x + dx - scrollX
-	baseY := bounds.Y + r.y + dy - scrollY
 	cs := e.page.Changes
 	for _, sp := range spans {
 		var fill mygostyle.Color
@@ -1022,7 +1045,7 @@ func (e *Editor) drawRowForeground(p *ui.Painter, r row, x, y float32, ink mygos
 		r.layout.TextLayout.DrawForeground(p, x, y, ink)
 		return
 	}
-	leafLen := document.Len(r.leaf.Block.Text())
+	leafLen := r.leaf.End - r.leaf.Start
 	if e.isWholeRowRemoved(r) {
 		tint := e.page.Changes.RemovedText
 		if progress < 1 {
@@ -1049,11 +1072,12 @@ func (e *Editor) drawRowForeground(p *ui.Painter, r row, x, y float32, ink mygos
 		r.layout.TextLayout.DrawForegroundTinted(p, x, y, ink, tint, []ui.TextInputRange{{Start: 0, End: v1}})
 		return
 	}
-	spans := e.changeSpansForBlock(r.leaf.Block.ID)
+	spans := e.changeSpansInView(p, r, y)
 	if len(spans) == 0 {
 		r.layout.TextLayout.DrawForeground(p, x, y, ink)
 		return
 	}
+	lines := e.markedLineStarts(r.leaf.Block)
 	var removed []ui.TextInputRange
 	for _, sp := range spans {
 		if sp.Kind != ChangeRemoved {
@@ -1063,7 +1087,7 @@ func (e *Editor) drawRowForeground(p *ui.Painter, r row, x, y float32, ink mygos
 		if !ok {
 			continue
 		}
-		if e.codeSpanOnMarkedLine(r.leaf.Block, s0) {
+		if e.onMarkedLine(r.leaf.Block.ID, lines, s0) {
 			continue
 		}
 		v0, v1 := r.layout.visual(s0, false), r.layout.visual(s1, true)
@@ -1111,10 +1135,11 @@ func (e *Editor) paintRowChangeSpansForeground(p *ui.Painter, bounds ui.Rect, r 
 		}
 	}
 
-	spans := e.changeSpansForBlock(r.leaf.Block.ID)
+	spans := e.changeSpansInView(p, r, baseY)
 	if len(spans) == 0 {
 		return
 	}
+	lines := e.markedLineStarts(r.leaf.Block)
 	formatCol := scaleColorAlpha(e.changeAccentColor(t), progress)
 	dotR := max(float32(0.75), 0.95*z)
 	dotStep := max(float32(3), 5.0*z)
@@ -1137,9 +1162,8 @@ func (e *Editor) paintRowChangeSpansForeground(p *ui.Painter, bounds ui.Rect, r 
 			if wholeRemoved {
 				continue
 			}
-			leafLen := document.Len(r.leaf.Block.Text())
-			s0, _, ok := clampChangeRange(sp.Start, sp.End, leafLen)
-			if !ok || e.codeSpanOnMarkedLine(r.leaf.Block, s0) {
+			s0, _, ok := clampChangeRange(sp.Start, sp.End, r.leaf.End-r.leaf.Start)
+			if !ok || e.onMarkedLine(r.leaf.Block.ID, lines, s0) {
 				continue
 			}
 			for _, rc := range changeSpanRects(r, sp) {
@@ -1238,7 +1262,7 @@ func (e *Editor) setSlots(slots []Slot) {
 		seen[sl.Key] = true
 		sl.Height = sanitizeSlotHeight(sl.Height)
 		if sl.Fit {
-			if fit := e.slotFit[sl.Key]; fit > 0 {
+			if fit, ok := e.slotFit[sl.Key]; ok {
 				sl.Height = fit
 			}
 			sl.Height /= e.zoomFactor()
@@ -1456,15 +1480,7 @@ func (e *Editor) relayoutSlots(o Options) bool {
 			e.slotYOff.addRange(d.idx+1, dy)
 		} else {
 			for j := s.rowStart; j < len(e.rows); j++ {
-				r := e.indexedRow(j)
-				r.rect.Y += dy
-				r.y += dy
-				if f := r.picture; f != nil {
-					f.bounds.Y += dy
-					for k := range f.actions {
-						f.actions[k].bounds.Y += dy
-					}
-				}
+				e.indexedRow(j).moveY(dy)
 			}
 			e.rowSpace.refitSuffix(s.rowStart)
 			for j := s.decStart; j < len(e.decorations); j++ {

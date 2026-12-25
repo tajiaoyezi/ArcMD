@@ -10,6 +10,58 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// A section moves with its heading in the outline, but not on a page that
+// cannot change: there the heading stays where it is.
+func TestOutlineOfAReadOnlyPageStays(t *testing.T) {
+	e := New("# 标题\n\n## 甲\n\n一\n\n## 乙\n\n二\n\n## 丙\n\n三\n")
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		View(e, Options{Width: c.Size().Get().Width, Theme: c.Theme(), Outline: true, SetOutline: func(bool) {}})
+	}, 1300, 650)
+	tt.Frame()
+	row := func(title string) ui.Point {
+		t.Helper()
+		r, ok := tt.Find("跳到 " + title)
+		if !ok {
+			t.Fatalf("no row %q", title)
+		}
+		return r.Center()
+	}
+	drag := func() (lifted bool) {
+		from, to := row("丙"), row("乙")
+		tt.PressButton(from, 0, 1)
+		tt.MoveTo(ui.Point{X: from.X, Y: from.Y - 12})
+		tt.MoveTo(to)
+		tt.Frame()
+		lifted = e.outlineState.dragging != ""
+		tt.ReleaseButton(to, 0)
+		tt.Frame()
+		return lifted
+	}
+	order := func() string {
+		var out []string
+		for _, item := range e.outline {
+			out = append(out, item.text)
+		}
+		return strings.Join(out, " ")
+	}
+	e.SetReadOnly(true)
+	tt.Frame()
+	if drag() || order() != "标题 甲 乙 丙" {
+		t.Fatalf("a heading of a page that cannot change was lifted: %s", order())
+	}
+	e.SetReadOnly(false)
+	tt.Frame()
+	if !drag() || order() != "标题 甲 丙 乙" {
+		t.Fatalf("the section did not move: %s", order())
+	}
+	e.SetReadOnly(true)
+	tt.Frame()
+	if drag() || order() != "标题 甲 丙 乙" {
+		t.Fatalf("a heading was lifted once the page was locked again: %s", order())
+	}
+}
+
 func TestOutlineDensityMetricsAndMathCache(t *testing.T) {
 	if err := loadMathFonts(); err != nil {
 		t.Fatal(err)

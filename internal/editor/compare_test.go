@@ -612,6 +612,11 @@ func TestCompareCode(t *testing.T) {
 	if p := c.Places; len(p) != 1 || len(p[0].Blocks) != 1 || len(p[0].Slots) != 1 {
 		t.Fatalf("the note belongs to the place: %+v", p)
 	}
+	// An empty block has no line that could go when its first ones come.
+	const empty, full = "```go\n```\n", "```go\na\nb\n```\n"
+	wantCompared(t, compareMarkdown(empty, full), "code", "  1+ a", "  2+ b")
+	wantCompared(t, compareMarkdown(full, empty), "code", "  1- a", "  2- b")
+	wantCompared(t, compareMarkdown(empty, "```rust\n```\n"), "code", "  1  ", "note Go → Rust")
 	long := make([]string, 120)
 	for i := range long {
 		long[i] = "line " + strconv.Itoa(i+1)
@@ -721,6 +726,10 @@ func TestCompareFrontmatter(t *testing.T) {
 	if size := e.rows[len(e.rows)-1].size; size != 34 {
 		t.Fatalf("the title below the YAML is %v high", size)
 	}
+	// Without properties there was no line that could go, not even an empty one.
+	const with, without = "---\nauthor: 林夏\nstatus: draft\n---\n\n# 标题\n", "# 标题\n"
+	wantCompared(t, compareMarkdown(without, with), "code", "  1+ author: 林夏", "  2+ status: draft", "h1 标题")
+	wantCompared(t, compareMarkdown(with, without), "code", "  1- author: 林夏", "  2- status: draft", "h1 标题")
 	c = compareMarkdown("---\nauthor: 林夏\n---\n\n# 标题\n\n甲\n", "---\nauthor: 林夏\n---\n\n# 标题\n\n乙\n")
 	if c.Doc.Frontmatter == "" {
 		t.Fatal("unchanged properties are gone")
@@ -789,6 +798,34 @@ func TestCompareQuotesOfSeveralParagraphs(t *testing.T) {
 	)
 }
 
+// Code, tables and callouts have a color of their own, which hides the one of
+// the quote around them.
+func TestCompareWholeQuotesMarkWhatIsInThem(t *testing.T) {
+	quote := "> 第一段。\n>\n> ```go\n> a := 1\n> ```\n>\n> | 任务 |\n> | --- |\n> | 测试 |\n>\n> > [!TIP]\n> > 里面的高亮块\n>\n> > 里面的引用\n> >\n> > ```\n> > b\n> > ```\n"
+	page := func(sign string) []string {
+		return []string{
+			"paragraph 不变。",
+			sign + "blockquote",
+			"  paragraph 第一段。",
+			"  " + sign + "code",
+			"      a := 1",
+			"  " + sign + "table",
+			"      | 任务",
+			"      | 测试",
+			"  " + sign + "callout 里面的高亮块",
+			"  blockquote",
+			"    paragraph 里面的引用",
+			"    " + sign + "code",
+			"        b",
+		}
+	}
+	without, with := "不变。\n", "不变。\n\n"+quote
+	wantCompared(t, compareMarkdown(without, with), page("+ ")...)
+	wantCompared(t, compareMarkdown(with, without), page("- ")...)
+	new := ImportMarkdown(with)
+	wantCompared(t, &Comparison{Doc: new, Changes: AddedTo(ImportMarkdown(without).Blocks, new.Blocks)}, page("+ ")...)
+}
+
 func TestCompareNestedItemsKeepTheirParents(t *testing.T) {
 	old := "- 桌面端\n  - 编辑器\n  - 资料库\n  - 命令栏\n  - 白板\n- 移动端\n"
 	new := strings.Replace(old, "白板", "白板和数据库", 1)
@@ -803,6 +840,48 @@ func TestCompareNestedItemsKeepTheirParents(t *testing.T) {
 	old = "- 桌面端\n  - 甲\n  - 乙\n  - 丙\n  - 丁\n  - 戊\n  - 白板\n"
 	new = strings.Replace(old, "白板", "白板和数据库", 1)
 	wantCompared(t, compareMarkdown(old, new), "bullet 桌面端", "⋯ 4", "bullet 戊", "bullet 白板[+和数据库+]")
+}
+
+// Blank lines that came or went are no change: they neither fold the text
+// around them nor count as part of what is folded.
+func TestCompareBlankLines(t *testing.T) {
+	page := func(blankAfter int, last string) *document.Document {
+		d := document.New()
+		d.Blocks = nil
+		for i := range 12 {
+			d.Blocks = append(d.Blocks, document.NewBlock("paragraph", fmt.Sprintf("第%d段", i)))
+			if i == blankAfter {
+				d.Blocks = append(d.Blocks, document.NewBlock("paragraph", ""))
+			}
+		}
+		d.Blocks = append(d.Blocks, document.NewBlock("paragraph", last))
+		return d
+	}
+	for name, at := range map[string][2]int{"added": {-1, 5}, "removed": {5, -1}, "moved": {2, 8}} {
+		c := Compare(page(at[0], "末尾"), page(at[1], "末尾"), CompareOptions{})
+		if len(c.Slots) != 0 || len(c.Places) != 0 {
+			t.Errorf("a blank line %s: %q, places %v", name, comparedLines(c), c.Places)
+		}
+	}
+	// The stretch above the change begins with the line that went.
+	old, new := page(-1, "末尾"), page(-1, "末尾改过")
+	old.Blocks = slices.Insert(old.Blocks, 0, document.NewBlock("paragraph", ""))
+	c := Compare(old, new, CompareOptions{})
+	wantCompared(t, c, "⋯ 11", "paragraph 第11段", "paragraph 末尾[+改过+]")
+	open := c.With(CompareOptions{Open: map[string]bool{c.Slots[0].Key: true}})
+	if len(open.Slots) != 0 || len(open.Doc.Blocks) != 13 {
+		t.Fatalf("opened: %q", comparedLines(open))
+	}
+	// Two stretches are two rows, whatever they begin with.
+	old, new = page(-1, "末尾"), page(-1, "末尾")
+	new.Blocks[5] = document.NewBlock("paragraph", "第5段改过")
+	old.Blocks = slices.Insert(old.Blocks, 7, document.NewBlock("paragraph", ""))
+	old.Blocks = slices.Insert(old.Blocks, 0, document.NewBlock("paragraph", ""))
+	c = Compare(old, new, CompareOptions{})
+	wantCompared(t, c, "⋯ 4", "paragraph 第4段", "paragraph 第5段[+改过+]", "paragraph 第6段", "⋯ 6")
+	if c.Slots[0].Key == c.Slots[1].Key {
+		t.Fatalf("both rows are %q", c.Slots[0].Key)
+	}
 }
 
 func TestCompareLines(t *testing.T) {
@@ -822,6 +901,17 @@ func TestCompareLines(t *testing.T) {
 	}
 	if len(c.Places) != 1 || !slices.Equal(c.Places[0].Blocks, open.Places[0].Blocks) && len(open.Places) != 1 {
 		t.Fatalf("places %v, %v", c.Places, open.Places)
+	}
+}
+
+// A plain file can have the name of a language that is drawn in documents.
+func TestCompareLinesOfFilesNamedLikeDrawings(t *testing.T) {
+	for _, name := range []string{"mermaid", "Mermaid", "excalidraw", "WHITEBOARD"} {
+		c := CompareLines("a\nb\n", "a\nc\n", name, CompareOptions{})
+		wantCompared(t, c, "code", "  1  a", "  2- b", "  2+ c")
+		if b := c.Doc.Blocks[0]; !isNormalCodeBlock(b) || !strings.HasSuffix(b.Language, name) {
+			t.Errorf("%s shows as %q", name, b.Language)
+		}
 	}
 }
 

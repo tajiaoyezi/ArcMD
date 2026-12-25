@@ -29,6 +29,12 @@ func TestAlong(t *testing.T) {
 		{"a property", "---\nicon: a\n---\n" + was, "---\nicon: b\n---\n" + was, []string{"---\nicon: a\ngoal: 5\n---\n" + base, "---\nicon: a\n---\n" + other}, []string{
 			"---\nicon: b\ngoal: 5\n---\n" + base, "---\nicon: b\n---\n" + other,
 		}},
+		{"properties in one place", "---\nicon: a\n---\n" + was, "---\nicon: a\ncover: x\ngoal: 5\n---\n" + was, []string{"---\nicon: a\n---\n" + base, "---\nicon: b\n---\n" + other}, []string{
+			"---\nicon: a\ncover: x\ngoal: 5\n---\n" + base, "---\nicon: b\ncover: x\ngoal: 5\n---\n" + other,
+		}},
+		{"properties one of which they have too", "---\nicon: a\n---\n" + was, "---\nicon: a\ncover: x\ngoal: 5\n---\n" + was, []string{"---\nicon: a\ngoal: 9\n---\n" + base}, []string{
+			"---\nicon: a\ncover: x\ngoal: 9\n---\n" + base,
+		}},
 		{"nothing to compare with", "", was, []string{base, other}, []string{base, other}},
 		{"an empty version", was, "New.\n\n" + was, []string{""}, []string{""}},
 	} {

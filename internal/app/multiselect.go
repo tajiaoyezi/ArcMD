@@ -740,15 +740,16 @@ func (a *App) trashGroup(group []string) {
 	if sp == nil {
 		return
 	}
+	now := a.following(sp, group)
+	if !a.confirmLeaveDocs(a.documentsIn(sp, group...), func() { a.trashGroup(now()) }) {
+		return
+	}
+	group = now()
 	if sp.IsExternal() {
 		for _, rel := range group {
 			a.forgetExternal(sp, rel)
 		}
 		a.clearPicks("")
-		return
-	}
-	group, ok := a.flushFor(sp, group...)
-	if !ok {
 		return
 	}
 	// Close or trash the active open document last so the editor does not

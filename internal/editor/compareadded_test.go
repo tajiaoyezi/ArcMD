@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/Ciao1019/ArcMD/internal/document"
@@ -42,6 +43,17 @@ func TestAddedToMarksOnlyWhatIsNew(t *testing.T) {
 			}
 			wantCompared(t, &Comparison{Doc: new, Changes: AddedTo(old.Blocks, new.Blocks)}, test.want...)
 		})
+	}
+}
+
+func TestAddedLinesNextToEachOtherAreOneMark(t *testing.T) {
+	old, new := ImportMarkdown("```\na\nb\nc\n```\n"), ImportMarkdown("```\na\n1\n2\n3\nb\nc\n4\n```\n")
+	var got [][2]int
+	for _, m := range AddedTo(old.Blocks, new.Blocks).Blocks {
+		got = append(got, [2]int{m.LineStart, m.LineEnd})
+	}
+	if want := [][2]int{{1, 4}, {6, 7}}; !slices.Equal(got, want) {
+		t.Errorf("marks %v, want %v", got, want)
 	}
 }
 

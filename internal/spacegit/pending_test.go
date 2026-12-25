@@ -248,6 +248,43 @@ func TestAbortedMergeAfterARenameInCase(t *testing.T) {
 	}
 }
 
+func TestConflictAfterARenameInCase(t *testing.T) {
+	t.Parallel()
+	for _, theirs := range []bool{false, true} {
+		_, b := remotePair(t)
+		if _, err := os.Stat(filepath.Join(b, "Doc.md")); err != nil {
+			t.Skip("this disk has both")
+		}
+		onRemote(t, b, map[string]*object.TreeEntry{"doc.md": text("one\nremote\n")})
+		commitFile(t, b, "doc.md", "one\nlocal\n", "Local")
+		if res := pull(t, b); len(res.Conflicts) != 1 {
+			t.Fatalf("conflicts: %+v", res.Conflicts)
+		}
+		must(t, os.Rename(filepath.Join(b, "doc.md"), filepath.Join(b, "Doc.md")))
+		st, err := Status(b)
+		must(t, err)
+		if cf := st.PendingMerge.Conflicts[0]; cf.Path != "Doc.md" || cf.RemotePath != "doc.md" {
+			t.Fatalf("it is about %q, which the remote calls %q", cf.Path, cf.RemotePath)
+		}
+		want, left := "one\nremote\n", []MergeConflict(nil)
+		if theirs {
+			left, err = ResolveBinaryConflict(b, "Doc.md", true, func(string) error { return nil })
+		} else {
+			want = "one\nlocal and remote\n"
+			writeTestFile(t, b, "Doc.md", want)
+			left, err = MarkConflictResolved(b, "Doc.md")
+		}
+		if err != nil || len(left) != 0 {
+			t.Fatalf("still to decide: %+v, %v", left, err)
+		}
+		_, err = CommitAll(b, "", "", "", "")
+		must(t, err)
+		if got := filesAt(t, b, headOf(t, b)); got["Doc.md"] != want || got["doc.md"] != "" {
+			t.Fatalf("the commit has %q", got)
+		}
+	}
+}
+
 // A folder that the merge gave another case gets its name back, also when the
 // user deleted a document of the merge in it.
 func TestAbortedMergeNamesAFolderAgain(t *testing.T) {

@@ -1109,7 +1109,7 @@ func (a *App) toolbar(compact bool, caption, cardWidth float32, bar ui.TitleBar)
 		})
 		if sp := a.state.ActiveSpace(); sp != nil && !sp.IsExternal() {
 			homeBtn := iconButtonWithTheme(t, "space-home", iconHome, i18n.T("空间书桌"), a.withKey(i18n.T("空间书桌"), "space-home"), false)
-			if !a.updates.whatsNewOpen && a.doc == nil && a.split == nil && !(a.spaceForm.open && a.spaceForm.id == "") {
+			if !a.updates.whatsNewOpen && a.doc == nil && a.split == nil && !(a.spaceForm.open && a.spaceForm.id == "") && a.coverFor(nil) == nil {
 				homeBtn.Style(style.Background(glass(t)))
 			}
 			homeBtn.OnClick(func() {

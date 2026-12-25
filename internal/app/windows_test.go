@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/prefs"
 	"github.com/Ciao1019/ArcMD/internal/uitest"
 	"github.com/Ciao1019/ArcMD/internal/vault"
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -71,6 +73,27 @@ func TestDocumentInItsOwnWindow(t *testing.T) {
 	a.open("Journal/Ideas.md")
 	if a.doc == nil || a.doc.rel != "Journal/Ideas.md" {
 		t.Fatal("back in the main window")
+	}
+}
+
+// What a document has in it from other files follows them in its window too.
+func TestWindowFollowsOtherFiles(t *testing.T) {
+	a, tt := newTestApp(t)
+	tt.Frame()
+	sp := a.state.ActiveSpace()
+	var view func()
+	a.newWindow = func(_ string, v func(), _ func() bool) windowHandle { view = v; return &fakeWindow{} }
+	writePage(t, a, "Source.md", "## Details\n\nBefore.\n")
+	writePage(t, a, "Host.md", "# Host\n\n![[Source#Details]]\n")
+	a.openInWindow(sp, "Host.md")
+	wt := ui.NewTester(view, 900, 700)
+	settle(wt)
+	before := wt.Image()
+	writePage(t, a, "Source.md", "## Details\n\n"+fillerParagraphs(3))
+	a.filesChanged(sp.ID, []mygo.FileEvent{{Op: mygo.FileWrite, Path: "Source.md"}})
+	settle(wt)
+	if bytes.Equal(before.Pix, wt.Image().Pix) {
+		t.Fatal("the window shows what the other document had before")
 	}
 }
 

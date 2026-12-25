@@ -17,9 +17,10 @@ import (
 var ErrDirtyWorktree = errors.New("working tree has uncommitted changes")
 
 // isWorktreeDirty also returns what the index lists otherwise than the last
-// commit, although the files are as they were committed.
+// commit, although the files are as they were committed. So they may be in a
+// merge whose conflicts are settled, and it waits for a commit all the same.
 func isWorktreeDirty(root string, repo *git.Repository, wt *git.Worktree) (dirty bool, listed []fileChange, err error) {
-	if pm, _ := loadPendingMergeUnlocked(root); pm != nil && len(pm.Conflicts) > 0 {
+	if pm, _ := loadPendingMergeUnlocked(root); pm != nil {
 		return true, nil, nil
 	}
 	st, err := workingStatus(root, repo, wt)

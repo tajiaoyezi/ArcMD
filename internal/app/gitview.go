@@ -1527,7 +1527,7 @@ func (a *App) gitFootState() gitFoot {
 	switch {
 	case p.snap.PendingMerge != nil && len(p.snap.PendingMerge.Conflicts) > 0:
 		return gitFoot{icon: iconGitMerge, title: i18n.T("正在合并远端的提交"), sub: i18n.T("都决定好以后自动提交"), button: i18n.T("放弃合并"), do: gitDoAbort}
-	case p.snap.PendingMerge != nil && p.failed != nil:
+	case p.snap.PendingMerge != nil && p.failed != nil && p.failed.kind == gitCommitting:
 		f := gitFoot{icon: iconAlert, tone: gitFootFailed, title: i18n.T("合并还没有提交"), sub: i18n.T("决定都还在，没有丢"),
 			button: i18n.T("重试"), do: gitDoFinish, reason: p.failed.why}
 		if p.failed.final {
@@ -1559,7 +1559,7 @@ func (a *App) gitFootState() gitFoot {
 			f.button, f.do = i18n.T("拉取"), gitDoPull
 		}
 		return settings(f)
-	case p.failed != nil:
+	case p.failed != nil && p.failed.kind == gitPulling:
 		return settings(gitFoot{icon: iconAlert, tone: gitFootFailed, title: i18n.T("拉取失败"), sub: i18n.T("本机的内容没有变"),
 			button: i18n.T("重试"), do: gitDoPull, reason: p.failed.why})
 	case p.loadErr != "":

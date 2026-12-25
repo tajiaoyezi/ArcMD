@@ -365,6 +365,40 @@ func TestDiscardIsUndone(t *testing.T) {
 	}
 }
 
+func TestUnlist(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	writeTestFile(t, root, "old.md", "old\n")
+	must(t, Init(root))
+	for _, rel := range []string{"added.md", "unknown.md"} {
+		writeTestFile(t, root, rel, "new\n")
+	}
+	repo, err := openRepo(root)
+	must(t, err)
+	wt, err := repo.Worktree()
+	must(t, err)
+	_, err = wt.Add("added.md")
+	must(t, err)
+	for rel, want := range map[string]error{"added.md": nil, "unknown.md": nil, "missing.md": nil, "old.md": ErrBranchMoved} {
+		if err := Unlist(root, rel); !errors.Is(err, want) {
+			t.Fatalf("%s: %v, want %v", rel, err, want)
+		}
+	}
+	if Unlist(root, "../a.md") == nil || Unlist(root, ".git/config") == nil {
+		t.Fatal("it takes a path that is none of a document")
+	}
+	idx, err := repo.Storer.Index()
+	must(t, err)
+	if len(idx.Entries) != 2 || idx.Entries[0].Name != ".gitignore" || idx.Entries[1].Name != "old.md" {
+		t.Fatalf("Git lists %v", idx)
+	}
+	for _, rel := range []string{"old.md", "added.md", "unknown.md"} {
+		if readTestFile(t, root, rel) == "" {
+			t.Fatalf("%s is empty", rel)
+		}
+	}
+}
+
 // Of a link Git keeps where it leads, and of a document also who may run it.
 func TestDiscardOfALinkAndAMode(t *testing.T) {
 	if runtime.GOOS == "windows" {

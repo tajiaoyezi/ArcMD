@@ -223,15 +223,7 @@ func (e *Editor) shiftFollowing(after int, bottom, dy float32, decStart, decEnd 
 		}
 	}
 	for j := after; j < len(e.rows); j++ {
-		r := e.indexedRow(j)
-		r.rect.Y += dy
-		r.y += dy
-		if f := r.picture; f != nil {
-			f.bounds.Y += dy
-			for i := range f.actions {
-				f.actions[i].bounds.Y += dy
-			}
-		}
+		e.indexedRow(j).moveY(dy)
 	}
 	e.rowSpace.refitSuffix(after)
 	firstDecoration := len(e.decorations)
