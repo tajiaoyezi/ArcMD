@@ -19,6 +19,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/database"
 	model "github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/Ciao1019/ArcMD/internal/editor"
+	"github.com/Ciao1019/ArcMD/internal/history"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/merge"
 	"github.com/Ciao1019/ArcMD/internal/plugin"
@@ -827,6 +828,30 @@ func TestCloudHasADocumentOfANewerArcMD(t *testing.T) {
 	d.tap("解决冲突")
 	if m := d.merge(); m.whole != nil || len(m.places) != 1 {
 		t.Fatalf("one of them is to be taken whole: %v", m.whole != nil)
+	}
+}
+
+// TestCloudVersionStays checks that the cloud's version of a document stays in
+// the versions when it is not taken. An ordinary one that has it already would
+// be replaced by the next.
+func TestCloudVersionStays(t *testing.T) {
+	const rel = "Journal/旧文档.arcmd"
+	base, err := editor.ImportMarkdown("# 旧文档\n\n第一段。\n").EncodeFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine := strings.Replace(base, "第一段。", "第一段，本机改过。", 1)
+	newer := fmt.Sprintf(`"version": %d`, model.CurrentVersion+1)
+	theirs := regexp.MustCompile(`"version": \d+`).ReplaceAllString(base, newer)
+	d := newSyncDemo(t, rel, [3]string{base, mine, theirs}, persistedConflict{})
+	root, now := d.a.historyRoot(d.a.state.ActiveSpace()), time.Now()
+	d.must(history.Record(root, rel, theirs, now, false))
+	d.tap("解决冲突")
+	d.must(d.tt.Click("采用本机"))
+	d.tells("「旧文档」已合并并保存", "没有采用的那份在版本历史里")
+	d.must(history.Record(root, rel, base, now.Add(time.Minute), false))
+	if n := d.kept(rel, newer); n != 1 {
+		t.Fatalf("%d versions with what the cloud had", n)
 	}
 }
 

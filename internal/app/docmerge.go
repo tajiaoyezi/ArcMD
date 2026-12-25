@@ -1809,7 +1809,7 @@ func (m *docMerge) takeCopy(side int) {
 			err = replaceBy(root, rel, cloud, keep)
 		case copy != "":
 		case shows:
-			err = history.Record(versions, rel, cloud.RemoteText, time.Now(), true)
+			err = history.Retain(versions, rel, cloud.RemoteText, time.Now())
 		default:
 			err = keepAsDeleted(bin, id, name, rel, cloud.RemoteText)
 		}
