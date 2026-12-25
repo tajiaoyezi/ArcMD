@@ -236,6 +236,63 @@ func TestGitGoesOnInAnotherSpace(t *testing.T) {
 	})
 }
 
+// What goes wrong in a space is told also when the user is in another one by
+// then, and so is where something was put.
+func TestGitTellsHowItEndedElsewhere(t *testing.T) {
+	noIndex := func(d *gitDemo) {
+		index := filepath.Join(d.root, ".git", "index")
+		d.must(os.Rename(index, index+".away"))
+		d.must(os.Mkdir(index, 0o755))
+	}
+	nothing := func(*gitDemo) {}
+	for want, test := range map[string]struct{ before, run, after func(d *gitDemo) }{
+		"开启 Git 失败。": {func(d *gitDemo) { d.visit(d.a.state.Add("空的", t.TempDir())) },
+			func(d *gitDemo) { d.a.gitInitRepo() },
+			func(d *gitDemo) {
+				d.must(os.Mkdir(filepath.Join(d.a.state.Spaces[len(d.a.state.Spaces)-2].Root, ".gitignore"), 0o755))
+			}},
+		"新建分支失败。": {nothing,
+			func(d *gitDemo) { d.a.gitPanel.branchName = "想法"; d.a.gitCreateBranch() },
+			func(d *gitDemo) { d.must(spacegit.CreateBranch(d.root, "想法")) }},
+		"分支名里不能有": {nothing,
+			func(d *gitDemo) { d.a.gitPanel.branchName = "a..b"; d.a.gitCreateBranch() }, nothing},
+		"删除分支失败。": {nothing,
+			func(d *gitDemo) { d.a.gitDeleteBranch("checkpoint-2") },
+			func(d *gitDemo) {
+				_, err := spacegit.SwitchBranch(d.root, "checkpoint-2")
+				d.must(err)
+			}},
+		"「周会纪要」刚刚又改过，没有放弃它的改动。": {func(d *gitDemo) { d.changes(2); d.show() },
+			func(d *gitDemo) { d.a.gitDiscardFile(gitDemoMinutes) },
+			func(d *gitDemo) { d.write(gitDemoMinutes, "刚刚写的") }},
+		"放弃合并失败。": {(*gitDemo).conflict,
+			func(d *gitDemo) { d.a.gitAbortMerge() }, noIndex},
+		"文档回到了拉取之前的样子，合并时改过的 1 篇在「最近删除」里": {(*gitDemo).conflict,
+			func(d *gitDemo) { d.a.gitAbortMerge() },
+			func(d *gitDemo) { d.write("Welcome.md", "刚刚写的") }},
+		"保存合并结果失败。": {(*gitDemo).conflict,
+			func(d *gitDemo) { d.a.gitResolveBinaryConflict(gitDemoPicture, true) }, noIndex},
+	} {
+		t.Run(want, func(t *testing.T) {
+			d := newGitDemo(t)
+			d.show()
+			if test.before(d); d.a.gitReady() == nil && d.a.gitPanel.snap.IsRepo {
+				t.Fatal("the panel is busy")
+			}
+			settleGit(d.tt)
+			release := d.held()
+			test.run(d)
+			d.visit(d.another("工作"))
+			d.lacks(want)
+			test.after(d)
+			release()
+			if !slices.ContainsFunc(d.tt.Texts(), func(s string) bool { return strings.Contains(s, want) }) {
+				t.Fatalf("told %q", d.tt.Texts())
+			}
+		})
+	}
+}
+
 // The user goes to another space while the commit is made, right after it, or
 // goes and comes back.
 func TestGitCommitIsPushedFromAnotherSpace(t *testing.T) {
@@ -1143,6 +1200,53 @@ func TestGitMergeAfterAnotherProgram(t *testing.T) {
 	}
 }
 
+// A merge that another program has ended meanwhile has not failed any more.
+func TestGitFailureGoesWithTheMerge(t *testing.T) {
+	d := newGitDemo(t)
+	d.conflict()
+	d.a.gitResolveBinaryConflict(gitDemoPicture, true)
+	d.settle()
+	d.a.gitResolve(gitDemoMinutes)
+	d.tt.Frame()
+	d.a.mergeUI.session.AcceptAllRight()
+	index := filepath.Join(d.root, ".git", "index")
+	d.a.gitPanel.background = func(w func() func()) {
+		d.must(os.Rename(index, index+".away"))
+		d.must(os.Mkdir(index, 0o755))
+		then := w()
+		d.must(os.Remove(index))
+		d.must(os.Rename(index+".away", index))
+		then()
+	}
+	d.a.commitThreeWayMerge()
+	d.a.gitPanel.background = nil
+	settleGit(d.tt)
+	d.has("合并还没有提交")
+	d.must(spacegit.AbortMerge(d.root, func(string) error { return nil }))
+	d.a.refreshGitPanel()
+	settleGit(d.tt)
+	d.lacks("合并还没有提交", "拉取失败")
+	if tip := d.a.gitToolbarTooltip(); strings.Contains(tip, "还没有提交") || strings.Contains(tip, "失败") {
+		t.Fatalf("the button in the toolbar says %q", tip)
+	}
+}
+
+// Another case of a folder's name is no other name of a document that is gone
+// from it.
+func TestGitRestoresInAFolderOfAnotherCase(t *testing.T) {
+	d := newGitDemo(t)
+	d.write("notes/a.md", "one\n")
+	d.write("notes/b.md", "two\n")
+	d.commit("两篇笔记", "", "林夏", d.now)
+	d.must(os.Rename(filepath.Join(d.root, "notes"), filepath.Join(d.root, "Notes")))
+	d.must(os.Remove(filepath.Join(d.root, "Notes", "a.md")))
+	d.show()
+	d.a.gitDiscardFile("notes/a.md")
+	if !d.soon("已放弃「a」的改动") || d.read("notes/a.md") != "one\n" {
+		t.Fatalf("told %q", d.tt.Texts())
+	}
+}
+
 // A document that an older version does not have is there again on the way
 // back, with what the user put on it.
 func TestGitBackAndForthKeepsWhatIsOnDocuments(t *testing.T) {
@@ -1604,22 +1708,31 @@ func TestGitNewBranchLeavesTheCaretInTheDocument(t *testing.T) {
 
 // A pinned document stays open behind the one that shows.
 func TestGitSaysNothingOfADocumentBehind(t *testing.T) {
-	for _, shows := range []bool{false, true} {
+	const rel = "访谈提纲.md"
+	for name, test := range map[string]struct {
+		open func(d *gitDemo)
+		told bool
+	}{
+		"behind": {func(d *gitDemo) { d.a.open(rel); d.settle(); d.a.open(gitDemoMinutes) }, false},
+		"shown":  {func(d *gitDemo) { d.a.open(rel) }, true},
+		"in a window": {func(d *gitDemo) {
+			d.a.newWindow = func(string, func(), func() bool) windowHandle { return &fakeWindow{} }
+			d.a.openInWindow(d.a.state.ActiveSpace(), rel)
+		}, true},
+	} {
 		d := newGitDemo(t)
-		const rel = "访谈提纲.md"
 		d.write(rel, gitLines("访谈提纲", 5))
 		d.commit("新文档", "", "林夏", d.now)
 		d.show()
 		d.a.state.ActiveSpace().Pin(rel, 0)
-		d.a.open(rel)
+		test.open(d)
 		d.settle()
-		if !shows {
-			d.a.open(gitDemoMinutes)
-			d.settle()
+		if d.a.residentDocument(d.a.state.Active, rel) == nil {
+			t.Fatalf("%s: it is not open", name)
 		}
 		d.a.gitRewind(d.at("更新灰度范围"), ui.Element{})
-		if d.soon("「访谈提纲」不在现在这个版本里。") != shows {
-			t.Fatalf("shown %v: told %v", shows, !shows)
+		if told := d.soon("「访谈提纲」不在现在这个版本里。"); told != test.told {
+			t.Errorf("%s: told %v", name, told)
 		}
 	}
 }
@@ -1666,6 +1779,11 @@ func TestGitQuestionGoesWithThePanel(t *testing.T) {
 
 // Nothing is left of a document with the last branch that had it.
 func TestGitDeletedBranchTakesRecordsAlong(t *testing.T) {
+	t.Run("at once", func(t *testing.T) { deletedBranchTakesRecordsAlong(t, false) })
+	t.Run("from another space", func(t *testing.T) { deletedBranchTakesRecordsAlong(t, true) })
+}
+
+func deletedBranchTakesRecordsAlong(t *testing.T, left bool) {
 	d := newGitDemo(t)
 	const locked, noted = "访谈提纲.md", "采购清单.md"
 	d.write(locked, gitLines("访谈提纲", 5))
@@ -1675,27 +1793,40 @@ func TestGitDeletedBranchTakesRecordsAlong(t *testing.T) {
 	sp := d.a.state.ActiveSpace()
 	sp.SetReadOnly(locked, true)
 	sp.SetReadOnly(gitDemoMinutes, true)
+	sp.Pin(locked, 0)
+	sp.Pin(gitDemoMinutes, 1)
 	_, err := comments.Update(sp.Root, noted, 0, func(dc *comments.DocumentComments) error {
 		dc.Threads = append(dc.Threads, comments.Thread{ID: comments.NewID(), Status: comments.StatusOpen, CreatedAt: d.now, UpdatedAt: d.now,
 			Replies: []comments.Reply{{ID: comments.NewID(), Author: "周远", Body: "这个问题要改一下", CreatedAt: d.now, UpdatedAt: d.now}}})
 		return nil
 	})
 	d.must(err)
-	records := func() [3]bool {
+	records := func() [5]bool {
 		dc, err := comments.Load(sp.Root, noted)
 		d.must(err)
-		return [3]bool{sp.IsReadOnly(locked), len(dc.Threads) > 0, sp.IsReadOnly(gitDemoMinutes)}
+		return [5]bool{sp.IsReadOnly(locked), len(dc.Threads) > 0, sp.IsPinned(locked), sp.IsReadOnly(gitDemoMinutes), sp.IsPinned(gitDemoMinutes)}
 	}
 	d.a.gitRewind(d.at("更新灰度范围"), ui.Element{})
 	settleGit(d.tt)
-	if got := records(); d.exists(locked) || got != [3]bool{true, true, true} {
+	if got := records(); d.exists(locked) || got != [5]bool{true, true, true, true, true} {
 		t.Fatalf("in the older version: %v", got)
 	}
 	d.a.gitAskDelete("main")
 	d.settle()
-	d.click("删除")
-	settleGit(d.tt)
-	if got := records(); got != [3]bool{false, false, true} {
+	if left {
+		release := d.held()
+		d.click("删除")
+		d.visit(d.another("工作"))
+		release()
+		if got := records(); got[0] || got[1] {
+			t.Fatalf("locked and noted after the end: %v", got)
+		}
+		d.visit(sp)
+	} else {
+		d.click("删除")
+		settleGit(d.tt)
+	}
+	if got := records(); got != [5]bool{false, false, false, true, true} {
 		t.Fatalf("without the branch: %v", got)
 	}
 }

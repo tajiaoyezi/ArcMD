@@ -312,6 +312,9 @@ func (a *App) gitShowCards(d gitData) {
 		}
 	}
 	p.snap, p.edited = d.snap, d.edited
+	if p.snap.PendingMerge == nil && p.failed != nil && p.failed.kind == gitCommitting {
+		p.failed = nil // another program has ended the merge
+	}
 	p.changeAt = make(map[string]int, len(p.snap.Changes))
 	for i, ch := range p.snap.Changes {
 		p.changeAt[ch.Path] = i
@@ -1074,6 +1077,11 @@ func (a *App) gitInitRepo() {
 	}
 	cfg := a.loadGitRemoteConfig(sp)
 	start, act := a.gitClockNow(), spacegit.Activity{Kind: spacegit.ActivityInit, When: a.gitNow()}
+	failed := func(err error) {
+		if err != nil {
+			a.notify("开启 Git 失败。%v", gitWhy(err))
+		}
+	}
 	gitRun(a, gitStarting, func(_ context.Context, root string) error {
 		if err := spacegit.Init(root); err != nil {
 			return err
@@ -1087,9 +1095,8 @@ func (a *App) gitInitRepo() {
 		_ = spacegit.LogActivity(root, act)
 		return nil
 	}, func(err error, d gitData) {
-		if err != nil {
+		if failed(err); err != nil {
 			a.gitFree()
-			a.notify("开启 Git 失败。%v", gitWhy(err))
 			return
 		}
 		a.gitLater(a.gitShownFor(start), func() {
@@ -1098,7 +1105,7 @@ func (a *App) gitInitRepo() {
 			p.commits.filled, p.events.filled = true, true
 			a.gitLater(260, func() { a.gitEnd(d, gitCue{}) })
 		})
-	})
+	}, failed)
 }
 
 // gitClockNow is the time motions go by.
@@ -1482,6 +1489,12 @@ func (a *App) gitAbortMerge() {
 		return
 	}
 	kept, keep := a.gitKeeps(sp)
+	gone := func() string {
+		if len(kept) == 0 {
+			return i18n.T("文档回到了拉取之前的样子")
+		}
+		return gitPlural("文档回到了拉取之前的样子，合并时改过的 %d 篇在「最近删除」里", len(kept))
+	}
 	gitRun(a, gitWorking, func(_ context.Context, root string) error {
 		return spacegit.AbortMerge(root, keep)
 	}, func(err error, d gitData) {
@@ -1491,11 +1504,14 @@ func (a *App) gitAbortMerge() {
 			a.notify("放弃合并失败。%v", gitWhy(err))
 			return
 		}
-		sub := i18n.T("文档回到了拉取之前的样子")
-		if len(kept) > 0 {
-			sub = gitPlural("文档回到了拉取之前的样子，合并时改过的 %d 篇在「最近删除」里", len(kept))
+		a.gitToast(i18n.T("已放弃合并"), gone(), "", nil)
+	}, func(err error) {
+		switch {
+		case err != nil:
+			a.notify("放弃合并失败。%v", gitWhy(err))
+		case len(kept) > 0:
+			a.notify("%s", gone())
 		}
-		a.gitToast(i18n.T("已放弃合并"), sub, "", nil)
 	})
 }
 
@@ -1553,23 +1569,24 @@ func (a *App) gitResolveBinaryConflict(rel string, chooseRemote bool) {
 		err  error
 	}
 	kept, keep := a.gitKeeps(sp)
+	told := func(r result) {
+		switch {
+		case r.err != nil:
+			a.notify("保存合并结果失败。%v", gitWhy(r.err))
+		case len(kept) > 0:
+			a.notify("「%s」后来改过的内容在「最近删除」里。", gitFileName(rel))
+		}
+	}
 	gitRun(a, gitWorking, func(_ context.Context, root string) result {
 		left, err := spacegit.ResolveBinaryConflict(root, rel, chooseRemote, keep)
 		return result{left, err}
 	}, func(r result, d gitData) {
 		a.refreshTree()
 		a.gitEnd(d, gitCue{})
-		if r.err != nil {
-			a.notify("保存合并结果失败。%v", gitWhy(r.err))
-			return
-		}
-		if len(kept) > 0 {
-			a.notify("「%s」后来改过的内容在「最近删除」里。", gitFileName(rel))
-		}
-		if len(r.left) == 0 {
+		if told(r); r.err == nil && len(r.left) == 0 {
 			a.gitFinishMerge()
 		}
-	})
+	}, told)
 }
 
 // finalizeGitMergeCommit commits the merge after the last file was decided in
@@ -2071,6 +2088,15 @@ func (a *App) gitCreateBranch() {
 	}
 	begun := a.gitBegun()
 	act := spacegit.Activity{Kind: spacegit.ActivityCreate, When: a.gitNow(), Branch: name, From: a.gitCurrentBranch(), Head: p.snap.HeadHash}
+	failed := func(err error) {
+		switch {
+		case err == nil:
+		case strings.Contains(err.Error(), "invalid branch name"):
+			a.notify("分支名里不能有 ~ ^ : ? * [ \\ 这些符号，也不能以点或斜杠结尾。")
+		default:
+			a.notify("新建分支失败。%v", gitWhy(err))
+		}
+	}
 	gitRun(a, gitWorking, func(_ context.Context, root string) error {
 		if err := spacegit.CreateBranch(root, name); err != nil {
 			return err
@@ -2081,18 +2107,14 @@ func (a *App) gitCreateBranch() {
 	}, func(err error, d gitData) {
 		if err != nil {
 			a.gitEnd(d, gitCue{})
-			if strings.Contains(err.Error(), "invalid branch name") {
-				a.notify("分支名里不能有 ~ ^ : ? * [ \\ 这些符号，也不能以点或斜杠结尾。")
-			} else {
-				a.notify("新建分支失败。%v", gitWhy(err))
-			}
+			failed(err)
 			return
 		}
 		a.closeBranchCard()
 		a.gitTab(false)
 		a.gitEnd(d, gitCue{})
 		p.commits.greet(p.fx, p.commits.keyOf(gitCommitKey(d.snap.HeadHash)))
-	})
+	}, failed)
 }
 
 func (a *App) openBranchCard() {
@@ -2143,6 +2165,13 @@ func (a *App) gitDeleteBranch(name string) {
 		return
 	}
 	act := spacegit.Activity{Kind: spacegit.ActivityDelete, When: a.gitNow(), Branch: name, Head: p.snap.HeadHash}
+	ended := func(err error) {
+		if err != nil {
+			a.notify("删除分支失败。%v", gitWhy(err))
+			return
+		}
+		a.forgetGone(sp)
+	}
 	gitRun(a, gitWorking, func(_ context.Context, root string) error {
 		if err := spacegit.DeleteBranch(root, name); err != nil {
 			return err
@@ -2151,14 +2180,12 @@ func (a *App) gitDeleteBranch(name string) {
 		return nil
 	}, func(err error, d gitData) {
 		a.gitEnd(d, gitCue{})
-		if err != nil {
-			a.notify("删除分支失败。%v", gitWhy(err))
+		if ended(err); err != nil {
 			return
 		}
 		delete(p.sides, name)
-		a.forgetGone(sp)
 		a.gitLater(gitLeave, func() { a.gitToast(fmt.Sprintf(i18n.T("已删除分支 %s"), name), "", "", nil) })
-	})
+	}, ended)
 }
 
 // gitTab shows the versions, or what happened.
