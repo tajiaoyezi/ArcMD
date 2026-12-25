@@ -89,7 +89,7 @@ ARCMD_AI_KEY=sk-xxx go run ./cmd/arcmd ask -space 工作 "为什么延期？"   
 - **颜色要跟着变**：系统切换深浅色、空间换主题、切换空间时，已经显示的界面不会重新运行视图函数，在视图函数里算好的颜色会停在原来的样子。写界面时按下面的顺序选：
   - 能用 `style.Palette.*` 或 `theme.go` 里名字以 `Tone` 结尾的颜色（`glassTone`、`hoverTone`、`separatorTone`、`fieldTone` 等）就用它们，它们在每次绘制时才取浅色或深色。这些颜色由 `style.LightDark` 生成，整个程序的数量有限，只能写成包级变量，不要在函数里新建。
   - 跟随空间强调色的填充用 `style.Background(a.accentNow)`；其他要现算的颜色放进 `style.Dynamic`，先调用 `a.watchModel()`，再读 `a.look` 或 `a.chromeTheme`。
-  - 一块界面里要现算的颜色很多时，用 `modelView(a, a.currentShade, …)` 在颜色变化后重建这一块；内容卡片里的界面改用 `a.paperShade`，切换空间时它从一开始就是目标空间的颜色。正在输入的文字框不要一起重建，做不到时重建后要恢复焦点和选区。
+  - 一块界面里要现算的颜色很多时，用 `modelView(a, a.currentShade, …)` 在颜色变化后重建这一块；内容卡片里的界面改用 `a.paperShade`，切换空间时它从一开始就是目标空间的颜色。重建后，用 `a.textInput` / `a.textArea` 创建的文字框会接着原来的光标位置输入，其他状态要自己保留：滚动位置用 `TrackScroll` 记住，列表展开与否存进 `App` 的状态。
   - `c.Theme()` 只在视图函数里有效。在绑定、事件回调、菜单内容和 `Draw` 里，它返回整个窗口的主题，而不是外层 `ui.Themed` 的主题：绘制时用 `p.Theme()`，其他地方先在视图函数里取好。
   - 文档可能显示在单独的窗口里，明暗与主窗口不同，所以按文档取明暗用 `a.paperDarkForDoc(d)`，不要用 `a.paperDark`。
   - `running_colors_test.go` 比较「运行中换颜色」和「启动时就是这种颜色」的画面，新增的界面要加进它的场景。
