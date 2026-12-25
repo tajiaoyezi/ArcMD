@@ -1301,6 +1301,81 @@ func TestGitToolbarButton(t *testing.T) {
 
 // The panel is made anew in other colors when the desktop turns dark. Who is
 // typing in it goes on where they were, and who types elsewhere does too.
+// A panel that is made anew in other colors shows what the one before it did,
+// at the same places.
+func TestPanelMadeAnewIsTheSame(t *testing.T) {
+	shot := func(name string) func(d *gitDemo) {
+		i := slices.IndexFunc(gitShots, func(shot gitShot) bool { return shot.name == name })
+		return gitShots[i].do
+	}
+	// down scrolls what the name is in.
+	down := func(d *gitDemo, name string, by float32) {
+		d.tt.Scroll(d.spot(name), 0, by)
+		d.settle()
+	}
+	for _, tc := range []struct {
+		name string
+		open func(d *gitDemo)
+	}{
+		{"all files", func(d *gitDemo) { shot("manyall")(d); down(d, "Ideas", 90) }},
+		{"all merged files", func(d *gitDemo) {
+			dir := d.t.TempDir()
+			_, err := git.PlainClone(dir, false, &git.CloneOptions{URL: d.bare})
+			d.must(err)
+			for i := range 15 {
+				writeGitTestDoc(d.t, dir, fmt.Sprintf("Plans/%02d.md", i), gitLines("计划", 3))
+			}
+			gitCommitAt(d.t, dir, "写下计划", "", "周远", d.now)
+			_, err = spacegit.Push(context.Background(), dir, spacegit.RemoteConfig{Name: "origin"})
+			d.must(err)
+			d.conflict()
+			down(d, "需要你决定", 2000)
+			d.click(gitPlural("还有 %d 个文件", 5))
+		}},
+		{"all files of a version", func(d *gitDemo) {
+			for i := range 20 {
+				d.write(fmt.Sprintf("Plans/%02d.md", i), gitLines("计划", 3))
+			}
+			d.commit("写下计划", "", "林夏", d.now)
+			d.show()
+			d.click("写下计划")
+			d.click(gitPlural("还有 %d 个文件", 8))
+			down(d, "写下计划", 90)
+		}},
+		{"question before a pull", shot("askpull")},
+		{"question before going back", shot("askback")},
+		{"question about a file", shot("askdrop")},
+		{"question about a branch", shot("askdel")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bothPlaces(t, func(t *testing.T, d *gitDemo) {
+				tc.open(d)
+				d.tt.MoveTo(ui.Point{X: 600, Y: 30}) // for no tooltip
+				d.settle()
+				shows := func() map[string]ui.Rect {
+					all := map[string]ui.Rect{}
+					for _, n := range d.tt.AccessAll() {
+						all[fmt.Sprintf("%v %s", n.Role, n.Name)] = n.Bounds
+					}
+					return all
+				}
+				was := shows()
+				d.tt.SetDark(true)
+				d.settle()
+				now := shows()
+				for name, at := range was {
+					if now[name] != at {
+						t.Errorf("%s went from %v to %v", name, at, now[name])
+					}
+				}
+				if len(now) != len(was) {
+					t.Errorf("%d things show, before %d", len(now), len(was))
+				}
+			})
+		})
+	}
+}
+
 func TestTypingGoesOnWhenThePanelIsMadeAnew(t *testing.T) {
 	branch := func(d *gitDemo) {
 		d.a.openBranchCard()
