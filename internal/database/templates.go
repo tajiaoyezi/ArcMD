@@ -220,21 +220,21 @@ func (s *Store) CreateRecordFromTemplate(templateID, titleOverride string, extra
 		s.mu.Unlock()
 
 		if !inline && rec.Path != "" && spaceRoot != "" {
-			if rawMD, rerr := vault.Read(spaceRoot, rec.Path); rerr == nil {
-				updated := ApplyFrontmatter(rawMD, func(fm *FrontmatterDoc) {
+			changed, werr := vault.Rewrite(spaceRoot, rec.Path, func(text string) (string, error) {
+				return ApplyFrontmatter(text, func(fm *FrontmatterDoc) {
 					fm.Set("icon", FMValue{Kind: FMScalar, Scalar: icon})
-				})
-				if updated != rawMD && vault.Write(spaceRoot, rec.Path, updated) == nil {
-					if full, ferr := vault.Resolve(spaceRoot, rec.Path); ferr == nil {
-						if fi, serr := os.Stat(full); serr == nil {
-							s.mu.Lock()
-							if cur := s.byID[rec.ID]; cur != nil {
-								cur.FileSize = fi.Size()
-								cur.ModTime = fi.ModTime()
-							}
-							delete(s.fileCache, rec.Path)
-							s.mu.Unlock()
+				}), nil
+			})
+			if changed && werr == nil {
+				if full, ferr := vault.Resolve(spaceRoot, rec.Path); ferr == nil {
+					if fi, serr := os.Stat(full); serr == nil {
+						s.mu.Lock()
+						if cur := s.byID[rec.ID]; cur != nil {
+							cur.FileSize = fi.Size()
+							cur.ModTime = fi.ModTime()
 						}
+						delete(s.fileCache, rec.Path)
+						s.mu.Unlock()
 					}
 				}
 			}
