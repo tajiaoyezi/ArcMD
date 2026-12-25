@@ -739,9 +739,9 @@ func spellings(files map[string]object.TreeEntry) map[string]string {
 }
 
 // refreshTables writes the tables of the databases rels anew, now that their
-// records are merged, and has changes go to them. They are for readers outside
-// ArcMD, so one that cannot be written stays as it is, and does not keep the
-// merge from being committed.
+// records are merged, and has changes go to them, so that these are undone as
+// one. They are for readers outside ArcMD: one that cannot be written stays as
+// it is, and does not keep the merge from being committed.
 func refreshTables(root string, repo *git.Repository, rels []string, changes []fileChange) {
 	for _, rel := range rels {
 		dst, err := resolveRepoPath(root, rel)
@@ -768,7 +768,7 @@ func refreshTables(root string, repo *git.Repository, rels []string, changes []f
 			}
 			now := &diskFile{info: fresh.written, data: []byte(text)}
 			if to, err := now.store(repo, ch.to, false); err == nil {
-				ch.to, ch.written = to, fresh.written
+				ch.to, ch.written, ch.made = to, fresh.written, true
 			}
 		}
 	}

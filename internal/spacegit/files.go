@@ -53,7 +53,7 @@ type fileChange struct {
 	rel      string
 	from, to object.TreeEntry
 	gone     bool        // there is no file, and there is to be none
-	made     bool        // the file did not hold to before apply
+	made     bool        // the file did not hold to before
 	written  os.FileInfo // the file when it held to
 }
 
@@ -454,12 +454,12 @@ func applyChanges(root string, repo *git.Repository, wt *git.Worktree, changes [
 				continue
 			}
 			err := ch.apply(root, repo)
-			if ch.made {
-				made = append(made, func() {
+			made = append(made, func() {
+				if ch.made {
 					back := fileChange{rel: ch.rel, from: ch.to, to: ch.from}
 					_ = back.apply(root, repo)
-				})
-			}
+				}
+			})
 			if err == nil || isIgnoredPath(ch.rel) {
 				continue
 			}

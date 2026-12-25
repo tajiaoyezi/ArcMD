@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/i18n"
@@ -32,12 +33,19 @@ type gitRemoteModalState struct {
 	testMsg     string
 	testOK      bool
 	cancelTest  context.CancelFunc
-	tests       uint64 // numbers them, so that an old answer is not taken for a new one
+	tests       uint64 // numbers them and the saves, so that an old answer is not taken for a new one
 	saving      bool
 
 	// The name and email the repository itself has, and those it has without
 	// them.
 	ownAuthor, userAuthor [2]string
+}
+
+// gitSaved is the last save of a space's settings. Saves wait for what is under
+// way in the repository, and a later one may be let in first.
+type gitSaved struct {
+	mu sync.Mutex
+	n  uint64
 }
 
 func (rm *gitRemoteModalState) stopTest() {
@@ -100,10 +108,19 @@ func (a *App) loadGitRemoteConfig(sp *space.Space) spacegit.RemoteConfig {
 	return cfg
 }
 
+// saveGitRemoteConfig keeps what rm holds, unless a later save was let in first.
 func (a *App) saveGitRemoteConfig(sp *space.Space, rm *gitRemoteModalState) error {
 	if sp == nil || sp.Root == "" {
 		return nil
 	}
+	v, _ := a.gitPanel.saves.LoadOrStore(sp.ID, &gitSaved{})
+	last := v.(*gitSaved)
+	last.mu.Lock()
+	defer last.mu.Unlock()
+	if rm.tests < last.n {
+		return nil
+	}
+	last.n = rm.tests
 	remName := strings.TrimSpace(rm.remoteName)
 	if remName == "" {
 		remName = "origin"

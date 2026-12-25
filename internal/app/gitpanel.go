@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -187,6 +188,7 @@ type gitPanelState struct {
 	message    ui.Element
 
 	remote gitRemoteModalState
+	saves  sync.Map // the *gitSaved of each space
 
 	// Tests replace these: clock is the time of day, and background runs
 	// work and then, in the window, what it returns.
