@@ -306,7 +306,7 @@ func (a *App) gitShowCards(d gitData) {
 	p.loadErr = ""
 	if d.err != nil {
 		p.loadErr = gitWhy(d.err)
-		if !d.whole && (p.snap.IsRepo || !d.snap.IsRepo) {
+		if !d.whole && (p.snap.IsRepo || !d.snap.IsRepo) && !errors.Is(d.err, spacegit.ErrFilters) {
 			a.modelChanged()
 			return
 		}
@@ -973,6 +973,8 @@ func gitKnown(err error) string {
 		return i18n.T("这个文件夹里只有最近的提交，找不到两边共同的版本，所以不能合并。请先用别的 Git 程序取回全部提交。")
 	case errors.Is(err, spacegit.ErrDetached):
 		return i18n.T("现在不在任何分支上。请先新建一个分支，再推送或拉取。")
+	case errors.Is(err, spacegit.ErrFilters):
+		return i18n.T("这个仓库的文件要经过 Git LFS 这样的附加程序，ArcMD 还不支持。请改用别的 Git 程序。")
 	}
 	if at := gitHeldFile(err); at != "" {
 		return fmt.Sprintf(i18n.T("不能改写「%s」，它可能正被别的程序使用。请关掉那个程序，再试一次。"), at)

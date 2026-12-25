@@ -444,7 +444,7 @@ func TestGitRepositoryThatCannotBeRead(t *testing.T) {
 	d.must(err)
 	d.must(os.WriteFile(config, []byte("[core\nnonsense"), 0o644))
 	d.show()
-	d.has("读不出这个空间的 Git 仓库", "文档不受影响，仍然可以打开和编辑。")
+	d.has("ArcMD 用不了这个空间的 Git 仓库", "文档不受影响，仍然可以打开和编辑。")
 	d.lacks("开启 Git")
 	d.must(os.WriteFile(config, good, 0o644))
 	d.press("重新读取")
@@ -458,6 +458,57 @@ func TestGitRepositoryThatCannotBeRead(t *testing.T) {
 	d.must(os.WriteFile(config, good, 0o644))
 	d.press("重新读取")
 	d.lacks("读取失败")
+}
+
+// A repository that needs Git LFS is not for ArcMD, also when it begins to need
+// it while the panel shows it.
+func TestGitRepositoryWithLargeFiles(t *testing.T) {
+	d := newGitDemo(t)
+	d.changes(3)
+	why := "这个仓库的文件要经过 Git LFS 这样的附加程序，ArcMD 还不支持。请改用别的 Git 程序。"
+	rules := filepath.Join(d.root, ".gitattributes")
+	needs := func() { d.must(os.WriteFile(rules, []byte("*.psd filter=lfs diff=lfs merge=lfs -text\n"), 0o644)) }
+	refused := func() {
+		t.Helper()
+		d.has("ArcMD 用不了这个空间的 Git 仓库", "文档不受影响，仍然可以打开和编辑。", why)
+		d.lacks("开启 Git", "整理上线安排", "提交", "读取失败")
+		if badge := d.a.gitBadge(); badge != (gitBadge{}) {
+			t.Fatalf("the toolbar tells %+v", badge)
+		}
+		d.a.openPalette()
+		d.a.palette.query = "Git："
+		d.tt.Frame()
+		d.has("Git：收起版本控制")
+		d.lacks("Git：在这个空间开启 Git", "Git：提交改动…", "Git：推送")
+		d.a.palette.open = false
+		d.a.modelChanged()
+		d.tt.Frame()
+	}
+	needs()
+	d.show()
+	refused()
+	d.must(os.Remove(rules))
+	d.press("重新读取")
+	d.has("整理上线安排", "提交")
+	needs()
+	d.a.onGitSpaceChanged(d.a.state.Active)
+	settleGit(d.tt)
+	settleGit(d.tt)
+	refused()
+}
+
+// Git is not begun either where the files need it.
+func TestGitStartWithLargeFiles(t *testing.T) {
+	d := newGitSpace(t)
+	d.must(os.WriteFile(filepath.Join(d.root, ".gitattributes"), []byte("*.psd filter=lfs\n"), 0o644))
+	d.show()
+	d.must(d.tt.Click("开启 Git"))
+	if !d.soon("开启 Git 失败。这个仓库的文件要经过 Git LFS 这样的附加程序，ArcMD 还不支持。请改用别的 Git 程序。") {
+		t.Fatalf("told %q", d.tt.Texts())
+	}
+	if spacegit.IsRepo(d.root) {
+		t.Fatal("there is a repository")
+	}
 }
 
 func TestGitExternalSpace(t *testing.T) {

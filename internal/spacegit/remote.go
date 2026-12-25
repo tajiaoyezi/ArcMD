@@ -313,6 +313,16 @@ func Push(ctx context.Context, root string, cfg RemoteConfig) (PushResult, error
 	if err != nil {
 		return PushResult{}, err
 	}
+	if err := func() error {
+		defer lockRepo(root)()
+		repo, err := openRepo(root)
+		if err != nil {
+			return err
+		}
+		return filtersHere(root, repo) // which would have to push files of its own
+	}(); err != nil {
+		return PushResult{}, err
+	}
 	name := remoteOr(cfg.Name)
 	var res PushResult
 	err = exchange(ctx, root, name, func(ctx context.Context, remote *git.Remote, refs memory.ReferenceStorage) error {
@@ -484,6 +494,9 @@ func mergeCommits(root string, repo *git.Repository, wt *git.Worktree, base map[
 	}
 	their, err := commitFiles(repo, theirs.Hash)
 	if err != nil {
+		return PullResult{}, err
+	}
+	if err := filtersIn(repo, their); err != nil {
 		return PullResult{}, err
 	}
 	here, there := sameNames(base, mine, their)

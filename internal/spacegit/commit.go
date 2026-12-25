@@ -410,6 +410,9 @@ func DiscardFile(root, rel string, was []byte) (undo func() error, err error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := filtersHere(root, repo); err != nil {
+		return nil, err
+	}
 	head := map[string]object.TreeEntry{}
 	if ref, err := repo.Head(); err == nil {
 		if head, err = commitFiles(repo, ref.Hash()); err != nil {
