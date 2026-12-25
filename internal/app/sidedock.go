@@ -77,6 +77,29 @@ type sideDock struct {
 	resizing bool
 
 	layout *sideLayout
+	lists  map[string]sideList
+}
+
+// sideList is a list of the side panel and where it is scrolled to.
+type sideList struct {
+	list ui.Element
+	at   *ui.ScrollState
+}
+
+// keepsPlace returns where a list of the side panel is scrolled to. One that is
+// made in the place of another, as when the desktop turns dark, goes on there.
+func (a *App) keepsPlace(key string, list ui.Element) *ui.ScrollState {
+	key = a.state.ActiveSpace().ID + " " + key
+	now := sideList{list, a.side.lists[key].at}
+	if !a.side.lists[key].list.Valid() {
+		now.at = ui.NewScrollState()
+	}
+	if a.side.lists == nil {
+		a.side.lists = map[string]sideList{}
+	}
+	a.side.lists[key] = now
+	list.TrackScroll(now.at)
+	return now.at
 }
 
 // sideBelow reports whether the side panel belongs below the document.
@@ -716,11 +739,16 @@ func (l *sideLayout) Place(w, h float32) {
 	l.ask.Place(l.askAt.X, l.askAt.Y, l.askAt.W, l.askAt.H)
 }
 
-// pointAt has the next question point to r, a place in the window. One below
-// the panel's end has no room to be seen.
-func (l *sideLayout) pointAt(r ui.Rect) {
+// within returns where in the layer r is, a place in the window. One below the
+// panel's end has no room to be seen.
+func (l *sideLayout) within(r ui.Rect) ui.Rect {
 	in := l.layer.Bounds()
-	l.askAt = ui.Rect{X: r.X - in.X, Y: min(r.Y-in.Y, in.H-r.H), W: r.W, H: r.H}
+	return ui.Rect{X: r.X - in.X, Y: min(r.Y-in.Y, in.H-r.H), W: r.W, H: r.H}
+}
+
+// pointAt has the next question point to at, a place in the layer.
+func (l *sideLayout) pointAt(at ui.Rect) {
+	l.askAt = at
 	l.layer.Relayout()
 }
 
