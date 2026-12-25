@@ -1871,6 +1871,33 @@ func TestGitQuestionGoesWithThePanel(t *testing.T) {
 	}
 }
 
+// The panel is made anew for another theme. Made anew while it opens, it shows
+// the question, and what waited for the panel before does so no longer.
+func TestGitQuestionMeetsAnotherTheme(t *testing.T) {
+	timers := func(dark bool) int {
+		d := newGitDemo(t)
+		d.changes(3)
+		d.show()
+		d.a.closeGitPanel()
+		d.settle()
+		d.a.gitPull()
+		d.tt.Frame()
+		d.tt.Frame()
+		if d.tt.HasText("先提交现在的 3 个改动？") {
+			t.Fatal("the question did not wait for the panel")
+		}
+		d.tt.SetDark(dark)
+		d.settle()
+		if !d.tt.HasText("先提交现在的 3 个改动？") {
+			t.Fatalf("dark %v: the question is not shown", dark)
+		}
+		return d.tt.Timers()
+	}
+	if light, dark := timers(false), timers(true); dark != light {
+		t.Fatalf("%d timers run after the theme changed, %d without that", dark, light)
+	}
+}
+
 // Nothing is left of a document with the last branch that had it.
 func TestGitDeletedBranchTakesRecordsAlong(t *testing.T) {
 	t.Run("at once", func(t *testing.T) { deletedBranchTakesRecordsAlong(t, false) })

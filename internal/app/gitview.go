@@ -1704,6 +1704,8 @@ func (a *App) gitQuestionPopup(l *sideLayout) {
 	open := ui.NewSignal(false)
 	var asked *gitQuestion
 	place := ui.NewSignal(s.End)
+	stop := func() {}
+	ui.OnCleanup(func() { stop() })
 	var show func(q *gitQuestion)
 	show = func(q *gitQuestion) {
 		if p.question != q {
@@ -1718,7 +1720,7 @@ func (a *App) gitQuestionPopup(l *sideLayout) {
 			at = l.footBtn.Bounds()
 		}
 		if at.W == 0 || !l.f.open.Settled() {
-			c.After(gitFrame, func() { show(q) }) // the panel opens for it
+			stop = c.After(gitFrame, func() { show(q) }) // the panel opens for it
 			return
 		}
 		align := s.End
