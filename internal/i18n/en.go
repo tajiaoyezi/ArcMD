@@ -3398,7 +3398,6 @@ var en = map[string]string{
 	"已完成待恢复评论的迁移。":   "Finished restoring pending comments.",
 	"复制「%s」的评论失败：%v": "Could not copy comments for “%s”. %v",
 	"迁移评论失败：%v":      "Could not move comments. %v",
-	"迁移目录评论失败：%v":    "Could not move comments for this folder. %v",
 
 	// Side-by-side image gallery.
 	"并排显示":   "Side by side",
