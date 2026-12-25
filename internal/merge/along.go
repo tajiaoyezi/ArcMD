@@ -10,34 +10,33 @@ func Along(was, now string, others ...string) []string {
 	if len(SplitLines(was)) == 0 {
 		return out
 	}
-	// lines are those of was that a change is about.
-	type lines struct{ from, to int }
-	changes := func(s *Session, fn func(at lines, ch *Chunk)) {
+	// change puts lines in the place of those from to to of was. Properties
+	// that are new in one place are a change each.
+	type change struct {
+		from, to int
+		lines    string
+	}
+	changes := func(s *Session, fn func(c change, ch *Chunk)) {
 		n := 0
 		for i := range s.Chunks {
 			ch := &s.Chunks[i]
-			at := lines{n, n + len(ch.BaseLines)}
-			n = at.to
-			fn(at, ch)
+			c := change{n, n + len(ch.BaseLines), JoinLines(ch.RightLines, true)}
+			n = c.to
+			fn(c, ch)
 		}
 	}
 	sessions := make([]*Session, len(others))
-	alone := make([]map[lines][]string, len(others))
+	alone := make([]map[change]bool, len(others))
 	for i, text := range others {
-		sessions[i], alone[i] = NewSession(was, text, now), map[lines][]string{}
-		changes(sessions[i], func(at lines, ch *Chunk) {
-			if ch.Kind == ChunkRightOnly {
-				alone[i][at] = ch.RightLines
-			}
+		sessions[i], alone[i] = NewSession(was, text, now), map[change]bool{}
+		changes(sessions[i], func(c change, ch *Chunk) {
+			alone[i][c] = ch.Kind == ChunkRightOnly
 		})
 	}
 	for i, s := range sessions {
-		changes(s, func(at lines, ch *Chunk) {
+		changes(s, func(c change, ch *Chunk) {
 			ch.ResultLines = ch.LeftLines
-			if ch.Kind == ChunkRightOnly && !slices.ContainsFunc(alone, func(a map[lines][]string) bool {
-				new, ok := a[at]
-				return !ok || !slices.Equal(new, ch.RightLines)
-			}) {
+			if !slices.ContainsFunc(alone, func(a map[change]bool) bool { return !a[c] }) {
 				ch.ResultLines = ch.RightLines
 			}
 		})
