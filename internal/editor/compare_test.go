@@ -789,6 +789,34 @@ func TestCompareQuotesOfSeveralParagraphs(t *testing.T) {
 	)
 }
 
+// Code, tables and callouts have a color of their own, which hides the one of
+// the quote around them.
+func TestCompareWholeQuotesMarkWhatIsInThem(t *testing.T) {
+	quote := "> 第一段。\n>\n> ```go\n> a := 1\n> ```\n>\n> | 任务 |\n> | --- |\n> | 测试 |\n>\n> > [!TIP]\n> > 里面的高亮块\n>\n> > 里面的引用\n> >\n> > ```\n> > b\n> > ```\n"
+	page := func(sign string) []string {
+		return []string{
+			"paragraph 不变。",
+			sign + "blockquote",
+			"  paragraph 第一段。",
+			"  " + sign + "code",
+			"      a := 1",
+			"  " + sign + "table",
+			"      | 任务",
+			"      | 测试",
+			"  " + sign + "callout 里面的高亮块",
+			"  blockquote",
+			"    paragraph 里面的引用",
+			"    " + sign + "code",
+			"        b",
+		}
+	}
+	without, with := "不变。\n", "不变。\n\n"+quote
+	wantCompared(t, compareMarkdown(without, with), page("+ ")...)
+	wantCompared(t, compareMarkdown(with, without), page("- ")...)
+	new := ImportMarkdown(with)
+	wantCompared(t, &Comparison{Doc: new, Changes: AddedTo(ImportMarkdown(without).Blocks, new.Blocks)}, page("+ ")...)
+}
+
 func TestCompareNestedItemsKeepTheirParents(t *testing.T) {
 	old := "- 桌面端\n  - 编辑器\n  - 资料库\n  - 命令栏\n  - 白板\n- 移动端\n"
 	new := strings.Replace(old, "白板", "白板和数据库", 1)

@@ -287,10 +287,22 @@ func stamp(b *document.Block, id string) *document.Block {
 func (c *comparer) markWhole(b *document.Block, kind ChangeKind) {
 	if b.Kind != "columns" && b.Kind != "column" {
 		c.out.Changes.Blocks = append(c.out.Changes.Blocks, ChangeBlock{BlockID: b.ID, Kind: kind})
+		c.markInside(b, kind)
 		return
 	}
 	for _, child := range b.Children {
 		c.markWhole(child, kind)
+	}
+}
+
+// markInside marks what covers the color behind it in a quote or callout that
+// has a mark.
+func (c *comparer) markInside(b *document.Block, kind ChangeKind) {
+	for _, child := range b.Children {
+		if isNormalCodeBlock(child) || child.Kind == "table" || child.Kind == "callout" {
+			c.out.Changes.Blocks = append(c.out.Changes.Blocks, ChangeBlock{BlockID: child.ID, Kind: kind})
+		}
+		c.markInside(child, kind)
 	}
 }
 
