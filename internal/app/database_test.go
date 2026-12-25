@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -19,6 +20,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/dbview"
 	model "github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/Ciao1019/ArcMD/internal/editor"
+	"github.com/Ciao1019/ArcMD/internal/history"
 	"github.com/Ciao1019/ArcMD/internal/search"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/egoist/mygo"
@@ -338,6 +340,105 @@ func TestDatabaseRecordPropertyPopovers(t *testing.T) {
 			settle(tt)
 			requireCount("属性名称", 0)
 			requireCount("页面属性", 1)
+		})
+	}
+}
+
+// A locked record has its own order of the databases in it, and shows them as
+// they are now, in the preview and on the phone too.
+func TestDatabaseInALockedRecord(t *testing.T) {
+	page := func(target string) string {
+		return "# 设计评审\n\n" + editor.FormatDatabaseEmbed(editor.DatabaseEmbedSpec{Target: target, Height: 300}, "| 名称 |\n| --- |\n") + "\n"
+	}
+	for _, where := range []string{"preview", "phone"} {
+		t.Run(where, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			if where == "phone" {
+				a, tt = phoneTest(t, 390, 844)
+			}
+			sp := a.state.ActiveSpace()
+			_, books := seedAppDatabase(t, a, "Books")
+			_, tasks := seedAppDatabase(t, a, "Tasks")
+			for rel, text := range map[string]string{"Books/First.md": "# First book\n", "Tasks/spec.md": page("../" + books), "Page.md": page(books)} {
+				if err := vault.Write(sp.Root, rel, text); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a.refreshTree()
+			sp.SetReadOnly("Page.md", true)
+			sp.SetReadOnly("Tasks/spec.md", true)
+			settle(tt)
+			if where == "phone" {
+				phoneTap(t, tt, "Page")
+			} else {
+				a.open(tasks)
+				settle(tt)
+				store := a.doc.dbView.Store
+				a.openRecordPeek(a.doc, store, sp, store.RecordByPath("Tasks/spec.md"), dbview.OpenSidePeek)
+			}
+			settle(tt)
+			if !tt.HasText("First book") {
+				t.Fatalf("the database does not show: %q", tt.Texts())
+			}
+			if _, err := a.openStore(sp, books).CreateRecord("Second book", nil, ""); err != nil {
+				t.Fatal(err)
+			}
+			a.modelChanged()
+			settle(tt)
+			if !tt.HasText("Second book") {
+				t.Errorf("the page has the old records: %q", tt.Texts())
+			}
+		})
+	}
+}
+
+// The properties of a locked record are to read, as its text is.
+func TestDatabaseRecordPropertiesOfALockedDocument(t *testing.T) {
+	for _, mode := range []string{dbview.OpenSidePeek, dbview.OpenCenterPeek, dbview.OpenFullPage} {
+		t.Run(mode, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			_, dbRel := seedAppDatabase(t, a, "Tasks")
+			const path = "Tasks/spec.md"
+			if err := vault.Write(root(a), path, "---\nstatus: 未开始\n---\n\n# 设计评审\n\n评审正文。\n"); err != nil {
+				t.Fatal(err)
+			}
+			a.refreshTree()
+			sp := a.state.ActiveSpace()
+			sp.SetReadOnly(path, true)
+			a.open(dbRel)
+			tt.Frame()
+			store := a.doc.dbView.Store
+			rec := store.RecordByPath(path)
+			a.openRecordPeek(a.doc, store, sp, rec, mode)
+			settle(tt)
+			if mode == dbview.OpenFullPage {
+				if err := tt.Click("页面属性"); err != nil {
+					t.Fatal(err)
+				}
+				settle(tt)
+			}
+			choose := func() bool {
+				t.Helper()
+				header, _ := tt.Find("页面属性")
+				for _, el := range tt.AccessAll() {
+					if el.Name == "未开始" && !el.Offscreen && el.Bounds.X > header.X && el.Bounds.Y > header.Y {
+						tt.ClickAt(el.Bounds.Center())
+						settle(tt)
+						return tt.HasText("选项搜索")
+					}
+				}
+				t.Fatalf("no status in %q", tt.Texts())
+				return false
+			}
+			if choose() || tt.HasText("添加属性") || tt.HasText("重命名") {
+				t.Errorf("the properties can be changed: %q", tt.Texts())
+			}
+			a.setDocumentReadOnly(a.residentDocument(sp.ID, path), false)
+			a.modelChanged()
+			settle(tt)
+			if !tt.HasText("添加属性") || !choose() {
+				t.Errorf("unlocked, the properties cannot be changed: %q", tt.Texts())
+			}
 		})
 	}
 }
@@ -2322,6 +2423,153 @@ func TestDatabaseHeaderTitleRenameSyncsSidebarAndHandlesConflicts(t *testing.T) 
 	}
 	if !tt.HasText("重命名") {
 		t.Fatalf("expected failure notification toast on conflict, texts=%v notices=%v", tt.Texts(), a.notices)
+	}
+}
+
+// The records of a database go along when it, or the folder it is in, gets
+// another name or place, wherever they are open: what is typed there is saved,
+// and their versions and their order stay. So does a record that gets a name.
+func TestRecordsFollowTheirDatabase(t *testing.T) {
+	for _, shown := range []string{"split", "window", "side", "center", "pinned", "nowhere"} {
+		for _, how := range []string{"title", "sidebar", "outside", "folder", "parent", "record"} {
+			t.Run(shown+" "+how, func(t *testing.T) {
+				a, tt := newTestApp(t)
+				a.newWindow = func(title string, view func(), close func() bool) windowHandle {
+					return &fakeWindow{title: title, view: view, close: close}
+				}
+				sp := a.state.ActiveSpace()
+				from, to, b := "Tasks", "Plan", "b.md"
+				_, dbRel := seedAppDatabase(t, a, from)
+				switch how {
+				case "folder":
+					to = "Journal/Tasks"
+				case "parent":
+					from, to = "Work/Tasks", "Job/Tasks"
+					if err := errors.Join(os.Mkdir(filepath.Join(sp.Root, "Work"), 0o755), os.Rename(filepath.Join(sp.Root, dbRel), filepath.Join(sp.Root, "Work", dbRel))); err != nil {
+						t.Fatal(err)
+					}
+					dbRel = "Work/" + dbRel
+				case "record":
+					to, b = from, "renamed.md"
+				}
+				for _, name := range []string{"a", "b", "c"} {
+					if err := vault.Write(sp.Root, from+"/"+name+".md", "# Task "+name+"\n\nText.\n"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := history.Record(sp.Root, from+"/b.md", "# An older one\n", time.Now().Add(-time.Hour), true); err != nil {
+					t.Fatal(err)
+				}
+				a.refreshTree()
+				var d *document
+				if shown == "pinned" {
+					a.togglePin(sp, from+"/b.md")
+					a.open(from + "/b.md")
+					d = a.doc
+				}
+				a.open(dbRel)
+				tt.Frame()
+				db, store := a.doc, a.doc.dbView.Store
+				view := store.Database().Views[0].ID
+				if err := store.SetManualOrder(view, []string{from + "/c.md", from + "/a.md", from + "/b.md"}); err != nil {
+					t.Fatal(err)
+				}
+
+				switch shown {
+				case "split":
+					a.openSplit(sp, from+"/b.md", false, false)
+					d = a.doc
+					a.focusPane(0, true)
+				case "window":
+					a.openInWindow(sp, from+"/b.md")
+					d = a.windows[0].doc
+				case "side", "center":
+					a.openRecordPeek(db, store, sp, store.RecordByPath(from+"/b.md"), map[string]string{"side": dbview.OpenSidePeek, "center": dbview.OpenCenterPeek}[shown])
+					d = a.dbPeek.doc
+				}
+				tt.Frame()
+				if a.doc != db || shown != "nowhere" && (d == nil || d.rel != from+"/b.md") {
+					t.Fatalf("setup: %+v, %+v", a.doc, d)
+				}
+
+				rename := func(rel, name string) {
+					a.startRename(rel)
+					a.newName = name
+					a.commitRename()
+				}
+				switch how {
+				case "title":
+					if err := a.renameDatabaseTitle(sp, db, "Plan"); err != nil {
+						t.Fatal(err)
+					}
+				case "sidebar":
+					rename(dbRel, "Plan")
+				case "outside":
+					// Another program renames the file, while something is not saved.
+					if d != nil {
+						d.ed.ReplaceText(nil, "Not saved. ")
+					}
+					if err := os.Rename(filepath.Join(sp.Root, dbRel), filepath.Join(sp.Root, "Plan.db.md")); err != nil {
+						t.Fatal(err)
+					}
+					a.filesChanged(sp.ID, []mygo.FileEvent{{Op: mygo.FileRename, OldPath: dbRel, Path: "Plan.db.md"}})
+					a.filesChanged(sp.ID, []mygo.FileEvent{{Op: mygo.FileRename, OldPath: from, Path: to}})
+				case "folder":
+					a.moveInto(dbRel, "Journal")
+				case "parent":
+					rename("Work", "Job")
+				case "record":
+					rename("Tasks/b.md", "renamed")
+				}
+				tt.Frame()
+				tt.Frame()
+				if db.rel != to+vault.ExtDatabase {
+					t.Fatalf("the database is %s", db.rel)
+				}
+				if peek := shown == "side" || shown == "center"; peek != a.dbPeek.open || peek && (a.dbPeek.doc != d || a.dbPeek.recordID != to+"/"+b) {
+					t.Errorf("the record does not show any more: %q", tt.Texts())
+				}
+				if d != nil {
+					if d.rel != to+"/"+b {
+						t.Errorf("the record is %s", d.rel)
+					}
+					end := d.ed.Len()
+					d.ed.SetSelection(end, end)
+					d.ed.ReplaceText(nil, " Written later.")
+					if err := d.save(); err != nil {
+						t.Errorf("the record is not saved: %v", err)
+					}
+					if text, err := vault.Read(sp.Root, to+"/"+b); err != nil || !strings.Contains(text, "Written later.") {
+						t.Errorf("the file has %q, %v", text, err)
+					}
+				}
+				if _, err := os.Stat(filepath.Join(sp.Root, from, "b.md")); !os.IsNotExist(err) {
+					t.Errorf("there still is a file at the old place: %v", err)
+				}
+				kept, err := history.List(sp.Root, to+"/"+b)
+				if err != nil || !slices.ContainsFunc(kept, func(v history.Version) bool {
+					text, _ := history.Read(sp.Root, to+"/"+b, v)
+					return text == "# An older one\n"
+				}) {
+					t.Errorf("the versions are %v, %v", kept, err)
+				}
+				var order []string
+				for _, v := range db.dbView.Store.Database().Views {
+					if v.ID == view {
+						order = v.ManualOrder
+					}
+				}
+				if want := []string{to + "/c.md", to + "/a.md", to + "/" + b}; !slices.Equal(order, want) {
+					t.Errorf("the order is %q", order)
+				}
+				if err := db.save(); err != nil {
+					t.Fatal(err)
+				}
+				if text, err := vault.Read(sp.Root, db.rel); err != nil || len(db.dbView.Store.Records()) != 3 || !strings.Contains(text, "Task a") {
+					t.Errorf("the database has %d records, its file %q, %v", len(db.dbView.Store.Records()), text, err)
+				}
+			})
+		}
 	}
 }
 

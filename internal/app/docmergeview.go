@@ -56,7 +56,7 @@ func (m *docMerge) textView(width float32) {
 			m.ed.SetOptions(m.options(width, dark))
 		}
 	})
-	a.watchStores(m.files, m)
+	a.watchStores(m.files, m.editors)
 }
 
 func (m *docMerge) options(width float32, dark bool) editor.Options {

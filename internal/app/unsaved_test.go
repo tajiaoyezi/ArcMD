@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/space"
+	"github.com/Ciao1019/ArcMD/internal/trashbin"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -153,6 +155,133 @@ func TestLeavingADocumentNamedForItsTitle(t *testing.T) {
 					t.Fatalf("pins: %v", sp.Pins)
 				}
 			})
+		}
+	}
+}
+
+func TestMovingADocumentNamedForItsTitle(t *testing.T) {
+	for how, c := range map[string]struct {
+		move func(a *App, sp, other *space.Space, rel string)
+		to   string // starts with "other/" in the other space
+	}{
+		"by its menu":                    {func(a *App, _, _ *space.Space, rel string) { a.moveInto(rel, "Journal") }, "Journal/Spring.md"},
+		"by dragging it":                 {func(a *App, _, _ *space.Space, rel string) { a.placeEntry(rel, "Journal", 0) }, "Journal/Spring.md"},
+		"by dragging it with another":    {func(a *App, _, _ *space.Space, rel string) { a.placeEntries([]string{rel, "Welcome.md"}, "Journal", 0) }, "Journal/Spring.md"},
+		"in the library":                 {func(a *App, sp, _ *space.Space, rel string) { a.moveInSpace(sp, rel, "Journal") }, "Journal/Spring.md"},
+		"into a new folder":              {func(a *App, _, _ *space.Space, rel string) { a.newFolderWith(rel) }, "新建文件夹/Spring.md"},
+		"into a new folder with another": {func(a *App, _, _ *space.Space, rel string) { a.newFolderWithGroup([]string{"Welcome.md", rel}) }, "新建文件夹/Spring.md"},
+		"to another space":               {func(a *App, sp, other *space.Space, rel string) { a.moveAcross(sp.ID, rel, other.ID, "") }, "other/Spring.md"},
+		"to another space with another": {func(a *App, sp, other *space.Space, rel string) {
+			a.moveGroupAcross(sp.ID, []string{"Welcome.md", rel}, other.ID, "")
+		}, "other/Spring.md"},
+		"into a window":                   {func(a *App, sp, _ *space.Space, rel string) { a.openInWindow(sp, rel) }, "Spring.md"},
+		"beside another":                  {func(a *App, sp, _ *space.Space, rel string) { a.openPickedInSplit(sp, []string{rel, "Welcome.md"}) }, "Spring.md"},
+		"by an agent":                     {agentDoes("move", `"toDir":"Journal"`), "Journal/Spring.md"},
+		"by an agent, to another space":   {agentDoes("move", `"toSpace":"Other"`), "other/Spring.md"},
+		"by an agent, under another name": {agentDoes("rename", `"newName":"Summer"`), "Summer.md"},
+	} {
+		t.Run(how, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			sp := a.state.ActiveSpace()
+			other := a.state.Add("Other", t.TempDir())
+			a.newWindow = func(title string, view func(), close func() bool) windowHandle {
+				return &fakeWindow{title: title, view: view, close: close}
+			}
+			d := newDocWithTitle(a, tt, "Spring")
+			c.move(a, sp, other, d.rel)
+			settle(tt)
+			if tt.HasText("失败") || tt.HasText("无法") {
+				t.Fatalf("told %q", tt.Texts())
+			}
+			in, rel := sp, c.to
+			if there, ok := strings.CutPrefix(rel, "other/"); ok {
+				in, rel = other, there
+			}
+			if d.space != in || d.rel != rel || a.residentDocument(in.ID, rel) != d {
+				t.Fatalf("the document is %s of %s", d.rel, d.space.Name)
+			}
+			if text, err := os.ReadFile(filepath.Join(in.Root, rel)); err != nil || !strings.Contains(string(text), "Spring") {
+				t.Fatalf("saved %q, %v", text, err)
+			}
+			if s := a.split; s != nil && s.panes[0].history[0].rel != rel {
+				t.Fatalf("the pane goes back to %s", s.panes[0].history[0].rel)
+			}
+		})
+	}
+}
+
+// The row of a new document is given a name, and meanwhile the document is saved.
+func TestRenamingADocumentNamedForItsTitle(t *testing.T) {
+	a, tt := newTestApp(t)
+	d := newDocWithTitle(a, tt, "Spring")
+	a.renameIn(d.space, d.rel)
+	tt.Frame()
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type("Summer")
+	tt.Advance(3 * time.Second)
+	tt.Frame()
+	if d.hasUnsavedChanges() || a.renaming != d.rel || a.newName != "Summer" {
+		t.Fatalf("%s is being renamed to %q", a.renaming, a.newName)
+	}
+	tt.Key(0, ui.KeyEnter)
+	settle(tt)
+	if d.rel != "Summer.md" || a.renaming != "" {
+		t.Fatalf("the document is %s, and %q is being renamed", d.rel, a.renaming)
+	}
+}
+
+func TestTrashingADocumentNamedForItsTitle(t *testing.T) {
+	for how, trash := range map[string]func(a *App, sp, other *space.Space, rel string){
+		"with another": func(a *App, _, _ *space.Space, rel string) { a.trashGroup([]string{rel, "Welcome.md"}) },
+		"by an agent": func(a *App, sp, _ *space.Space, rel string) {
+			a.controlExec = func(fn func() (any, error)) (any, error) { return fn() }
+			if _, err := a.ctlDocDelete([]byte(`{"op":"trash","path":"` + rel + `"}`)); err != nil {
+				a.notify("失败：%v", err)
+			}
+		},
+	} {
+		t.Run(how, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			a.trashFile = os.Remove
+			sp := a.state.ActiveSpace()
+			d := newDocWithTitle(a, tt, "Spring")
+			trash(a, sp, nil, d.rel)
+			tt.Frame()
+			if tt.HasText("失败") {
+				t.Fatalf("told %q", tt.Texts())
+			}
+			items, err := a.bin.List(time.Now())
+			if err != nil || !slices.ContainsFunc(items, func(it trashbin.Item) bool { return it.Path == "Spring.md" }) {
+				t.Fatalf("copies that are kept: %+v, %v", items, err)
+			}
+			if a.residentDocument(sp.ID, "Spring.md") != nil || a.exists(sp, "Spring.md") {
+				t.Fatal("the document is still there")
+			}
+		})
+	}
+}
+
+// newDocWithTitle opens a new document and writes its title, which is not saved
+// yet.
+func newDocWithTitle(a *App, tt *ui.Tester, title string) *document {
+	a.newDoc("")
+	settle(tt)
+	d := a.doc
+	d.ed.Focus()
+	tt.Frame()
+	tt.Type(title)
+	tt.Frame()
+	if d.rel != "未命名.md" || !d.hasUnsavedChanges() {
+		panic(d.rel + " is saved already")
+	}
+	return d
+}
+
+func agentDoes(op, how string) func(a *App, sp, other *space.Space, rel string) {
+	return func(a *App, _, _ *space.Space, rel string) {
+		a.controlExec = func(fn func() (any, error)) (any, error) { return fn() }
+		if _, err := a.ctlDocOrganize([]byte(`{"op":"` + op + `","path":"` + rel + `",` + how + `}`)); err != nil {
+			a.notify("失败：%v", err)
 		}
 	}
 }

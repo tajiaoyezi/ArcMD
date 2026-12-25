@@ -423,6 +423,98 @@ func TestMDZInPlaceEditImagesIntoArchiveAssets(t *testing.T) {
 	}
 }
 
+// An .mdz has no versions, so the side of a conflict that goes can be brought
+// back from what was deleted recently.
+func TestTheSideOfAnMDZConflictThatGoes(t *testing.T) {
+	for _, press := range []string{"用磁盘上的版本", "保留我的修改"} {
+		for _, external := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s external=%v", press, external), func(t *testing.T) {
+				a, tt := newTestApp(t)
+				raw, orig := buildRichEditableTestMDZ(t)
+				full := filepath.Join(a.state.ActiveSpace().Root, "Trip.mdz")
+				if external {
+					full = filepath.Join(t.TempDir(), "Trip.mdz")
+				}
+				if err := os.WriteFile(full, raw, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				a.refreshTree()
+				a.openSystemFile(full)
+				settle(tt)
+				d := a.doc
+				if d == nil || !d.isMDZ() || d.space.IsExternal() != external {
+					t.Fatalf("setup: %+v", d)
+				}
+				a.setDocumentReadOnly(d, false)
+				ed := d.mdz.activeEditor()
+				ed.Engine.Edit(func() { ed.Doc.Blocks[1].Runs = []model.Run{{Text: "What I wrote"}} })
+				theirs, err := mdz.Build(mdz.WriteOptions{
+					Manifest: mdz.Manifest{Title: "Other", EntryPoint: "index.md"},
+					Files:    []mdz.File{{Path: "index.md", Data: []byte("# Written elsewhere\n")}},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(full, theirs, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				a.checkDisk()
+				settle(tt)
+				click := func() {
+					t.Helper()
+					if err := tt.Click(press); err != nil {
+						t.Fatalf("%v: %q", err, tt.Texts())
+					}
+					settle(tt)
+				}
+				click()
+				if external { // nothing could bring a copy back
+					if !d.conflict || !tt.HasText("另一份留不下副本") || !tt.HasText("MDZ 文件没有版本历史") {
+						t.Fatalf("not told: %q", tt.Texts())
+					}
+					click()
+				}
+				if a.doc.conflict || a.doc.dirty() {
+					t.Fatalf("the conflict stays: %q", tt.Texts())
+				}
+				in, out := "What I wrote", "Written elsewhere"
+				if press == "用磁盘上的版本" {
+					in, out = out, in
+				}
+				if got := string(readZIPRawMap(t, full)["index.md"]); !strings.Contains(got, in) {
+					t.Fatalf("the file has %q", got)
+				}
+				items, err := a.bin.List(time.Now())
+				if err != nil || len(items) == 0 != external {
+					t.Fatalf("kept %v, %v", items, err)
+				}
+				if external {
+					return
+				}
+				if !tt.HasText("已经放进「最近删除」") {
+					t.Fatalf("nothing tells of the copy: %q", tt.Texts())
+				}
+				if err := tt.Click("查看"); err != nil {
+					t.Fatal(err)
+				}
+				settle(tt)
+				if !a.library.open || a.library.page != libTrash {
+					t.Fatal("the copy does not show")
+				}
+				a.restoreDeleted(items[0])
+				settle(tt)
+				copy := readZIPRawMap(t, a.doc.fullPath())
+				if a.doc.rel == d.rel || !strings.Contains(string(copy["index.md"]), out) {
+					t.Fatalf("%s has %q", a.doc.rel, copy["index.md"])
+				}
+				if press == "用磁盘上的版本" && sha256OfBytes(copy["extensions/custom-state.bin"]) != sha256OfBytes(orig["extensions/custom-state.bin"]) {
+					t.Fatal("the copy is not whole")
+				}
+			})
+		}
+	}
+}
+
 func TestMDZInPlaceEditExternalConflictAndMissing(t *testing.T) {
 	t.Run("external_modify_use_disk_version", func(t *testing.T) {
 		a, tt := newTestApp(t)

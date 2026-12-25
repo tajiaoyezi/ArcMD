@@ -316,6 +316,16 @@ func Push(ctx context.Context, root string, cfg RemoteConfig) (PushResult, error
 	if err != nil {
 		return PushResult{}, err
 	}
+	if err := func() error {
+		defer lockRepo(root)()
+		repo, err := openRepo(root)
+		if err != nil {
+			return err
+		}
+		return filtersHere(root, repo) // which would have to push files of its own
+	}(); err != nil {
+		return PushResult{}, err
+	}
 	name := remoteOr(cfg.Name)
 	var res PushResult
 	err = exchange(ctx, root, name, func(ctx context.Context, remote *git.Remote, refs memory.ReferenceStorage) error {
@@ -489,6 +499,9 @@ func mergeCommits(root string, repo *git.Repository, wt *git.Worktree, base map[
 	if err != nil {
 		return PullResult{}, err
 	}
+	if err := filtersIn(repo, their); err != nil {
+		return PullResult{}, err
+	}
 	here, there := sameNames(base, mine, their)
 	var changes, runs []fileChange
 	var conflicts []MergeConflict
@@ -561,7 +574,7 @@ func mergeCommits(root string, repo *git.Repository, wt *git.Worktree, base map[
 	refreshTables(root, repo, tables, all)
 	var made plumbing.Hash
 	if err = indexChanges(repo, all); err == nil {
-		name, email := authorFromRepo(repo)
+		name, email := Author(root)
 		sig := &object.Signature{Name: name, Email: email, When: time.Now()}
 		made, err = writeCommit(repo, fmt.Sprintf("Merge %s into %s", from, branch), sig, []plumbing.Hash{local.Hash, theirs.Hash})
 	}

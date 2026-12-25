@@ -387,13 +387,27 @@ func (m *docMerge) keepOwn(title string) {
 		return
 	}
 	sp, rel := m.document()
-	show, action := func() { a.openAnywhere(sp.ID, rel, a.showVersions) }, i18n.T("查看")
+	a.tellKept(sp, rel, fmt.Sprintf(title, vault.Title(m.rel)), i18n.T("你写的内容已经存进版本历史"))
+}
+
+// tellKept says that the versions of the file rel have what is not in it, and
+// offers to show them.
+func (a *App) tellKept(sp *space.Space, rel, title, kept string) {
+	show := func() { a.openAnywhere(sp.ID, rel, a.showVersions) }
 	d := a.residentDocument(sp.ID, rel)
-	if a.state.Get(sp.ID) != sp || !vault.IsDocument(rel) || !inSpace(sp, rel) || d != nil && d.loadErr != nil {
-		show, action = nil, ""
+	if a.cfg.Phone || a.state.Get(sp.ID) != sp || !vault.IsDocument(rel) || !inSpace(sp, rel) || d != nil && d.loadErr != nil {
+		show = nil
+	}
+	a.toastKept(sp, rel, title, kept, show)
+}
+
+func (a *App) toastKept(sp *space.Space, rel, title, kept string, show func()) {
+	action := ""
+	if show != nil {
+		action = i18n.T("查看")
 	}
 	a.undos = append(a.undos, ui.Toast{
-		ID: "merge-own:" + sp.ID + ":" + rel, Title: fmt.Sprintf(title, vault.Title(m.rel)), Description: i18n.T("你写的内容已经存进版本历史"),
+		ID: "kept:" + sp.ID + ":" + rel, Title: title, Description: kept,
 		Timeout: undoTimeout, Action: action, OnAction: show,
 	})
 	a.modelChanged()
@@ -1167,6 +1181,9 @@ func (a *App) offerStrip(d *document) docStrip {
 		if can && a.mergeAt(c) != nil {
 			st.buttons[0] = settle // the user put it off
 			return st
+		}
+		if text := d.notKept(); text != "" {
+			st.text = text
 		}
 		st.buttons = [3]stripButton{{do: stripDoDisk, label: i18n.T("用磁盘上的版本")}, {do: stripDoMine, label: i18n.T("保留我的修改")}}
 		if can {

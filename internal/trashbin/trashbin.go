@@ -83,6 +83,34 @@ func (b Bin) AddFile(space, spaceName, root, rel string, now time.Time) (Item, e
 	return b.add(space, spaceName, root, rel, "", now, false)
 }
 
+// AddText keeps text as the file at rel, which does not hold it any more.
+func (b Bin) AddText(space, spaceName, rel, text string, now time.Time) (Item, error) {
+	if len(text) > MaxSize {
+		return Item{}, errTooLarge
+	}
+	it := Item{ID: document.NewID()[:16], Space: space, SpaceName: spaceName, Path: rel, Deleted: now}
+	return it, b.put(it, func(dir string) error {
+		return fsutil.WriteFileAtomic(filepath.Join(dir, "item"), []byte(text), 0o644)
+	})
+}
+
+// put fills the folder of a new item.
+func (b Bin) put(it Item, fill func(dir string) error) error {
+	dir := filepath.Join(b.Dir, it.ID)
+	err := os.MkdirAll(dir, 0o755)
+	if err != nil {
+		return err
+	}
+	if err = fill(dir); err == nil {
+		meta, _ := json.MarshalIndent(it, "", "  ")
+		err = fsutil.WriteFileAtomic(filepath.Join(dir, "item.json"), meta, 0o644)
+	}
+	if err != nil {
+		os.RemoveAll(dir)
+	}
+	return err
+}
+
 func (b Bin) add(space, spaceName, root, rel, assetsRel string, now time.Time, withAssets bool) (Item, error) {
 	src, err := vault.Resolve(root, rel)
 	if err != nil {
@@ -125,23 +153,13 @@ func (b Bin) add(space, spaceName, root, rel, assetsRel string, now time.Time, w
 		AssetsRel: storedAssetsRel,
 		Deleted:   now,
 	}
-	dir := filepath.Join(b.Dir, it.ID)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return Item{}, err
-	}
-	if err := copyAll(src, filepath.Join(dir, "item")); err != nil {
-		os.RemoveAll(dir)
-		return Item{}, err
-	}
-	if assetsSrc != "" {
-		if err := copyAll(assetsSrc, filepath.Join(dir, "assets")); err != nil {
-			os.RemoveAll(dir)
-			return Item{}, err
+	err = b.put(it, func(dir string) error {
+		if err := copyAll(src, filepath.Join(dir, "item")); err != nil || assetsSrc == "" {
+			return err
 		}
-	}
-	meta, _ := json.MarshalIndent(it, "", "  ")
-	if err := fsutil.WriteFileAtomic(filepath.Join(dir, "item.json"), meta, 0o644); err != nil {
-		os.RemoveAll(dir)
+		return copyAll(assetsSrc, filepath.Join(dir, "assets"))
+	})
+	if err != nil {
 		return Item{}, err
 	}
 	return it, nil

@@ -1,13 +1,17 @@
 package app
 
 import (
+	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	model "github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/Ciao1019/ArcMD/internal/editor"
+	"github.com/Ciao1019/ArcMD/internal/history"
 	"github.com/Ciao1019/ArcMD/internal/space"
 	"github.com/Ciao1019/ArcMD/internal/uitest"
 	"github.com/Ciao1019/ArcMD/internal/vault"
@@ -199,6 +203,138 @@ func TestBookmarkMarkdownFindsBlockByExcerpt(t *testing.T) {
 	}
 	if _, ok := a.marksOf(a.doc)[beta.ID]; !ok {
 		t.Fatalf("the bookmark did not find Beta again: %+v", a.state.Bookmarks)
+	}
+}
+
+// Bookmarks stay at their places when a document gets another text as a whole:
+// from the source mode, from an earlier version or from a program. The text of
+// the place itself may be another one by then.
+func TestBookmarksStayWhenTheTextIsReplaced(t *testing.T) {
+	const was = "# Page\n\nFirst\n\nSecond\n\nThird\n\n> Quoted one\n>\n> Quoted two\n\nSame\n\nSame\n\nLast\n"
+	marked := []string{"Second", "Quoted two", "Last"}
+	for _, change := range []struct {
+		name string
+		text *strings.Replacer
+		want []string // where the bookmarks are then, "" for a lost one
+	}{
+		{"elsewhere", strings.NewReplacer("First", "First of all\n\nMore", "\n\nThird", ""), marked},
+		{"the places", strings.NewReplacer("Second", "Second one", "Quoted two", "Quoted, too", "Last", "The end"), []string{"Second one", "Quoted, too", "The end"}},
+		{"both", strings.NewReplacer("First", "New\n\nFirst", "Second", "Second one", "Same\n\nSame", "Same"), []string{"Second one", "Quoted two", "Last"}},
+		{"moved", strings.NewReplacer("Second\n\nThird", "Third\n\nSecond"), marked},
+		{"removed", strings.NewReplacer("Second\n\n", ""), []string{"", "Quoted two", "Last"}},
+		{"unclear", strings.NewReplacer("Second", "Another\n\nSecond one"), []string{"", "Quoted two", "Last"}},
+	} {
+		for _, way := range []string{"source", "version", "program"} {
+			t.Run(change.name+" "+way, func(t *testing.T) {
+				a, tt := newTestApp(t)
+				sp := a.state.ActiveSpace()
+				if err := vault.Write(sp.Root, "Page.md", was); err != nil {
+					t.Fatal(err)
+				}
+				next := change.text.Replace(was)
+				if way == "version" {
+					if err := history.Record(a.historyRoot(sp), "Page.md", next, time.Now().Add(-time.Hour), true); err != nil {
+						t.Fatal(err)
+					}
+				}
+				a.refreshTree()
+				a.open("Page.md")
+				tt.Frame()
+				d := a.doc
+				for b := range editor.BookmarkBlocks(d.ed.Doc.Blocks) {
+					if slices.Contains(marked, b.Text()) {
+						a.toggleBookmark(d, b.ID)
+					}
+				}
+				check := func(when string, want []string) {
+					t.Helper()
+					tt.Frame()
+					marks := a.marksOf(d)
+					var got []string
+					for b := range editor.BookmarkBlocks(d.ed.Doc.Blocks) {
+						if _, ok := marks[b.ID]; ok {
+							got = append(got, b.Text())
+						}
+					}
+					want = slices.DeleteFunc(slices.Clone(want), func(s string) bool { return s == "" })
+					if !slices.Equal(got, want) {
+						t.Errorf("%s: the bookmarks are at %q, not at %q", when, got, want)
+					}
+				}
+				check("before", marked)
+
+				switch way {
+				case "source":
+					a.toggleSource()
+					tt.Frame()
+					d.preview = change.text.Replace(d.preview)
+					a.toggleSource()
+				case "version":
+					a.openVersions()
+					at := slices.IndexFunc(a.versions.versions, func(v history.Version) bool {
+						text, err := history.Read(a.historyRoot(sp), "Page.md", v)
+						return err == nil && text == next
+					})
+					a.selectVersion(at)
+					a.restoreVersion()
+				case "program":
+					if err := a.commitMarkdownForControl(sp, "Page.md", next); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if got := d.text(); got != next {
+					t.Fatalf("the text is %q, not %q", got, next)
+				}
+				check("replaced", change.want)
+				if err := d.ed.Doc.Validate(); err != nil {
+					t.Error(err)
+				}
+				d.ed.Engine.Undo()
+				check("undone", marked)
+			})
+		}
+	}
+}
+
+// No two blocks get the same ID, and a text that did not change keeps them all.
+func TestKeepIDs(t *testing.T) {
+	r := rand.New(rand.NewPCG(3, 9))
+	words := []string{"One", "Two", "Three", "## Head", "- Item", "> Quote", "---"}
+	page := func(parts []string) []*model.Block { return editor.ImportMarkdown(strings.Join(parts, "\n\n")).Blocks }
+	ids := func(blocks []*model.Block) (out []string) {
+		for b := range editor.BookmarkBlocks(blocks) {
+			out = append(out, b.ID)
+		}
+		return out
+	}
+	for range 500 {
+		var parts []string
+		for range r.IntN(12) {
+			parts = append(parts, words[r.IntN(len(words))])
+		}
+		was := page(parts)
+		same := page(parts)
+		keepIDs(same, was)
+		if !slices.Equal(ids(same), ids(was)) {
+			t.Fatalf("%q does not keep the IDs", parts)
+		}
+		for range r.IntN(5) {
+			switch at := r.IntN(len(parts) + 1); {
+			case at == len(parts) || r.IntN(3) == 0:
+				parts = slices.Insert(parts, at, words[r.IntN(len(words))])
+			case r.IntN(2) == 0:
+				parts = slices.Delete(parts, at, at+1)
+			default:
+				parts[at] += " more"
+			}
+		}
+		next := page(parts)
+		keepIDs(next, was)
+		got := ids(next)
+		slices.Sort(got)
+		if n := len(got); len(slices.Compact(got)) != n {
+			t.Fatalf("%q has an ID twice", parts)
+		}
 	}
 }
 

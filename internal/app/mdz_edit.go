@@ -827,14 +827,10 @@ func checkMDZDiskState(full string, expectedModNano, expectedSize int64, expecte
 	return stamp, false, false, nil
 }
 
-func executeMDZSave(snap mdzSaveSnapshot, force bool) asyncSaveResult {
-	res := asyncSaveResult{
-		mdz:      true,
-		version:  snap.ver,
-		revision: snap.rev,
-	}
+// build is the archive as snap saves it, with its pages and new assets.
+func (snap mdzSaveSnapshot) build() (out []byte, savedPages map[string]mdzSavedPageState, savedAssets map[string][]byte, err error) {
 	writeFiles := make([]mdz.File, 0, len(snap.pages)+len(snap.assets))
-	savedPages := make(map[string]mdzSavedPageState, len(snap.pages))
+	savedPages = make(map[string]mdzSavedPageState, len(snap.pages))
 	for pagePath, in := range snap.pages {
 		outMD := editor.ExportMarkdownWithLineEnding(in.doc, editor.LineEndingLF)
 		in.doc.ImportSource = outMD
@@ -850,7 +846,7 @@ func executeMDZSave(snap mdzSaveSnapshot, force bool) asyncSaveResult {
 			Data: []byte(outMD),
 		})
 	}
-	savedAssets := make(map[string][]byte, len(snap.assets))
+	savedAssets = make(map[string][]byte, len(snap.assets))
 	for archPath, data := range snap.assets {
 		writeFiles = append(writeFiles, mdz.File{
 			Path: archPath,
@@ -859,10 +855,20 @@ func executeMDZSave(snap mdzSaveSnapshot, force bool) asyncSaveResult {
 		savedAssets[archPath] = data
 	}
 
-	outBytes, err := snap.baseArchive.BuildModified(mdz.ModifyOptions{
+	out, err = snap.baseArchive.BuildModified(mdz.ModifyOptions{
 		WriteFiles: writeFiles,
 		ModTime:    time.Now().UTC(),
 	})
+	return out, savedPages, savedAssets, err
+}
+
+func executeMDZSave(snap mdzSaveSnapshot, force bool) asyncSaveResult {
+	res := asyncSaveResult{
+		mdz:      true,
+		version:  snap.ver,
+		revision: snap.rev,
+	}
+	outBytes, savedPages, savedAssets, err := snap.build()
 	if err != nil {
 		res.err = err
 		return res

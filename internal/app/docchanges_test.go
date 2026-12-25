@@ -1004,6 +1004,18 @@ func eachPageToRead(t *testing.T, run func(t *testing.T, d *gitDemo)) {
 			settleMerge(d.tt)
 			d.merge()
 		}},
+		{"locked", func(d *gitDemo) {
+			d.a.open(rel)
+			d.a.setDocumentReadOnly(d.a.doc, true)
+			d.settle()
+		}},
+		{"locked source", func(d *gitDemo) {
+			d.a.open(rel)
+			d.a.prefs.SourceSplit = true
+			d.a.toggleSource()
+			d.a.setDocumentReadOnly(d.a.doc, true)
+			d.settle()
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d := newDocDemo(t)
@@ -1093,27 +1105,37 @@ func TestDatabaseOnAPageToReadComesBack(t *testing.T) {
 	})
 }
 
+// taskOrder is the order in which the database of the demo shows its records.
+func (d *gitDemo) taskOrder() (names []string) {
+	d.t.Helper()
+	at := map[string]float32{}
+	for _, name := range []string{"内测名单", "回归测试", "灰度名单", "官网文案"} {
+		box, ok := d.tt.Find(name)
+		if !ok {
+			d.t.Fatalf("%s does not show", name)
+		}
+		at[name] = box.Y
+		names = append(names, name)
+	}
+	slices.SortFunc(names, func(a, b string) int { return cmp.Compare(at[a], at[b]) })
+	return names
+}
+
+// sortTasks sorts it by name, the other way round the second time.
+func (d *gitDemo) sortTasks() {
+	d.t.Helper()
+	d.tt.ClickAt(d.spot("名称"))
+	d.settle()
+}
+
 // The view of a database can be sorted on a page that only shows it, but that
 // stays there: neither its file nor another page changes.
 func TestDatabaseOnAPageToReadStaysAsItIs(t *testing.T) {
 	eachPageToRead(t, func(t *testing.T, d *gitDemo) {
-		order := func() (names []string) {
-			at := map[string]float32{}
-			for _, name := range []string{"内测名单", "回归测试", "灰度名单", "官网文案"} {
-				box, ok := d.tt.Find(name)
-				if !ok {
-					t.Fatalf("%s does not show", name)
-				}
-				at[name] = box.Y
-				names = append(names, name)
-			}
-			slices.SortFunc(names, func(a, b string) int { return cmp.Compare(at[a], at[b]) })
-			return names
-		}
+		order := d.taskOrder
 		file, was := d.read(docDemoTasks), order()
 		for range 2 {
-			d.tt.ClickAt(d.spot("名称"))
-			d.settle()
+			d.sortTasks()
 		}
 		if slices.Equal(order(), was) {
 			t.Fatalf("the table is still in the order %q", was)
@@ -1126,6 +1148,43 @@ func TestDatabaseOnAPageToReadStaysAsItIs(t *testing.T) {
 		d.settle()
 		if got := order(); !slices.Equal(got, was) {
 			t.Fatalf("the database itself is in another order now: %q", got)
+		}
+	})
+}
+
+// Sorting a database in a document changes it again once the document is
+// unlocked, and what was sorted before is gone.
+func TestDatabaseInADocumentThatGetsUnlocked(t *testing.T) {
+	eachPageToRead(t, func(t *testing.T, d *gitDemo) {
+		if d.a.coverFor(d.a.doc) != nil {
+			return // no document of its own
+		}
+		lock := func(on bool) {
+			d.a.setDocumentReadOnly(d.a.doc, on)
+			d.a.modelChanged()
+			d.settle()
+		}
+		file, was := d.read(docDemoTasks), d.taskOrder()
+		d.sortTasks()
+		d.sortTasks()
+		lock(false)
+		if got := d.taskOrder(); !slices.Equal(got, was) {
+			t.Fatalf("unlocked, the table is in the order %q, not %q", got, was)
+		}
+		lock(true)
+		if got := d.taskOrder(); !slices.Equal(got, was) {
+			t.Fatalf("locked again, the table is in the order %q, not %q", got, was)
+		}
+		lock(false)
+		d.sortTasks()
+		d.sortTasks()
+		sorted := d.taskOrder()
+		if slices.Equal(sorted, was) || d.read(docDemoTasks) == file {
+			t.Fatalf("the table is in the order %q, its file changed: %v", sorted, d.read(docDemoTasks) != file)
+		}
+		lock(true)
+		if got := d.taskOrder(); !slices.Equal(got, sorted) {
+			t.Fatalf("locked, the table is in the order %q, not %q", got, sorted)
 		}
 	})
 }

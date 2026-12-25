@@ -56,10 +56,11 @@ func (a *App) openInWindow(sp *space.Space, rel string) {
 		w.win.Focus()
 		return
 	}
+	open := a.residentDocument(sp.ID, rel)
 	if a.autosaveEnabled() && !a.flush() {
 		return
 	}
-	d := a.documentForWindow(sp, rel)
+	d := a.documentForWindow(sp, open.relOr(rel))
 	if d == nil {
 		return
 	}

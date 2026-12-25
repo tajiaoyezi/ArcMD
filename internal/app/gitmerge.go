@@ -387,17 +387,44 @@ func (d *document) saveMerged(text string) error {
 }
 
 // keepIDs gives the blocks that are in was too the IDs they have there, by
-// which bookmarks find them.
+// which bookmarks find them. blocks come from Markdown, where they have none
+// of their own. A block is the one that says the same, or, where only the
+// words are others, the one that was between the same two neighbours.
 func keepIDs(blocks, was []*model.Block) {
-	ids := map[string][]string{}
-	for b := range editor.BookmarkBlocks(was) {
+	now, old := slices.Collect(editor.BookmarkBlocks(blocks)), slices.Collect(editor.BookmarkBlocks(was))
+	said := map[string][]int{}
+	for i, b := range old {
 		says := editor.BlockExcerpt(b)
-		ids[says] = append(ids[says], b.ID)
+		said[says] = append(said[says], i)
 	}
-	for b := range editor.BookmarkBlocks(blocks) {
-		if says := editor.BlockExcerpt(b); len(ids[says]) > 0 {
-			b.ID, ids[says] = ids[says][0], ids[says][1:]
+	at, taken := make([]int, len(now)), make([]bool, len(old))
+	for i, b := range now {
+		at[i] = -1
+		if says := editor.BlockExcerpt(b); len(said[says]) > 0 {
+			at[i], said[says] = said[says][0], said[says][1:]
+			taken[at[i]] = true
+			b.ID = old[at[i]].ID
 		}
+	}
+	for i := 0; i < len(now); i++ {
+		end, from, to := i, 0, len(old)
+		for end < len(now) && at[end] < 0 {
+			end++
+		}
+		if i > 0 {
+			from = at[i-1] + 1
+		}
+		if end < len(now) {
+			to = at[end]
+		}
+		if to-from == end-i {
+			for k := range end - i {
+				if !taken[from+k] && now[i+k].Kind == old[from+k].Kind {
+					now[i+k].ID = old[from+k].ID
+				}
+			}
+		}
+		i = end
 	}
 }
 

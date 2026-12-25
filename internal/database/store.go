@@ -1030,8 +1030,8 @@ func (s *Store) DeleteRecord(recordID string) (backingPath string, err error) {
 	return backingPath, nil
 }
 
-// RenameRecordPath updates indexed path, manual view orders, and relation values
-// when a backing record file is renamed or moved.
+// RenameRecordPath updates indexed paths, manual view orders, and relation values
+// when a backing record file, or a folder of them, is renamed or moved.
 func (s *Store) RenameRecordPath(oldRel, newRel string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1042,19 +1042,33 @@ func (s *Store) RenameRecordPath(oldRel, newRel string) {
 		return
 	}
 
-	changed := false
-	if rec, ok := s.byPath[oldRel]; ok {
-		delete(s.byPath, oldRel)
-		if rec.ID == oldRel {
-			delete(s.byID, oldRel)
-			rec.ID = newRel
-			s.byID[newRel] = rec
+	file := vault.IsMarkdown(oldRel)
+	moved := func(rel string) (string, bool) {
+		if file {
+			return newRel, rel == oldRel
 		}
-		rec.Path = newRel
-		s.byPath[newRel] = rec
-		if ce, okc := s.fileCache[oldRel]; okc {
-			delete(s.fileCache, oldRel)
-			s.fileCache[newRel] = ce
+		rest, ok := strings.CutPrefix(rel, oldRel+"/")
+		return newRel + "/" + rest, ok
+	}
+
+	changed := false
+	for _, rec := range s.records {
+		from := rec.Path
+		to, ok := moved(from)
+		if !ok {
+			continue
+		}
+		delete(s.byPath, from)
+		if rec.ID == from {
+			delete(s.byID, from)
+			rec.ID = to
+			s.byID[to] = rec
+		}
+		rec.Path = to
+		s.byPath[to] = rec
+		if ce, okc := s.fileCache[from]; okc {
+			delete(s.fileCache, from)
+			s.fileCache[to] = ce
 		}
 		changed = true
 	}
@@ -1063,8 +1077,8 @@ func (s *Store) RenameRecordPath(oldRel, newRel string) {
 		for vi := range s.db.Views {
 			mo := s.db.Views[vi].ManualOrder
 			for i, id := range mo {
-				if id == oldRel {
-					mo[i] = newRel
+				if to, ok := moved(id); ok {
+					mo[i] = to
 					changed = true
 				}
 			}
@@ -1084,11 +1098,12 @@ func (s *Store) RenameRecordPath(oldRel, newRel string) {
 				updated := false
 				nextList := slices.Clone(v.List)
 				for i, target := range nextList {
+					to, ok := moved(target)
 					switch {
-					case target == oldRel:
-						nextList[i] = newRel
+					case ok:
+						nextList[i] = to
 						updated = true
-					case !strings.Contains(target, "/") && strings.EqualFold(target, oldTitle) && oldTitle != newTitle:
+					case file && !strings.Contains(target, "/") && strings.EqualFold(target, oldTitle) && oldTitle != newTitle:
 						nextList[i] = newTitle
 						updated = true
 					}

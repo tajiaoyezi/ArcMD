@@ -29,6 +29,7 @@ type gitDemo struct {
 	a    *App
 	tt   *ui.Tester
 	root string
+	home string // of a user who has set nothing for Git
 	bare string
 	now  time.Time
 }
@@ -100,7 +101,10 @@ var gitDemoMinutesV2 = `# 周会纪要
 func newGitSpace(t *testing.T) *gitDemo {
 	t.Helper()
 	a, tt := newTestApp(t)
-	d := &gitDemo{t: t, a: a, tt: tt, root: root(a), now: time.Date(2026, 10, 15, 14, 5, 0, 0, time.Local)}
+	d := &gitDemo{t: t, a: a, tt: tt, root: root(a), home: t.TempDir(), now: time.Date(2026, 10, 15, 14, 5, 0, 0, time.Local)}
+	t.Setenv("HOME", d.home)
+	t.Setenv("USERPROFILE", d.home)
+	t.Setenv("XDG_CONFIG_HOME", "")
 	ticks := time.Duration(0)
 	a.gitPanel.clock = func() time.Time { ticks++; return d.now.Add(ticks * time.Microsecond) }
 	return d

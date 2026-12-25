@@ -467,30 +467,21 @@ func (a *App) followDatabaseRecordMove(sp *space.Space, from, to string) {
 	if vault.IsDatabase(from) && vault.IsDatabase(to) {
 		oldDir := strings.TrimSuffix(from, vault.ExtDatabase)
 		newDir := strings.TrimSuffix(to, vault.ExtDatabase)
+		movedDir := ""
 		if oldDir != "" && newDir != "" && oldDir != newDir {
 			if fullOld, err := resolveFile(sp, oldDir); err == nil {
 				if info, serr := os.Stat(fullOld); serr == nil && info.IsDir() {
 					if fullNew, nerr := resolveFile(sp, newDir); nerr == nil {
 						if _, existErr := os.Stat(fullNew); errors.Is(existErr, fs.ErrNotExist) {
 							a.releasePDFHandles(sp, oldDir)
-							var movedDir string
 							var mvErr error
 							if parentDir(oldDir) == parentDir(newDir) {
 								movedDir, mvErr = vault.Rename(sp.Root, oldDir, path.Base(newDir))
 							} else {
 								movedDir, mvErr = vault.Move(sp.Root, oldDir, parentDir(newDir))
 							}
-							if mvErr == nil && movedDir != "" {
-								if !sp.IsExternal() {
-									if cErr := comments.MoveDir(sp.Root, oldDir, sp.Root, movedDir); cErr != nil {
-										a.notify("迁移目录评论失败：%v", cErr)
-									}
-								}
-								a.state.Renamed(sp.ID, oldDir, movedDir)
-								a.followOpenDocMove(sp, oldDir, movedDir)
-								a.followCopied(sp.ID, oldDir, sp.ID, movedDir)
-								a.saveState()
-							} else {
+							if mvErr != nil || movedDir == "" {
+								movedDir = ""
 								a.reopenResidentPDFs(sp, oldDir)
 							}
 						}
@@ -513,22 +504,29 @@ func (a *App) followDatabaseRecordMove(sp *space.Space, from, to string) {
 				res.dbDirtySnapshot = true
 			}
 		}
+		if movedDir != "" {
+			// The records moved with their folder as in any other: wherever they
+			// are open, and with their versions and comments. This comes after
+			// the new store, as the old one finds no records any more.
+			a.moved(sp, oldDir, movedDir)
+		}
 		return
 	}
 
 	for _, res := range a.residentDocuments() {
 		if res != nil && res.space == sp && res.loadErr == nil && res.isDatabase() {
 			res.dbView.Store.RenameRecordPath(from, to)
+			if within(res.rel, to) {
+				// The database is in the folder that moved, with its records.
+				spaceRoot, dbRel := databaseSpaceRoot(sp, res.rel)
+				res.dbView.Store = database.NewStore(spaceRoot, dbRel, res.dbView.Store.Database())
+			}
 			_, _ = res.dbView.Store.Refresh(a.liveDocsForSpace(sp))
 			res.dbDirtySnapshot = true
 		}
 	}
-	if a.dbPeek.open && a.dbPeek.dbDoc != nil && a.dbPeek.dbDoc.space == sp && a.dbPeek.doc != nil && under(a.dbPeek.doc.rel, from) {
-		relTail := a.dbPeek.doc.rel[len(from):]
-		a.dbPeek.doc.rel = to + relTail
-		if a.dbPeek.recordID == from {
-			a.dbPeek.recordID = to + relTail
-		}
+	if a.dbPeek.open && a.dbPeek.dbDoc != nil && a.dbPeek.dbDoc.space == sp && under(a.dbPeek.recordID, from) {
+		a.dbPeek.recordID = to + a.dbPeek.recordID[len(from):]
 	}
 }
 
@@ -574,22 +572,6 @@ func (a *App) renameDatabaseTitle(sp *space.Space, dbDoc *document, newTitle str
 		_ = dbDoc.writeDatabase(false)
 	}
 	return nil
-}
-
-func (a *App) followOpenDocMove(sp *space.Space, from, to string) {
-	for p, od := range a.openDocs {
-		if od != nil && od.space == sp && under(od.rel, from) {
-			delete(a.openDocs, p)
-			od.rel = to + od.rel[len(from):]
-			od.syncMovedPath()
-			a.openDocs[place{sp.ID, od.rel}] = od
-		}
-	}
-	if a.doc != nil && a.doc.space == sp && under(a.doc.rel, from) {
-		a.doc.rel = to + a.doc.rel[len(from):]
-		a.doc.syncMovedPath()
-	}
-	a.followMerges(sp.ID, from, sp.ID, to)
 }
 
 const maxDBThumbCache = 128
@@ -1199,6 +1181,7 @@ func (a *App) databaseWorkspace(d *document, cardWidth float32) {
 				type peekContentKey struct {
 					recordID string
 					doc      *document
+					locked   bool
 					store    *database.Store
 				}
 				var last peekContentKey
@@ -1209,7 +1192,7 @@ func (a *App) databaseWorkspace(d *document, cardWidth float32) {
 						if d.dbView != nil {
 							st = d.dbView.Store
 						}
-						last = peekContentKey{recordID: a.dbPeek.recordID, doc: a.dbPeek.doc, store: st}
+						last = peekContentKey{recordID: a.dbPeek.recordID, doc: a.dbPeek.doc, locked: a.peekLocked(), store: st}
 					}
 					return last
 				}, func(k peekContentKey) {
@@ -1254,6 +1237,7 @@ func (a *App) databasePeekModal() {
 					dbDoc    *document
 					recordID string
 					doc      *document
+					locked   bool
 					store    *database.Store
 				}
 				var last centerPeekKey
@@ -1264,7 +1248,7 @@ func (a *App) databasePeekModal() {
 						if a.dbPeek.dbDoc.dbView != nil {
 							st = a.dbPeek.dbDoc.dbView.Store
 						}
-						last = centerPeekKey{dbDoc: a.dbPeek.dbDoc, recordID: a.dbPeek.recordID, doc: a.dbPeek.doc, store: st}
+						last = centerPeekKey{dbDoc: a.dbPeek.dbDoc, recordID: a.dbPeek.recordID, doc: a.dbPeek.doc, locked: a.peekLocked(), store: st}
 					}
 					return last
 				}, func(k centerPeekKey) {
@@ -1278,6 +1262,9 @@ func (a *App) databasePeekModal() {
 	})
 
 }
+
+// peekLocked reports whether the record in the preview is a locked document.
+func (a *App) peekLocked() bool { return a.dbPeek.doc != nil && a.dbPeek.doc.ed.ReadOnly }
 
 func (a *App) databasePeekContent(dbDoc *document, width float32) {
 	c := ui.Current()
@@ -1312,6 +1299,7 @@ func (a *App) databasePeekContent(dbDoc *document, width float32) {
 	})
 
 	opts := a.databaseOptionsFor(dbDoc)
+	opts.ReadOnly = opts.ReadOnly || a.peekLocked()
 
 	// Peek header bar with mode switcher (Side / Center / Full Page) & Close.
 	ui.Row().Key("peek-header").Style(style.Height(40), style.Padding(0, 12, 0, 16), style.Gap(6), style.Align(style.Center), style.BorderColor(style.Palette.Border), style.BorderWidth(0, 0, 1, 0)).Children(func() {
@@ -1469,6 +1457,7 @@ func (a *App) databasePeekContent(dbDoc *document, width float32) {
 		edOpts.Column = max(float32(220), width-36)
 		ui.Column().Key("peek-body").Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Overflow(style.Clip)).Children(func() {
 			editor.View(pd.ed, edOpts)
+			a.watchStores(pd, pd.editors)
 		})
 		return
 	}
@@ -1652,8 +1641,12 @@ func (a *App) pagePropertiesHeader(d *document) {
 	key := d.space.ID + "\x00" + d.rel
 	collapsed := !a.pagePropsExpanded[key]
 	opts := a.databaseOptionsForStore(d.space, store, dbDoc, d)
+	ro := opts.ReadOnly
 	ui.Themed(a.documentTheme(a.paperDark)).Key("page-props:" + key).Style(style.Background(style.Transparent)).Children(func() {
-		dbview.PagePropertiesView(store, recID, &collapsed, opts)
+		ui.DynamicOn(func() bool { a.watchModel(); return d.ed.ReadOnly }, func(locked bool) {
+			opts.ReadOnly = ro || locked
+			dbview.PagePropertiesView(store, recID, &collapsed, opts)
+		})
 	})
 	a.pagePropsExpanded[key] = !collapsed
 }

@@ -80,7 +80,7 @@ func CommitAll(root, title, body, authorName, authorEmail string) (CommitNode, e
 		msg = title + "\n\n" + b
 	}
 
-	defName, defEmail := authorFromRepo(repo)
+	defName, defEmail := Author(root)
 	if strings.TrimSpace(authorName) == "" {
 		authorName = defName
 	}
@@ -409,6 +409,9 @@ func DiscardFile(root, rel string, was []byte) (undo func() error, err error) {
 	}
 	repo, err := openRepo(root)
 	if err != nil {
+		return nil, err
+	}
+	if err := filtersHere(root, repo); err != nil {
 		return nil, err
 	}
 	head := map[string]object.TreeEntry{}

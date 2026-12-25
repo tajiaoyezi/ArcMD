@@ -1134,6 +1134,30 @@ func TestPhoneConflictOfEveryKind(t *testing.T) {
 				if kept := string(b) != theirs && strings.Contains(string(b), "还没保存"); kept != (press == "保留我的修改") {
 					t.Fatalf("got %.200q", b)
 				}
+
+				// The phone shows no versions, but what was deleted recently.
+				items, err := a.bin.List(time.Now())
+				if err != nil || len(items) != 1 {
+					t.Fatalf("kept %v, %v", items, err)
+				}
+				other, err := os.ReadFile(filepath.Join(a.bin.Dir, items[0].ID, "item"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if mine := string(other) != theirs && strings.Contains(string(other), "还没保存"); mine != (press != "保留我的修改") {
+					t.Fatalf("the copy is %.200q", other)
+				}
+				if dir := os.Getenv("ARCMD_SNAPSHOT"); dir != "" && kind == "文档" {
+					savePNG(t, filepath.Join(dir, "phone-conflict-kept-"+press+".png"), tt)
+				}
+				if !tt.HasText("已经放进「最近删除」") {
+					t.Fatalf("nothing tells of the copy: %q", tt.Texts())
+				}
+				phoneTap(t, tt, "查看")
+				settle(tt)
+				if !a.library.open || a.library.page != libTrash || !tt.HasText("恢复") {
+					t.Fatalf("the copy does not show: %q", tt.Texts())
+				}
 			})
 		}
 	}

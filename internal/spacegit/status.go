@@ -214,6 +214,9 @@ func Status(root string) (RepoSnapshot, error) {
 	}
 
 	st, err := workingStatus(root, repo, wt)
+	if errors.Is(err, ErrFilters) {
+		return RepoSnapshot{}, err
+	}
 	if err != nil {
 		return snap, err
 	}

@@ -210,6 +210,9 @@ func (a *App) restoreVersion() {
 		a.notify("已恢复到 %s 的版本。", versionTime(at, time.Now()))
 		return
 	}
+	if !a.doc.isArcmd() { // whose versions have the IDs
+		keepIDs(v.doc.Blocks, a.doc.ed.Engine.Doc.Blocks)
+	}
 	a.doc.ed.Engine.ReplaceDocument(v.doc)
 	if a.doc.source {
 		a.doc.refreshSourceFromModel()

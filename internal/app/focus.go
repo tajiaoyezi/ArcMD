@@ -526,6 +526,7 @@ func b2f(b bool) float32 {
 // editor's configuration without unmounting its native input client.
 func (a *App) documentEditor(d *document, width float32, focus bool) {
 	editor.View(d.ed, a.editorOptionsFor(width, focus, d))
+	a.watchStores(d, d.editors)
 	if pos := d.sourceReturn; pos != nil && pos.anchor.BlockID == "" {
 		// Pending reveals take effect during the first rich layout.
 		ui.Current().After(0, func() {
@@ -771,6 +772,9 @@ func (a *App) editorOptionsFor(width float32, focus bool, d *document) editor.Op
 		AttachHTML:  func() { run(a.pickHTMLFiles) },
 		AttachEPUB:  func() { run(a.pickEPUBFiles) },
 		LoadDatabase: func(target string) (*database.Store, dbview.Options, uint64, error) {
+			if d.ed.ReadOnly {
+				return a.loadShownDatabase(d, target)
+			}
 			return a.loadDatabaseFor(d, target)
 		},
 		OpenDatabase: func(target, viewID string, split bool) { a.openDatabaseFrom(d, target, viewID, split) },

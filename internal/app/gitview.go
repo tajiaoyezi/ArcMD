@@ -1668,7 +1668,7 @@ func (v *gitView) blankCard() {
 					says(iconGitBranch, i18n.T("这个空间不能开启 Git"), i18n.T("外部空间里的文件来自不同的文件夹，\nGit 只能管理同一个文件夹里的文件。"))
 					return
 				case gitBlankUnread:
-					says(iconAlert, i18n.T("读不出这个空间的 Git 仓库"), i18n.T("文档不受影响，仍然可以打开和编辑。"))
+					says(iconAlert, i18n.T("ArcMD 用不了这个空间的 Git 仓库"), i18n.T("文档不受影响，仍然可以打开和编辑。"))
 					ui.Text(func() string { a.watchModel(); return p.loadErr }).Selectable().Style(s.FontSize(12), s.TextAlign(s.Center), s.Pretty(true))
 					ui.DynamicOn(func() bool { a.watchModel(); return p.busy != gitIdle }, func(reading bool) {
 						a.button("git-blank-reload", i18n.T("重新读取"), sbtnSecondary, reading).OnClick(a.gitReload).Style(s.MarginTop(10))
