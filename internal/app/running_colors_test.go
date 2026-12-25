@@ -184,6 +184,7 @@ var colorScenes = []colorScene{
 		settle(tt)
 		tt.Key(0, ui.KeyEscape) // the list of documents that comes with it
 	}},
+	{name: "focus mode", open: func(t *testing.T, a *App, tt *ui.Tester) { a.open("Plans/one.md"); settle(tt); a.toggleFocus() }},
 	{name: "assistant", open: func(t *testing.T, a *App, tt *ui.Tester) { a.open("Plans/one.md"); settle(tt); ask(a, tt) }},
 	{name: "comments", open: func(t *testing.T, a *App, tt *ui.Tester) { a.open("Plans/one.md"); settle(tt); discuss(a) }},
 	{name: "home", open: func(t *testing.T, a *App, tt *ui.Tester) { a.openSpaceHome() }},

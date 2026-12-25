@@ -517,6 +517,7 @@ var (
 	fieldHoverTone    = toneMix(fieldTone, hoverTone, 0.6)
 	pillHoverTone     = toneMix(hoverTone, style.LightDark(black, white), 0.08)
 	librarySearchTone = style.LightDark(black.Alpha(0.05), white.Alpha(0.07))
+	cardShadowTone    = style.LightDark(black.Alpha(0.10), black.Alpha(0.35))
 )
 
 // shade tells one set of the window's colors from another. A view that takes
@@ -852,7 +853,7 @@ func pluginButtonRimGradient(t *ui.Theme) ui.LinearGradient {
 
 // cardShadow is the shadow under the content card.
 func cardShadow(t *ui.Theme) style.Color {
-	return pick(t, black.Alpha(0.10), black.Alpha(0.35))
+	return toneIn(t, cardShadowTone)
 }
 
 // documentTheme is the writing surface: white paper, or, while the system
