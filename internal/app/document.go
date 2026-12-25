@@ -1432,8 +1432,7 @@ func (d *document) write(force bool) error {
 		err = writeFile(d.space, d.rel, text)
 	}
 	if err != nil {
-		d.saveErr = err
-		return err
+		return d.notSaved(err, force)
 	}
 	before := d.diskText
 	if !arcmd {
@@ -1468,6 +1467,17 @@ func (d *document) write(force bool) error {
 	}
 	d.justSaved = true
 	return nil
+}
+
+// notSaved takes in why the file of d could not be written. One on its way to
+// the trash is as good as gone.
+func (d *document) notSaved(err error, force bool) error {
+	if !force && isMissingDocFile(d.space, d.rel, err) {
+		d.missing = true
+		return errMissing
+	}
+	d.saveErr = err
+	return err
 }
 
 func (d *document) writeSource(force bool) error {
@@ -1506,8 +1516,7 @@ func (d *document) writeSource(force bool) error {
 		err = writeFile(d.space, d.rel, text)
 	}
 	if err != nil {
-		d.saveErr = err
-		return err
+		return d.notSaved(err, force)
 	}
 	before := d.diskText
 	d.diskText, d.saveErr = text, nil
@@ -1563,8 +1572,7 @@ func (d *document) writeWhiteboard(force bool) error {
 		err = writeFile(d.space, d.rel, text)
 	}
 	if err != nil {
-		d.saveErr = err
-		return err
+		return d.notSaved(err, force)
 	}
 	before := d.diskText
 	d.diskText, d.boardBaseline, d.saveErr = text, baseline, nil
@@ -1768,7 +1776,7 @@ func (d *document) startAsyncAutosave(post func(func())) {
 				}
 			}
 			if wErr := writeFile(&spClone, rel, outText); wErr != nil {
-				res.err = wErr
+				res.missing, res.err = isMissingDocFile(&spClone, rel, wErr), wErr
 			} else {
 				res.baselineRuns = computeBaselineRuns(snapshot, nil, nil)
 				res.baselineSkeleton = snapshot.SkeletonDigest()
@@ -1872,7 +1880,7 @@ func (d *document) startAsyncSourceAutosave(post func(func())) {
 				}
 			}
 			if wErr := writeFile(&spClone, rel, outText); wErr != nil {
-				res.err = wErr
+				res.missing, res.err = isMissingDocFile(&spClone, rel, wErr), wErr
 			} else if !historyOff {
 				if needInitialHistory {
 					_ = history.Record(histRoot, rel, expectedDisk, initialAt, true)
@@ -1955,7 +1963,7 @@ func (d *document) startAsyncWhiteboardAutosave(post func(func())) {
 				}
 			}
 			if wErr := writeFile(&spClone, rel, outText); wErr != nil {
-				res.err = wErr
+				res.missing, res.err = isMissingDocFile(&spClone, rel, wErr), wErr
 			} else if !historyOff {
 				if needInitialHistory {
 					_ = history.Record(histRoot, rel, expectedDisk, initialAt, true)
@@ -2040,7 +2048,7 @@ func (d *document) startAsyncDatabaseAutosave(post func(func())) {
 				}
 			}
 			if wErr := writeFile(&spClone, rel, outText); wErr != nil {
-				res.err = wErr
+				res.missing, res.err = isMissingDocFile(&spClone, rel, wErr), wErr
 			} else if !historyOff {
 				if needInitialHistory {
 					_ = history.Record(histRoot, rel, expectedDisk, initialAt, true)
