@@ -255,10 +255,7 @@ func TestUnfinishedWorkOfOtherPrograms(t *testing.T) {
 
 // Git ignores more than .gitignore says, and what it ignores may be secret.
 func TestIgnoreListsOutsideTheSpace(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	t.Setenv("XDG_CONFIG_HOME", "")
+	home := gitHome(t)
 	root := t.TempDir()
 	writeTestFile(t, root, "a.md", "a\n")
 	must(t, Init(root))

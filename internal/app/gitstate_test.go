@@ -1338,6 +1338,50 @@ func TestGitRemoteSettingsLeaveTheAuthorAlone(t *testing.T) {
 	}
 }
 
+// The dialog starts with the name the user has set for Git. Only what is
+// changed there becomes the repository's own.
+func TestGitRemoteSettingsKnowTheUser(t *testing.T) {
+	d := newGitSpace(t)
+	d.must(os.WriteFile(filepath.Join(d.home, ".gitconfig"), []byte("[user]\n\tname = Lin Xia\n\temail = lin@e.com\n"), 0o644))
+	d.must(spacegit.Init(d.root))
+	d.show()
+	if commits := d.a.gitPanel.timeline.Nodes; len(commits) != 1 || commits[0].Author != "Lin Xia" {
+		t.Fatalf("commits: %+v", commits)
+	}
+	rm := &d.a.gitPanel.remote
+	for _, step := range []struct {
+		change              func()
+		name, email         string // what the dialog shows then
+		wantName, wantEmail string // what the repository has then
+	}{
+		{func() {}, "Lin Xia", "lin@e.com", "", ""},
+		{func() { rm.authorName = "Xia" }, "Xia", "lin@e.com", "Xia", ""},
+		{func() { rm.authorEmail = "xia@firm.com" }, "Xia", "xia@firm.com", "Xia", "xia@firm.com"},
+		{func() { rm.authorName = "" }, "Lin Xia", "xia@firm.com", "", "xia@firm.com"},
+		{func() { rm.authorEmail = " " }, "Lin Xia", "lin@e.com", "", ""},
+	} {
+		d.a.openGitRemoteModal()
+		d.settle()
+		step.change()
+		d.a.modelChanged()
+		d.settle()
+		// An empty field says whose name counts.
+		if field, _ := d.tt.AccessByRole(ui.RoleTextField, "提交时的名字"); field.Value != rm.authorName || field.Placeholder != "Lin Xia" {
+			t.Fatalf("the field has %q, else %q", field.Value, field.Placeholder)
+		}
+		d.press("保存")
+		if name, email := spacegit.OwnAuthor(d.root); name != step.wantName || email != step.wantEmail {
+			t.Fatalf("the repository has %q, %q, want %q, %q", name, email, step.wantName, step.wantEmail)
+		}
+		d.a.openGitRemoteModal()
+		d.settle()
+		if rm.authorName != step.name || rm.authorEmail != step.email {
+			t.Fatalf("the dialog has %q, %q, want %q, %q", rm.authorName, rm.authorEmail, step.name, step.email)
+		}
+		d.press("取消")
+	}
+}
+
 // Settings that could not be kept say so instead of closing.
 func TestGitRemoteSettingsThatCannotBeKept(t *testing.T) {
 	d := newGitDemo(t)

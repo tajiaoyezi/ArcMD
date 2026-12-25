@@ -79,7 +79,7 @@ func CommitAll(root, title, body, authorName, authorEmail string) (CommitNode, e
 		msg = title + "\n\n" + b
 	}
 
-	defName, defEmail := authorFromRepo(repo)
+	defName, defEmail := Author(root)
 	if strings.TrimSpace(authorName) == "" {
 		authorName = defName
 	}

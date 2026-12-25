@@ -551,7 +551,7 @@ func mergeCommits(root string, repo *git.Repository, wt *git.Worktree, base map[
 	// All files merged cleanly: stage and create a two-parent merge commit.
 	var made plumbing.Hash
 	if err = indexChanges(repo, all); err == nil {
-		name, email := authorFromRepo(repo)
+		name, email := Author(root)
 		sig := &object.Signature{Name: name, Email: email, When: time.Now()}
 		made, err = writeCommit(repo, fmt.Sprintf("Merge %s into %s", from, branch), sig, []plumbing.Hash{local.Hash, theirs.Hash})
 	}
