@@ -231,10 +231,11 @@ type docMerge struct {
 }
 
 // mergeAt is the merge that settles c, open or not. A file can have a conflict
-// of its own and one with every copy of it.
+// of its own and one with every copy of it, and the next one while the last
+// folds away.
 func (a *App) mergeAt(c conflict) *docMerge {
 	for _, m := range a.merges {
-		if m.source == c.source && m.space == c.space && m.rel == c.rel && m.cloud.ConflictCopyPath == c.cloud.ConflictCopyPath {
+		if !m.ended && m.source == c.source && m.space == c.space && m.rel == c.rel && m.cloud.ConflictCopyPath == c.cloud.ConflictCopyPath {
 			return m
 		}
 	}
@@ -463,14 +464,15 @@ func (m *docMerge) about(it persistedConflict) bool {
 }
 
 // inSpace reports whether the folder of sp has the file rel, as far as that is
-// known.
+// known. Many disks also find one there whose name differs in case, which is
+// open under the name it has.
 func inSpace(sp *space.Space, rel string) bool {
 	full, err := resolveFile(sp, rel)
 	if err != nil {
 		return false
 	}
 	_, err = os.Stat(full)
-	return !os.IsNotExist(err)
+	return !os.IsNotExist(err) && (sp.IsExternal() || vault.Spelling(sp.Root, rel) == rel)
 }
 
 // settleOn has the user settle the conflict the strip over d offers to.
@@ -1640,9 +1642,10 @@ func (w *mergeWhole) text(m *docMerge) string {
 }
 
 // readWhole reads both sides: this device's as the file is by now, and the
-// other one's from its commit.
+// other one's from its commit. done runs unless the user has gone elsewhere
+// since.
 func (m *docMerge) readWhole(done func()) {
-	a := m.a
+	a, asked := m.a, m.a.reviewAsked
 	pm := a.gitPanel.snap.PendingMerge
 	if pm == nil {
 		return
@@ -1686,6 +1689,9 @@ func (m *docMerge) readWhole(done func()) {
 		}
 		return result{whole: w}
 	}, func(r result) {
+		if asked != a.reviewAsked {
+			return
+		}
 		if r.err != nil {
 			a.notify("无法读取差异：%v", r.err)
 			return
