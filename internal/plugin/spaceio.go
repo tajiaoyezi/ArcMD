@@ -477,31 +477,43 @@ func (f *FolderSpaces) DeleteFile(spaceID, rel, expectedSHA256 string) error {
 	if err != nil {
 		return &SpaceError{Code: CodeInvalidArgument, Err: err}
 	}
-	info, err := os.Lstat(full)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return &SpaceError{Code: CodeNotFound, Err: err}
-		}
-		return err
-	}
-	if info.Mode()&fs.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return &SpaceError{Code: CodeInvalidArgument, Err: fmt.Errorf("path %q is not a regular file", rel)}
-	}
-	cur, err := os.ReadFile(full)
-	if err != nil {
-		return err
-	}
-	if expectedSHA256 != "" && !strings.EqualFold(sha256Hex(cur), expectedSHA256) {
-		return &SpaceError{Code: CodeConflict, Err: fmt.Errorf("file %q changed locally before delete", rel)}
-	}
 	if f.trash == nil {
 		return errors.New("plugin: trash handler is not configured")
 	}
+	gone, err := leave(full, rel, expectedSHA256)
+	if err != nil {
+		return err
+	}
+	defer gone()
 	if err := f.trash(sp.ID, sp.Name, sp.Root, rel); err != nil {
 		return err
 	}
 	f.markTouched(spaceID, rel)
 	return nil
+}
+
+// leave has the file at full go to the trash as the plugin knows it: nothing
+// is written to it until gone is called.
+func leave(full, rel, expectedSHA256 string) (gone func(), err error) {
+	defer fsutil.Exclusive()()
+	info, err := os.Lstat(full)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, &SpaceError{Code: CodeNotFound, Err: err}
+		}
+		return nil, err
+	}
+	if info.Mode()&fs.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return nil, &SpaceError{Code: CodeInvalidArgument, Err: fmt.Errorf("path %q is not a regular file", rel)}
+	}
+	cur, err := os.ReadFile(full)
+	if err != nil {
+		return nil, err
+	}
+	if expectedSHA256 != "" && !strings.EqualFold(sha256Hex(cur), expectedSHA256) {
+		return nil, &SpaceError{Code: CodeConflict, Err: fmt.Errorf("file %q changed locally before delete", rel)}
+	}
+	return fsutil.Leave(full), nil
 }
 
 func sha256Hex(b []byte) string {

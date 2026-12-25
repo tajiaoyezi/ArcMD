@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 )
 
@@ -59,6 +60,22 @@ func Exclusive() (done func()) {
 	return replacing.Unlock
 }
 
+// leaving has the files on their way to the trash.
+var leaving sync.Map
+
+func leavingKey(path string) string { return strings.ToLower(filepath.Clean(path)) }
+
+// Leave is for a file that goes to the trash as it was found: call it during
+// one's turn, after the look at the file. The turn cannot last until the file
+// is in the trash, for that takes the window's thread, which may be waiting
+// for a turn itself. So from here on, and until the returned function is
+// called, nothing is written to path any more, as if the file were gone.
+func Leave(path string) (done func()) {
+	key := leavingKey(path)
+	leaving.Store(key, true)
+	return func() { leaving.Delete(key) }
+}
+
 // WriteFileAtomicNoSync writes atomically via temp file and rename without fsync,
 // suitable for rebuildable cache/snapshot files written in bulk.
 func WriteFileAtomicNoSync(path string, data []byte, perm os.FileMode) error {
@@ -73,6 +90,9 @@ func CreateFileAtomic(path string, data []byte, perm os.FileMode) error {
 }
 
 func writeAtomic(path string, data []byte, perm os.FileMode, exclusive, syncFile bool) error {
+	if _, gone := leaving.Load(leavingKey(path)); gone {
+		return &fs.PathError{Op: "write", Path: path, Err: fs.ErrNotExist}
+	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
