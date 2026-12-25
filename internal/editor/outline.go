@@ -632,7 +632,7 @@ func (e *Editor) outlineRows() {
 				index := i
 				label := e.outlineHeadingLabel(item)
 				row := ui.ButtonBase().Key("outline:"+item.id).Style(style.Height(m.row), style.Radius(m.radius), style.Padding(0, 8, 0, 8+float32(min(item.level-top, 4))*m.indent), style.Cursor(style.CursorPointer)).FocusRingOffset(-1.5).Label(i18n.T("跳到 ") + label).Tooltip(label).KeepFocus()
-				if item.id != title {
+				if item.id != title && !e.ReadOnly {
 					id := item.id
 					row.Drag(outlineDrag{id}).OnDragging(func(in bool) {
 						ed := owner.Value()
