@@ -1,6 +1,7 @@
 package database
 
 import (
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -15,17 +16,17 @@ var tasksToPlan = Moved{
 
 func TestMovedReferences(t *testing.T) {
 	for ref, want := range map[string]string{
-		"Work/Tasks.db.md":  "Job/Plan.db.md",
-		`Work\Tasks.db.md`:  "Job/Plan.db.md",
-		"Work/Tasks":        "Job/Plan",
-		"Tasks":             "Job/Plan.db.md",
-		"Tasks.db.md":       "Tasks.db.md",
-		"Work/Tasks 2":      "Work/Tasks 2",
-		"Other":             "Other",
-		"Work/Tasks/Sub":    "Job/Plan/Sub",
-		"Work/Goals.db.md":  "Work/Goals.db.md",
-		"Tasks/Tasks.db.md": "Tasks/Tasks.db.md",
-		"":                  "",
+		"Work/Tasks.db.md":                     "Job/Plan.db.md",
+		filepath.FromSlash("Work/Tasks.db.md"): "Job/Plan.db.md",
+		"Work/Tasks":                           "Job/Plan",
+		"Tasks":                                "Job/Plan.db.md",
+		"Tasks.db.md":                          "Tasks.db.md",
+		"Work/Tasks 2":                         "Work/Tasks 2",
+		"Other":                                "Other",
+		"Work/Tasks/Sub":                       "Job/Plan/Sub",
+		"Work/Goals.db.md":                     "Work/Goals.db.md",
+		"Tasks/Tasks.db.md":                    "Tasks/Tasks.db.md",
+		"":                                     "",
 	} {
 		if got := tasksToPlan.Target(ref); got != want {
 			t.Errorf("the database %q is %q, not %q", ref, got, want)
