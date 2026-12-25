@@ -284,6 +284,94 @@ func TestMergeTextsOfWhatBothMade(t *testing.T) {
 	}
 }
 
+// What a view shows is one thing, and so is what it is grouped by. The user has
+// it as one side made it, never as neither of them did.
+func TestMergeTextsOfFiltersAndGroups(t *testing.T) {
+	where := func(conjunction string, rules ...string) *FilterGroup {
+		g := &FilterGroup{Conjunction: conjunction}
+		for _, r := range rules {
+			prop, value, _ := strings.Cut(r, "=")
+			g.Rules = append(g.Rules, FilterRule{ID: "of " + prop, PropertyID: prop, Op: OpEquals, Value: TextValue(value)})
+		}
+		return g
+	}
+	named := func(id string, g *FilterGroup) *FilterGroup {
+		for i := range g.Rules {
+			g.Rules[i].ID += id
+		}
+		return g
+	}
+	by := func(prop string, order, folded []string) *GroupConfig {
+		return &GroupConfig{PropertyID: prop, HideEmpty: true, Order: order, Collapsed: folded}
+	}
+	filter := func(g *FilterGroup) func(*ViewConfig) { return func(v *ViewConfig) { v.Filter = g } }
+	group := func(g *GroupConfig) func(*ViewConfig) { return func(v *ViewConfig) { v.Group = g } }
+	lane := func(g *GroupConfig) func(*ViewConfig) {
+		return func(v *ViewConfig) { v.Board = &BoardViewConfig{ShowCount: true, SubGroup: g} }
+	}
+	tint := func(g *FilterGroup) func(*ViewConfig) {
+		return func(v *ViewConfig) { v.Colors = []ColorRule{{ID: "red", Color: "red", Filter: *g}} }
+	}
+	none := func(*ViewConfig) {}
+	ann, todo, doing := "prop_owner=Ann", "prop_status=Todo", "prop_status=Doing"
+	status, owner := []string{"Todo", "Done"}, []string{"Ann", "Bob"}
+
+	version := func(edit func(*ViewConfig)) string {
+		db := NewDefault("Tasks", SourceConfig{Type: SourceFolder})
+		db.ID = "db"
+		db.Properties = append(db.Properties, Property{ID: "prop_owner", Key: "owner", Name: "Owner", Type: PropSelect})
+		edit(&db.Views[0])
+		return encoded(t, db)
+	}
+	for name, c := range map[string]struct {
+		base, local, remote func(*ViewConfig)
+		merged              func(*ViewConfig) // nil where the user is asked
+	}{
+		"both filter":                        {none, filter(named("a", where("and", todo))), filter(named("b", where("and", doing))), nil},
+		"both filter, by other columns":      {none, filter(named("a", where("and", todo))), filter(named("b", where("or", ann, doing))), nil},
+		"both filter alike":                  {none, filter(where("and", todo)), filter(where("and", todo)), filter(where("and", todo))},
+		"both add a condition":               {filter(where("and", ann)), filter(where("and", ann, todo)), filter(named("b", where("and", ann, doing))), nil},
+		"another value, another column":      {filter(where("and", todo)), filter(where("and", doing)), filter(func() *FilterGroup { g := where("and", ann); g.Rules[0].ID = "of prop_status"; return g }()), nil},
+		"one filters, one groups":            {none, filter(where("and", todo)), group(by("prop_status", status, nil)), func(v *ViewConfig) { filter(where("and", todo))(v); group(by("prop_status", status, nil))(v) }},
+		"both color rows":                    {tint(where("and", ann)), tint(where("and", todo)), tint(named("b", where("and", doing))), nil},
+		"both group":                         {none, group(by("prop_status", status, status[1:])), group(by("prop_owner", owner, owner[1:])), nil},
+		"both group by another column":       {group(by("prop_title", []string{"A", "B"}, nil)), group(by("prop_status", status, status[1:])), group(by("prop_owner", owner, owner[1:])), nil},
+		"both group by the same column":      {group(by("prop_title", []string{"A", "B"}, []string{"A"})), group(by("prop_status", status, status[1:])), group(by("prop_status", status, status[:1])), group(by("prop_status", status, []string{"Done", "Todo"}))},
+		"both do, one shows empty ones":      {group(by("prop_title", status, status)), group(by("prop_status", status, status)), group(&GroupConfig{PropertyID: "prop_status", Order: status, Collapsed: status}), nil},
+		"folded here, by another one there":  {group(by("prop_status", status, nil)), group(by("prop_status", status, status[1:])), group(by("prop_owner", owner, owner[1:])), group(by("prop_owner", owner, owner[1:]))},
+		"by another one here, folded there":  {group(by("prop_status", status, nil)), group(by("prop_owner", owner, nil)), group(by("prop_status", status, status[1:])), group(by("prop_owner", owner, nil))},
+		"no groups here, folded there":       {group(by("prop_status", status, nil)), none, group(by("prop_status", status, status[1:])), nil},
+		"others folded":                      {group(by("prop_status", status, nil)), group(by("prop_status", status, status[1:])), group(by("prop_status", status, status[:1])), group(by("prop_status", status, []string{"Done", "Todo"}))},
+		"both have lanes":                    {none, lane(by("prop_status", status, nil)), lane(by("prop_owner", owner, nil)), nil},
+		"both have lanes, by another column": {lane(by("prop_title", nil, nil)), lane(by("prop_status", status, status[1:])), lane(by("prop_owner", owner, owner[1:])), nil},
+	} {
+		view := func(edit func(*ViewConfig)) ViewConfig {
+			db, err := DecodeDatabaseMarkdown(version(edit))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return db.Views[0]
+		}
+		for i, pick := range []func() bool{mine, theirs} {
+			want, places := c.merged, 0
+			if want == nil {
+				want, places = []func(*ViewConfig){c.local, c.remote}[i], 1
+			}
+			for _, known := range []bool{true, false} {
+				base := ""
+				if known {
+					base = version(c.base)
+				} else if c.merged != nil && !reflect.DeepEqual(view(c.local), view(c.remote)) {
+					continue // what only one side has is asked about then
+				}
+				if _, db, asked := decided(t, base, version(c.local), version(c.remote), pick); asked != places || !reflect.DeepEqual(db.Views[0], view(want)) {
+					t.Errorf("%s, known %v, side %d: asked %d times, got filter %+v, group %+v, board %+v, colors %+v", name, known, i, asked, db.Views[0].Filter, db.Views[0].Group, db.Views[0].Board, db.Views[0].Colors)
+				}
+			}
+		}
+	}
+}
+
 // Without a version both began with, a tag that only one side has may have been
 // taken out on the other.
 func TestMergeTextsOfTagsWithoutABase(t *testing.T) {
@@ -529,6 +617,13 @@ func TestRandomMergesOfDatabases(t *testing.T) {
 func TestRandomAnswersAboutDatabases(t *testing.T) {
 	rng := rand.New(rand.NewSource(12))
 	pick := func(n int) int { return rng.Intn(n) }
+	// The values of a column begin with the first letter of its name.
+	of := func(prop string) (out []string) {
+		for _, i := range rng.Perm(3)[:pick(4)] {
+			out = append(out, fmt.Sprint(prop[len("prop_"):][:1], i))
+		}
+		return out
+	}
 	list := func() Value {
 		items := []string{"a", "b", "c", "d"}
 		for range pick(3) {
@@ -543,10 +638,30 @@ func TestRandomAnswersAboutDatabases(t *testing.T) {
 			base.InlineRows = append(base.InlineRows, &Record{ID: fmt.Sprint("r", i), Title: "Row", Props: map[string]Value{"prop_tags": list(), "prop_status": TextValue("Todo")}})
 		}
 		base.Templates = []Template{{ID: "template", Name: "Bug", Props: map[string]Value{"prop_tags": list()}}}
+		limit := func(db *Database) {
+			g := &FilterGroup{Conjunction: []string{"and", "or"}[pick(2)]}
+			for i := range 1 + pick(2) {
+				prop := []string{"prop_status", "prop_title"}[pick(2)]
+				g.Rules = append(g.Rules, FilterRule{ID: fmt.Sprint("f", i+pick(2)*pick(9)), PropertyID: prop, Op: OpEquals, Value: TextValue(prop)})
+			}
+			db.Views[0].Filter = g
+		}
+		group := func(db *Database) {
+			prop := []string{"prop_status", "prop_title"}[pick(2)]
+			db.Views[0].Group = &GroupConfig{PropertyID: prop, HideEmpty: pick(2) == 0, Order: of(prop), Collapsed: of(prop)}
+		}
+		if pick(2) == 0 {
+			limit(base)
+			group(base)
+		}
 		edit := func() *Database {
 			db := base.Clone()
 			for range pick(5) {
-				switch pick(7) {
+				switch pick(9) {
+				case 7:
+					limit(db)
+				case 8:
+					group(db)
 				case 0:
 					db.Icon = []string{"", "Y", "Z"}[pick(3)]
 				case 1:
@@ -581,6 +696,20 @@ func TestRandomAnswersAboutDatabases(t *testing.T) {
 		either("the icon", func(db *Database) any { return db.Icon })
 		either("the description", func(db *Database) any { return db.Description })
 		either("the order", func(db *Database) any { return db.Views[0].Sorts })
+		either("the filter", func(db *Database) any { return db.Views[0].Filter })
+		if g := db.Views[0].Group; g != nil {
+			either("the group", func(db *Database) any {
+				if db.Views[0].Group == nil {
+					return ""
+				}
+				return db.Views[0].Group.PropertyID
+			})
+			for _, value := range slices.Concat(g.Order, g.Collapsed) {
+				if value[0] != g.PropertyID[len("prop_")] {
+					t.Fatalf("round %d: grouped by %s it has %q", round, g.PropertyID, value)
+				}
+			}
+		}
 		either("a value of the template", func(db *Database) any { return db.Templates[0].Props["prop_tags"] })
 		for i := range 3 {
 			either("a list", func(db *Database) any { return db.InlineRows[i].Props["prop_tags"] })
