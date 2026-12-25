@@ -335,14 +335,7 @@ func TestDocumentWindowTakesItsSpacesColors(t *testing.T) {
 		tt := colorsWindow(func() { a.windowView(w) }, 1000, 640, dark)
 		switch k.name {
 		case "source":
-			// Built anew, the field takes the caret from the first line to the
-			// last: that is where it is put from the start.
 			a.withDocument(d, a.toggleSource)
-			settle(tt)
-			if err := tt.Focus("Markdown 源码编辑器"); err != nil {
-				t.Fatal(err)
-			}
-			tt.Key(ui.Ctrl, ui.KeyEnd)
 		case "whiteboard":
 			if err := tt.Click("100%"); err != nil { // until then it is not the zoom shown
 				t.Fatal(err)
@@ -479,6 +472,11 @@ func TestTypingGoesOnInNewColors(t *testing.T) {
 			a.open("Plans/one.md")
 			focus("文档")(t, a, tt)
 		}, func(a *App) string { return a.doc.ed.Doc.Blocks[0].Text() }},
+		{"source", func(t *testing.T, a *App, tt *ui.Tester) {
+			a.open("Plans/one.md")
+			settle(tt)
+			a.toggleSource()
+		}, func(a *App) string { return a.doc.sourceEffectiveText() }},
 		{"folder preview", func(t *testing.T, a *App, tt *ui.Tester) { hoverFolder(t, tt) }, func(a *App) string { return a.preview.query }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -487,20 +485,52 @@ func TestTypingGoesOnInNewColors(t *testing.T) {
 			tt.Advance(400 * time.Millisecond)
 			settle(tt)
 			tt.Type("abc")
+			tt.Key(0, ui.KeyLeft)
 			settle(tt)
 			tt.SetDark(true)
 			settle(tt)
 			settle(tt)
 			tt.Type("def")
 			settle(tt)
-			if got := tc.text(a); !strings.Contains(got, "abcdef") {
-				t.Errorf("typed abc, turned dark, typed def: %q", got)
+			if got := tc.text(a); !strings.Contains(got, "abdefc") {
+				t.Errorf("typed abc, went back one, turned dark, typed def: %q", got)
 			}
 		})
 	}
 }
 
 // The settings stay open where the reader was when the desktop turns dark.
+// The caret at the start of a source is a place like any other.
+func TestSourceStaysInNewColors(t *testing.T) {
+	a, tt := colorsMain(t, followsDesktop, false)
+	sp := a.state.ActiveSpace()
+	if err := vault.Write(sp.Root, "Long.md", "# Long\n"+strings.Repeat("\nA line of text.\n", 200)); err != nil {
+		t.Fatal(err)
+	}
+	a.refreshTree()
+	a.open("Long.md")
+	settle(tt)
+	a.toggleSource()
+	settle(tt)
+	tt.Scroll(ui.Point{X: 700, Y: 400}, 0, 600)
+	settle(tt)
+	before := a.doc.previewScroll.Y()
+	if before < 300 || a.doc.sourceCaret != 0 {
+		t.Fatalf("scrolled to %v, the caret at %d", before, a.doc.sourceCaret)
+	}
+	tt.SetDark(true)
+	settle(tt)
+	settle(tt)
+	if y := a.doc.previewScroll.Y(); y != before {
+		t.Errorf("the source moved from %v to %v", before, y)
+	}
+	tt.Type("x")
+	settle(tt)
+	if text := a.doc.sourceEffectiveText(); !strings.HasPrefix(text, "x# Long") {
+		t.Errorf("what is typed is not at the start: %.20q … %q", text, text[len(text)-20:])
+	}
+}
+
 func TestSettingsStayInNewColors(t *testing.T) {
 	a, tt := colorsMain(t, followsDesktop, false)
 	a.openSettings("appearance")

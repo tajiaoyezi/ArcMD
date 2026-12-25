@@ -1063,7 +1063,7 @@ func (a *App) sourceEditorBody(d *document, pg editor.Page, metrics *ui.Signal[s
 		viewport.Children(func() {
 			draft := ui.NewSignal(d.preview)
 			ta := ui.TextAreaBase(draft)
-			if !d.previewCaretPending && (d.sourceSelStart > 0 || d.sourceSelEnd > 0 || d.sourceCaret > 0) {
+			if !d.previewCaretPending {
 				maxR := utf8.RuneCountInString(d.preview)
 				selA := min(max(d.sourceSelStart, 0), maxR)
 				selB := min(max(d.sourceSelEnd, 0), maxR)
