@@ -108,8 +108,6 @@ type RepoSnapshot struct {
 	HeadHash     string
 	RemoteName   string
 	RemoteURL    string
-	Ahead        int
-	Behind       int
 	TotalAdded   int
 	TotalRemoved int
 	Changes      []FileChange
@@ -175,8 +173,8 @@ func savePendingMerge(root string, pm *PendingMerge) error {
 	return fsutil.WriteFileAtomic(p, out, 0o600)
 }
 
-// Status scans root and returns a complete snapshot of branches, diffs,
-// ahead/behind counts, and any pending merge conflicts.
+// Status scans root and returns a complete snapshot of branches, diffs and
+// any pending merge conflicts.
 func Status(root string) (RepoSnapshot, error) {
 	if !IsRepo(root) {
 		return RepoSnapshot{IsRepo: false}, nil
@@ -196,7 +194,6 @@ func Status(root string) (RepoSnapshot, error) {
 	}
 
 	var headTree *object.Tree
-	var headCommit *object.Commit
 	if head, err := repo.Head(); err == nil && head != nil {
 		snap.HasHead = true
 		snap.HeadHash = head.Hash().String()
@@ -207,7 +204,6 @@ func Status(root string) (RepoSnapshot, error) {
 			snap.Branch = snap.HeadHash[:min(7, len(snap.HeadHash))]
 		}
 		if c, err := repo.CommitObject(head.Hash()); err == nil {
-			headCommit = c
 			headTree, _ = c.Tree()
 		}
 	} else if snap.Branch, err = currentBranch(repo); err != nil {
@@ -273,14 +269,6 @@ func Status(root string) (RepoSnapshot, error) {
 		snap.TotalRemoved += ch.Removed
 	}
 	snap.Changes = changes
-
-	if headCommit != nil && snap.RemoteName != "" && !snap.Detached && snap.Branch != "" {
-		if _, remRef := upstream(repo, snap.RemoteName, snap.Branch); remRef != nil {
-			if remCommit, err := repo.CommitObject(remRef.Hash()); err == nil {
-				snap.Ahead, snap.Behind = aheadBehind(repo, headCommit, remCommit)
-			}
-		}
-	}
 
 	return snap, nil
 }
@@ -361,48 +349,6 @@ func classifyAndDiffWorking(root string, headTree *object.Tree, rel string, fs *
 	fc.Added = diff.Added
 	fc.Removed = diff.Removed
 	return fc
-}
-
-func aheadBehind(repo *git.Repository, local, remote *object.Commit) (ahead, behind int) {
-	if local.Hash == remote.Hash {
-		return 0, 0
-	}
-	bases, err := local.MergeBase(remote)
-	if err != nil || len(bases) == 0 {
-		// Fallback to bounded ancestor counts.
-		return countAncestors(repo, local, remote.Hash, 200), countAncestors(repo, remote, local.Hash, 200)
-	}
-	baseHash := bases[0].Hash
-	ahead = countAncestors(repo, local, baseHash, 200)
-	behind = countAncestors(repo, remote, baseHash, 200)
-	return ahead, behind
-}
-
-func countAncestors(repo *git.Repository, start *object.Commit, stop plumbing.Hash, limit int) int {
-	if start.Hash == stop {
-		return 0
-	}
-	visited := map[plumbing.Hash]bool{stop: true}
-	queue := []*object.Commit{start}
-	count := 0
-	for len(queue) > 0 && count < limit {
-		cur := queue[0]
-		queue = queue[1:]
-		if visited[cur.Hash] {
-			continue
-		}
-		visited[cur.Hash] = true
-		count++
-		for _, ph := range cur.ParentHashes {
-			if visited[ph] {
-				continue
-			}
-			if pc, err := repo.CommitObject(ph); err == nil {
-				queue = append(queue, pc)
-			}
-		}
-	}
-	return count
 }
 
 func extractConflictSnippets(baseText, localText, remoteText string, maxSnippets int) []ConflictSnippet {

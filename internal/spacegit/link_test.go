@@ -182,10 +182,8 @@ func TestTheRepositoryIsFreeDuringTransfers(t *testing.T) {
 	}
 	before := headOf(t, b)
 	push(t, b)
-	st, err := Status(b)
-	must(t, err)
-	if st.Ahead != 1 || st.Behind != 0 {
-		t.Fatalf("ahead %d, behind %d, want the commit made during the push to be left", st.Ahead, st.Behind)
+	if tl := timeline(t, b, 0); tl.Ahead != 1 || tl.Behind != 0 {
+		t.Fatalf("ahead %d, behind %d, want the commit made during the push to be left", tl.Ahead, tl.Behind)
 	}
 	if pull(t, a); headOf(t, a) != before {
 		t.Fatalf("pushed %s, want %s", headOf(t, a), before)
