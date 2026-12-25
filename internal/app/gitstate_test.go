@@ -1288,6 +1288,126 @@ func TestGitWritingWhileADiscardWaits(t *testing.T) {
 	}
 }
 
+// A yes is about what the file held when the question came up.
+func TestGitWritingWhileADiscardIsAsked(t *testing.T) {
+	const later = "问了以后又写的话。"
+	typed := func(d *gitDemo) {
+		end := d.a.doc.ed.Len()
+		d.a.doc.ed.SetSelection(end, end)
+		d.a.doc.ed.ReplaceText(nil, later)
+		d.tt.Advance(2 * time.Second)
+		d.tt.Frame()
+	}
+	written := func(rel string) func(d *gitDemo) {
+		return func(d *gitDemo) { d.write(rel, later) }
+	}
+	for name, test := range map[string]struct {
+		rel           string
+		manual        bool // nothing is saved by itself
+		before, after func(d *gitDemo)
+	}{
+		"elsewhere":                {rel: gitDemoMinutes, after: written(gitDemoMinutes)},
+		"in a new file":            {rel: gitDemoCheck, after: written(gitDemoCheck)},
+		"in place of a deleted":    {rel: gitDemoOld, after: written(gitDemoOld)},
+		"in its document":          {rel: gitDemoMinutes, after: typed},
+		"in its document, unsaved": {rel: gitDemoMinutes, manual: true, after: typed},
+		"before, and saved":        {rel: gitDemoMinutes, before: typed},
+		"before, and unsaved":      {rel: gitDemoMinutes, manual: true, before: typed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newGitDemo(t)
+			d.a.trashFile = os.Remove
+			d.a.prefs.NoAutosave = test.manual
+			d.changes(4)
+			d.show()
+			if test.before != nil {
+				test.before(d)
+			}
+			d.menu(test.rel)
+			d.press("放弃改动…")
+			if test.after != nil {
+				test.after(d)
+			}
+			d.must(d.tt.Click("放弃改动"))
+			if test.after == nil {
+				if !d.soon("已放弃「周会纪要」的改动") {
+					t.Fatalf("told %q", d.tt.Texts())
+				}
+				if d.settle(); d.read(test.rel) != gitDemoMinutesV1 || len(d.deleted()) != 1 {
+					t.Fatalf("the file has %q, and 最近删除 %+v", d.read(test.rel), d.deleted())
+				}
+				return
+			}
+			if !d.soon("「" + gitFileName(test.rel) + "」刚刚又改过，没有放弃它的改动。") {
+				t.Errorf("told %q", d.tt.Texts())
+			}
+			d.settle()
+			if has := d.exists(test.rel) && strings.Contains(d.read(test.rel), later); has == test.manual || len(d.deleted()) != 0 {
+				t.Fatalf("the file has it: %v, and 最近删除 %+v", has, d.deleted())
+			}
+			if test.manual && !strings.Contains(d.a.doc.text(), later) {
+				t.Fatalf("the document has %q", d.a.doc.text())
+			}
+		})
+	}
+}
+
+// A new file goes once Git can do without it, and else stays as it is.
+func TestGitDiscardOfANewFileAsksGitFirst(t *testing.T) {
+	for name, test := range map[string]struct {
+		change func(d *gitDemo)
+		why    string
+	}{
+		"Git cannot be told": {func(d *gitDemo) {
+			index := filepath.Join(d.root, ".git", "index")
+			d.must(os.Rename(index, index+".away"))
+			d.must(os.Mkdir(index, 0o755))
+		}, "放弃「发布清单」的改动失败。"},
+		"committed elsewhere": {func(d *gitDemo) {
+			d.commit("在别处提交", "", "林夏", d.now)
+		}, "放弃「发布清单」的改动失败。另一个 Git 程序刚刚在这个分支上提交过。请再试一次。"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newGitDemo(t)
+			d.a.trashFile = os.Remove
+			d.changes(3)
+			d.show()
+			sp := d.a.state.ActiveSpace()
+			d.a.togglePin(sp, gitDemoCheck)
+			text := d.read(gitDemoCheck)
+			test.change(d)
+			d.a.gitDiscardFile(gitDemoCheck)
+			if !d.soon(test.why) {
+				t.Errorf("told %q", d.tt.Texts())
+			}
+			d.settle()
+			if !d.exists(gitDemoCheck) || d.read(gitDemoCheck) != text || !inPins(sp, gitDemoCheck) || len(d.deleted()) != 0 {
+				t.Fatalf("there: %v, pins: %q, deleted: %+v", d.exists(gitDemoCheck), sp.Pins, d.deleted())
+			}
+		})
+	}
+}
+
+// 撤销 is about the version the changes were discarded in.
+func TestGitUndoOfADiscardEnds(t *testing.T) {
+	d := newGitDemo(t)
+	d.changes(2)
+	d.show()
+	d.a.gitDiscardFile(gitDemoMinutes)
+	if !d.soon("撤销") {
+		t.Fatalf("it cannot be taken back: %q", d.tt.Texts())
+	}
+	d.a.gitPanel.branchName = "想法"
+	d.a.gitCreateBranch()
+	for range 6 {
+		d.tt.Frame()
+	}
+	d.lacks("撤销")
+	if d.settle(); d.a.gitPanel.snap.Branch != "想法" || d.read(gitDemoMinutes) != gitDemoMinutesV1 {
+		t.Fatalf("on %s the file has %q", d.a.gitPanel.snap.Branch, d.read(gitDemoMinutes))
+	}
+}
+
 func TestGitRemoteSettingsGoToTheirSpace(t *testing.T) {
 	d := newGitDemo(t)
 	d.show()
