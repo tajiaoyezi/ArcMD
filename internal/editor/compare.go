@@ -519,6 +519,9 @@ func (c *comparer) columns(old, new *document.Block, id string) (b *document.Blo
 // code is a code block with the lines of both versions.
 func (c *comparer) code(old, new *document.Block, id string) *document.Block {
 	lines := compareLines(codeLines(old.Text()), codeLines(new.Text()))
+	if len(lines) == 0 {
+		lines = []comparedLine{{number: 1}}
+	}
 	if len(lines) > longCode {
 		lines = nearChanges(lines, codeContext)
 	}
@@ -567,7 +570,14 @@ func (c *comparer) codeText(b *document.Block, lines []comparedLine) {
 	c.out.Changes.CodeNumbers[b.ID] = numbers
 }
 
-func codeLines(text string) []string { return strings.Split(text, "\n") }
+// codeLines are the lines of a code block. An empty one has none that could
+// come or go.
+func codeLines(text string) []string {
+	if text == "" {
+		return nil
+	}
+	return strings.Split(text, "\n")
+}
 
 // comparedLine is a line of either version. number is its number there, 0 for
 // a line that stands for others.
@@ -1028,6 +1038,9 @@ func (a *pairedBlock) likeness(b *pairedBlock) float32 {
 	case "table", "blockquote", "code":
 		if l := a.words.likeness(b.words); l >= .2 {
 			return l
+		}
+		if family == "code" && (a.Text() == "" || b.Text() == "") {
+			return .2 // its first lines, or none any more
 		}
 		return 0
 	}

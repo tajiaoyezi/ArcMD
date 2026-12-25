@@ -612,6 +612,11 @@ func TestCompareCode(t *testing.T) {
 	if p := c.Places; len(p) != 1 || len(p[0].Blocks) != 1 || len(p[0].Slots) != 1 {
 		t.Fatalf("the note belongs to the place: %+v", p)
 	}
+	// An empty block has no line that could go when its first ones come.
+	const empty, full = "```go\n```\n", "```go\na\nb\n```\n"
+	wantCompared(t, compareMarkdown(empty, full), "code", "  1+ a", "  2+ b")
+	wantCompared(t, compareMarkdown(full, empty), "code", "  1- a", "  2- b")
+	wantCompared(t, compareMarkdown(empty, "```rust\n```\n"), "code", "  1  ", "note Go → Rust")
 	long := make([]string, 120)
 	for i := range long {
 		long[i] = "line " + strconv.Itoa(i+1)
@@ -721,6 +726,10 @@ func TestCompareFrontmatter(t *testing.T) {
 	if size := e.rows[len(e.rows)-1].size; size != 34 {
 		t.Fatalf("the title below the YAML is %v high", size)
 	}
+	// Without properties there was no line that could go, not even an empty one.
+	const with, without = "---\nauthor: 林夏\nstatus: draft\n---\n\n# 标题\n", "# 标题\n"
+	wantCompared(t, compareMarkdown(without, with), "code", "  1+ author: 林夏", "  2+ status: draft", "h1 标题")
+	wantCompared(t, compareMarkdown(with, without), "code", "  1- author: 林夏", "  2- status: draft", "h1 标题")
 	c = compareMarkdown("---\nauthor: 林夏\n---\n\n# 标题\n\n甲\n", "---\nauthor: 林夏\n---\n\n# 标题\n\n乙\n")
 	if c.Doc.Frontmatter == "" {
 		t.Fatal("unchanged properties are gone")
