@@ -384,7 +384,7 @@ func (a *App) writeDatabasesInMove(m *databaseMove) (wrote bool) {
 				return "", err
 			}
 			db.Follow(f.was, m.names)
-			store := database.NewStore(m.root, f.rel, db)
+			store := database.NewStoreOf(text, m.root, f.rel, db)
 			if _, err := store.Refresh(records); err != nil {
 				return "", err
 			}

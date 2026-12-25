@@ -431,10 +431,10 @@ func (s *Store) SetupTwoWayRelation(propID, targetDBRel, backPropName string) (s
 		if srcRelCfg.SyncedPropID != "" {
 			if bp, idx := targetDB.PropertyByID(srcRelCfg.SyncedPropID); idx >= 0 && bp.Type == PropRelation {
 				syncedID = bp.ID
-				targetDB.Properties[idx].Relation = &RelationConfig{
-					TargetDB:     srcDBRel,
-					SyncedPropID: propID,
+				if bp.Relation == nil {
+					bp.Relation = &RelationConfig{}
 				}
+				bp.Relation.TargetDB, bp.Relation.SyncedPropID = srcDBRel, propID
 			}
 		}
 		if syncedID == "" {
@@ -459,11 +459,11 @@ func (s *Store) SetupTwoWayRelation(propID, targetDBRel, backPropName string) (s
 			}
 			syncedID = backProp.ID
 		}
-		targetDir := path.Dir(targetClean)
-		if targetDir == "." {
-			targetDir = ""
+		target := NewStoreOf(text, spaceRoot, targetClean, targetDB)
+		if _, err := target.Refresh(nil); err != nil {
+			return "", err
 		}
-		return EncodeDatabaseMarkdownRelative(targetDir, targetDB, nil)
+		return target.EncodeMarkdown(time.Now())
 	})
 	if err != nil {
 		return "", err

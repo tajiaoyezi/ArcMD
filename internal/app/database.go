@@ -100,7 +100,7 @@ func openDatabaseDocument(sp *space.Space, rel, text string) *document {
 		db = database.NewDefault(vault.Title(rel), database.SourceConfig{Type: database.SourceFolder})
 	}
 	spaceRoot, dbRel := databaseSpaceRoot(sp, rel)
-	store := database.NewStore(spaceRoot, dbRel, db)
+	store := database.NewStoreOf(text, spaceRoot, dbRel, db)
 	if d.loadErr == nil && spaceRoot != "" {
 		if _, rerr := store.Refresh(nil); rerr != nil {
 			d.saveErr = rerr
@@ -1557,7 +1557,7 @@ func (a *App) owningDatabaseFor(d *document) (*database.Store, string, *document
 			continue
 		}
 		spaceRoot, dbRel := databaseSpaceRoot(d.space, cand)
-		store := database.NewStore(spaceRoot, dbRel, db)
+		store := database.NewStoreOf(raw, spaceRoot, dbRel, db)
 		srcDir := store.ResolveSourceDir()
 		if db.Source.Type != database.SourceSpace && srcDir != "" && !strings.HasPrefix(rel, srcDir+"/") {
 			continue

@@ -1169,3 +1169,68 @@ func TestFlushRecordKeepsTheRest(t *testing.T) {
 		})
 	}
 }
+
+// The other database gets the column for the way back. All that is in its file
+// already stays, and so does what the user set for a column that is there.
+func TestTwoWayRelationKeepsTheOtherFile(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel, text string) {
+		t.Helper()
+		if err := vault.Write(root, rel, text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tasks := NewDefault("Tasks", SourceConfig{Type: SourceFolder})
+	plain, err := EncodeDatabaseMarkdown(tasks, &QueryResult{Rows: []*Record{{Title: "Alpha", Path: "Tasks/alpha.md"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const yaml, note = "---\naliases: [Work]\n---\n\n", "\n## Mine\n\nWritten by hand.\n"
+	write("Tasks.db.md", yaml+plain+note)
+	write("Tasks/alpha.md", "# Alpha\n")
+	plan := NewDefault("Plan", SourceConfig{Type: SourceFolder})
+	plan.Properties = append(plan.Properties, Property{ID: "p_tasks", Key: "tasks", Name: "Tasks", Type: PropRelation, Relation: &RelationConfig{TargetDB: "Tasks.db.md"}})
+	st := NewStore(root, "Plan.db.md", plan)
+
+	setup := func() Property {
+		t.Helper()
+		back, err := st.SetupTwoWayRelation("p_tasks", "Tasks.db.md", "Plans")
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, err := vault.Read(root, "Tasks.db.md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(text, yaml+"# Tasks\n") || !strings.HasSuffix(text, note) || !strings.Contains(SnapshotMarkdown(text), "[Alpha](Tasks/alpha.md)") {
+			t.Fatalf("the file is\n%s", text)
+		}
+		db, err := DecodeDatabaseMarkdown(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prop, at := db.PropertyByID(back)
+		if at < 0 || prop.Relation == nil || prop.Relation.TargetDB != "Plan.db.md" || prop.Relation.SyncedPropID != "p_tasks" {
+			t.Fatalf("the column for the way back is %+v", prop)
+		}
+		return *prop
+	}
+	prop := setup()
+
+	prop.Relation.LimitOne = true
+	other, err := Open(root, "Tasks.db.md", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.UpdateProperty(prop); err != nil {
+		t.Fatal(err)
+	}
+	text, err := other.EncodeMarkdown(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("Tasks.db.md", text)
+	if got := setup(); got.ID != prop.ID || !got.Relation.LimitOne {
+		t.Errorf("the column is %+v %+v now", got, got.Relation)
+	}
+}

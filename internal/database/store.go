@@ -44,6 +44,7 @@ type Store struct {
 	mu                sync.RWMutex
 	spaceRoot         string
 	dbRel             string
+	file              string // as it was read
 	db                *Database
 	propMap           map[string]Property
 	records           []*Record
@@ -82,11 +83,19 @@ func OpenText(spaceRoot, dbRel, text string, live []LiveDoc) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	st := NewStore(spaceRoot, dbRel, db)
+	st := NewStoreOf(text, spaceRoot, dbRel, db)
 	if _, err := st.Refresh(live); err != nil {
 		return nil, err
 	}
 	return st, nil
+}
+
+// NewStoreOf is NewStore for a database that was read from text. What else
+// stands in that file stays when the store encodes it.
+func NewStoreOf(text, spaceRoot, dbRel string, db *Database) *Store {
+	st := NewStore(spaceRoot, dbRel, db)
+	st.file = text
+	return st
 }
 
 // NewStore initializes a Store from an in-memory Database schema.
@@ -1204,12 +1213,13 @@ func (s *Store) ensureComputed(now time.Time) {
 }
 
 // EncodeMarkdown serializes the database schema and its active view's GFM
-// snapshot table into the amphibious .db.md format.
+// snapshot table into the amphibious .db.md format, in the file that the store
+// was read from.
 func (s *Store) EncodeMarkdown(now time.Time) (string, error) {
 	s.ensureComputed(now)
 
 	s.mu.RLock()
-	db := s.db.Clone()
+	db, file := s.db.Clone(), s.file
 	dbDir := path.Dir(s.dbRel)
 	if dbDir == "." {
 		dbDir = ""
@@ -1220,7 +1230,7 @@ func (s *Store) EncodeMarkdown(now time.Time) (string, error) {
 	if db != nil {
 		snap = s.Query(db.ActiveView, QueryOptions{Now: now})
 	}
-	return EncodeDatabaseMarkdownRelative(dbDir, db, snap)
+	return encodeInto(file, dbDir, db, snap)
 }
 
 // --- Schema & View Mutations ---

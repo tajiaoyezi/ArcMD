@@ -47,22 +47,13 @@ func EncodeDatabaseMarkdownRelative(dbDir string, db *Database, snapshot *QueryR
 	// Keep YAML frontmatter minimal so external tools (GitHub, Obsidian) stay uncluttered.
 	if db.Icon != "" || db.Cover != "" {
 		fm := &FrontmatterDoc{}
-		if db.Icon != "" {
-			fm.Set("icon", FMValue{Kind: FMScalar, Scalar: db.Icon})
-		}
-		if db.Cover != "" {
-			fm.Set("cover", FMValue{Kind: FMScalar, Scalar: db.Cover})
-			if db.CoverY != 0 {
-				fm.Set("coverY", FMValue{Kind: FMNumber, Number: db.CoverY})
-			}
-		}
+		setPage(fm, db)
 		out.WriteString("---\n")
 		out.WriteString(fm.Format())
 		out.WriteString("\n---\n\n")
 	}
 
-	out.WriteString("# ")
-	out.WriteString(db.Title)
+	out.WriteString(headingLine(db.Title))
 	out.WriteByte('\n')
 
 	if desc := strings.TrimSpace(db.Description); desc != "" {
@@ -71,13 +62,10 @@ func EncodeDatabaseMarkdownRelative(dbDir string, db *Database, snapshot *QueryR
 		out.WriteByte('\n')
 	}
 
-	rawJSON, err := json.MarshalIndent(db, "", "  ")
+	safeJSON, err := encodeSchema(db)
 	if err != nil {
-		return "", fmt.Errorf("database: encode schema: %w", err)
+		return "", err
 	}
-	// Escape HTML comment sequences inside JSON string literals so the outer comment cannot close prematurely.
-	safeJSON := strings.ReplaceAll(string(rawJSON), "-->", `--\u003e`)
-	safeJSON = strings.ReplaceAll(safeJSON, "<!--", `\u003c!--`)
 
 	out.WriteByte('\n')
 	out.WriteString(schemaStartMarker)
@@ -97,17 +85,130 @@ func EncodeDatabaseMarkdownRelative(dbDir string, db *Database, snapshot *QueryR
 	return out.String(), nil
 }
 
+// setPage has fm say what icon and what cover db has.
+func setPage(fm *FrontmatterDoc, db *Database) {
+	set := func(key string, there bool, val FMValue) {
+		if there {
+			fm.Set(key, val)
+		} else {
+			fm.Delete(key)
+		}
+	}
+	set("icon", db.Icon != "", FMValue{Kind: FMScalar, Scalar: db.Icon})
+	set("cover", db.Cover != "", FMValue{Kind: FMScalar, Scalar: db.Cover})
+	set("coverY", db.Cover != "" && db.CoverY != 0, FMValue{Kind: FMNumber, Number: db.CoverY})
+}
+
+// encodeSchema writes db down as it stands in the comment of its file.
+func encodeSchema(db *Database) (string, error) {
+	rawJSON, err := json.MarshalIndent(db, "", "  ")
+	if err != nil {
+		return "", fmt.Errorf("database: encode schema: %w", err)
+	}
+	// Escape HTML comment sequences inside JSON string literals so the outer comment cannot close prematurely.
+	safeJSON := strings.ReplaceAll(string(rawJSON), "-->", `--\u003e`)
+	return strings.ReplaceAll(safeJSON, "<!--", `\u003c!--`), nil
+}
+
+// encodeInto is EncodeDatabaseMarkdownRelative for a database that has a file
+// already, which says text. What else others have written there stays.
+func encodeInto(text, dbDir string, db *Database, snapshot *QueryResult) (string, error) {
+	fresh, err := EncodeDatabaseMarkdownRelative(dbDir, db, snapshot)
+	if err != nil {
+		return "", err
+	}
+	_, end := schemaSpan(text)
+	if end == 0 {
+		return fresh, nil
+	}
+	if _, _, _, le := SplitFrontmatter(text); le != "\n" {
+		fresh = strings.ReplaceAll(fresh, "\n", le)
+	}
+	if _, to := snapshotSpan(text); to == 0 {
+		_, freshEnd := schemaSpan(fresh)
+		text = text[:end] + strings.TrimRight(fresh[freshEnd:], "\r\n") + text[end:]
+	}
+	text = withSpanOf(withSpanOf(text, fresh, schemaSpan), fresh, snapshotSpan)
+	return withPage(withHeading(text, db.Title), db), nil
+}
+
+// headingLine is the heading of a database file.
+func headingLine(title string) string {
+	return "# " + strings.NewReplacer("\r", " ", "\n", " ").Replace(title)
+}
+
+// withHeading returns text, a database file, with title in its heading, which
+// is the first one above the schema.
+func withHeading(text, title string) string {
+	_, body, _, _ := SplitFrontmatter(text)
+	head, _, _ := strings.Cut(body, schemaStartMarker)
+	at, was := findFirstH1Line(head)
+	if was == "" || was == title || title == "" {
+		return text
+	}
+	lines := strings.Split(body, "\n")
+	end := ""
+	if strings.HasSuffix(lines[at], "\r") {
+		end = "\r"
+	}
+	lines[at] = headingLine(title) + end
+	return strings.TrimSuffix(text, body) + strings.Join(lines, "\n")
+}
+
+// withPage returns text with the icon and the cover of db in its YAML.
+func withPage(text string, db *Database) string {
+	return ApplyFrontmatter(text, func(fm *FrontmatterDoc) { setPage(fm, db) })
+}
+
+// withSpanOf returns text with what other, another version of the same file,
+// has in the span.
+func withSpanOf(text, other string, span func(raw string) (from, to int)) string {
+	from, to := span(text)
+	otherFrom, otherTo := span(other)
+	if to == 0 || otherTo == 0 {
+		return text
+	}
+	return text[:from] + other[otherFrom:otherTo] + text[to:]
+}
+
+// schemaSpan is where the comment with the schema stands in raw, empty when
+// there is none.
+func schemaSpan(raw string) (from, to int) {
+	from = strings.Index(raw, schemaStartMarker)
+	if from < 0 {
+		return 0, 0
+	}
+	size := strings.Index(raw[from:], schemaEndMarker)
+	if size < 0 {
+		return 0, 0
+	}
+	return from, from + size + len(schemaEndMarker)
+}
+
 // SnapshotMarkdown returns the generated GFM table between the snapshot markers.
 func SnapshotMarkdown(raw string) string {
-	start := strings.LastIndex(raw, snapshotStartMarker)
-	if start < 0 {
-		return ""
+	from, to := snapshotSpan(raw)
+	return strings.TrimSpace(raw[from:to])
+}
+
+// snapshotSpan is where the table between the snapshot markers stands in raw,
+// empty when there is none. A marker begins a line, unlike the same words in
+// a cell.
+func snapshotSpan(raw string) (from, to int) {
+	for end := len(raw); ; end = from {
+		if from = strings.LastIndex(raw[:end], snapshotStartMarker); from < 0 {
+			return 0, 0
+		}
+		if from == 0 || raw[from-1] == '\n' {
+			break
+		}
 	}
-	table, _, ok := strings.Cut(raw[start+len(snapshotStartMarker):], snapshotEndMarker)
-	if !ok {
-		return ""
+	from += len(snapshotStartMarker)
+	size := strings.Index(raw[from:], "\n"+snapshotEndMarker)
+	if size < 0 {
+		return 0, 0
 	}
-	return strings.TrimSpace(table)
+	return from, from + size + 1
 }
 
 // DecodeDatabaseMarkdown parses an amphibious .db.md document into a validated Database.
