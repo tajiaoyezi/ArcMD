@@ -893,8 +893,12 @@ func (a *App) gitAsk(q gitQuestion, from ui.Element) {
 	a.modelChanged()
 }
 
-// gitAskCommit offers to commit n changes before what would overwrite them.
+// gitAskCommit offers to commit n changes before what would overwrite them. An
+// open merge comes first, and the foot of the panel tells how it goes on.
 func (a *App) gitAskCommit(n int, text, action string, from ui.Element, then func()) {
+	if a.gitPanel.snap.PendingMerge != nil {
+		return
+	}
 	a.gitAsk(gitQuestion{
 		title: gitPlural("先提交现在的 %d 个改动？", n), text: text, action: action,
 		run: func() {
