@@ -1366,3 +1366,44 @@ func TestGitToolbarButton(t *testing.T) {
 	d = c
 	tells(gitBadgeConflicts, 2, " · 2 个文件有冲突")
 }
+
+// The panel is made anew in other colors when the desktop turns dark. Who is
+// typing in it goes on where they were, and who types elsewhere does too.
+func TestTypingGoesOnWhenThePanelIsMadeAnew(t *testing.T) {
+	branch := func(d *gitDemo) {
+		d.a.openBranchCard()
+		d.settle()
+	}
+	for _, tc := range []struct {
+		name string
+		open func(d *gitDemo)
+		text func(d *gitDemo) string
+	}{
+		{"message", func(d *gitDemo) { d.fill("提交说明", "") }, func(d *gitDemo) string { return d.a.gitPanel.commitMsg }},
+		{"note", func(d *gitDemo) { d.click("添加备注") }, func(d *gitDemo) string { return d.a.gitPanel.commitBody }},
+		{"new branch", branch, func(d *gitDemo) string { return d.a.gitPanel.branchName }},
+		{"document beside a new branch", func(d *gitDemo) {
+			branch(d)
+			d.a.doc.ed.Focus()
+			d.settle()
+		}, func(d *gitDemo) string { return d.a.doc.ed.Doc.Blocks[0].Text() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newGitDemo(t)
+			d.tt.Resize(1360, 820)
+			d.changes(2)
+			d.show()
+			tc.open(d)
+			d.tt.Type("abcd")
+			d.tt.Key(0, ui.KeyLeft)
+			d.settle()
+			d.tt.SetDark(true)
+			d.settle()
+			d.tt.Type("X")
+			d.settle()
+			if got := tc.text(d); !strings.Contains(got, "abcXd") {
+				t.Errorf("typed abcd, went back one, turned dark and typed X: %q", got)
+			}
+		})
+	}
+}

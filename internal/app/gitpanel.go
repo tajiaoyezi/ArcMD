@@ -179,13 +179,15 @@ type gitPanelState struct {
 	drafts                map[string]gitDraft
 	allFiles              bool
 
-	branchOpen bool
-	branchName string
-	question   *gitQuestion
-	from       ui.Element // what the question points to
-	asker      string     // the version whose button asked it
-	branchBtn  ui.Element
-	message    ui.Element
+	branchOpen  bool
+	branchFocus bool // the name of the new branch takes the keys
+	branchName  string
+	question    *gitQuestion
+	from        ui.Element // what the question points to
+	asker       string     // the version whose button asked it
+	branchBtn   ui.Element
+	message     ui.Element
+	fields      map[string]gitField // as they were built last
 
 	remote gitRemoteModalState
 	saves  sync.Map // the *gitSaved of each space
@@ -302,6 +304,7 @@ func (p *gitPanelState) ensure() {
 		p.drafts, p.checked = map[string]gitDraft{}, map[string]time.Time{}
 		p.running, p.missed, p.awayPins = map[string]int{}, map[string][]string{}, map[string]string{}
 		p.away = map[string]gitAway{}
+		p.fields = map[string]gitField{}
 	}
 }
 
@@ -421,6 +424,7 @@ func (a *App) leaveGitSpace(next string) {
 	p.reading, p.again, p.whole = 0, false, false
 	p.stale, p.look, p.after = time.Time{}, p.open, nil
 	p.branchOpen, p.branchName, p.question = false, "", nil
+	p.fields = map[string]gitField{} // the caret was in another text
 	for _, fn := range leaving {
 		fn()
 	}
@@ -2081,7 +2085,8 @@ func (a *App) gitCreateBranch() {
 }
 
 func (a *App) openBranchCard() {
-	a.gitPanel.branchOpen, a.gitPanel.branchName = true, ""
+	p := &a.gitPanel
+	p.branchOpen, p.branchFocus, p.branchName = true, true, ""
 	a.modelChanged()
 }
 

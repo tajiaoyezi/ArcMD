@@ -479,8 +479,7 @@ func (r *docReview) frame(now bool, width, height float32) ui.Element {
 	if !now {
 		return box.Style(s.Opacity(.55))
 	}
-	ok := stripColors(ui.Untrack(func() bool { return ui.Current().Theme().Dark })).ok
-	return box.Style(s.Shadow(s.BoxShadow{Spread: 2, Color: ok}))
+	return box.Style(s.Shadow(s.BoxShadow{Spread: 2, Color: stripTones.ok}))
 }
 
 // drawing is a formula or a diagram in an editor of its own. block is where

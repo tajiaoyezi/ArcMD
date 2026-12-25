@@ -186,7 +186,6 @@ func (a *App) documentStrip(doc func() *document) {
 }
 
 func (a *App) stripRow(doc func() *document, strip func() docStrip, fx *gitFX) {
-	dark := func() bool { return ui.Current().Theme().Dark }
 	tone := func() stripTone { return strip().tone }
 	// What does not fit goes to a second line, at its end. The steps stand
 	// with the buttons, but right after the text when that counts them.
@@ -196,12 +195,11 @@ func (a *App) stripRow(doc func() *document, strip func() docStrip, fx *gitFX) {
 		s.Wrap(true), s.Justify(s.End), s.Align(s.Center), s.Gap(8), s.MinHeight(47), s.Padding(8, 16), s.NoShrink(true),
 		s.FontSize(13), s.BorderWidth(0, 0, 1, 0),
 		s.Dynamic(func() s.Attr {
-			pal := stripColors(dark())
 			switch tone() {
 			case stripWarn:
-				return s.Of(s.Background(pal.warnFill), s.BorderColor(s.Transparent))
+				return s.Of(s.Background(stripTones.warnFill), s.BorderColor(s.Transparent))
 			case stripFailed:
-				return s.Of(s.Background(pal.failedFill), s.BorderColor(s.Transparent))
+				return s.Of(s.Background(stripTones.failedFill), s.BorderColor(s.Transparent))
 			default:
 				return s.Of(s.Background(s.Palette.Background), s.BorderColor(s.Palette.Border.Alpha(.7)))
 			}
@@ -229,21 +227,18 @@ func (a *App) stripRow(doc func() *document, strip func() docStrip, fx *gitFX) {
 					if m.icon == nil {
 						return
 					}
-					ui.Icon(m.icon).Style(s.FontSize(16), s.NoShrink(true), s.AlignSelf(s.Start), s.MarginTop(7), s.TextColor(func() s.Color {
-						pal := stripColors(dark())
-						switch m.tone {
-						case stripWarn:
-							return pal.warn
-						case stripOK:
-							return pal.ok
-						case stripFailed:
-							return pal.failed
-						case stripGone:
-							return pal.removed
-						default:
-							return s.Palette.TextMuted
-						}
-					}), comes(0, 0, 0))
+					ink := s.Palette.TextMuted
+					switch m.tone {
+					case stripWarn:
+						ink = stripTones.warn
+					case stripOK:
+						ink = stripTones.ok
+					case stripFailed:
+						ink = stripTones.failed
+					case stripGone:
+						ink = stripTones.removed
+					}
+					ui.Icon(m.icon).Style(s.FontSize(16), s.NoShrink(true), s.AlignSelf(s.Start), s.MarginTop(7), s.TextColor(ink), comes(0, 0, 0))
 				})
 				type words struct {
 					text           string
@@ -258,10 +253,10 @@ func (a *App) stripRow(doc func() *document, strip func() docStrip, fx *gitFX) {
 							}
 						}
 						if w.added > 0 {
-							ui.Text(fmt.Sprintf(" +%d", w.added)).Style(s.FontWeight(600), s.TextColor(func() s.Color { return stripColors(dark()).added }))
+							ui.Text(fmt.Sprintf(" +%d", w.added)).Style(s.FontWeight(600), s.TextColor(stripTones.added))
 						}
 						if w.removed > 0 {
-							ui.Text(fmt.Sprintf(" −%d", w.removed)).Style(s.FontWeight(600), s.TextColor(func() s.Color { return stripColors(dark()).removed }))
+							ui.Text(fmt.Sprintf(" −%d", w.removed)).Style(s.FontWeight(600), s.TextColor(stripTones.removed))
 						}
 					}).Style(s.Shrink(1), s.MinWidth(0), s.Padding(5, 0), s.FixedLineHeight(20), comes(1, 0, 4))
 				})
