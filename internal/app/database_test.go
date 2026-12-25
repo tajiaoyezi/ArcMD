@@ -2822,3 +2822,56 @@ func TestLinkBackTakesTurns(t *testing.T) {
 		}
 	}
 }
+
+// What the user has just written into the page of a record stays when they
+// change a cell of that record in the database beside it.
+func TestCellKeepsTheRestOfAnOpenPage(t *testing.T) {
+	const rel = "Tasks/b.md"
+	for name, noAutosave := range map[string]bool{"autosave": false, "no autosave": true} {
+		t.Run(name, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			tt.Resize(2400, 900)
+			a.prefs.NoAutosave = noAutosave
+			sp := a.state.ActiveSpace()
+			_, dbRel := seedAppDatabase(t, a, "Tasks")
+			writeSpaceFiles(t, sp, map[string]string{rel: otherTask})
+			a.refreshTree()
+			a.open(dbRel)
+			settle(tt)
+			a.openSplit(sp, rel, false, false)
+			settle(tt)
+			page := a.residentDocument(sp.ID, rel)
+			row, ok := tt.Find("Beta")
+			if !ok || page == nil {
+				t.Fatal("the database and the page are not open")
+			}
+
+			page.ed.Focus()
+			page.ed.Engine.SetFrontmatter(strings.Replace(page.ed.Doc.Frontmatter, "score: 7", "score: 8", 1))
+			title := page.ed.Doc.Blocks[0]
+			page.ed.Engine.ReplaceBlockRuns(title.ID, []model.Run{{Text: "Beta, written"}}, page.ed.Engine.Anchor, page.ed.Engine.Caret, page.ed.Engine.Typing, page.ed.Engine.Explicit)
+			for _, el := range tt.AccessAll() {
+				if el.Role == ui.RoleCheckBox && el.Bounds.Y < row.Y+row.H && el.Bounds.Y+el.Bounds.H > row.Y {
+					tt.ClickAt(el.Bounds.Center())
+					break
+				}
+			}
+			settle(tt)
+			if !a.flush() {
+				t.Fatal("not saved")
+			}
+			text, err := vault.Read(sp.Root, rel)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{"done: true", "score: 8", "# Beta, written"} {
+				if !strings.Contains(text, want) || !strings.Contains(page.text(), want) {
+					t.Errorf("%q is missing in\n%s\nor in\n%s", want, text, page.text())
+				}
+			}
+			if !tt.HasText("Beta, written") {
+				t.Errorf("the table does not show the new title: %v", tt.Texts())
+			}
+		})
+	}
+}

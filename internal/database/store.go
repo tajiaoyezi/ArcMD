@@ -54,7 +54,8 @@ type Store struct {
 	relationResolver  RelationResolver
 	relationSyncer    RelationSyncer
 	guard             RecordGuard
-	refused           []*Record // which the running operation left as they are
+	refused           []*Record                   // which the running operation left as they are
+	entered           map[*Record]map[string]bool // the properties whose values are not in the documents yet
 	revision          uint64
 	revisionListeners map[uint64]func(uint64)
 	nextListener      uint64
@@ -99,6 +100,7 @@ func NewStore(spaceRoot, dbRel string, db *Database) *Store {
 		byPath:     make(map[string]*Record),
 		fileCache:  make(map[string]fileStatCacheEntry),
 		extCache:   make(map[string]extDBCacheEntry),
+		entered:    make(map[*Record]map[string]bool),
 		revision:   1,
 		history:    &History{},
 		queryCache: make(map[queryCacheKey]*QueryResult),
@@ -452,6 +454,7 @@ func (s *Store) Refresh(live []LiveDoc) (bool, error) {
 	}
 
 	s.fileCache = nextFileCache
+	clear(s.entered) // the records are as their documents again
 	if !changed {
 		return false, nil
 	}
@@ -761,6 +764,9 @@ func (s *Store) applyCellDeltasLocked(deltas []cellDelta, redo bool) []string {
 		}
 		if rec.Path != "" {
 			delete(s.fileCache, rec.Path)
+			if !readOnly {
+				s.enterLocked(rec, d.propID)
+			}
 			if !readOnly && !seenPath[rec.Path] {
 				seenPath[rec.Path] = true
 				paths = append(paths, rec.Path)
@@ -1037,59 +1043,75 @@ func (s *Store) DeleteRecord(recordID string) (backingPath string, err error) {
 	return backingPath, nil
 }
 
-// FlushRecord writes recordID's current property values back into its backing
-// .md file's YAML frontmatter while leaving the document body untouched.
-func (s *Store) FlushRecord(recordID string) error {
-	s.mu.RLock()
+// Edits are the values that were entered into a record and are not in its
+// document yet.
+type Edits struct {
+	Title   string // "" where it stays
+	schema  []Property
+	props   map[string]Value
+	entered []string
+}
+
+// Apply writes the values into the frontmatter of the document. The others in
+// it stay as they are.
+func (e Edits) Apply(fm *FrontmatterDoc) { WritePropsToFrontmatter(e.schema, fm, e.props) }
+
+// TakeEdits returns the edits of recordID for the caller to write into the
+// document. The store does not hold them after that.
+func (s *Store) TakeEdits(recordID string) Edits {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	rec := s.byID[recordID]
+	if len(s.entered[rec]) == 0 {
+		return Edits{}
+	}
+	edits := Edits{props: map[string]Value{}}
+	for _, prop := range s.db.Properties {
+		switch {
+		case !s.entered[rec][prop.ID]:
+			continue
+		case prop.Type == PropTitle:
+			edits.Title = rec.Title
+		default:
+			edits.schema = append(edits.schema, prop.Clone())
+			edits.props[prop.ID] = rec.Props[prop.ID].Clone()
+		}
+		edits.entered = append(edits.entered, prop.ID)
+	}
+	delete(s.entered, rec)
+	return edits
+}
+
+func (s *Store) enterLocked(rec *Record, propIDs ...string) {
+	if s.entered[rec] == nil {
+		s.entered[rec] = map[string]bool{}
+	}
+	for _, id := range propIDs {
+		s.entered[rec][id] = true
+	}
+}
+
+// FlushRecord writes what was entered into recordID into its backing .md file.
+// The rest of the file stays: others may have written it since it was read,
+// which Refresh shows then.
+func (s *Store) FlushRecord(recordID string) error {
+	rec := s.Record(recordID)
 	if rec == nil {
-		s.mu.RUnlock()
 		return fmt.Errorf("database: record %q not found", recordID)
 	}
-	if s.isInlineLocked() || rec.Path == "" {
-		s.mu.RUnlock()
+	edits := s.TakeEdits(recordID)
+	if len(edits.entered) == 0 {
 		return nil
 	}
-	rel := rec.Path
-	recTitle := rec.Title
-	props := make(map[string]Value, len(rec.Props))
-	for k, v := range rec.Props {
-		props[k] = v.Clone()
-	}
-	schema := make([]Property, len(s.db.Properties))
-	for i, p := range s.db.Properties {
-		schema[i] = p.Clone()
-	}
-	schemaSig := s.schemaSigLocked()
-	s.mu.RUnlock()
-
-	changed, err := vault.Rewrite(s.spaceRoot, rel, func(text string) (string, error) {
-		updated := ApplyFrontmatter(text, func(fm *FrontmatterDoc) {
-			WritePropsToFrontmatter(schema, fm, props)
-		})
-		return syncMarkdownH1(updated, rel, recTitle), nil
+	_, err := vault.Rewrite(s.spaceRoot, rec.Path, func(text string) (string, error) {
+		return syncMarkdownH1(ApplyFrontmatter(text, edits.Apply), rec.Path, edits.Title), nil
 	})
-	if err != nil || !changed {
-		return err
+	if err != nil {
+		s.mu.Lock()
+		s.enterLocked(rec, edits.entered...)
+		s.mu.Unlock()
 	}
-
-	if full, rerr := vault.Resolve(s.spaceRoot, rel); rerr == nil {
-		if fi, serr := os.Stat(full); serr == nil {
-			s.mu.Lock()
-			if cur := s.byPath[rel]; cur != nil {
-				cur.FileSize = fi.Size()
-				cur.ModTime = fi.ModTime()
-				s.fileCache[rel] = fileStatCacheEntry{
-					size:      fi.Size(),
-					modTime:   fi.ModTime(),
-					schemaSig: schemaSig,
-					record:    cur,
-				}
-			}
-			s.mu.Unlock()
-		}
-	}
-	return nil
+	return err
 }
 
 // InvalidateComputed clears cached external relation targets and forces computed

@@ -2,6 +2,7 @@ package database
 
 import (
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -1065,5 +1066,106 @@ func TestDatabaseTakesTurns(t *testing.T) {
 				t.Fatalf("round %d: %s lacks %q or %q: %v\n%s", i, change.rel, change.want[0], change.want[1], err, text)
 			}
 		}
+	}
+}
+
+// The sync or Git may have written a document since the database read it. Only
+// what the user enters into the table goes there then.
+func TestFlushRecordKeepsTheRest(t *testing.T) {
+	const (
+		rel    = "Plan/alpha.md"
+		synced = "---\nstatus: 已完成\nowner: Bob\ndate: 2026-12-24\ndate_end: 2026-12-26\n---\n\n# Synced\n\nSynced body.\n"
+	)
+	for _, c := range []struct {
+		prop     string
+		to       Value
+		old, new string // what changes in the document
+	}{
+		{"prop_status", TextValue("进行中"), "已完成", "进行中"},
+		{"p_owner", TextValue("Carol"), "Bob", "Carol"},
+		{"p_owner", EmptyValue(), "owner: Bob\n", ""},
+		{"prop_date", DateRangeValue("2026-12-31", "", false), "2026-12-24\ndate_end: 2026-12-26", "2026-12-31"},
+		{"prop_title", TextValue("Entered"), "# Synced", "# Entered"},
+	} {
+		t.Run(c.prop+c.new, func(t *testing.T) {
+			root := t.TempDir()
+			write := func(rel, text string) {
+				t.Helper()
+				if err := vault.Write(root, rel, text); err != nil {
+					t.Fatal(err)
+				}
+			}
+			db := NewDefault("Plan", SourceConfig{Type: SourceFolder})
+			db.Properties = append(db.Properties, Property{ID: "p_owner", Key: "owner", Name: "Owner", Type: PropText})
+			text, err := EncodeDatabaseMarkdown(db, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			write("Plan.db.md", text)
+			write(rel, "---\nstatus: 未开始\nowner: Alice\n---\n\n# Alpha\n\nBody.\n")
+			st, err := Open(root, "Plan.db.md", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			was := st.RecordByPath(rel).Clone()
+			title := *st.Database().TitleProperty()
+
+			// check writes what the table has and looks at the document and at
+			// the table, which have the synced values but for the one property.
+			check := func(val Value) string {
+				t.Helper()
+				if err := st.FlushRecord(rel); err != nil {
+					t.Fatal(err)
+				}
+				text, err := vault.Read(root, rel)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := st.Refresh(nil); err != nil {
+					t.Fatal(err)
+				}
+				want := ExtractRecordFromMarkdown(db.Properties, rel, synced, time.Time{}, time.Time{})
+				if c.prop == title.ID {
+					want.Title = val.Text
+				} else if delete(want.Props, c.prop); !val.IsEmpty() {
+					want.Props[c.prop] = val
+				}
+				for where, got := range map[string]*Record{
+					"document": ExtractRecordFromMarkdown(db.Properties, rel, text, time.Time{}, time.Time{}),
+					"table":    st.RecordByPath(rel),
+				} {
+					if got.Title != want.Title || got.Excerpt != want.Excerpt || !maps.EqualFunc(got.Props, want.Props, Value.Equal) {
+						t.Fatalf("the %s has %q %q %v, not %q %q %v", where, got.Title, got.Excerpt, got.Props, want.Title, want.Excerpt, want.Props)
+					}
+				}
+				return text
+			}
+
+			write(rel, synced)
+			if _, err := st.SetCell(rel, c.prop, c.to); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := check(c.to), strings.Replace(synced, c.old, c.new, 1); got != want {
+				t.Fatalf("the document is\n%s\nnot\n%s", got, want)
+			}
+
+			write(rel, synced)
+			if _, ok := st.Undo(); !ok {
+				t.Fatal("there is nothing to undo")
+			}
+			val := was.Props[c.prop]
+			if c.prop == title.ID {
+				val = TextValue(was.Title)
+			}
+			check(val)
+
+			write(rel, synced)
+			if err := st.FlushRecord(rel); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := vault.Read(root, rel); err != nil || got != synced {
+				t.Fatalf("writing nothing new changed the document: %v\n%s", err, got)
+			}
+		})
 	}
 }

@@ -406,11 +406,6 @@ func (a *App) flushDatabaseEditsToDocs(sp *space.Space, dbDoc *document, store *
 	if dbDoc != nil {
 		dbDoc.dbDirtySnapshot = true
 	}
-	db := store.Database()
-	var schema []database.Property
-	if db != nil {
-		schema = db.Properties
-	}
 	for _, rel := range affectedPaths {
 		rel = filepath.ToSlash(rel)
 		rec := store.RecordByPath(rel)
@@ -426,16 +421,17 @@ func (a *App) flushDatabaseEditsToDocs(sp *space.Space, dbDoc *document, store *
 				} else {
 					fm = &database.FrontmatterDoc{}
 				}
-				database.WritePropsToFrontmatter(schema, fm, rec.Props)
+				edits := store.TakeEdits(rec.ID)
+				edits.Apply(fm)
 				res.ed.Engine.SetFrontmatter(fm.Format())
 
-				if rec.Title != "" && len(res.ed.Doc.Blocks) > 0 &&
+				if edits.Title != "" && len(res.ed.Doc.Blocks) > 0 &&
 					res.ed.Doc.Blocks[0].Kind == "heading" &&
 					res.ed.Doc.Blocks[0].Level == 1 &&
-					res.ed.Doc.Blocks[0].Text() != rec.Title {
+					res.ed.Doc.Blocks[0].Text() != edits.Title {
 					blk := res.ed.Doc.Blocks[0]
 					anchor, caret := res.ed.Engine.Anchor, res.ed.Engine.Caret
-					res.ed.Engine.ReplaceBlockRuns(blk.ID, []model.Run{{Text: rec.Title}}, anchor, caret, res.ed.Engine.Typing, res.ed.Engine.Explicit)
+					res.ed.Engine.ReplaceBlockRuns(blk.ID, []model.Run{{Text: edits.Title}}, anchor, caret, res.ed.Engine.Typing, res.ed.Engine.Explicit)
 				}
 				if (a.autosaveEnabled() || !wasDirty) && !res.ed.Composing() {
 					_ = res.write(false)
