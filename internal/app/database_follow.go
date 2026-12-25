@@ -290,21 +290,26 @@ func (a *App) followRecordLinks(m *databaseMove) (wrote bool) {
 		})
 	}
 	var folders []string // of records that may relate to those that moved
+	keys := map[string]bool{}
 	for _, f := range m.databases {
-		if f.db.Source.Type != database.SourceInline && slices.ContainsFunc(f.db.Properties, func(p database.Property) bool {
+		if f.db.Source.Type == database.SourceInline {
+			continue
+		}
+		for _, p := range f.db.Properties {
 			if p.Type != database.PropRelation || p.Relation == nil {
-				return false
+				continue
 			}
 			i := slices.IndexFunc(m.databases, func(o *databaseInMove) bool {
 				target := p.Relation.TargetDB
 				return target == "" && o == f || target != "" && (target == o.rel || target == o.db.ID || target == o.db.Title || target+vault.ExtDatabase == o.rel)
 			})
-			return i < 0 || touched(m.databases[i])
-		}) {
-			folders = append(folders, f.dir)
+			if i < 0 || touched(m.databases[i]) {
+				folders = append(folders, f.dir)
+				keys[p.Key] = true
+			}
 		}
 	}
-	follow := func(source string) string { return database.FollowLinks(source, m.names) }
+	follow := func(source string) string { return database.FollowLinks(source, m.names, keys) }
 	names := func(source string) bool { return follow(source) != source }
 	inner := func(frontmatter string) string {
 		const open, end = "---\n", "\n---\n"
@@ -379,7 +384,7 @@ func (a *App) writeDatabasesInMove(m *databaseMove) (wrote bool) {
 				return "", err
 			}
 			db.Follow(f.was, m.names)
-			store := database.NewStore(m.root, f.rel, db)
+			store := database.NewStoreOf(text, m.root, f.rel, db)
 			if _, err := store.Refresh(records); err != nil {
 				return "", err
 			}

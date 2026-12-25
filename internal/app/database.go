@@ -100,7 +100,7 @@ func openDatabaseDocument(sp *space.Space, rel, text string) *document {
 		db = database.NewDefault(vault.Title(rel), database.SourceConfig{Type: database.SourceFolder})
 	}
 	spaceRoot, dbRel := databaseSpaceRoot(sp, rel)
-	store := database.NewStore(spaceRoot, dbRel, db)
+	store := database.NewStoreOf(text, spaceRoot, dbRel, db)
 	if d.loadErr == nil && spaceRoot != "" {
 		if _, rerr := store.Refresh(nil); rerr != nil {
 			d.saveErr = rerr
@@ -405,11 +405,6 @@ func (a *App) flushDatabaseEditsToDocs(sp *space.Space, dbDoc *document, store *
 	if dbDoc != nil {
 		dbDoc.dbDirtySnapshot = true
 	}
-	db := store.Database()
-	var schema []database.Property
-	if db != nil {
-		schema = db.Properties
-	}
 	for _, rel := range affectedPaths {
 		rel = filepath.ToSlash(rel)
 		rec := store.RecordByPath(rel)
@@ -425,16 +420,17 @@ func (a *App) flushDatabaseEditsToDocs(sp *space.Space, dbDoc *document, store *
 				} else {
 					fm = &database.FrontmatterDoc{}
 				}
-				database.WritePropsToFrontmatter(schema, fm, rec.Props)
+				edits := store.TakeEdits(rec.ID)
+				edits.Apply(fm)
 				res.ed.Engine.SetFrontmatter(fm.Format())
 
-				if rec.Title != "" && len(res.ed.Doc.Blocks) > 0 &&
+				if edits.Title != "" && len(res.ed.Doc.Blocks) > 0 &&
 					res.ed.Doc.Blocks[0].Kind == "heading" &&
 					res.ed.Doc.Blocks[0].Level == 1 &&
-					res.ed.Doc.Blocks[0].Text() != rec.Title {
+					res.ed.Doc.Blocks[0].Text() != edits.Title {
 					blk := res.ed.Doc.Blocks[0]
 					anchor, caret := res.ed.Engine.Anchor, res.ed.Engine.Caret
-					res.ed.Engine.ReplaceBlockRuns(blk.ID, []model.Run{{Text: rec.Title}}, anchor, caret, res.ed.Engine.Typing, res.ed.Engine.Explicit)
+					res.ed.Engine.ReplaceBlockRuns(blk.ID, []model.Run{{Text: edits.Title}}, anchor, caret, res.ed.Engine.Typing, res.ed.Engine.Explicit)
 				}
 				if (a.autosaveEnabled() || !wasDirty) && !res.ed.Composing() {
 					_ = res.write(false)
@@ -1576,7 +1572,7 @@ func (a *App) owningDatabaseFor(d *document) (*database.Store, string, *document
 			continue
 		}
 		spaceRoot, dbRel := databaseSpaceRoot(d.space, cand)
-		store := database.NewStore(spaceRoot, dbRel, db)
+		store := database.NewStoreOf(raw, spaceRoot, dbRel, db)
 		srcDir := store.ResolveSourceDir()
 		if db.Source.Type != database.SourceSpace && srcDir != "" && !strings.HasPrefix(rel, srcDir+"/") {
 			continue

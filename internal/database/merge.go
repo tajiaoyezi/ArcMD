@@ -55,7 +55,7 @@ func MergeTexts(base, local, remote string) (_, _, _ string, ok bool) {
 		text := withDescription(withHeading(texts[i], here.Title), said[i], here.Description)
 		texts[i] = withSchema(withPage(text, &Database{}), withCommas(oneLineValues(schema), true))
 	}
-	return withSnapshotOf(texts[0], local), texts[1], withSnapshotOf(texts[2], local), true
+	return withSpanOf(texts[0], local, snapshotSpan), texts[1], withSpanOf(texts[2], local, snapshotSpan), true
 }
 
 // fit reports whether there is a database with all that a and b have, as the
@@ -171,22 +171,6 @@ func oneLineValues(schema string) string {
 	return strings.Join(out, "\n")
 }
 
-// withHeading returns text with title in its first heading.
-func withHeading(text, title string) string {
-	_, body, _, _ := SplitFrontmatter(text)
-	at, was := findFirstH1Line(body)
-	if was == "" || was == title || title == "" {
-		return text
-	}
-	lines := strings.Split(body, "\n")
-	end := ""
-	if strings.HasSuffix(lines[at], "\r") {
-		end = "\r"
-	}
-	lines[at] = "# " + title + end
-	return strings.TrimSuffix(text, body) + strings.Join(lines, "\n")
-}
-
 // withDescription returns text with now between its heading and its schema,
 // where was stands there as EncodeDatabaseMarkdown writes it. Anything else
 // was written there by hand and stays.
@@ -210,11 +194,6 @@ func withDescription(text, was, now string) string {
 		between += now + "\n\n"
 	}
 	return strings.TrimSuffix(text, body) + body[:from] + strings.ReplaceAll(between, "\n", le) + body[schema:]
-}
-
-// withPage returns text with the icon and the cover of db in its YAML.
-func withPage(text string, db *Database) string {
-	return ApplyFrontmatter(text, func(fm *FrontmatterDoc) { setPage(fm, db) })
 }
 
 // merger makes what is decided alike in three versions of a database.

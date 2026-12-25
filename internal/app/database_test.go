@@ -2921,3 +2921,171 @@ func TestLinkBackTakesTurns(t *testing.T) {
 		}
 	}
 }
+
+// What the user has just written into the page of a record stays when they
+// change a cell of that record in the database beside it.
+func TestCellKeepsTheRestOfAnOpenPage(t *testing.T) {
+	const rel = "Tasks/b.md"
+	for name, noAutosave := range map[string]bool{"autosave": false, "no autosave": true} {
+		t.Run(name, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			tt.Resize(2400, 900)
+			a.prefs.NoAutosave = noAutosave
+			sp := a.state.ActiveSpace()
+			_, dbRel := seedAppDatabase(t, a, "Tasks")
+			writeSpaceFiles(t, sp, map[string]string{rel: otherTask})
+			a.refreshTree()
+			a.open(dbRel)
+			settle(tt)
+			a.openSplit(sp, rel, false, false)
+			settle(tt)
+			page := a.residentDocument(sp.ID, rel)
+			row, ok := tt.Find("Beta")
+			if !ok || page == nil {
+				t.Fatal("the database and the page are not open")
+			}
+
+			page.ed.Focus()
+			page.ed.Engine.SetFrontmatter(strings.Replace(page.ed.Doc.Frontmatter, "score: 7", "score: 8", 1))
+			title := page.ed.Doc.Blocks[0]
+			page.ed.Engine.ReplaceBlockRuns(title.ID, []model.Run{{Text: "Beta, written"}}, page.ed.Engine.Anchor, page.ed.Engine.Caret, page.ed.Engine.Typing, page.ed.Engine.Explicit)
+			for _, el := range tt.AccessAll() {
+				if el.Role == ui.RoleCheckBox && el.Bounds.Y < row.Y+row.H && el.Bounds.Y+el.Bounds.H > row.Y {
+					tt.ClickAt(el.Bounds.Center())
+					break
+				}
+			}
+			settle(tt)
+			if !a.flush() {
+				t.Fatal("not saved")
+			}
+			text, err := vault.Read(sp.Root, rel)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{"done: true", "score: 8", "# Beta, written"} {
+				if !strings.Contains(text, want) || !strings.Contains(page.text(), want) {
+					t.Errorf("%q is missing in\n%s\nor in\n%s", want, text, page.text())
+				}
+			}
+			if !tt.HasText("Beta, written") {
+				t.Errorf("the table does not show the new title: %v", tt.Texts())
+			}
+		})
+	}
+}
+
+// Whatever writes the file of a database leaves there what others wrote into
+// it: YAML of their own, a note under the heading, a chapter under the table.
+func TestDatabaseFileKeepsWhatOthersWrote(t *testing.T) {
+	const (
+		rel  = "Tasks.db.md"
+		page = "Tasks/a.md"
+	)
+	by := func(text, who string) string {
+		return "---\naliases: [" + who + "]\n---\n\n" + strings.Replace(text, "\n\n", "\n\nNoted by "+who+".\n\n", 1) + "\n## Below\n\nWritten by " + who + ".\n"
+	}
+	add := func(t *testing.T, a *App, st *database.Store) {
+		t.Helper()
+		if err := st.AddProperty(database.Property{ID: "p_new", Key: "new", Name: "New", Type: database.PropText}); err != nil {
+			t.Fatal(err)
+		}
+		a.syncDatabaseEditsToDocs(a.state.ActiveSpace(), nil, st, nil)
+	}
+	for name, change := range map[string]func(t *testing.T, a *App, tt *ui.Tester) (rel, who string){
+		"open": func(t *testing.T, a *App, tt *ui.Tester) (string, string) {
+			a.open(rel)
+			add(t, a, a.doc.dbView.Store)
+			if err := a.doc.write(false); err != nil {
+				t.Fatal(err)
+			}
+			return rel, "Mia"
+		},
+		"autosave": func(t *testing.T, a *App, tt *ui.Tester) (string, string) {
+			a.open(rel)
+			tt.Frame()
+			add(t, a, a.doc.dbView.Store)
+			d := a.doc
+			d.startAsyncDatabaseAutosave(func(func()) {})
+			d.waitAsyncSave()
+			return rel, "Mia"
+		},
+		"embedded": func(t *testing.T, a *App, tt *ui.Tester) (string, string) {
+			a.open(page)
+			st, _, _, err := a.loadDatabaseFor(a.doc, rel)
+			if err != nil {
+				t.Fatal(err)
+			}
+			add(t, a, st)
+			return rel, "Mia"
+		},
+		"of a page": func(t *testing.T, a *App, tt *ui.Tester) (string, string) {
+			a.open(page)
+			st, _, _ := a.owningDatabaseFor(a.doc)
+			add(t, a, st)
+			return rel, "Mia"
+		},
+		"relation": func(t *testing.T, a *App, tt *ui.Tester) (string, string) {
+			host := &appRelationHost{app: a, sp: a.state.ActiveSpace()}
+			if _, err := host.SyncExternalRelation(a.state.ActiveSpace().Root, rel, "p_plan", "Plan/a", []string{"Record a"}, nil); err != nil {
+				t.Fatal(err)
+			}
+			return rel, "Mia"
+		},
+		"command": func(t *testing.T, a *App, tt *ui.Tester) (string, string) {
+			if _, err := a.ctlDatabaseRecords([]byte(`{"path":"Tasks.db.md","op":"update","record":"Record a","title":"Renamed"}`)); err != nil {
+				t.Fatal(err)
+			}
+			return rel, "Mia"
+		},
+		"moved": func(t *testing.T, a *App, tt *ui.Tester) (string, string) {
+			a.moveInto(rel, "Journal")
+			return "Journal/" + rel, "Mia"
+		},
+		"merged": func(t *testing.T, a *App, tt *ui.Tester) (string, string) {
+			a.open(rel)
+			if err := a.doc.saveMerged(strings.ReplaceAll(a.doc.diskText, "Mia", "Both")); err != nil {
+				t.Fatal(err)
+			}
+			return rel, "Both"
+		},
+		"restored": func(t *testing.T, a *App, tt *ui.Tester) (string, string) {
+			a.open(rel)
+			d := a.doc
+			d.recordVersion(strings.ReplaceAll(d.diskText, "Mia", "Ann"))
+			a.openVersions()
+			for i := range a.versions.versions {
+				if a.selectVersion(i); strings.Contains(a.versions.dbText, "Ann") {
+					a.restoreVersion()
+					return rel, "Ann"
+				}
+			}
+			t.Fatal("no version of Ann")
+			return "", ""
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			sp := a.state.ActiveSpace()
+			db, _ := seedAppDatabase(t, a, "Tasks")
+			db.Properties = append(db.Properties, database.Property{ID: "p_plan", Key: "plan", Name: "Plan", Type: database.PropRelation, Relation: &database.RelationConfig{TargetDB: "Plan.db.md"}})
+			writeSpaceFiles(t, sp, map[string]string{rel: by(encodedDatabase(t, "", db), "Mia"), page: "# Record a\n"})
+			a.refreshTree()
+			rel, who := change(t, a, tt)
+			text, err := vault.Read(sp.Root, rel)
+			if err != nil {
+				t.Fatal(err)
+			}
+			now, err := database.DecodeDatabaseMarkdown(text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := by("# Tasks\n\n", who); !strings.HasPrefix(text, want[:strings.Index(want, "\n## Below")]) || !strings.HasSuffix(text, want[strings.Index(want, "\n## Below"):]) {
+				t.Errorf("the file has\n%s", text)
+			}
+			if strings.Count(text, "Noted by") != 1 || !strings.Contains(database.SnapshotMarkdown(text), "| ") || now.Title != "Tasks" {
+				t.Errorf("the file has\n%s", text)
+			}
+		})
+	}
+}

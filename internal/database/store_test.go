@@ -2,6 +2,7 @@ package database
 
 import (
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -1123,5 +1124,240 @@ func TestDatabaseTakesTurns(t *testing.T) {
 				t.Fatalf("round %d: %s lacks %q or %q: %v\n%s", i, change.rel, change.want[0], change.want[1], err, text)
 			}
 		}
+	}
+}
+
+// The sync or Git may have written a document since the database read it. Only
+// what the user enters into the table goes there then.
+func TestFlushRecordKeepsTheRest(t *testing.T) {
+	const (
+		rel    = "Plan/alpha.md"
+		synced = "---\nstatus: 已完成\nowner: Bob\ndate: 2026-12-24\ndate_end: 2026-12-26\n---\n\n# Synced\n\nSynced body.\n"
+	)
+	for _, c := range []struct {
+		prop     string
+		to       Value
+		old, new string // what changes in the document
+	}{
+		{"prop_status", TextValue("进行中"), "已完成", "进行中"},
+		{"p_owner", TextValue("Carol"), "Bob", "Carol"},
+		{"p_owner", EmptyValue(), "owner: Bob\n", ""},
+		{"prop_date", DateRangeValue("2026-12-31", "", false), "2026-12-24\ndate_end: 2026-12-26", "2026-12-31"},
+		{"prop_title", TextValue("Entered"), "# Synced", "# Entered"},
+	} {
+		t.Run(c.prop+c.new, func(t *testing.T) {
+			root := t.TempDir()
+			write := func(rel, text string) {
+				t.Helper()
+				if err := vault.Write(root, rel, text); err != nil {
+					t.Fatal(err)
+				}
+			}
+			db := NewDefault("Plan", SourceConfig{Type: SourceFolder})
+			db.Properties = append(db.Properties, Property{ID: "p_owner", Key: "owner", Name: "Owner", Type: PropText})
+			text, err := EncodeDatabaseMarkdown(db, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			write("Plan.db.md", text)
+			write(rel, "---\nstatus: 未开始\nowner: Alice\n---\n\n# Alpha\n\nBody.\n")
+			st, err := Open(root, "Plan.db.md", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			was := st.RecordByPath(rel).Clone()
+			title := *st.Database().TitleProperty()
+
+			// check writes what the table has and looks at the document and at
+			// the table, which have the synced values but for the one property.
+			check := func(val Value) string {
+				t.Helper()
+				if err := st.FlushRecord(rel); err != nil {
+					t.Fatal(err)
+				}
+				text, err := vault.Read(root, rel)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := st.Refresh(nil); err != nil {
+					t.Fatal(err)
+				}
+				want := ExtractRecordFromMarkdown(db.Properties, rel, synced, time.Time{}, time.Time{})
+				if c.prop == title.ID {
+					want.Title = val.Text
+				} else if delete(want.Props, c.prop); !val.IsEmpty() {
+					want.Props[c.prop] = val
+				}
+				for where, got := range map[string]*Record{
+					"document": ExtractRecordFromMarkdown(db.Properties, rel, text, time.Time{}, time.Time{}),
+					"table":    st.RecordByPath(rel),
+				} {
+					if got.Title != want.Title || got.Excerpt != want.Excerpt || !maps.EqualFunc(got.Props, want.Props, Value.Equal) {
+						t.Fatalf("the %s has %q %q %v, not %q %q %v", where, got.Title, got.Excerpt, got.Props, want.Title, want.Excerpt, want.Props)
+					}
+				}
+				return text
+			}
+
+			write(rel, synced)
+			if _, err := st.SetCell(rel, c.prop, c.to); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := check(c.to), strings.Replace(synced, c.old, c.new, 1); got != want {
+				t.Fatalf("the document is\n%s\nnot\n%s", got, want)
+			}
+
+			write(rel, synced)
+			if _, ok := st.Undo(); !ok {
+				t.Fatal("there is nothing to undo")
+			}
+			val := was.Props[c.prop]
+			if c.prop == title.ID {
+				val = TextValue(was.Title)
+			}
+			check(val)
+
+			write(rel, synced)
+			if err := st.FlushRecord(rel); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := vault.Read(root, rel); err != nil || got != synced {
+				t.Fatalf("writing nothing new changed the document: %v\n%s", err, got)
+			}
+		})
+	}
+}
+
+// The other database gets the column for the way back. All that is in its file
+// already stays, and so does what the user set for a column that is there.
+func TestTwoWayRelationKeepsTheOtherFile(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel, text string) {
+		t.Helper()
+		if err := vault.Write(root, rel, text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tasks := NewDefault("Tasks", SourceConfig{Type: SourceFolder})
+	plain, err := EncodeDatabaseMarkdown(tasks, &QueryResult{Rows: []*Record{{Title: "Alpha", Path: "Tasks/alpha.md"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const yaml, note = "---\naliases: [Work]\n---\n\n", "\n## Mine\n\nWritten by hand.\n"
+	write("Tasks.db.md", yaml+plain+note)
+	write("Tasks/alpha.md", "# Alpha\n")
+	plan := NewDefault("Plan", SourceConfig{Type: SourceFolder})
+	plan.Properties = append(plan.Properties, Property{ID: "p_tasks", Key: "tasks", Name: "Tasks", Type: PropRelation, Relation: &RelationConfig{TargetDB: "Tasks.db.md"}})
+	st := NewStore(root, "Plan.db.md", plan)
+
+	setup := func() Property {
+		t.Helper()
+		back, err := st.SetupTwoWayRelation("p_tasks", "Tasks.db.md", "Plans")
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, err := vault.Read(root, "Tasks.db.md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(text, yaml+"# Tasks\n") || !strings.HasSuffix(text, note) || !strings.Contains(SnapshotMarkdown(text), "[Alpha](Tasks/alpha.md)") {
+			t.Fatalf("the file is\n%s", text)
+		}
+		db, err := DecodeDatabaseMarkdown(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prop, at := db.PropertyByID(back)
+		if at < 0 || prop.Relation == nil || prop.Relation.TargetDB != "Plan.db.md" || prop.Relation.SyncedPropID != "p_tasks" {
+			t.Fatalf("the column for the way back is %+v", prop)
+		}
+		return *prop
+	}
+	prop := setup()
+
+	prop.Relation.LimitOne = true
+	other, err := Open(root, "Tasks.db.md", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.UpdateProperty(prop); err != nil {
+		t.Fatal(err)
+	}
+	text, err := other.EncodeMarkdown(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("Tasks.db.md", text)
+	if got := setup(); got.ID != prop.ID || !got.Relation.LimitOne {
+		t.Errorf("the column is %+v %+v now", got, got.Relation)
+	}
+}
+
+// A database file may say null where a row should be: a merge or another
+// program left it there. It is no row, and nothing trips over it.
+func TestNullRowsAreNoRows(t *testing.T) {
+	db := NewDefault("Tasks", SourceConfig{Type: SourceInline})
+	db.InlineRows = []*Record{nil, {ID: "r1", Title: "One"}, nil, {ID: "r2", Title: "Two"}, nil}
+	text, err := EncodeDatabaseMarkdown(db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(text, "null") != 3 {
+		t.Fatalf("the file has no null rows:\n%s", text)
+	}
+	for name, do := range map[string]func(t *testing.T, st *Store) error{
+		"set": func(t *testing.T, st *Store) error {
+			_, err := st.SetCell("r2", "prop_title", TextValue("Three"))
+			return err
+		},
+		"create": func(t *testing.T, st *Store) error {
+			_, err := st.CreateRecord("Three", nil, "")
+			return err
+		},
+		"delete": func(t *testing.T, st *Store) error {
+			_, err := st.DeleteRecord("r1")
+			return err
+		},
+		"follow": func(t *testing.T, st *Store) error {
+			st.db.Follow("Tasks.db.md", tasksToPlan)
+			return nil
+		},
+		"delete a column": func(t *testing.T, st *Store) error {
+			_, err := st.DeleteProperty("prop_status")
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st, err := OpenText(t.TempDir(), "Tasks.db.md", text, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check := func() {
+				t.Helper()
+				rows := len(st.Records())
+				if res := st.Query(db.ActiveView, QueryOptions{Search: "T"}); slices.Contains(res.Rows, nil) {
+					t.Error("a view has an empty row")
+				}
+				if now := st.Database(); slices.Contains(now.InlineRows, nil) || len(now.InlineRows) != rows || slices.Contains(st.Records(), nil) {
+					t.Errorf("%d records, and in the file %v", rows, now.InlineRows)
+				}
+				if text, err := st.EncodeMarkdown(time.Now()); err != nil || strings.Contains(text, "null") {
+					t.Errorf("encoded: %v\n%s", err, text)
+				}
+			}
+			check()
+			if err := do(t, st); err != nil {
+				t.Fatal(err)
+			}
+			check()
+			for st.History().CanUndo() {
+				st.Undo()
+				check()
+			}
+			for st.History().CanRedo() {
+				st.Redo()
+				check()
+			}
+		})
 	}
 }

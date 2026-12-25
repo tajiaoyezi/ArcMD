@@ -128,3 +128,75 @@ func TestAmphibiousDecodeRejectsCorruptAndFutureVersions(t *testing.T) {
 		t.Fatal("expected unsafe Source.Dir to fail validation")
 	}
 }
+
+// What others wrote into the file of a database stays when ArcMD writes it,
+// wherever it stands. The rest is what ArcMD writes into a new file.
+func TestEncodeKeepsWhatOthersWrote(t *testing.T) {
+	const marker = "<!-- arcmd-db:snapshot:start -->\n"
+	base := NewDefault("Tasks", SourceConfig{Type: SourceInline})
+	base.Description = "What is to be done."
+	base.InlineRows = []*Record{{ID: "r1", Title: "One", Props: map[string]Value{"prop_status": TextValue("未开始")}}}
+	pictured := base.Clone()
+	pictured.Title, pictured.Icon = "Two\nlines", "🗺️"
+	pictured.InlineRows = append(pictured.InlineRows, &Record{ID: "r2", Title: snapshotEndMarker + snapshotStartMarker})
+	covered := pictured.Clone()
+	covered.Title, covered.Cover, covered.CoverY = "C#", "gradient:dawn", 0.5
+	covered.Properties = append(covered.Properties, Property{ID: "p_note", Key: "note", Name: "Note <!-- | -->", Type: PropText})
+	covered.InlineRows = nil
+	databases := []*Database{base, pictured, covered}
+
+	insert := func(at, what string) func(string) string {
+		return func(text string) string { return strings.Replace(text, at, what, 1) }
+	}
+	for name, with := range map[string]func(text string) string{
+		"nothing": func(text string) string { return text },
+		"yaml": func(text string) string {
+			if rest, ok := strings.CutPrefix(text, "---\n"); ok {
+				return "---\naliases: [Work]\nowner: # who?\n  - Ann\n" + rest
+			}
+			return "---\naliases: [Work]\nowner: # who?\n  - Ann\n---\n\n" + text
+		},
+		"under the heading": insert("\nWhat is to be done.\n", "\nWhat is to be done.\nAnd by whom.\n\n```\n# No heading\n```\n"),
+		"no heading": func(text string) string {
+			below := strings.Index(text, "What")
+			return text[:strings.LastIndex(text[:below], "# ")] + text[below:] + "\n# Not the title\n"
+		},
+		"above the table": insert(marker, "The table:\n\n"+marker),
+		"below the table": func(text string) string { return text + "\n## Below\n\n# Not the title\n\nMore | here.\n" },
+		"table first": func(text string) string {
+			from, to := strings.Index(text, schemaStartMarker), strings.LastIndex(text, "\n"+marker)
+			return text[:from] + text[to+1:] + "\n" + text[from:to]
+		},
+		"windows": func(text string) string { return strings.ReplaceAll(text+"\nMore.\n", "\n", "\r\n") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			fresh := func(db *Database) string {
+				t.Helper()
+				text, err := EncodeDatabaseMarkdown(db, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return with(text)
+			}
+			for i, was := range databases {
+				for j, db := range databases {
+					st := NewStoreOf(fresh(was), "", "Tasks.db.md", db)
+					if got, err := st.EncodeMarkdown(time.Now()); err != nil || got != fresh(db) {
+						t.Errorf("%d to %d: %v\n%s\nis not\n%s", i, j, err, got, fresh(db))
+					}
+				}
+			}
+		})
+	}
+
+	// The table comes back where someone deleted it.
+	text, err := EncodeDatabaseMarkdown(base, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleted := text[:strings.Index(text, "\n"+marker)] + "\nMore.\n"
+	got, err := NewStoreOf(deleted, "", "Tasks.db.md", base).EncodeMarkdown(time.Now())
+	if err != nil || got != text+"\nMore.\n" {
+		t.Errorf("without a table: %v\n%s", err, got)
+	}
+}

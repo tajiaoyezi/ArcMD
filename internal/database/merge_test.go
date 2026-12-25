@@ -198,10 +198,10 @@ func TestMergeTextsOfAColumn(t *testing.T) {
 		if !ok || withoutItem(with, "    ", "prop_owner") != without {
 			t.Fatalf("got %v, they differ in more than a column:\n%s\n---\n%s", ok, local, remote)
 		}
-		if got := MergedText(without, local, remote); got != withSnapshotOf(version(false, "Todo"), version(here, "Todo")) {
+		if got := MergedText(without, local, remote); got != withSpanOf(version(false, "Todo"), version(here, "Todo"), snapshotSpan) {
 			t.Errorf("without the column it is\n%s", got)
 		}
-		if got := MergedText(with, local, remote); got != withSnapshotOf(version(true, "Todo"), version(here, "Todo")) {
+		if got := MergedText(with, local, remote); got != withSpanOf(version(true, "Todo"), version(here, "Todo"), snapshotSpan) {
 			t.Errorf("with the column it is\n%s", got)
 		}
 	}
@@ -684,7 +684,7 @@ func TestRandomAnswersAboutDatabases(t *testing.T) {
 			was = ""
 		}
 		text, db, _ := decided(t, was, encoded(t, sides[0]), encoded(t, sides[1]), func() bool { return pick(2) == 0 })
-		if want := encoded(t, db); withSnapshotOf(text, want) != want {
+		if want := encoded(t, db); withSpanOf(text, want, snapshotSpan) != want {
 			t.Fatalf("round %d: the file is\n%s\nthough ArcMD writes\n%s", round, text, want)
 		}
 		either := func(what string, of func(*Database) any) {

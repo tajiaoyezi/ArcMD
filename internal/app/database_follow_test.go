@@ -522,10 +522,19 @@ func TestRelationsFollowTheNameOfARecord(t *testing.T) {
 			a, tt := newTestApp(t)
 			sp := a.state.ActiveSpace()
 			relatedDatabases(t, sp, "Work/Tasks", "Goals")
+			// A value may be the path alone, in a document and in a table.
+			plan := database.NewDefault("Plan", database.SourceConfig{Type: database.SourceInline})
+			plan.Properties = append(plan.Properties, database.Property{ID: "p_other", Key: "other", Name: "Other", Type: database.PropRelation, Relation: &database.RelationConfig{TargetDB: "Work/Tasks.db.md"}})
+			plan.InlineRows = []*database.Record{{ID: "r1", Title: "One", Props: map[string]database.Value{"p_other": database.ListValue("Work/Tasks/a", "Work/Tasks/b")}}}
+			writeSpaceFiles(t, sp, map[string]string{
+				"Plan.db.md": encodedDatabase(t, "", plan),
+				"Goals/c.md": "---\nother:\n  - Work/Tasks/a\n---\n\n# Record c\n",
+			})
 			a.refreshTree()
 			if shown == "open" {
 				a.open("Work/Tasks.db.md")
 				a.openSplit(sp, "Goals/a.md", false, false)
+				a.openSplit(sp, "Plan.db.md", false, false)
 			}
 			tt.Frame()
 			renameInList(a, "Work/Tasks/a.md", "done")
@@ -536,8 +545,13 @@ func TestRelationsFollowTheNameOfARecord(t *testing.T) {
 			if got := readDatabase(t, sp, "Work/Tasks.db.md").Views[0].ManualOrder; !slices.Equal(got, []string{"Work/Tasks/b.md", "Work/Tasks/done.md"}) {
 				t.Errorf("the order is %q", got)
 			}
-			if text, err := vault.Read(sp.Root, "Goals/a.md"); err != nil || !strings.Contains(text, "[[Work/Tasks/done]]") {
-				t.Errorf("the other record has %q, %v", text, err)
+			for rel, want := range map[string]string{"Goals/a.md": "[[Work/Tasks/done]]", "Goals/c.md": "- Work/Tasks/done\n"} {
+				if text, err := vault.Read(sp.Root, rel); err != nil || !strings.Contains(text, want) {
+					t.Errorf("%s has %q, %v", rel, text, err)
+				}
+			}
+			if got := readDatabase(t, sp, "Plan.db.md").InlineRows[0].Props["p_other"].List; !slices.Equal(got, []string{"Work/Tasks/done", "Work/Tasks/b"}) {
+				t.Errorf("the row in the table relates to %q", got)
 			}
 		})
 	}
