@@ -1199,6 +1199,7 @@ func (a *App) databaseWorkspace(d *document, cardWidth float32) {
 				type peekContentKey struct {
 					recordID string
 					doc      *document
+					locked   bool
 					store    *database.Store
 				}
 				var last peekContentKey
@@ -1209,7 +1210,7 @@ func (a *App) databaseWorkspace(d *document, cardWidth float32) {
 						if d.dbView != nil {
 							st = d.dbView.Store
 						}
-						last = peekContentKey{recordID: a.dbPeek.recordID, doc: a.dbPeek.doc, store: st}
+						last = peekContentKey{recordID: a.dbPeek.recordID, doc: a.dbPeek.doc, locked: a.peekLocked(), store: st}
 					}
 					return last
 				}, func(k peekContentKey) {
@@ -1254,6 +1255,7 @@ func (a *App) databasePeekModal() {
 					dbDoc    *document
 					recordID string
 					doc      *document
+					locked   bool
 					store    *database.Store
 				}
 				var last centerPeekKey
@@ -1264,7 +1266,7 @@ func (a *App) databasePeekModal() {
 						if a.dbPeek.dbDoc.dbView != nil {
 							st = a.dbPeek.dbDoc.dbView.Store
 						}
-						last = centerPeekKey{dbDoc: a.dbPeek.dbDoc, recordID: a.dbPeek.recordID, doc: a.dbPeek.doc, store: st}
+						last = centerPeekKey{dbDoc: a.dbPeek.dbDoc, recordID: a.dbPeek.recordID, doc: a.dbPeek.doc, locked: a.peekLocked(), store: st}
 					}
 					return last
 				}, func(k centerPeekKey) {
@@ -1278,6 +1280,9 @@ func (a *App) databasePeekModal() {
 	})
 
 }
+
+// peekLocked reports whether the record in the preview is a locked document.
+func (a *App) peekLocked() bool { return a.dbPeek.doc != nil && a.dbPeek.doc.ed.ReadOnly }
 
 func (a *App) databasePeekContent(dbDoc *document, width float32) {
 	c := ui.Current()
@@ -1312,6 +1317,7 @@ func (a *App) databasePeekContent(dbDoc *document, width float32) {
 	})
 
 	opts := a.databaseOptionsFor(dbDoc)
+	opts.ReadOnly = opts.ReadOnly || a.peekLocked()
 
 	// Peek header bar with mode switcher (Side / Center / Full Page) & Close.
 	ui.Row().Key("peek-header").Style(style.Height(40), style.Padding(0, 12, 0, 16), style.Gap(6), style.Align(style.Center), style.BorderColor(style.Palette.Border), style.BorderWidth(0, 0, 1, 0)).Children(func() {
@@ -1469,6 +1475,7 @@ func (a *App) databasePeekContent(dbDoc *document, width float32) {
 		edOpts.Column = max(float32(220), width-36)
 		ui.Column().Key("peek-body").Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Overflow(style.Clip)).Children(func() {
 			editor.View(pd.ed, edOpts)
+			a.watchStores(pd, pd.editors)
 		})
 		return
 	}
@@ -1652,8 +1659,12 @@ func (a *App) pagePropertiesHeader(d *document) {
 	key := d.space.ID + "\x00" + d.rel
 	collapsed := !a.pagePropsExpanded[key]
 	opts := a.databaseOptionsForStore(d.space, store, dbDoc, d)
+	ro := opts.ReadOnly
 	ui.Themed(a.documentTheme(a.paperDark)).Key("page-props:" + key).Style(style.Background(style.Transparent)).Children(func() {
-		dbview.PagePropertiesView(store, recID, &collapsed, opts)
+		ui.DynamicOn(func() bool { a.watchModel(); return d.ed.ReadOnly }, func(locked bool) {
+			opts.ReadOnly = ro || locked
+			dbview.PagePropertiesView(store, recID, &collapsed, opts)
+		})
 	})
 	a.pagePropsExpanded[key] = !collapsed
 }

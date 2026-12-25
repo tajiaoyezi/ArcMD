@@ -342,6 +342,105 @@ func TestDatabaseRecordPropertyPopovers(t *testing.T) {
 	}
 }
 
+// A locked record has its own order of the databases in it, and shows them as
+// they are now, in the preview and on the phone too.
+func TestDatabaseInALockedRecord(t *testing.T) {
+	page := func(target string) string {
+		return "# 设计评审\n\n" + editor.FormatDatabaseEmbed(editor.DatabaseEmbedSpec{Target: target, Height: 300}, "| 名称 |\n| --- |\n") + "\n"
+	}
+	for _, where := range []string{"preview", "phone"} {
+		t.Run(where, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			if where == "phone" {
+				a, tt = phoneTest(t, 390, 844)
+			}
+			sp := a.state.ActiveSpace()
+			_, books := seedAppDatabase(t, a, "Books")
+			_, tasks := seedAppDatabase(t, a, "Tasks")
+			for rel, text := range map[string]string{"Books/First.md": "# First book\n", "Tasks/spec.md": page("../" + books), "Page.md": page(books)} {
+				if err := vault.Write(sp.Root, rel, text); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a.refreshTree()
+			sp.SetReadOnly("Page.md", true)
+			sp.SetReadOnly("Tasks/spec.md", true)
+			settle(tt)
+			if where == "phone" {
+				phoneTap(t, tt, "Page")
+			} else {
+				a.open(tasks)
+				settle(tt)
+				store := a.doc.dbView.Store
+				a.openRecordPeek(a.doc, store, sp, store.RecordByPath("Tasks/spec.md"), dbview.OpenSidePeek)
+			}
+			settle(tt)
+			if !tt.HasText("First book") {
+				t.Fatalf("the database does not show: %q", tt.Texts())
+			}
+			if _, err := a.openStore(sp, books).CreateRecord("Second book", nil, ""); err != nil {
+				t.Fatal(err)
+			}
+			a.modelChanged()
+			settle(tt)
+			if !tt.HasText("Second book") {
+				t.Errorf("the page has the old records: %q", tt.Texts())
+			}
+		})
+	}
+}
+
+// The properties of a locked record are to read, as its text is.
+func TestDatabaseRecordPropertiesOfALockedDocument(t *testing.T) {
+	for _, mode := range []string{dbview.OpenSidePeek, dbview.OpenCenterPeek, dbview.OpenFullPage} {
+		t.Run(mode, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			_, dbRel := seedAppDatabase(t, a, "Tasks")
+			const path = "Tasks/spec.md"
+			if err := vault.Write(root(a), path, "---\nstatus: 未开始\n---\n\n# 设计评审\n\n评审正文。\n"); err != nil {
+				t.Fatal(err)
+			}
+			a.refreshTree()
+			sp := a.state.ActiveSpace()
+			sp.SetReadOnly(path, true)
+			a.open(dbRel)
+			tt.Frame()
+			store := a.doc.dbView.Store
+			rec := store.RecordByPath(path)
+			a.openRecordPeek(a.doc, store, sp, rec, mode)
+			settle(tt)
+			if mode == dbview.OpenFullPage {
+				if err := tt.Click("页面属性"); err != nil {
+					t.Fatal(err)
+				}
+				settle(tt)
+			}
+			choose := func() bool {
+				t.Helper()
+				header, _ := tt.Find("页面属性")
+				for _, el := range tt.AccessAll() {
+					if el.Name == "未开始" && !el.Offscreen && el.Bounds.X > header.X && el.Bounds.Y > header.Y {
+						tt.ClickAt(el.Bounds.Center())
+						settle(tt)
+						return tt.HasText("选项搜索")
+					}
+				}
+				t.Fatalf("no status in %q", tt.Texts())
+				return false
+			}
+			if choose() || tt.HasText("添加属性") || tt.HasText("重命名") {
+				t.Errorf("the properties can be changed: %q", tt.Texts())
+			}
+			a.setDocumentReadOnly(a.residentDocument(sp.ID, path), false)
+			a.modelChanged()
+			settle(tt)
+			if !tt.HasText("添加属性") || !choose() {
+				t.Errorf("unlocked, the properties cannot be changed: %q", tt.Texts())
+			}
+		})
+	}
+}
+
 func TestDatabaseSidebarManagedFolderFoldingAndExternalRefresh(t *testing.T) {
 	a, tt := newTestApp(t)
 	sp := a.state.ActiveSpace()

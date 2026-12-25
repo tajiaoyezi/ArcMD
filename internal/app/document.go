@@ -307,9 +307,18 @@ func (a *App) setDocumentReadOnly(d *document, on bool) {
 		if on {
 			d.sourceFind.replace = false
 		}
+		d.stores = nil
 	}
 	d.space.SetReadOnly(d.rel, on)
 	a.saveState()
+}
+
+// editors are those that show d.
+func (d *document) editors() []*editor.Editor {
+	if d.sourcePreviewEd != nil {
+		return []*editor.Editor{d.ed, d.sourcePreviewEd}
+	}
+	return []*editor.Editor{d.ed}
 }
 
 func (d *document) historyBase() string {

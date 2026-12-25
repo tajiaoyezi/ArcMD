@@ -81,6 +81,7 @@ func (p *phoneUI) page(d *document) {
 					return opts
 				}
 				editor.View(d.ed, ui.Untrack(config))
+				p.watchStores(d, d.editors)
 				type layout struct {
 					width        float32
 					dark, locked bool

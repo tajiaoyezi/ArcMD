@@ -796,6 +796,7 @@ func (a *App) sourceWorkspace(d *document, pg editor.Page, width func() float32)
 
 			pane.Children(func() {
 				editor.View(d.sourcePreviewEd, a.sourcePreviewOptions(d, max(1, width())))
+				a.watchStores(d, d.editors)
 			})
 			ui.DynamicOn(stacked, func(vertical bool) {
 				divider := ui.Box().Key("source-split-divider").Style(s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).

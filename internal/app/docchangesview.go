@@ -76,7 +76,7 @@ func (a *App) reviewText(r *docReview, width float32) {
 			r.ed.SetOptions(r.options(width, dark))
 		}
 	})
-	a.watchStores(r.files, r)
+	a.watchStores(r.files, r.editors)
 	if r.seen {
 		return
 	}
@@ -149,18 +149,23 @@ func (a *App) coverOptions(c pageCover, d, over *document, width float32, dark b
 	o.LoadBook = func(url string) (*bookdoc.Document, uint64, error) { return a.loadBookFor(d, url) }
 	o.LoadBookExternalImg = func(book, src string) editor.ImageResource { return a.loadBookExternalImageFor(d, book, src) }
 	o.LoadDatabase = func(target string) (*database.Store, dbview.Options, uint64, error) {
-		store, opts, _, err := a.loadDatabaseFor(d, target)
-		if err != nil {
-			return nil, opts, 0, err
-		}
-		// A view can still be sorted and filtered here, but that stays here.
-		opts.ReadOnly, opts.OnChanged = true, nil
-		store = a.ownStore(d, target, store)
-		return store, opts, store.Revision(), nil
+		return a.loadShownDatabase(d, target)
 	}
 	o.DatabaseSnapshot = func(target, view string) string { return a.databaseSnapshotFor(d, target, view) }
 	o.CardGeneration = a.cardGen
 	return o
+}
+
+// loadShownDatabase is loadDatabaseFor for a page that only shows what d loads.
+// A view can still be sorted and filtered there, but that stays there.
+func (a *App) loadShownDatabase(d *document, target string) (*database.Store, dbview.Options, uint64, error) {
+	store, opts, _, err := a.loadDatabaseFor(d, target)
+	if err != nil {
+		return nil, opts, 0, err
+	}
+	opts.ReadOnly, opts.OnChanged = true, nil
+	store = a.ownStore(d, target, store)
+	return store, opts, store.Revision(), nil
 }
 
 // ownStores are the databases on a page that only shows them, by what the page
@@ -190,9 +195,9 @@ func (a *App) ownStore(d *document, target string, of *database.Store) *database
 	return own.Store
 }
 
-// watchStores has c, which loads its files with d and only shows databases, show
-// them as they are now.
-func (a *App) watchStores(d *document, c pageCover) {
+// watchStores has the pages in editors, which load their files with d, show the
+// databases that they only show as they are now.
+func (a *App) watchStores(d *document, editors func() []*editor.Editor) {
 	ui.Watch(func() string {
 		a.watchModel()
 		changed := ""
@@ -207,7 +212,7 @@ func (a *App) watchStores(d *document, c pageCover) {
 		return changed
 	}, func(changed, _ string) {
 		if changed != "" {
-			for _, ed := range c.editors() {
+			for _, ed := range editors() {
 				ed.RefreshResources()
 			}
 		}
