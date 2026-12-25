@@ -397,7 +397,6 @@ func (a *App) toggleDim() {
 // top to drag the window by and to leave.
 func (a *App) focusView() {
 	c := ui.Current()
-	t := c.Theme()
 	ui.Column().Key("focus").Style(s.Grow(1), s.MinWidth(0), s.Padding(0, 8, 8, 8)).Children(func() {
 		top := ui.Row().Key("focus-bar").Style(
 			s.Height(func() float32 { return max(c.TitleBar().Get().Height, 36) }),
@@ -462,7 +461,7 @@ func (a *App) focusView() {
 				})
 			})
 		})
-		card := ui.Themed(func() *ui.Theme { a.watchModel(); return a.documentTheme(a.paperDark) }).Key("card").Style(s.Grow(1), s.MinHeight(0), s.Radius(10), s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 4, Spread: 0, Color: cardShadow(t)}), s.BorderWidth(1), s.BorderColor(s.Palette.Border.Alpha(0.35)), s.Overflow(s.Clip))
+		card := ui.Themed(func() *ui.Theme { a.watchModel(); return a.documentTheme(a.paperDark) }).Key("card").Style(s.Grow(1), s.MinHeight(0), s.Radius(10), s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 4, Spread: 0, Color: cardShadowTone}), s.BorderWidth(1), s.BorderColor(s.Palette.Border.Alpha(0.35)), s.Overflow(s.Clip))
 		card.Children(func() {
 			a.documentStrip(func() *document { return a.doc })
 			ui.DynamicOn(func() documentPresentation { return a.pagePresentation(a.doc) }, func(documentPresentation) {
