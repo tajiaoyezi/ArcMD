@@ -3809,4 +3809,6 @@ var en = map[string]string{
 	"还有 %d 处冲突没有决定，决定后才能保存。":       "Conflicts to decide before saving: %d.",
 	"文档已锁定，解锁后才能保存合并结果。":           "This document is locked. Unlock it to save the merge.",
 	"没有决定的冲突在文本里保留了两边的内容，改好后即可保存。": "Undecided conflicts appear here with both versions. Edit the text, then save.",
+
+	"「%s」刚刚在别处改过，现在显示最新的内容。刚才的改动如果没有了，请再改一次。": "“%s” was just changed elsewhere, and its latest version is shown now. If your change is gone, please make it again.",
 }

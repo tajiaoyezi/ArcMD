@@ -551,6 +551,23 @@ func Write(root, rel, text string) error {
 	return fsutil.WriteFileAtomic(p, []byte(text), 0o644)
 }
 
+// Rewrite has change turn what the document at rel holds into something else,
+// which it writes unless that is the same. It is its turn all the while (see
+// fsutil.Exclusive), so nothing gets lost that ArcMD writes there meanwhile.
+func Rewrite(root, rel string, change func(text string) (string, error)) (changed bool, err error) {
+	defer fsutil.Exclusive()()
+	text, err := Read(root, rel)
+	if err != nil {
+		return false, err
+	}
+	next, err := change(text)
+	if err != nil || next == text {
+		return false, err
+	}
+	err = Write(root, rel, next)
+	return err == nil, err
+}
+
 // Create makes a new document named after title in the folder dir (""
 // for the root), adding " 2", " 3"… when the name is taken, and returns
 // its path. The file starts with title as a heading.

@@ -2,9 +2,11 @@ package vault
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -525,4 +527,36 @@ func TestDocSubdirAssetsHelpersAndCustomAssetsName(t *testing.T) {
 	if _, _, ok := ExclusiveDocSubdirAssets(root, "notes/Plan.md", "images", "plan.arcmd"); !ok {
 		t.Fatal("ExclusiveDocSubdirAssets should succeed when sibling is ignored")
 	}
+}
+
+func TestRewrite(t *testing.T) {
+	root := t.TempDir()
+	if changed, err := Rewrite(root, "Note.md", replacing("a", "b")); changed || !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a missing document: %v, %v", changed, err)
+	}
+	if err := Write(root, "Note.md", "a a"); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		old, new, text string
+		changed        bool
+	}{{"b", "c", "a a", false}, {"a", "b", "b b", true}} {
+		if changed, err := Rewrite(root, "Note.md", replacing(step.old, step.new)); changed != step.changed || err != nil {
+			t.Fatalf("%q for %q: %v, %v", step.new, step.old, changed, err)
+		}
+		if text, err := Read(root, "Note.md"); text != step.text || err != nil {
+			t.Fatalf("the document has %q, %v", text, err)
+		}
+	}
+	refused := errors.New("no")
+	if changed, err := Rewrite(root, "Note.md", func(string) (string, error) { return "c", refused }); changed || err != refused {
+		t.Fatalf("a refused change: %v, %v", changed, err)
+	}
+	if text, _ := Read(root, "Note.md"); text != "b b" {
+		t.Fatalf("the document has %q", text)
+	}
+}
+
+func replacing(old, new string) func(string) (string, error) {
+	return func(text string) (string, error) { return strings.ReplaceAll(text, old, new), nil }
 }

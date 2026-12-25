@@ -187,14 +187,18 @@ func (a *App) moveWithResources(src *space.Space, rel string, dst *space.Space, 
 			}
 			d.urls[old] = newURL
 		}
-		text, rewriteErr := relocateText(d.rel, d.original, d.urls)
+		if len(d.urls) == 0 {
+			continue
+		}
+		// The sync or Git may have written the document since it was read.
+		changed, rewriteErr := vault.Rewrite(dst.Root, target, func(text string) (string, error) {
+			d.original = text
+			return relocateText(d.rel, text, d.urls)
+		})
 		if rewriteErr != nil {
 			return to, copied, rewriteErr
 		}
-		if text != d.original {
-			if err = vault.Write(dst.Root, target, text); err != nil {
-				return to, copied, err
-			}
+		if changed {
 			rewritten = append(rewritten, d)
 		}
 	}
@@ -919,10 +923,16 @@ func (a *App) renameWithResources(sp *space.Space, rel, name string) (string, er
 
 	if len(urls) > 0 {
 		if readErr == nil {
-			if rewritten, wErr := relocateText(to, diskText, urls); wErr == nil && rewritten != diskText {
-				if vault.Write(sp.Root, to, rewritten) == nil {
-					diskText = rewritten
-				}
+			var next string
+			changed, _ := vault.Rewrite(sp.Root, to, func(text string) (string, error) {
+				known = live != nil && live.diskText == text
+				var err error
+				diskText = text
+				next, err = relocateText(to, text, urls)
+				return next, err
+			})
+			if changed {
+				diskText = next
 			}
 		}
 		_ = history.CopyTo(histRoot, rel, histRoot, to, func(hName, hText string) (string, error) {
@@ -1002,6 +1012,7 @@ func rewriteRestoredDocAssets(root, oldRel, newRel, assetsName, oldAssetsRel str
 	}
 	oldDocDir := parentDir(oldRel)
 	newDocDir := parentDir(newRel)
+	defer fsutil.Exclusive()()
 	text, err := vault.Read(root, newRel)
 	if err != nil {
 		return

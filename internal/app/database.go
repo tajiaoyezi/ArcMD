@@ -50,6 +50,7 @@ type dbPeekState struct {
 type pageDBEntry struct {
 	dbRel string
 	store *database.Store
+	text  string // what the file held when the store last read or wrote it
 }
 
 type sidebarDBView struct {
@@ -342,22 +343,25 @@ func (h *appRelationHost) SyncExternalRelation(spaceRoot, targetDB, syncedPropID
 	if targetRel == "" || spaceRoot == "" {
 		return nil, nil
 	}
-	extStore, err := database.Open(spaceRoot, targetRel, h.app.liveDocsForSpace(h.sp))
-	if err != nil {
-		return nil, err
+	var extStore *database.Store
+	var affected []string
+	_, err := vault.Rewrite(spaceRoot, targetRel, func(text string) (string, error) {
+		var err error
+		if extStore, err = database.OpenText(spaceRoot, targetRel, text, h.app.liveDocsForSpace(h.sp)); err != nil {
+			return "", err
+		}
+		if affected, err = extStore.ApplySymmetricRelationDelta(syncedPropID, sourceRef, addTargets, removeTargets); err != nil {
+			return "", err
+		}
+		if encoded, err := extStore.EncodeMarkdown(time.Now()); err == nil && !h.sp.IsExternal() {
+			return encoded, nil
+		}
+		return text, nil
+	})
+	if len(affected) > 0 {
+		h.app.flushDatabaseEditsToDocs(h.sp, nil, extStore, affected)
 	}
-	affected, err := extStore.ApplySymmetricRelationDelta(syncedPropID, sourceRef, addTargets, removeTargets)
-	if err == nil {
-		if len(affected) > 0 {
-			h.app.flushDatabaseEditsToDocs(h.sp, nil, extStore, affected)
-		}
-		if !h.sp.IsExternal() {
-			if encoded, encErr := extStore.EncodeMarkdown(time.Now()); encErr == nil {
-				if disk, rErr := readFile(h.sp, targetRel); rErr == nil && disk != encoded {
-					_ = writeFile(h.sp, targetRel, encoded)
-				}
-			}
-		}
+	if extStore != nil {
 		h.app.refreshOpenDatabasesExcept(h.sp.ID, h.src)
 	}
 	return affected, err
@@ -433,30 +437,41 @@ func (a *App) flushCachedDatabaseMarkdown(sp *space.Space, store *database.Store
 	if sp == nil || sp.IsExternal() || store == nil {
 		return
 	}
-	flushRel := func(dbRel string) {
+	flushRel := func(dbRel string, known *string) {
 		encoded, err := store.EncodeMarkdown(time.Now())
 		if err != nil {
 			return
 		}
-		disk, err := readFile(sp, dbRel)
-		if err != nil || disk == encoded {
-			return
+		_, err = vault.Rewrite(sp.Root, dbRel, func(text string) (string, error) {
+			if text != *known {
+				return "", errChangedElsewhere
+			}
+			return encoded, nil
+		})
+		switch {
+		case err == nil:
+			*known = encoded
+		case errors.Is(err, errChangedElsewhere):
+			// The views show the file as it is now once the caches are gone.
+			a.invalidatePageDBCache(sp.ID)
+			a.notify("「%s」刚刚在别处改过，现在显示最新的内容。刚才的改动如果没有了，请再改一次。", vault.Title(dbRel))
 		}
-		_ = writeFile(sp, dbRel, encoded)
 	}
 	for _, entry := range a.pageDBCache {
 		if entry != nil && entry.store == store && entry.dbRel != "" {
-			flushRel(entry.dbRel)
+			flushRel(entry.dbRel, &entry.text)
 			return
 		}
 	}
 	for _, entry := range a.embedDBs {
 		if entry != nil && entry.store == store && entry.dbRel != "" {
-			flushRel(entry.dbRel)
+			flushRel(entry.dbRel, &entry.text)
 			return
 		}
 	}
 }
+
+var errChangedElsewhere = errors.New("the database was changed elsewhere")
 
 func (a *App) followDatabaseRecordMove(sp *space.Space, from, to string) {
 	if sp == nil || from == to {
@@ -1604,7 +1619,7 @@ func (a *App) owningDatabaseFor(d *document) (*database.Store, string, *document
 		}
 		_, _ = store.Refresh(live)
 		if rec := store.RecordByPath(rel); rec != nil {
-			a.pageDBCache[key] = &pageDBEntry{dbRel: cand, store: store}
+			a.pageDBCache[key] = &pageDBEntry{dbRel: cand, store: store, text: raw}
 			return store, rec.ID, nil
 		}
 	}
@@ -2030,6 +2045,7 @@ func (a *App) isFoldedDBFolder(sp *space.Space, n *vault.Node) bool {
 type embedDBEntry struct {
 	dbRel string
 	store *database.Store
+	text  string // as in pageDBEntry
 }
 
 func (a *App) resolveDatabaseRef(d *document, target string) (*space.Space, string, bool) {
@@ -2089,14 +2105,18 @@ func (a *App) loadDatabaseFor(d *document, target string) (*database.Store, dbvi
 			return entry.store, opts, entry.store.Revision(), nil
 		}
 	}
-	store, err := database.Open(sp.Root, dbRel, a.liveDocsForSpace(sp))
+	text, err := vault.Read(sp.Root, dbRel)
+	if err != nil {
+		return nil, dbview.Options{}, 0, err
+	}
+	store, err := database.OpenText(sp.Root, dbRel, text, a.liveDocsForSpace(sp))
 	if err != nil {
 		return nil, dbview.Options{}, 0, err
 	}
 	if a.embedDBs == nil {
 		a.embedDBs = make(map[string]*embedDBEntry)
 	}
-	a.embedDBs[key] = &embedDBEntry{dbRel: dbRel, store: store}
+	a.embedDBs[key] = &embedDBEntry{dbRel: dbRel, store: store, text: text}
 	opts := a.databaseOptionsForStore(sp, store, nil, d)
 	opts.Embedded = true
 	return store, opts, store.Revision(), nil
@@ -2151,15 +2171,15 @@ func (a *App) createEmbeddedDatabaseFor(d *document, title string) (string, stri
 	rel = filepath.ToSlash(rel)
 	if actualTitle := vault.Title(rel); actualTitle != "" && actualTitle != db.Title {
 		db.Title = actualTitle
-		if updated, encErr := database.EncodeDatabaseMarkdownRelative(docDir, db, nil); encErr == nil {
-			_ = writeFile(sp, rel, updated)
+		if updated, encErr := database.EncodeDatabaseMarkdownRelative(docDir, db, nil); encErr == nil && writeFile(sp, rel, updated) == nil {
+			content = updated
 		}
 	}
 	if a.embedDBs == nil {
 		a.embedDBs = make(map[string]*embedDBEntry)
 	}
 	store := database.NewStore(sp.Root, rel, db)
-	a.embedDBs[sp.ID+"\x00"+rel] = &embedDBEntry{dbRel: rel, store: store}
+	a.embedDBs[sp.ID+"\x00"+rel] = &embedDBEntry{dbRel: rel, store: store, text: content}
 	a.refreshTree()
 	a.refreshSearch()
 	snap := database.RenderGFMSnapshot(docDir, db, nil)

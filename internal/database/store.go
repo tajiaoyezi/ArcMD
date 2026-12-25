@@ -70,6 +70,11 @@ func Open(spaceRoot, dbRel string, live []LiveDoc) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	return OpenText(spaceRoot, dbRel, text, live)
+}
+
+// OpenText is Open for the text that the caller has read from the file.
+func OpenText(spaceRoot, dbRel, text string, live []LiveDoc) (*Store, error) {
 	db, err := DecodeDatabaseMarkdown(text)
 	if err != nil {
 		return nil, err
@@ -1124,18 +1129,13 @@ func (s *Store) FlushRecord(recordID string) error {
 	schemaSig := s.schemaSigLocked()
 	s.mu.RUnlock()
 
-	diskText, err := vault.Read(s.spaceRoot, rel)
-	if err != nil {
-		return err
-	}
-	updated := ApplyFrontmatter(diskText, func(fm *FrontmatterDoc) {
-		WritePropsToFrontmatter(schema, fm, props)
+	changed, err := vault.Rewrite(s.spaceRoot, rel, func(text string) (string, error) {
+		updated := ApplyFrontmatter(text, func(fm *FrontmatterDoc) {
+			WritePropsToFrontmatter(schema, fm, props)
+		})
+		return syncMarkdownH1(updated, rel, recTitle), nil
 	})
-	updated = syncMarkdownH1(updated, rel, recTitle)
-	if updated == diskText {
-		return nil
-	}
-	if err := vault.Write(s.spaceRoot, rel, updated); err != nil {
+	if err != nil || !changed {
 		return err
 	}
 
