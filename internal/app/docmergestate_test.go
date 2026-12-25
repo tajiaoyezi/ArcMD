@@ -554,6 +554,21 @@ func (d *gitDemo) kept(rel, text string) int {
 	return n
 }
 
+// showsVersion reports a fatal error unless the history of rel is open at a
+// version that holds text.
+func (d *gitDemo) showsVersion(rel, text string) {
+	d.t.Helper()
+	v := &d.a.versions
+	if !v.open || v.for_ != d.a.doc || d.a.doc.rel != rel || v.sel >= len(v.versions) {
+		d.t.Fatalf("open %v with %d versions, %q shows", v.open, len(v.versions), d.a.doc.rel)
+	}
+	got, err := history.Read(d.a.historyRoot(d.a.doc.space), rel, v.versions[v.sel])
+	d.must(err)
+	if !strings.Contains(got, text) || v.shown != v.versions[v.sel].File {
+		d.t.Fatalf("version %d of %d shows, which has %q", v.sel, len(v.versions), got)
+	}
+}
+
 // tells waits for what a notice says.
 func (d *gitDemo) tells(texts ...string) {
 	d.t.Helper()
@@ -676,9 +691,7 @@ func TestMergeOfAConflictThatIsGone(t *testing.T) {
 					if wrote {
 						d.must(d.tt.Click("查看"))
 						settleMerge(d.tt)
-						if v := d.a.versions; !v.open || len(v.versions) == 0 {
-							t.Fatal("expected the versions")
-						}
+						d.showsVersion(gitDemoMinutes, own)
 						d.a.versions.open = false
 						d.a.modelChanged()
 						settleMerge(d.tt)
@@ -919,9 +932,7 @@ func TestMergeOwnTextOfAFileTakenWhole(t *testing.T) {
 					settleGit(d.tt)
 					d.must(d.tt.Click("查看"))
 					settleMerge(d.tt)
-					if v := d.a.versions; !v.open || len(v.versions) == 0 || d.a.doc.rel != at {
-						t.Fatalf("the versions of %q are open: %v", d.a.doc.rel, v.open)
-					}
+					d.showsVersion(at, own)
 				})
 			}
 		}
@@ -957,9 +968,7 @@ func TestMergeOfADocumentThatGetsAnotherName(t *testing.T) {
 				}
 				d.must(d.tt.Click("查看"))
 				settleMerge(d.tt)
-				if v := d.a.versions; !v.open || len(v.versions) == 0 || d.a.doc.rel != moved {
-					t.Fatalf("the versions of %q are open: %v", d.a.doc.rel, v.open)
-				}
+				d.showsVersion(moved, own)
 			})
 		}
 	}
@@ -1375,8 +1384,9 @@ func TestMergeOwnTextOfAWindow(t *testing.T) {
 	d.tells("你写的内容已经存进版本历史")
 	d.must(d.tt.Click("查看"))
 	settleMerge(d.tt)
-	if v := d.a.versions; !v.open || v.for_ != d.a.doc || d.a.doc.rel != gitDemoMinutes || len(d.a.windows) != 0 {
-		t.Fatalf("open %v, %q shows, %d windows", v.open, d.a.doc.rel, len(d.a.windows))
+	d.showsVersion(gitDemoMinutes, own)
+	if len(d.a.windows) != 0 {
+		t.Fatalf("%d windows", len(d.a.windows))
 	}
 }
 
