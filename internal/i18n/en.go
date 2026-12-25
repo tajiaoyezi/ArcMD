@@ -3920,6 +3920,15 @@ var en = map[string]string{
 	"「%s」没有用上你写的内容":          "“%s” does not use the text you wrote",
 	"你写的内容已经存进版本历史":          "Your text is in the version history",
 	"你写的内容没有存进版本历史。%v":       "Couldn't put your text into the version history. %v",
+
+	"「%s」已换成磁盘上的版本":         "“%s” is now the version on disk",
+	"「%s」保留了你的修改":           "“%s” keeps your changes",
+	"磁盘上的那一份已经存进版本历史":       "The version on disk is in the version history",
+	"你写的内容已经放进「最近删除」":       "Your text is in Recently Deleted",
+	"磁盘上的那一份已经放进「最近删除」":     "The version on disk is in Recently Deleted",
+	"另一份留不下副本：%s。再选一次就不保留它": "No copy of the other version could be kept: %s. Choose again to go on without one",
+	"MDZ 文件没有版本历史":          "MDZ files have no version history",
+
 	"查看":    "Show",
 	"上一处冲突": "Previous Conflict",
 	"下一处冲突": "Next Conflict",

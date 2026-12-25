@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -66,6 +67,40 @@ func TestAddListRestore(t *testing.T) {
 		t.Errorf("restored items still listed: %+v", items)
 	}
 	_ = doc
+}
+
+// A text that no file holds comes back like a deleted file.
+func TestAddText(t *testing.T) {
+	root, bin := t.TempDir(), Bin{Dir: filepath.Join(t.TempDir(), "trash")}
+	now := time.Now()
+	if err := os.WriteFile(filepath.Join(root, "Plan.md"), []byte("now"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	it, err := bin.AddText("s1", "Work", "Plan.md", "before", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := bin.List(now)
+	if err != nil || len(items) != 1 || items[0].ID != it.ID || items[0].Path != "Plan.md" || items[0].SpaceName != "Work" || items[0].Dir {
+		t.Fatalf("%+v, %v", items, err)
+	}
+	rel, err := bin.Restore(items[0], root)
+	if err != nil || rel == "Plan.md" {
+		t.Fatalf("%q, %v", rel, err)
+	}
+	for name, want := range map[string]string{"Plan.md": "now", rel: "before"} {
+		if got, err := os.ReadFile(filepath.Join(root, name)); err != nil || string(got) != want {
+			t.Errorf("%s has %q, %v", name, got, err)
+		}
+	}
+
+	if _, err := bin.AddText("s1", "Work", "Large.md", strings.Repeat("x", MaxSize+1), now); !TooLarge(err) {
+		t.Errorf("a large one: %v", err)
+	}
+	blocked := Bin{Dir: filepath.Join(root, "Plan.md")}
+	if _, err := blocked.AddText("s1", "Work", "Plan.md", "before", now); err == nil {
+		t.Error("kept in a bin that is no folder")
+	}
 }
 
 func TestExpiryAndForget(t *testing.T) {

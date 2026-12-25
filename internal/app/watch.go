@@ -3,16 +3,21 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/cards"
 	"github.com/Ciao1019/ArcMD/internal/comments"
+	"github.com/Ciao1019/ArcMD/internal/history"
+	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/space"
+	"github.com/Ciao1019/ArcMD/internal/trashbin"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/egoist/mygo"
 )
@@ -529,7 +534,8 @@ func (a *App) closeMissing() {
 	a.notify("「%s」已被移动或删除。", d.title())
 }
 
-// useDisk drops the edits of a document in conflict for its file.
+// useDisk drops the edits of a document in conflict for its file, but keeps a
+// copy of them.
 func (a *App) useDisk() {
 	d := a.doc
 	if d == nil {
@@ -539,18 +545,80 @@ func (a *App) useDisk() {
 		a.closeMissing()
 		return
 	}
-	if d.conflict {
-		a.replaceDoc(d.diskNow)
-		a.dropMerges()
+	if !d.conflict {
+		return
 	}
+	tell, ok := a.keepSide(d, true)
+	if !ok {
+		return
+	}
+	a.replaceDoc(d.diskNow)
+	a.dropMerges()
+	tell()
 }
 
-// keepMine writes the edits of a document in conflict over its file, or
-// where its file was.
+// keepSide keeps a copy of the side of the conflict of d that is about to go:
+// the user's with mine, else the file's. It goes into the versions, or into
+// 最近删除 where no versions can be shown; tell says so once the side went. If
+// no copy can be kept, the user is told and has to choose once more: then ok
+// is true all the same.
+func (a *App) keepSide(d *document, mine bool) (tell func(), ok bool) {
+	sp, rel := d.space, d.rel
+	title, versions, bin := i18n.T("「%s」保留了你的修改"), i18n.T("磁盘上的那一份已经存进版本历史"), i18n.T("磁盘上的那一份已经放进「最近删除」")
+	var text string
+	var err error
+	if mine {
+		title, versions, bin = i18n.T("「%s」已换成磁盘上的版本"), i18n.T("你写的内容已经存进版本历史"), i18n.T("你写的内容已经放进「最近删除」")
+		text, err = d.fileText()
+	} else if text, err = readFile(sp, rel); isMissingDocFile(sp, rel, err) {
+		return func() {}, true
+	}
+	title = fmt.Sprintf(title, d.title())
+	switch {
+	case err != nil:
+	case !d.isMDZ() && (!a.cfg.Phone || sp.IsExternal()):
+		err = history.Retain(a.historyRoot(sp), rel, text, time.Now().Add(-time.Second))
+		tell = func() { a.tellKept(sp, rel, title, versions) }
+	case sp.IsExternal():
+		err = errors.New(i18n.T("MDZ 文件没有版本历史"))
+	default:
+		_, err = a.bin.AddText(sp.ID, sp.Name, rel, text, time.Now())
+		tell = func() { a.toastKept(sp, rel, title, bin, a.openTrash) }
+	}
+	if err == nil {
+		return tell, true
+	}
+	told := d.notKept() != ""
+	d.unkept, d.unkeptOf = saveProblem(err), d.diskNow
+	if trashbin.TooLarge(err) {
+		d.unkept = strings.TrimRight(gitKnown(&gitKeepError{rel, err}), "。.")
+	}
+	a.modelChanged()
+	return func() {}, told
+}
+
+// notKept is what to tell when no copy of a side of the conflict of d can be
+// kept.
+func (d *document) notKept() string {
+	if d.unkept == "" || d.unkeptOf != d.diskNow {
+		return ""
+	}
+	return fmt.Sprintf(i18n.T("另一份留不下副本：%s。再选一次就不保留它"), d.unkept)
+}
+
+// keepMine writes the edits of a document in conflict over its file, of which
+// a copy is kept, or where its file was.
 func (a *App) keepMine() {
 	d := a.doc
 	if d == nil {
 		return
+	}
+	tell := func() {}
+	if d.conflict {
+		var ok bool
+		if tell, ok = a.keepSide(d, false); !ok {
+			return
+		}
 	}
 	if err := d.write(true); err != nil {
 		a.notify("保存 %s 失败。%v", d.title(), err)
@@ -563,6 +631,7 @@ func (a *App) keepMine() {
 		}
 		a.flushMDZNotice(d)
 	}
+	tell()
 	a.syncSavedSearch(d)
 	if d.space.IsExternal() {
 		a.refreshExternalTree(d.space)

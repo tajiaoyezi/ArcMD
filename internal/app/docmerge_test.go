@@ -15,6 +15,7 @@ import (
 
 	"github.com/Ciao1019/ArcMD/internal/database"
 	"github.com/Ciao1019/ArcMD/internal/editor"
+	"github.com/Ciao1019/ArcMD/internal/history"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/spacegit"
 	"github.com/Ciao1019/ArcMD/internal/whiteboard"
@@ -973,15 +974,129 @@ func TestMergeKeepsBookmarks(t *testing.T) {
 func TestDiskConflictStrip(t *testing.T) {
 	for _, press := range []string{"用磁盘上的版本", "保留我的修改"} {
 		d := newDiskDemo(t)
-		want := mergeDemoDisk[2]
+		want, told := mergeDemoDisk[2], "你写的内容已经存进版本历史"
 		if press == "保留我的修改" {
-			want = d.a.doc.text()
+			want, told = d.a.doc.text(), "磁盘上的那一份已经存进版本历史"
 		}
 		d.tap(press)
 		if got := d.read(gitDemoMinutes); got != want || d.a.doc.text() != want || d.a.doc.conflict {
 			t.Fatalf("%s: got %q and %q\nwant %q, conflict=%v", press, got, d.a.doc.text(), want, d.a.doc.conflict)
 		}
 		d.lacks("文件在别处改过")
+		d.has(told)
+		d.tap("查看")
+		if v := &d.a.versions; !v.open || v.for_ != d.a.doc {
+			t.Fatalf("%s: the versions do not show", press)
+		}
+	}
+}
+
+// Whatever kind of document it is, its versions have the side that goes, and
+// what the user wrote can be brought back from there.
+func TestTheSideOfADiskConflictThatGoes(t *testing.T) {
+	for _, kind := range []string{"Markdown", "source", "arcmd", "whiteboard", "database"} {
+		for _, press := range []string{"用磁盘上的版本", "保留我的修改"} {
+			t.Run(kind+" "+press, func(t *testing.T) {
+				a, tt := newTestApp(t)
+				sp := a.state.ActiveSpace()
+				switch kind {
+				case "whiteboard":
+					a.newWhiteboard("")
+				case "database":
+					a.newDatabaseNamed("", "Tasks")
+				case "arcmd":
+					if err := writeNative(sp.Root, "Old.arcmd", "# Old\n\nText"); err != nil {
+						t.Fatal(err)
+					}
+					a.refreshTree()
+					a.open("Old.arcmd")
+				default:
+					a.open("Journal/Ideas.md")
+				}
+				settle(tt)
+				if kind == "source" {
+					a.toggleSource()
+					settle(tt)
+				}
+				a.prefs.NoAutosave = true
+				d := a.doc
+				switch {
+				case d.isWhiteboard():
+					d.board.InsertDocCardAt(40, 40, "Card", "not saved")
+				case d.isDatabase():
+					if err := d.dbView.Store.SetTitle("not saved"); err != nil {
+						t.Fatal(err)
+					}
+				default:
+					caretAtEnd(a, tt)
+					tt.Type(" not saved")
+				}
+				settle(tt)
+				was, err := os.ReadFile(d.fullPath())
+				if err != nil {
+					t.Fatal(err)
+				}
+				theirs := string(was) + "\n"
+				if err := os.WriteFile(d.fullPath(), []byte(theirs), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				a.checkDisk()
+				settle(tt)
+				if err := tt.Click(press); err != nil {
+					t.Fatalf("%v: %q", err, tt.Texts())
+				}
+				settle(tt)
+				d = a.doc
+				file, err := os.ReadFile(d.fullPath())
+				if err != nil || d.conflict || (string(file) == theirs) != (press == "用磁盘上的版本") {
+					t.Fatalf("the file is %q, %v, conflict %v", file, err, d.conflict)
+				}
+
+				a.openVersions()
+				at := slices.IndexFunc(a.versions.versions, func(v history.Version) bool {
+					text, err := history.Read(a.historyRoot(sp), d.rel, v)
+					if press == "保留我的修改" {
+						return err == nil && text == theirs
+					}
+					return err == nil && strings.Contains(text, "not saved")
+				})
+				if at < 0 {
+					t.Fatalf("none of the %d versions has the side that went", len(a.versions.versions))
+				}
+				if press == "用磁盘上的版本" {
+					a.selectVersion(at)
+					a.restoreVersion()
+					settle(tt)
+					if text := a.doc.text(); !strings.Contains(text, "not saved") {
+						t.Fatalf("the version brings back %q", text)
+					}
+				}
+			})
+		}
+	}
+}
+
+// Where the versions cannot be written the user has to say it twice.
+func TestTheSideOfADiskConflictThatCannotBeKept(t *testing.T) {
+	for _, press := range []string{"用磁盘上的版本", "保留我的修改"} {
+		d := newDiskDemo(t)
+		doc, mine := d.a.doc, d.a.doc.text()
+		d.must(os.RemoveAll(filepath.Join(d.root, ".arcmd")))
+		d.must(os.WriteFile(filepath.Join(d.root, ".arcmd"), nil, 0o600))
+		d.tap(press)
+		d.has("另一份留不下副本", "再选一次就不保留它", "用磁盘上的版本", "保留我的修改")
+		if d.a.doc != doc || !doc.conflict || doc.text() != mine || d.read(gitDemoMinutes) != mergeDemoDisk[2] {
+			t.Fatalf("%s: a side is gone", press)
+		}
+		d.tap(press)
+		want := mergeDemoDisk[2]
+		if press == "保留我的修改" {
+			want = mine
+		}
+		if got := d.read(gitDemoMinutes); got != want || d.a.doc.text() != want || d.a.doc.conflict {
+			t.Fatalf("%s: got %q and %q, conflict=%v", press, got, d.a.doc.text(), d.a.doc.conflict)
+		}
+		d.lacks("留不下副本", "已经存进版本历史")
 	}
 }
 

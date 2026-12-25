@@ -85,6 +85,12 @@ var mergeShots = []mergeShot{
 		d.tt.Advance(500 * time.Millisecond)
 	}},
 	{"disk", newDiskDemo, nil},
+	{"disk-taken", newDiskDemo, func(d *gitDemo) { d.tap("用磁盘上的版本") }},
+	{"disk-no-copy", newDiskDemo, func(d *gitDemo) {
+		d.must(os.RemoveAll(filepath.Join(d.root, ".arcmd")))
+		d.must(os.WriteFile(filepath.Join(d.root, ".arcmd"), nil, 0o600))
+		d.tap("用磁盘上的版本")
+	}},
 	{"each", newDiskDemo, func(d *gitDemo) { d.tap("逐处选择") }},
 	{"first", newFirstSyncDemo, func(d *gitDemo) { d.tap("解决冲突") }},
 	{"nooverlap", newNoOverlapDemo, func(d *gitDemo) { d.tap("解决冲突") }},

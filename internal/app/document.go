@@ -192,6 +192,9 @@ type document struct {
 	conflict bool
 	diskNow  string
 	missing  bool
+	// unkept is why no copy of a side of the conflict with unkeptOf in the file
+	// could be kept (notKept).
+	unkept, unkeptOf string
 	// historyStarted is set once the version the file had before this
 	// session is kept; historyOff turns versions off (versions.go).
 	// historyRoot overrides space.Root when ExternalHistory is enabled.
@@ -389,6 +392,34 @@ func (d *document) supportsThreeWayMerge() bool {
 	return d != nil && !d.isWhiteboard() && !d.isDatabase() && !d.isPDF() && !d.isBook() && !d.isMDZ() && !(d.conflict && unread(d.rel, d.diskNow))
 }
 func (d *document) title() string { return vault.Title(d.rel) }
+
+// fileText is the document as its file would hold it.
+func (d *document) fileText() (string, error) {
+	d.ed.FlushNoteSection()
+	if d.sourcePreviewEd != nil {
+		d.sourcePreviewEd.FlushNoteSection()
+	}
+	switch {
+	case d.isMDZ():
+		snap, _, err := d.captureMDZSaveSnapshot()
+		if err != nil {
+			return "", err
+		}
+		snap.baseArchive = d.mdz.archive // unset without changes
+		data, _, _, err := snap.build()
+		return string(data), err
+	case d.isWhiteboard():
+		return encodeWhiteboardFile(d.rel, d.board.SceneSnapshot())
+	case d.isDatabase():
+		return d.dbView.Store.EncodeMarkdown(time.Now())
+	case !d.isArcmd():
+		return d.text(), nil
+	case d.source && d.sourceInit:
+		return editor.ImportMarkdown(d.text()).EncodeFile()
+	}
+	return d.ed.Committed().EncodeFile()
+}
+
 func (d *document) text() string {
 	if d.isPDF() || d.isBook() || d.isMDZ() {
 		return ""

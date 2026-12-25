@@ -267,8 +267,11 @@ func (p *phoneUI) editBar(d *document) {
 // Present both choices vertically. The desktop merge controls would leave
 // the save action unreachable on a narrow phone.
 func (p *phoneUI) conflict(d *document) {
-	type state struct{ conflict, missing bool }
-	modelView(p.App, func() state { return state{d.conflict, d.missing} }, func() {
+	type state struct {
+		conflict, missing bool
+		notKept           string
+	}
+	modelView(p.App, func() state { return state{d.conflict, d.missing, d.notKept()} }, func() {
 		if !d.conflict && !d.missing {
 			return
 		}
@@ -278,6 +281,9 @@ func (p *phoneUI) conflict(d *document) {
 		}
 		ui.Column().Key("phone-conflict").Role(ui.RoleStatus).Style(s.Padding(12), s.Gap(6), s.Background(s.Palette.Warning.Alpha(.14))).Children(func() {
 			phoneTitle(i18n.T(msg), 14)
+			if text := d.notKept(); text != "" && d.conflict {
+				ui.Text(text).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+			}
 			p.button("phone-mine", i18n.T(mine), sbtnPrimary, false).Style(s.Height(48)).OnClick(p.keepMine)
 			p.button("phone-theirs", i18n.T(theirs), sbtnSecondary, false).Style(s.Height(48)).OnClick(func() {
 				p.useDisk()
