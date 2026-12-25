@@ -224,6 +224,43 @@ func TestMergeEndsWhenItsVersionIsLeft(t *testing.T) {
 	}
 }
 
+// A merge that kept all of this side has the files as they were before, and
+// still has to be committed before anything else.
+func TestSettledMergeWaitsForItsCommit(t *testing.T) {
+	t.Parallel()
+	a, b := remotePair(t)
+	first := headOf(t, b)
+	theirs := commitFile(t, a, "doc.md", "one\nremote\nthree\nfour\nfive\n", "Remote")
+	push(t, a)
+	must(t, CreateBranch(b, "side"))
+	must(t, CreateBranch(b, "work"))
+	switchTo(t, b, "main")
+	mine := commitFile(t, b, "doc.md", "one\nlocal\nthree\nfour\nfive\n", "Local")
+	if res := pull(t, b); len(res.Conflicts) != 1 {
+		t.Fatalf("pull: %+v", res)
+	}
+	writeTestFile(t, b, "doc.md", "one\nlocal\nthree\nfour\nfive\n")
+	left, err := MarkConflictResolved(b, "doc.md")
+	must(t, err)
+	if len(left) != 0 {
+		t.Fatalf("left: %+v", left)
+	}
+	_, change := SwitchBranch(b, "side")
+	_, _, rewind := RewindToCommit(b, first)
+	_, again := Pull(t.Context(), b, RemoteConfig{Name: "origin"})
+	for what, err := range map[string]error{"switch": change, "rewind": rewind, "pull": again} {
+		if !errors.Is(err, ErrDirtyWorktree) {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	c, err := CommitAll(b, "", "", "", "")
+	must(t, err)
+	if !slices.Equal(c.Parents, []string{mine, theirs}) {
+		t.Fatalf("parents %v, want %s and %s", c.Parents, mine, theirs)
+	}
+	switchTo(t, b, "side")
+}
+
 // A merge or rebase begun in a terminal ends there. A commit made here would
 // forget what it joins.
 func TestUnfinishedWorkOfOtherPrograms(t *testing.T) {

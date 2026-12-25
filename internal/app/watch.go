@@ -211,7 +211,13 @@ func (a *App) filesChanged(id string, events []mygo.FileEvent) {
 	}
 	a.invalidateResolvedImages()
 	defer a.modelChanged()
-	for _, d := range append(a.visibleDocuments(), nil) { // nil is the space's home
+	shown := append(a.visibleDocuments(), nil) // nil is the space's home
+	for _, w := range a.windows {
+		if w.doc != nil {
+			shown = append(shown, w.doc)
+		}
+	}
+	for _, d := range shown {
 		if d != nil && d.ed != nil {
 			d.ed.RefreshResources()
 		}
@@ -512,7 +518,7 @@ func (a *App) replaceDoc(text string) {
 func (a *App) closeMissing() {
 	d := a.doc
 	if a.awayFiles(d.space, d.rel)[d.rel] {
-		seen := slices.Contains(a.visibleDocuments(), d)
+		seen := slices.Contains(a.visibleDocuments(), d) || a.inWindow(d)
 		a.replaceReferences(d, nil)
 		if seen {
 			a.notify("「%s」不在现在这个版本里。", d.title())

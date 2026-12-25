@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Ciao1019/ArcMD/internal/fsutil"
 )
 
 func TestIsSyncPath(t *testing.T) {
@@ -274,5 +276,53 @@ func TestIsSyncPathInAndCustomAttachmentsDir(t *testing.T) {
 	}
 	if err := fs.DeleteFile("sp1", "Files/Media/demo.mp4", meta.SHA256); err != nil {
 		t.Fatalf("DeleteFile in AttachmentsDir failed: %v", err)
+	}
+}
+
+// ArcMD may save the file that the sync deletes. A save before the sync looks
+// at the file keeps it. One after that is refused, so that what goes to the
+// trash is what the sync has seen. The trash works on the window's thread,
+// which may be waiting for its turn to save.
+func TestDeleteFileTakesTurns(t *testing.T) {
+	root := t.TempDir()
+	full := filepath.Join(root, "Note.md")
+	save := func(text string) error {
+		defer fsutil.Exclusive()()
+		return fsutil.WriteFileAtomic(full, []byte(text), 0o644)
+	}
+	var late error
+	var trashed string
+	spaces := NewFolderSpaces([]SpaceSnapshot{{ID: "sp1", Name: "Personal", Root: root}}, nil, func(_, _, _, _ string) error {
+		late = save("saved late")
+		text, err := os.ReadFile(full)
+		trashed = string(text)
+		return errors.Join(err, os.Remove(full))
+	})
+	known := sha256Hex([]byte("old"))
+
+	if err := save("old"); err != nil {
+		t.Fatal(err)
+	}
+	done := fsutil.Exclusive()
+	deleted := make(chan error, 1)
+	go func() { deleted <- spaces.DeleteFile("sp1", "Note.md", known) }()
+	err := fsutil.WriteFileAtomic(full, []byte("saved first"), 0o644)
+	done()
+	var refused *SpaceError
+	if gone := <-deleted; err != nil || !errors.As(gone, &refused) || refused.Code != CodeConflict {
+		t.Fatalf("a file that was just saved is deleted: %v, %v", gone, err)
+	}
+
+	if err := save("old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := spaces.DeleteFile("sp1", "Note.md", known); err != nil {
+		t.Fatal(err)
+	}
+	if late == nil || trashed != "old" {
+		t.Fatalf("the trash has %q, and the save said %v", trashed, late)
+	}
+	if err := save("again"); err != nil {
+		t.Fatal(err)
 	}
 }

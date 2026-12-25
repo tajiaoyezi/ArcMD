@@ -414,57 +414,52 @@ func (s *Store) SetupTwoWayRelation(propID, targetDBRel, backPropName string) (s
 	if spaceRoot == "" {
 		return "", fmt.Errorf("database: empty space root for cross-database relation")
 	}
-	rawTarget, err := vault.Read(spaceRoot, targetClean)
-	if err != nil {
-		return "", err
-	}
-	targetDB, err := DecodeDatabaseMarkdown(rawTarget)
-	if err != nil {
-		return "", err
-	}
-
+	var targetDB *Database
 	syncedID := ""
-	if srcRelCfg.SyncedPropID != "" {
-		if bp, idx := targetDB.PropertyByID(srcRelCfg.SyncedPropID); idx >= 0 && bp.Type == PropRelation {
-			syncedID = bp.ID
-			targetDB.Properties[idx].Relation = &RelationConfig{
-				TargetDB:     srcDBRel,
-				SyncedPropID: propID,
+	_, err := vault.Rewrite(spaceRoot, targetClean, func(text string) (string, error) {
+		db, err := DecodeDatabaseMarkdown(text)
+		if err != nil {
+			return "", err
+		}
+		targetDB = db
+		if srcRelCfg.SyncedPropID != "" {
+			if bp, idx := targetDB.PropertyByID(srcRelCfg.SyncedPropID); idx >= 0 && bp.Type == PropRelation {
+				syncedID = bp.ID
+				targetDB.Properties[idx].Relation = &RelationConfig{
+					TargetDB:     srcDBRel,
+					SyncedPropID: propID,
+				}
 			}
 		}
-	}
-	if syncedID == "" {
-		backProp := Property{
-			ID:   "prop_" + NewID()[:8],
-			Key:  uniqueSchemaPropKey(targetDB, backName),
-			Name: backName,
-			Type: PropRelation,
-			Relation: &RelationConfig{
-				TargetDB:     srcDBRel,
-				SyncedPropID: propID,
-			},
-			Width: 140,
+		if syncedID == "" {
+			backProp := Property{
+				ID:   "prop_" + NewID()[:8],
+				Key:  uniqueSchemaPropKey(targetDB, backName),
+				Name: backName,
+				Type: PropRelation,
+				Relation: &RelationConfig{
+					TargetDB:     srcDBRel,
+					SyncedPropID: propID,
+				},
+				Width: 140,
+			}
+			targetDB.Properties = append(targetDB.Properties, backProp)
+			for vi := range targetDB.Views {
+				targetDB.Views[vi].Properties = append(targetDB.Views[vi].Properties, ViewProperty{
+					PropertyID: backProp.ID,
+					Visible:    true,
+					Width:      backProp.Width,
+				})
+			}
+			syncedID = backProp.ID
 		}
-		targetDB.Properties = append(targetDB.Properties, backProp)
-		for vi := range targetDB.Views {
-			targetDB.Views[vi].Properties = append(targetDB.Views[vi].Properties, ViewProperty{
-				PropertyID: backProp.ID,
-				Visible:    true,
-				Width:      backProp.Width,
-			})
+		targetDir := path.Dir(targetClean)
+		if targetDir == "." {
+			targetDir = ""
 		}
-		syncedID = backProp.ID
-	}
-
-	targetDir := path.Dir(targetClean)
-	if targetDir == "." {
-		targetDir = ""
-	}
-	encodedTarget, err := EncodeDatabaseMarkdownRelative(targetDir, targetDB, nil)
+		return EncodeDatabaseMarkdownRelative(targetDir, targetDB, nil)
+	})
 	if err != nil {
-		return "", err
-	}
-	if err := vault.Write(spaceRoot, targetClean, encodedTarget); err != nil {
 		return "", err
 	}
 

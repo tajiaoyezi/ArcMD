@@ -80,7 +80,8 @@ func (a *App) forgetMissing(sp *space.Space, rels []string) {
 }
 
 // forgetGone does so for all documents of sp, once a version is gone that some
-// of them may have been in alone.
+// of them may have been in alone. The pins of another space go when it is
+// opened.
 func (a *App) forgetGone(sp *space.Space) {
 	rels := slices.Collect(maps.Keys(sp.ReadOnlyDocs))
 	for n := 0; ; {
@@ -94,6 +95,9 @@ func (a *App) forgetGone(sp *space.Space) {
 	}
 	slices.Sort(rels)
 	a.forgetMissing(sp, slices.Compact(rels))
+	if a.treeFor == sp.ID && a.treeErr == nil {
+		a.dropMissingPins(sp, a.tree)
+	}
 }
 
 // dropMissingPins takes the pins of what is gone from the folder of the

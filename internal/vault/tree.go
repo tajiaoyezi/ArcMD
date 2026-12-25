@@ -224,14 +224,18 @@ func Rename(root, rel, name string) (string, error) {
 }
 
 // Spelling returns rel as the disk spells it: one that ignores case also finds
-// a file under a name whose case differs.
+// a file under a name whose case differs. A file that is not there keeps the
+// name it had, its folders too.
 func Spelling(root, rel string) string {
 	parts := strings.Split(rel, "/")
 	dir := root
 	for i, part := range parts {
-		entries, _ := os.ReadDir(dir)
 		info, err := os.Lstat(filepath.Join(dir, part))
-		if err != nil || slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == part }) {
+		if err != nil {
+			return rel
+		}
+		entries, _ := os.ReadDir(dir)
+		if slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == part }) {
 			dir = filepath.Join(dir, part)
 			continue
 		}

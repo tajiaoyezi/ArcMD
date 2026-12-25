@@ -323,6 +323,9 @@ func (a *App) gitShowCards(d gitData) {
 		}
 	}
 	p.snap, p.edited = d.snap, d.edited
+	if p.snap.PendingMerge == nil && p.failed != nil && p.failed.kind == gitCommitting {
+		p.failed = nil // another program has ended the merge
+	}
 	p.changeAt = make(map[string]int, len(p.snap.Changes))
 	for i, ch := range p.snap.Changes {
 		p.changeAt[ch.Path] = i
@@ -671,6 +674,7 @@ func gitRun[T any](a *App, kind gitBusy, work func(ctx context.Context, root str
 		p.stopCheck()
 		p.stopCheck = nil
 	}
+	a.closeGitToast() // its button is about what was there before
 	p.busy, p.begun, p.canceled, p.failed, p.question, p.leaving = kind, a.gitClockNow(), false, nil, nil, nil
 	p.opID++
 	p.reading, p.again, p.whole = 0, false, false
@@ -906,8 +910,12 @@ func (a *App) gitAsk(q gitQuestion, from ui.Element) {
 	a.modelChanged()
 }
 
-// gitAskCommit offers to commit n changes before what would overwrite them.
+// gitAskCommit offers to commit n changes before what would overwrite them. An
+// open merge comes first, and the foot of the panel tells how it goes on.
 func (a *App) gitAskCommit(n int, text, action string, from ui.Element, then func()) {
+	if a.gitPanel.snap.PendingMerge != nil {
+		return
+	}
 	a.gitAsk(gitQuestion{
 		title: gitPlural("先提交现在的 %d 个改动？", n), text: text, action: action,
 		run: func() {
@@ -1082,6 +1090,11 @@ func (a *App) gitInitRepo() {
 	}
 	cfg := a.loadGitRemoteConfig(sp)
 	start, act := a.gitClockNow(), spacegit.Activity{Kind: spacegit.ActivityInit, When: a.gitNow()}
+	failed := func(err error) {
+		if err != nil {
+			a.notify("开启 Git 失败。%v", gitWhy(err))
+		}
+	}
 	gitRun(a, gitStarting, func(_ context.Context, root string) error {
 		if err := spacegit.Init(root); err != nil {
 			return err
@@ -1095,9 +1108,8 @@ func (a *App) gitInitRepo() {
 		_ = spacegit.LogActivity(root, act)
 		return nil
 	}, func(err error, d gitData) {
-		if err != nil {
+		if failed(err); err != nil {
 			a.gitFree()
-			a.notify("开启 Git 失败。%v", gitWhy(err))
 			return
 		}
 		a.gitLater(a.gitShownFor(start), func() {
@@ -1106,7 +1118,7 @@ func (a *App) gitInitRepo() {
 			p.commits.filled, p.events.filled = true, true
 			a.gitLater(260, func() { a.gitEnd(d, gitCue{}) })
 		})
-	})
+	}, failed)
 }
 
 // gitClockNow is the time motions go by.
@@ -1319,7 +1331,6 @@ func (a *App) gitStartPush(committed bool) {
 		a.openGitRemoteModal()
 		return
 	}
-	a.closeGitToast()
 	cfg, start, act := a.loadGitRemoteConfig(sp), a.gitClockNow(), a.gitPushAct()
 	p.op = &gitOp{act}
 	a.gitRows(gitCue{})
@@ -1372,7 +1383,6 @@ func (a *App) gitPull() {
 		ask(n)
 		return
 	}
-	a.closeGitToast()
 	cfg, start := a.loadGitRemoteConfig(sp), a.gitClockNow()
 	head := p.snap.HeadHash
 	type result struct {
@@ -1495,6 +1505,12 @@ func (a *App) gitAbortMerge() {
 		return
 	}
 	kept, keep := a.gitKeeps(sp)
+	gone := func() string {
+		if len(kept) == 0 {
+			return i18n.T("文档回到了拉取之前的样子")
+		}
+		return gitPlural("文档回到了拉取之前的样子，合并时改过的 %d 篇在「最近删除」里", len(kept))
+	}
 	gitRun(a, gitWorking, func(_ context.Context, root string) error {
 		return spacegit.AbortMerge(root, keep)
 	}, func(err error, d gitData) {
@@ -1504,11 +1520,14 @@ func (a *App) gitAbortMerge() {
 			a.notify("放弃合并失败。%v", gitWhy(err))
 			return
 		}
-		sub := i18n.T("文档回到了拉取之前的样子")
-		if len(kept) > 0 {
-			sub = gitPlural("文档回到了拉取之前的样子，合并时改过的 %d 篇在「最近删除」里", len(kept))
+		a.gitToast(i18n.T("已放弃合并"), gone(), "", nil)
+	}, func(err error) {
+		switch {
+		case err != nil:
+			a.notify("放弃合并失败。%v", gitWhy(err))
+		case len(kept) > 0:
+			a.notify("%s", gone())
 		}
-		a.gitToast(i18n.T("已放弃合并"), sub, "", nil)
 	})
 }
 
@@ -1535,12 +1554,19 @@ func (a *App) gitKeeps(sp *space.Space) (kept map[string]bool, keep func(rel str
 	}
 }
 
-// gitAskDiscard asks before the changes of a file are thrown away.
+// gitAskDiscard asks before the changes of a file are thrown away. The answer
+// is about what the file holds when it is asked, and not about what is written
+// while the question is open.
 func (a *App) gitAskDiscard(rel string, from ui.Element) {
 	ch, ok := a.gitChange(rel)
-	if !ok || a.gitReady() == nil {
+	sp := a.gitReady()
+	if !ok || sp == nil {
 		return
 	}
+	if d := a.residentDocument(sp.ID, rel); d != nil && a.autosaveEnabled() && (!a.flushDocs([]*document{d}) || d.rel != rel) {
+		return
+	}
+	asked := a.gitStamp(sp, rel)
 	text := i18n.T("文档会变回上次提交的样子。现在的内容会放进「最近删除」，30 天内可以找回。")
 	switch ch.Status {
 	case spacegit.StatusAdded, spacegit.StatusUntracked:
@@ -1550,8 +1576,28 @@ func (a *App) gitAskDiscard(rel string, from ui.Element) {
 	}
 	a.gitAsk(gitQuestion{
 		title: fmt.Sprintf(i18n.T("放弃「%s」的改动？"), gitFileName(rel)), text: text,
-		action: i18n.T("放弃改动"), danger: true, run: func() { a.gitDiscardFile(rel) },
+		action: i18n.T("放弃改动"), danger: true, run: func() {
+			if a.gitStamp(sp, rel) != asked {
+				a.gitNotDiscarded(rel, spacegit.ErrDirtyWorktree)
+				return
+			}
+			a.gitDiscardFile(rel)
+		},
 	}, from)
+}
+
+// gitStamp is another one after each change of a file, also after what is typed
+// in its document and not saved. It is empty when there is no file.
+func (a *App) gitStamp(sp *space.Space, rel string) string {
+	if d := a.residentDocument(sp.ID, rel); d != nil && d.hasUnsavedChanges() {
+		return fmt.Sprint(d.mdzRevision(), d.text())
+	}
+	if full, err := vault.Resolve(sp.Root, rel); err == nil {
+		if info, err := os.Lstat(full); err == nil {
+			return fmt.Sprint(info.Size(), info.ModTime().UnixNano())
+		}
+	}
+	return ""
 }
 
 func (a *App) gitChange(rel string) (spacegit.FileChange, bool) {
@@ -1562,11 +1608,20 @@ func (a *App) gitChange(rel string) (spacegit.FileChange, bool) {
 	return a.gitPanel.snap.Changes[i], true
 }
 
+// gitNotDiscarded says why the changes of a file are still there.
+func (a *App) gitNotDiscarded(rel string, err error) {
+	if errors.Is(err, spacegit.ErrDirtyWorktree) {
+		a.notify("「%s」刚刚又改过，没有放弃它的改动。", gitFileName(rel))
+		return
+	}
+	a.notify("放弃「%s」的改动失败。%v", gitFileName(rel), gitWhy(err))
+}
+
 // gitDiscardFile takes a file back to the last commit. What it held is copied
 // to 最近删除 first, and 撤销 puts it back.
 func (a *App) gitDiscardFile(rel string) {
 	sp := a.gitReady()
-	if sp == nil || a.gitPanel.snap.PendingMerge != nil || !a.flush() {
+	if sp == nil || a.gitPanel.snap.PendingMerge != nil || !a.flushDocs([]*document{a.residentDocument(sp.ID, rel)}) {
 		return
 	}
 	ch, ok := a.gitChange(rel)
@@ -1574,21 +1629,19 @@ func (a *App) gitDiscardFile(rel string) {
 	if !ok || err != nil {
 		return
 	}
-	fresh := ch.Status == spacegit.StatusAdded || ch.Status == spacegit.StatusUntracked
 	var was []byte
 	var kept trashbin.Item
-	switch {
-	case ch.Status == spacegit.StatusDeleted:
+	switch ch.Status {
+	case spacegit.StatusAdded, spacegit.StatusUntracked:
+		a.gitDiscardNew(sp, rel, full)
+		return
+	case spacegit.StatusDeleted:
 		if is := vault.Spelling(sp.Root, rel); is != rel {
 			a.notify("「%s」没有被删除，它现在叫「%s」。", rel, is)
 			return
 		}
 		if info, err := os.Lstat(full); err == nil && !info.IsDir() { // only Git leaves it out
 			a.notify("「%s」还在文件夹里，不需要恢复。", gitFileName(rel))
-			return
-		}
-	case fresh:
-		if kept, ok = a.gitTrashFile(sp, rel, full); !ok {
 			return
 		}
 	default:
@@ -1605,6 +1658,11 @@ func (a *App) gitDiscardFile(rel string) {
 		clean []byte // what the file holds once its changes are gone
 		err   error
 	}
+	failed := func(r result) {
+		if r.err != nil {
+			a.gitNotDiscarded(rel, r.err)
+		}
+	}
 	gitRun(a, gitWorking, func(_ context.Context, root string) result {
 		undo, err := spacegit.DiscardFile(root, rel, was)
 		if err != nil {
@@ -1615,60 +1673,104 @@ func (a *App) gitDiscardFile(rel string) {
 	}, func(r result, d gitData) {
 		a.gitFileChanged(sp, rel)
 		a.gitEnd(d, gitCue{})
-		if errors.Is(r.err, spacegit.ErrDirtyWorktree) {
-			a.notify("「%s」刚刚又改过，没有放弃它的改动。", gitFileName(rel))
+		if r.err != nil {
+			failed(r)
 			return
 		}
-		if r.err != nil {
-			a.notify("放弃「%s」的改动失败。%v", gitFileName(rel), gitWhy(r.err))
+		a.gitToast(fmt.Sprintf(i18n.T("已放弃「%s」的改动"), gitFileName(rel)), "", i18n.T("撤销"), func() {
+			if ch.Status != spacegit.StatusDeleted {
+				a.gitTakeBack(sp, rel, r.undo, kept)
+				return
+			}
+			if now, err := os.ReadFile(full); err != nil || a.gitTyped(sp, rel) || !bytes.Equal(now, r.clean) {
+				a.notify("「%s」又改过了，没有撤销。", gitFileName(rel))
+				return
+			}
+			if err := a.trashItem(full); err != nil {
+				a.notify("撤销失败。%v", err)
+				return
+			}
+			a.forgetRemovedFile(sp, rel)
+			a.gitFileChanged(sp, rel)
+			a.refreshGitPanel()
+		})
+	}, failed)
+}
+
+// gitTyped reports whether something was typed in a file that it does not hold
+// yet.
+func (a *App) gitTyped(sp *space.Space, rel string) bool {
+	d := a.residentDocument(sp.ID, rel)
+	return d != nil && d.hasUnsavedChanges()
+}
+
+// gitTakeBack puts the discarded changes of a file back with undo.
+func (a *App) gitTakeBack(sp *space.Space, rel string, undo func() error, kept trashbin.Item) {
+	if now := a.gitReady(); now == nil || now.ID != sp.ID {
+		return
+	}
+	if a.gitTyped(sp, rel) {
+		undo = func() error { return spacegit.ErrDirtyWorktree }
+	}
+	told := func(err error) {
+		switch {
+		case errors.Is(err, spacegit.ErrDirtyWorktree):
+			a.notify("「%s」又改过了，没有撤销。放弃的内容在「最近删除」里。", gitFileName(rel))
+		case err != nil:
+			a.notify("撤销失败。%v", gitWhy(err))
+		default:
+			_ = a.bin.Forget(kept)
+		}
+	}
+	gitRun(a, gitWorking, func(context.Context, string) error { return undo() }, func(err error, d gitData) {
+		a.gitFileChanged(sp, rel)
+		a.gitEnd(d, gitCue{})
+		told(err)
+	}, told)
+}
+
+// gitDiscardNew moves a file that was never committed to the trash. Git goes
+// first: when it cannot let go of the file, or has committed it meanwhile, the
+// file stays, with its pins, its lock and its comments.
+func (a *App) gitDiscardNew(sp *space.Space, rel, full string) {
+	was := a.gitStamp(sp, rel)
+	var kept trashbin.Item
+	discard := func(err error) bool {
+		if err == nil && a.gitStamp(sp, rel) != was {
+			err = spacegit.ErrDirtyWorktree
+		}
+		if err != nil {
+			a.gitNotDiscarded(rel, err)
+			return false
+		}
+		var ok bool
+		kept, ok = a.gitTrashFile(sp, rel, full)
+		return ok
+	}
+	gitRun(a, gitWorking, func(_ context.Context, root string) error { return spacegit.Unlist(root, rel) }, func(err error, d gitData) {
+		gone := discard(err)
+		if gone {
+			d.snap.Changes = slices.DeleteFunc(d.snap.Changes, func(ch spacegit.FileChange) bool { return ch.Path == rel })
+		}
+		a.gitFileChanged(sp, rel)
+		a.gitEnd(d, gitCue{})
+		if !gone {
 			return
 		}
 		done := fmt.Sprintf(i18n.T("已放弃「%s」的改动"), gitFileName(rel))
-		if fresh && kept.ID == "" {
+		if kept.ID == "" {
 			a.gitToast(done, i18n.T("文件在系统的废纸篓里"), "", nil)
 			return
 		}
-		// edited reports whether the user went on writing in the file since.
-		edited := func() bool {
-			d := a.residentDocument(sp.ID, rel)
-			return d != nil && d.hasUnsavedChanges()
-		}
 		a.gitToast(done, "", i18n.T("撤销"), func() {
-			switch {
-			case ch.Status == spacegit.StatusDeleted:
-				if now, err := os.ReadFile(full); err != nil || edited() || !bytes.Equal(now, r.clean) {
-					a.notify("「%s」又改过了，没有撤销。", gitFileName(rel))
-					return
-				}
-				if err := a.trashItem(full); err != nil {
-					a.notify("撤销失败。%v", err)
-					return
-				}
-				a.forgetRemovedFile(sp, rel)
-			case fresh:
-				if at, err := a.restoreTrashItem(sp, kept); at == "" {
-					a.notify("恢复「%s」失败。%v", gitFileName(rel), err)
-					return
-				}
-			default:
-				err := error(spacegit.ErrDirtyWorktree)
-				if !edited() {
-					err = r.undo()
-				}
-				if errors.Is(err, spacegit.ErrDirtyWorktree) {
-					a.notify("「%s」又改过了，没有撤销。放弃的内容在「最近删除」里。", gitFileName(rel))
-					return
-				}
-				if err != nil {
-					a.notify("撤销失败。%v", err)
-					return
-				}
-				_ = a.bin.Forget(kept)
+			if at, err := a.restoreTrashItem(sp, kept); at == "" {
+				a.notify("恢复「%s」失败。%v", gitFileName(rel), err)
+				return
 			}
 			a.gitFileChanged(sp, rel)
 			a.refreshGitPanel()
 		})
-	})
+	}, func(err error) { discard(err) })
 }
 
 // gitTrashFile moves a file that was never committed to the system's trash,
@@ -1943,6 +2045,15 @@ func (a *App) gitCreateBranch() {
 	}
 	begun := a.gitBegun()
 	act := spacegit.Activity{Kind: spacegit.ActivityCreate, When: a.gitNow(), Branch: name, From: a.gitCurrentBranch(), Head: p.snap.HeadHash}
+	failed := func(err error) {
+		switch {
+		case err == nil:
+		case strings.Contains(err.Error(), "invalid branch name"):
+			a.notify("分支名里不能有 ~ ^ : ? * [ \\ 这些符号，也不能以点或斜杠结尾。")
+		default:
+			a.notify("新建分支失败。%v", gitWhy(err))
+		}
+	}
 	gitRun(a, gitWorking, func(_ context.Context, root string) error {
 		if err := spacegit.CreateBranch(root, name); err != nil {
 			return err
@@ -1953,18 +2064,14 @@ func (a *App) gitCreateBranch() {
 	}, func(err error, d gitData) {
 		if err != nil {
 			a.gitEnd(d, gitCue{})
-			if strings.Contains(err.Error(), "invalid branch name") {
-				a.notify("分支名里不能有 ~ ^ : ? * [ \\ 这些符号，也不能以点或斜杠结尾。")
-			} else {
-				a.notify("新建分支失败。%v", gitWhy(err))
-			}
+			failed(err)
 			return
 		}
 		a.closeBranchCard()
 		a.gitTab(false)
 		a.gitEnd(d, gitCue{})
 		p.commits.greet(p.fx, p.commits.keyOf(gitCommitKey(d.snap.HeadHash)))
-	})
+	}, failed)
 }
 
 func (a *App) openBranchCard() {
@@ -2015,6 +2122,13 @@ func (a *App) gitDeleteBranch(name string) {
 		return
 	}
 	act := spacegit.Activity{Kind: spacegit.ActivityDelete, When: a.gitNow(), Branch: name, Head: p.snap.HeadHash}
+	ended := func(err error) {
+		if err != nil {
+			a.notify("删除分支失败。%v", gitWhy(err))
+			return
+		}
+		a.forgetGone(sp)
+	}
 	gitRun(a, gitWorking, func(_ context.Context, root string) error {
 		if err := spacegit.DeleteBranch(root, name); err != nil {
 			return err
@@ -2023,14 +2137,12 @@ func (a *App) gitDeleteBranch(name string) {
 		return nil
 	}, func(err error, d gitData) {
 		a.gitEnd(d, gitCue{})
-		if err != nil {
-			a.notify("删除分支失败。%v", gitWhy(err))
+		if ended(err); err != nil {
 			return
 		}
 		delete(p.sides, name)
-		a.forgetGone(sp)
 		a.gitLater(gitLeave, func() { a.gitToast(fmt.Sprintf(i18n.T("已删除分支 %s"), name), "", "", nil) })
-	})
+	}, ended)
 }
 
 // gitTab shows the versions, or what happened.

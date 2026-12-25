@@ -14,6 +14,7 @@ import (
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
+	"github.com/go-git/go-git/v5/plumbing/format/index"
 	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
@@ -391,6 +392,36 @@ func AbortMerge(root string, keep func(rel string) error) error {
 	return err
 }
 
+// Unlist has Git know nothing of a file that no commit has, before the caller
+// takes the file away. One that was committed meanwhile stays, and the answer
+// is ErrBranchMoved.
+func Unlist(root, rel string) error {
+	if root == "" {
+		return errors.New("empty repository root")
+	}
+	defer lockRepo(root)()
+	if _, err := resolveRepoPath(root, rel); err != nil {
+		return err
+	}
+	repo, err := openRepo(root)
+	if err != nil {
+		return err
+	}
+	head, err := lastTree(repo)
+	if err != nil {
+		return err
+	}
+	rel = filepath.ToSlash(rel)
+	if !entryOf(head, rel).Hash.IsZero() {
+		return ErrBranchMoved
+	}
+	idx, err := repo.Storer.Index()
+	if err != nil || !slices.ContainsFunc(idx.Entries, func(e *index.Entry) bool { return e.Name == rel }) {
+		return err
+	}
+	return indexChanges(repo, []fileChange{{rel: rel}})
+}
+
 // DiscardFile reverts rel in the working tree (and index) back to HEAD, or
 // deletes rel if it is untracked / newly added since HEAD. was is what the
 // caller has a copy of, nil for no file: a file that holds something else by
@@ -436,15 +467,19 @@ func DiscardFile(root, rel string, was []byte) (undo func() error, err error) {
 	if err := ch.apply(root, repo); err != nil {
 		return nil, err
 	}
-	undo = func() error {
-		back := fileChange{rel: rel, from: ch.to, to: ch.from}
-		return back.apply(root, repo)
-	}
+	back := fileChange{rel: rel, from: ch.to, to: ch.from}
 	if err := indexChanges(repo, []fileChange{ch}); err != nil {
-		_ = undo()
+		_ = back.apply(root, repo)
 		return nil, err
 	}
-	return undo, nil
+	return func() error {
+		defer lockRepo(root)()
+		repo, err := openRepo(root)
+		if err != nil {
+			return err
+		}
+		return back.apply(root, repo)
+	}, nil
 }
 
 // ReadFile returns what a file at path holds for Git. Of a link that is where

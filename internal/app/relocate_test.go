@@ -2,11 +2,14 @@ package app
 
 import (
 	"os"
+	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/Ciao1019/ArcMD/internal/database"
+	"github.com/Ciao1019/ArcMD/internal/fsutil"
 	"github.com/Ciao1019/ArcMD/internal/history"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 )
@@ -398,5 +401,65 @@ func TestMoveOfADatabaseChangedElsewhere(t *testing.T) {
 	a.checkDisk()
 	if !strings.Contains(a.doc.text(), "别处改的名字") {
 		t.Fatalf("the page has %q", a.doc.text())
+	}
+}
+
+// TestMoveWhileTheSyncWrites moves or renames an open document whose picture
+// link changes with that. The sync writes the document meanwhile, and what it
+// wrote stays.
+func TestMoveWhileTheSyncWrites(t *testing.T) {
+	const rel = "资料/笔记.md"
+	for name, how := range map[string]struct {
+		link, to string
+		space    int
+		move     func(a *App)
+	}{
+		"space": {"../图片/图.png", "笔记.md", 1, func(a *App) { a.moveAcross(a.doc.space.ID, rel, a.state.Spaces[1].ID, "") }},
+		"name": {"笔记.assets/图.png", "资料/新名字.md", 0, func(a *App) {
+			a.renameIn(a.doc.space, rel)
+			a.newName = "新名字"
+			a.commitRename()
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			a.state.Add("Work", t.TempDir())
+			root, was := a.state.ActiveSpace().Root, "# 笔记\n\n第一段。\n\n![]("+how.link+")\n"
+			for file, text := range map[string]string{path.Join("资料", how.link): string(encodePNG(t, 8, 8)), rel: was} {
+				if err := vault.Write(root, file, text); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a.refreshTree()
+			a.open(rel)
+			settle(tt)
+
+			root = a.state.Spaces[how.space].Root
+			full := filepath.Join(root, filepath.FromSlash(how.to))
+			turn := fsutil.Exclusive()
+			moved := make(chan struct{})
+			go func() { defer close(moved); how.move(a) }()
+			for _, err := os.Stat(full); err != nil; _, err = os.Stat(full) {
+				select {
+				case <-moved:
+					turn()
+					t.Fatal("it did not move")
+				default:
+					runtime.Gosched()
+				}
+			}
+			err := vault.Write(root, how.to, was+"\n云端的一段。\n")
+			turn()
+			<-moved
+			link := a.doc.ed.ImageURLs()[0]
+			text, readErr := vault.Read(root, how.to)
+			if err != nil || readErr != nil || link == how.link || !strings.Contains(text, link) || !strings.Contains(text, "云端的一段。") {
+				t.Errorf("the file has %q with %q on the page, %v, %v", text, link, err, readErr)
+			}
+			a.checkDisk()
+			if a.doc.conflict || !strings.Contains(a.doc.text(), "云端的一段。") {
+				t.Errorf("the page has %q, conflict %v", a.doc.text(), a.doc.conflict)
+			}
+		})
 	}
 }

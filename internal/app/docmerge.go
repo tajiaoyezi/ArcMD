@@ -1478,6 +1478,15 @@ func (m *docMerge) tellGit(resolve func(root string) ([]spacegit.MergeConflict, 
 		left []spacegit.MergeConflict
 		err  error
 	}
+	fails := func(err error, away bool) {
+		m.failed = gitWhy(err)
+		if m.whole != nil {
+			m.whole.chosen = 0
+		}
+		if m.whole != nil || away { // else the strip over the page tells
+			a.notify("保存合并结果失败。%v", m.failed)
+		}
+	}
 	gitRun(a, gitWorking, func(_ context.Context, root string) result {
 		left, err := resolve(root)
 		return result{left, err}
@@ -1491,10 +1500,7 @@ func (m *docMerge) tellGit(resolve func(root string) ([]spacegit.MergeConflict, 
 		a.refreshSearch()
 		a.gitEnd(d, gitCue{})
 		if r.err != nil {
-			if m.failed = gitWhy(r.err); m.whole != nil {
-				m.whole.chosen = 0
-				a.notify("保存合并结果失败。%v", m.failed)
-			}
+			fails(r.err, false)
 			a.modelChanged()
 			return
 		}
@@ -1506,11 +1512,14 @@ func (m *docMerge) tellGit(resolve func(root string) ([]spacegit.MergeConflict, 
 		}
 		a.modelChanged()
 	}, func(r result) { // while another space shows
-		if r.err == nil {
-			m.open = false
-			m.settled(0)
-		} else if m.whole != nil {
-			m.whole.chosen = 0
+		if r.err != nil {
+			fails(r.err, true)
+			return
+		}
+		m.open = false
+		m.settled(0)
+		if done != nil {
+			done()
 		}
 	})
 }

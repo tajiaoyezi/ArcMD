@@ -3948,4 +3948,6 @@ var en = map[string]string{
 	"两边都改过 · 都决定好了":     "Both edited · all decided",
 	"两边都改过 · 还剩 %d 处":   "Both edited · %d left",
 	"已自动合并 %d 处":        "%d changes merged automatically",
+
+	"「%s」刚刚在别处改过，现在显示最新的内容。刚才的改动如果没有了，请再改一次。": "“%s” was just changed elsewhere, and its latest version is shown now. If your change is gone, please make it again.",
 }

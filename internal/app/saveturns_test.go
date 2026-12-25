@@ -3,7 +3,9 @@ package app
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -18,6 +20,8 @@ import (
 // A save and the sync may come to the same file at the same moment. Both look
 // first whether it still holds what they know, and only one of them can find
 // that it does. The other one leaves the file alone and tells of a conflict.
+// It is the same when the sync deletes the file: what goes to the trash is what
+// the sync knows, and a page that could not be saved keeps what was typed.
 func TestSaveAndSyncTakeTurns(t *testing.T) {
 	a, tt := newTestApp(t)
 	sp := a.state.ActiveSpace()
@@ -58,7 +62,7 @@ func TestSaveAndSyncTakeTurns(t *testing.T) {
 		}},
 	} {
 		t.Run(kind.name, func(t *testing.T) {
-			for i := range 8 {
+			for i := range 16 {
 				rel := fmt.Sprintf("Turns %s %d%s", kind.name, i, kind.ext)
 				full := filepath.Join(sp.Root, rel)
 				if err := os.WriteFile(full, []byte(kind.text), 0o644); err != nil {
@@ -73,19 +77,38 @@ func TestSaveAndSyncTakeTurns(t *testing.T) {
 				}
 				kind.edit(d)
 				known := sha256.Sum256([]byte(kind.text))
-				spaces := plugin.NewFolderSpaces([]plugin.SpaceSnapshot{{ID: sp.ID, Name: sp.Name, Root: sp.Root}}, nil, nil)
-				synced := make(chan error, 1)
+				deletes, trashed := i%2 == 1, ""
+				saved, synced := make(chan struct{}), make(chan error, 1)
+				spaces := plugin.NewFolderSpaces([]plugin.SpaceSnapshot{{ID: sp.ID, Name: sp.Name, Root: sp.Root}}, nil, func(_, _, _, _ string) error {
+					<-saved // the longest that the way to the trash can take
+					text, err := os.ReadFile(full)
+					trashed = string(text)
+					return errors.Join(err, os.Remove(full))
+				})
 				go func() {
+					if deletes {
+						synced <- spaces.DeleteFile(sp.ID, rel, hex.EncodeToString(known[:]))
+						return
+					}
 					_, err := spaces.WriteFile(sp.ID, rel, []byte("cloud\n"), hex.EncodeToString(known[:]), time.Now().UnixNano())
 					synced <- err
 				}()
-				d.startAsyncAutosave(func(func()) {})
+				d.startAsyncAutosave(func(func()) { close(saved) })
 				if !d.saving {
 					t.Fatalf("%s has nothing to save", rel)
 				}
 				err := <-synced
 				d.waitAsyncSave()
 				disk, readErr := os.ReadFile(full)
+				if deletes {
+					d.dirtyKnown = false // the whiteboard was changed behind its back
+					unsaved := (d.missing || d.saveErr != nil) && d.dirty()
+					if gone := err == nil; gone != unsaved || gone != errors.Is(readErr, fs.ErrNotExist) || gone && trashed != kind.text {
+						t.Fatalf("round %d: deleting %s gave %v, the save %v, and the trash has %.40q", i, rel, err, d.saveErr, trashed)
+					}
+					a.replaceReferences(d, nil)
+					continue
+				}
 				if readErr != nil || d.saveErr != nil {
 					t.Fatal(readErr, d.saveErr)
 				}
