@@ -346,9 +346,10 @@ func (a *App) followMerges(fromID, from, toID, to string) {
 	a.dropMerges()
 }
 
-// recordOwn puts the file as the user wanted it into its versions. Nothing is
-// decided by that, for the merge may go on.
-func (m *docMerge) recordOwn() error {
+// recordOwn puts the file as the user wanted it into its versions, and gives
+// the text that went there. Nothing is decided by that, for the merge may go
+// on.
+func (m *docMerge) recordOwn() (string, error) {
 	var undo []func()
 	for _, p := range m.places {
 		if p.choice == chooseNone && p.writes() {
@@ -366,7 +367,7 @@ func (m *docMerge) recordOwn() error {
 	if err != nil {
 		text = own // a database that is no longer one, as the user is not done
 	}
-	return history.Record(m.a.historyRoot(sp), rel, text, time.Now(), true)
+	return text, history.Record(m.a.historyRoot(sp), rel, text, time.Now(), true)
 }
 
 // recordMerges keeps what the user wrote for conflicts that are not settled
@@ -374,7 +375,7 @@ func (m *docMerge) recordOwn() error {
 func (a *App) recordMerges() {
 	for _, m := range a.merges {
 		if !m.ended && m.hasOwn() {
-			_ = m.recordOwn() // nothing can be told any more
+			_, _ = m.recordOwn() // nothing can be told any more
 		}
 	}
 }
@@ -383,18 +384,19 @@ func (a *App) recordMerges() {
 // that is not used. title says why, with a %s for the name.
 func (m *docMerge) keepOwn(title string) {
 	a := m.a
-	if err := m.recordOwn(); err != nil {
+	text, err := m.recordOwn()
+	if err != nil {
 		a.notify("你写的内容没有存进版本历史。%v", saveProblem(err))
 		return
 	}
 	sp, rel := m.document()
-	a.tellKept(sp, rel, fmt.Sprintf(title, vault.Title(m.rel)), i18n.T("你写的内容已经存进版本历史"))
+	a.tellKept(sp, rel, fmt.Sprintf(title, vault.Title(m.rel)), i18n.T("你写的内容已经存进版本历史"), text)
 }
 
-// tellKept says that the versions of the file rel have what is not in it, and
-// offers to show them.
-func (a *App) tellKept(sp *space.Space, rel, title, kept string) {
-	show := func() { a.openAnywhere(sp.ID, rel, a.showVersions) }
+// tellKept says that the versions of the file rel have text, which is not in
+// it, and offers to show that version.
+func (a *App) tellKept(sp *space.Space, rel, title, kept, text string) {
+	show := func() { a.openAnywhere(sp.ID, rel, func(d *document) { a.showVersion(d, text) }) }
 	d := a.residentDocument(sp.ID, rel)
 	if a.cfg.Phone || a.state.Get(sp.ID) != sp || !vault.IsDocument(rel) || !inSpace(sp, rel) || d != nil && d.loadErr != nil {
 		show = nil

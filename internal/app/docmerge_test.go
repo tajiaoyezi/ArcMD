@@ -1052,7 +1052,10 @@ func TestTheSideOfADiskConflictThatGoes(t *testing.T) {
 					t.Fatalf("the file is %q, %v, conflict %v", file, err, d.conflict)
 				}
 
-				a.openVersions()
+				if err := tt.Click("查看"); err != nil {
+					t.Fatalf("%v: %q", err, tt.Texts())
+				}
+				settle(tt)
 				at := slices.IndexFunc(a.versions.versions, func(v history.Version) bool {
 					text, err := history.Read(a.historyRoot(sp), d.rel, v)
 					if press == "保留我的修改" {
@@ -1063,8 +1066,10 @@ func TestTheSideOfADiskConflictThatGoes(t *testing.T) {
 				if at < 0 {
 					t.Fatalf("none of the %d versions has the side that went", len(a.versions.versions))
 				}
+				if sel := a.versions.sel; sel != at || a.versions.shown != a.versions.versions[at].File {
+					t.Fatalf("version %d shows and not %d, which has the side that went", sel, at)
+				}
 				if press == "用磁盘上的版本" {
-					a.selectVersion(at)
 					a.restoreVersion()
 					settle(tt)
 					if text := a.doc.text(); !strings.Contains(text, "not saved") {

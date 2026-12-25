@@ -90,13 +90,22 @@ func (a *App) openVersions() {
 	v.versions, v.err = history.List(a.historyRoot(d.space), d.rel)
 }
 
-// showVersions shows the history of d, which was opened for that. Its window
-// stands in the main one.
-func (a *App) showVersions(d *document) {
+// showVersion shows the history of d, which was opened for that, at the last
+// version that has text. The window it is in stands in the main one.
+func (a *App) showVersion(d *document, text string) {
 	if w := a.windowOf(d.space.ID, d.rel); w != nil {
-		a.backToMain(w, a.showVersions)
-	} else if a.doc == d && d.loadErr == nil {
-		a.openVersions()
+		a.backToMain(w, func(d *document) { a.showVersion(d, text) })
+		return
+	}
+	if a.doc != d || d.loadErr != nil {
+		return
+	}
+	a.openVersions()
+	for i, ver := range a.versions.versions {
+		if old, err := history.Read(a.historyRoot(d.space), d.rel, ver); err == nil && old == text {
+			a.selectVersion(i)
+			return
+		}
 	}
 }
 
