@@ -1,11 +1,13 @@
 package spacegit
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/database"
+	"github.com/go-git/go-git/v5/plumbing"
 )
 
 const taskFile = "Tasks.db.md"
@@ -104,6 +106,53 @@ func TestPullOfADatabaseAsksOnlyAboutRecords(t *testing.T) {
 	}
 	if snap, err := Status(a); err != nil || len(snap.Changes) != 0 {
 		t.Fatalf("something is left to commit: %+v, %v", snap.Changes, err)
+	}
+}
+
+// Another program commits while a pull puts the records together. That is taken
+// back, and so is the table, which nobody changed.
+func TestPullOfADatabaseThatIsTakenBack(t *testing.T) {
+	for name, title := range map[string]string{"their table": "Work", "its own": ""} {
+		t.Run(name, func(t *testing.T) {
+			a, b := taskPair(t)
+			setStatus(t, b, "Two", "Done")
+			if title != "" {
+				commitFile(t, b, taskFile, strings.Replace(readTestFile(t, b, taskFile), `"title": "Tasks"`, `"title": "`+title+`"`, 1), "Rename")
+			}
+			push(t, b)
+			setStatus(t, a, "Three", "Doing")
+			was := map[string]string{taskFile: "", "Tasks/Two.md": "", "Tasks/Three.md": ""}
+			for rel := range was {
+				was[rel] = readTestFile(t, a, rel)
+			}
+			must(t, Fetch(t.Context(), a, RemoteConfig{Name: "origin"}))
+
+			repo, wt, err := openTree(a)
+			must(t, err)
+			head, err := repo.Head()
+			must(t, err)
+			ref, err := repo.Reference("refs/remotes/origin/main", true)
+			must(t, err)
+			local, err := repo.CommitObject(head.Hash())
+			must(t, err)
+			theirs, err := repo.CommitObject(ref.Hash())
+			must(t, err)
+			base, err := commitFiles(repo, mergeBase(repo, head.Hash(), reachable(repo, a+"\x00theirs", []plumbing.Hash{ref.Hash()})).Hash)
+			must(t, err)
+			must(t, repo.Storer.SetReference(plumbing.NewHashReference(head.Name(), local.ParentHashes[0])))
+			if _, err := mergeCommits(a, repo, wt, base, local, theirs, "origin/main", "main"); !errors.Is(err, ErrBranchMoved) {
+				t.Fatalf("got %v", err)
+			}
+			must(t, repo.Storer.SetReference(head))
+			for rel, text := range was {
+				if got := readTestFile(t, a, rel); got != text {
+					t.Errorf("%s has %q, before the pull it had %q", rel, got, text)
+				}
+			}
+			if snap, err := Status(a); err != nil || len(snap.Changes) != 0 {
+				t.Fatalf("something is left to commit: %+v, %v", snap.Changes, err)
+			}
+		})
 	}
 }
 
