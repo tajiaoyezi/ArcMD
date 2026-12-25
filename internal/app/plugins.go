@@ -2258,7 +2258,7 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 		}
 	}
 	st.err = ""
-	var over func() (gone bool)
+	var over func(synced []string) (gone bool)
 	if isCloudSync {
 		over = a.cloudSyncBegins()
 		a.cloud.writes = spaceSvc
@@ -2277,7 +2277,11 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 		defer a.runQueuedPluginSync(p.Manifest.ID, st)
 		gone := false // the user turned the plugin off since, which ended this
 		if isCloudSync {
-			gone = over()
+			var synced []string
+			if resp != nil {
+				synced = stringSliceValue(resp.Data["syncedSpaceIds"])
+			}
+			gone = over(synced)
 			if a.cloud.writes == spaceSvc { // installed again, it may sync again by now
 				a.cloud.writes = nil
 			}

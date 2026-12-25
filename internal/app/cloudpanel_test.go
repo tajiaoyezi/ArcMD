@@ -2137,6 +2137,27 @@ func TestCloudAnotherServer(t *testing.T) {
 	}
 }
 
+// TestCloudSyncWithinATick has a sync with another server end at what the disk
+// calls the same time as the one before. The plugin says what it synced.
+func TestCloudSyncWithinATick(t *testing.T) {
+	d := newCloudDemo(t)
+	d.show()
+	d.a.openPluginSettings(cloudSyncPluginID)
+	*d.a.pluginsUI.settings.strBufs["webdavURL"] = "https://other.example.com/dav/"
+	if !d.a.savePluginSettings() {
+		t.Fatal("the settings were not saved")
+	}
+	d.a.pluginsUI.settings.open = false
+	d.settle()
+	d.foot("还没有同步过", "先和版本历史对照", "立即同步")
+	d.a.pluginsUI.instances[cloudSyncPluginID] = syncPlugin(func(plugin.SpaceService) (*plugin.Response, error) {
+		return &plugin.Response{Data: map[string]any{"syncedSpaceIds": []any{d.here()}}}, nil
+	})
+	d.sync()
+	d.settle()
+	d.foot("上次同步 14:20", "没有等待上传的文档", "立即同步")
+}
+
 // syncTakesNothing has the next syncs find nothing to do on any server, and
 // note that. meanwhile is what the user does while they run.
 func (d *cloudDemo) syncTakesNothing(meanwhile func()) {

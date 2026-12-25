@@ -464,18 +464,20 @@ func (a *App) cloudMayMove(settings map[string]any) {
 }
 
 // cloudSyncBegins notes where a sync takes the spaces, for the user may change
-// that before it is over. The result is to be called then, and reports whether
-// the plugin has been off since, which ended the sync.
-func (a *App) cloudSyncBegins() (over func() (gone bool)) {
+// that before it is over. The result is to be called then with the spaces the
+// plugin says it synced, and reports whether the plugin has been off since,
+// which ended the sync. A plugin that says nothing, for it is an older one or
+// was stopped, has written what it keeps of a space it synced.
+func (a *App) cloudSyncBegins() (over func(synced []string) (gone bool)) {
 	dir, settings, offs := a.cloudSyncStateDir(), a.pluginConfig(a.cloudPlugin()), a.cloud.offs
 	was, to := map[string]time.Time{}, map[string]string{}
 	for _, sp := range a.state.Spaces {
 		was[sp.ID], to[sp.ID] = lastCloudSync(dir, sp.ID), cloudPlace(settings, sp.ID)
 	}
-	return func() bool {
+	return func(synced []string) bool {
 		maps.DeleteFunc(to, func(id, _ string) bool {
 			at := lastCloudSync(dir, id)
-			return at.IsZero() || at.Equal(was[id])
+			return at.IsZero() || at.Equal(was[id]) && !slices.Contains(synced, id)
 		})
 		a.keepCloudSyncedTo(to)
 		return a.cloud.offs != offs
