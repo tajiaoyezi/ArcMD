@@ -1,12 +1,13 @@
 package merge
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 )
 
 // mark is a line that begins or ends what holds other lines: code or a formula
-// between its fences, or an HTML element.
+// between its fences, an HTML element, or a comment.
 type mark struct {
 	line int
 	kind string // the fence, or the name of the element
@@ -14,29 +15,67 @@ type mark struct {
 	open bool
 }
 
+// comment is the fence of a comment that goes on in the next line.
+const comment = "<!--"
+
+// HTML begins with the tag of a block, or below an empty line with any tag that
+// has its line for itself. In a paragraph, which may begin with styled text or
+// an address in angle brackets, a tag holds no lines.
+var (
+	blockTag = regexp.MustCompile(`(?i)^</?(address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|` +
+		`fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|` +
+		`ol|optgroup|option|p|param|pre|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)([\s/>]|$)`)
+	loneTag = regexp.MustCompile(`^</?[A-Za-z][A-Za-z0-9-]*(\s[^<>]*)?/?>$`)
+)
+
 // marksOf are the marks of a document without the YAML at its top, in order.
 func marksOf(lines []string) []mark {
 	var out []mark
-	fence, html := "", false
+	fence, html, last := "", false, ""
 	for i, line := range lines {
 		text := strings.TrimSpace(strings.TrimLeft(line, " \t>"))
+		tags := false
 		if fence != "" {
-			if endsFence(text, fence) {
-				out, fence = append(out, mark{line: i, kind: fence}), ""
+			if !endsFence(text, fence) {
+				continue
 			}
-			continue
+			out = append(out, mark{line: i, kind: fence})
+			if tags, fence = fence == comment, ""; !tags {
+				continue
+			}
+			_, text, _ = strings.Cut(text, "-->")
+		} else {
+			text = itemText(text)
+			if fence = beginsFence(text); fence != "" {
+				out, last = append(out, mark{line: i, kind: fence, open: true}), ""
+				continue
+			}
+			html = text != "" && (html || blockTag.MatchString(text) || last == "" && loneTag.MatchString(text))
+			tags, last = html || strings.HasPrefix(text, comment), text
 		}
-		text = itemText(text)
-		if fence = beginsFence(text); fence != "" {
-			out = append(out, mark{line: i, kind: fence, open: true})
-			continue
-		}
-		html = text != "" && (html || text[0] == '<')
-		if html {
-			out = appendTags(out, text, i)
+		if tags {
+			text, goesOn := uncommented(text)
+			if out = appendTags(out, text, i); goesOn {
+				fence = comment
+				out = append(out, mark{line: i, kind: fence, open: true})
+			}
 		}
 	}
 	return out
+}
+
+// uncommented is text without its comments, and whether the last of them goes
+// on below it.
+func uncommented(text string) (rest string, goesOn bool) {
+	for {
+		before, after, found := strings.Cut(text, comment)
+		if rest += before; !found {
+			return rest, false
+		}
+		if _, text, found = strings.Cut("--"+after, "-->"); !found { // "<!-->" is a whole one
+			return rest, true
+		}
+	}
 }
 
 // itemText is text without the bullets and numbers of the lists it is in.
@@ -66,8 +105,11 @@ func beginsFence(text string) string {
 }
 
 func endsFence(text, fence string) bool {
-	if fence == "$$" {
+	switch fence {
+	case "$$":
 		return strings.HasSuffix(text, fence)
+	case comment:
+		return strings.Contains(text, "-->")
 	}
 	return len(text) >= len(fence) && strings.Trim(text, fence[:1]) == ""
 }
@@ -126,10 +168,10 @@ func sameMark(a, b mark) bool {
 }
 
 // wouldMark reports whether any of lines is a mark, or is none only because it
-// is in a block of code.
-func wouldMark(lines []string) bool {
+// is in a block of code. An arrow, as charts have many, ends a comment.
+func wouldMark(lines []string, commented bool) bool {
 	return slices.ContainsFunc(lines, func(line string) bool {
-		return strings.HasSuffix(strings.TrimSpace(line), "$$") || len(marksOf([]string{line})) > 0
+		return strings.HasSuffix(strings.TrimSpace(line), "$$") || commented && strings.Contains(line, "-->") || len(marksOf([]string{line})) > 0
 	})
 }
 
@@ -178,8 +220,9 @@ func tie(chunks []Chunk, marks [2][]mark) {
 			here[side], marks[side] = marks[side][:n], marks[side][n:]
 		}
 		changed := ch.Kind == ChunkLeftOnly || ch.Kind == ChunkRightOnly
+		commented := slices.ContainsFunc(slices.Concat(holds[0], holds[1]), func(m mark) bool { return m.kind == comment })
 		if !slices.EqualFunc(here[0], here[1], sameMark) ||
-			len(group) > 0 && changed && (wouldMark(ch.LeftLines) || wouldMark(ch.RightLines)) {
+			len(group) > 0 && changed && (wouldMark(ch.LeftLines, commented) || wouldMark(ch.RightLines, commented)) {
 			group = append(group, i)
 		}
 		if len(group) > 0 && slices.EqualFunc(holds[0], holds[1], sameMark) {

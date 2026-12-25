@@ -1,6 +1,7 @@
 package merge
 
 import (
+	"fmt"
 	"math/rand"
 	"slices"
 	"strings"
@@ -46,6 +47,26 @@ func TestMarksOf(t *testing.T) {
 		"<divider>",                  // another element
 		`<div class="arcmd-column">`, // 18
 		"</div></div>",               // 19 closes both
+		"",
+		"<https://example.com> 与 <div>", // 21 a paragraph
+		"用 `<div>` 布局",
+		"",
+		"<u>重点</u>：用 `<div>` 布局", // 24 another one
+		"<br>",
+		"和 `<details>`",
+		"",
+		"<a name=\"x\">", // 28 HTML, as it is alone
+		"<div></a>",      // 29 opens
+		"",
+		"<!-- <div> --></div>", // 31 closes
+		"用 `<div>` 布局",         // a paragraph again
+		"<!--> <!-- 见",         // 33 a whole one and another
+		"<div>",
+		"",
+		"```",
+		"--> <details>", // 37 closes, and opens another
+		"</details>",
+		"<div/>", // 39 opens, for all that HTML knows
 	}, "\n")
 	var got []string
 	for _, m := range marksOf(lines(text)) {
@@ -53,9 +74,12 @@ func TestMarksOf(t *testing.T) {
 		if !m.open {
 			kind = "/" + kind
 		}
-		got = append(got, strings.TrimSpace(strings.Join([]string{string(rune('a' + m.line)), kind, m.role}, " ")))
+		got = append(got, strings.TrimSpace(fmt.Sprint(m.line, " ", kind, " ", m.role)))
 	}
-	want := []string{"b ```", "e /```", "f ~~~", "h /~~~", "j $$", "k /$$", "l details", "p /details", "q div arcmd-columns", "s div arcmd-column", "t /div", "t /div"}
+	want := []string{
+		"1 ```", "4 /```", "5 ~~~", "7 /~~~", "9 $$", "10 /$$", "11 details", "15 /details", "16 div arcmd-columns", "18 div arcmd-column", "19 /div", "19 /div",
+		"29 div", "31 /div", "33 <!--", "37 /<!--", "37 details", "38 /details", "39 div",
+	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got  %q\nwant %q", got, want)
 	}
@@ -85,6 +109,42 @@ func TestFencesDoNotSwapRoles(t *testing.T) {
 				if uneven := unevenMarks(text); uneven != nil || !strings.HasSuffix(text, "```\n\n装好后重启。\n") {
 					t.Fatalf("taking one side everywhere (%v) leaves %q open:\n%s", first, uneven, text)
 				}
+			}
+		}
+	}
+}
+
+// What one side writes about HTML holds no lines, so that what the other one
+// adds elsewhere is a change of its own.
+func TestTextAboutHTMLHoldsNothing(t *testing.T) {
+	base := "开头。\n\n安装\n\n结尾。\n"
+	remote := base + "\n```\nnpm install\n```\n"
+	for _, text := range []string{
+		"<https://example.com>\n用 `<div>` 布局。", "<!-- 备注 -->\n用 `<div>` 布局。", "<!-- <div> -->", "<!--\n<div>\n\n<details>\n-->",
+		"<u>重点</u>：用 `<div>` 布局。", "换行\n<br>\n用 `<div>` 布局。",
+	} {
+		local := strings.Replace(base, "安装", text, 1)
+		for _, sides := range [][2]string{{local, remote}, {remote, local}} {
+			s := NewSession(base, sides[0], sides[1])
+			if n := s.UnresolvedConflicts(); n != 0 {
+				t.Errorf("%q: %d conflicts: %+v", text, n, s.Chunks)
+			}
+		}
+	}
+}
+
+// An arrow the other side adds meanwhile ends a comment, and no toggle.
+func TestArrowInWhatOneSideWraps(t *testing.T) {
+	base := "图：\n\n甲到乙\n\n以上。\n"
+	remote := strings.Replace(base, "甲到乙", "甲 --> 乙", 1)
+	for local, conflicts := range map[string]bool{
+		"<details>\n<summary>图</summary>\n\n" + base + "\n</details>\n": false,
+		"<!--\n" + base + "-->\n": true,
+	} {
+		for _, sides := range [][2]string{{local, remote}, {remote, local}} {
+			s := NewSession(base, sides[0], sides[1])
+			if n := s.UnresolvedConflicts(); n > 0 != conflicts {
+				t.Errorf("%q: %d conflicts: %+v", local, n, s.Chunks)
 			}
 		}
 	}
@@ -165,7 +225,7 @@ func TestRandomPairsStayWhole(t *testing.T) {
 		return "第" + strings.Repeat("一", word%3+1) + "段 " + string(rune('A'+word%26)) + string(rune('a'+word/26%26))
 	}
 	wrap := func(s string) string {
-		switch rng.Intn(5) {
+		switch rng.Intn(6) {
 		case 0:
 			return "<details>\n<summary>" + para() + "</summary>\n\n" + s + "\n\n</details>"
 		case 1:
@@ -174,6 +234,8 @@ func TestRandomPairsStayWhole(t *testing.T) {
 			return "```\n" + s + "\n```"
 		case 3:
 			return "$$\n" + s + "\n$$"
+		case 4:
+			return "<!--\n" + s + "\n-->"
 		}
 		return s
 	}
