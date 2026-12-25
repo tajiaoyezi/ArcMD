@@ -1,6 +1,7 @@
 package spacegit
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"os"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/Ciao1019/ArcMD/internal/fsutil"
 	"github.com/Ciao1019/ArcMD/internal/merge"
+	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
@@ -137,6 +139,14 @@ func loadPendingMergeUnlocked(root string) (*PendingMerge, error) {
 	var pm PendingMerge
 	if err := json.Unmarshal(raw, &pm); err != nil {
 		return nil, err
+	}
+	// The user may have given a file that waits a name that differs in case. On
+	// many disks it is still the same file.
+	for i := range pm.Conflicts {
+		cf := &pm.Conflicts[i]
+		if is := vault.Spelling(root, cf.Path); is != cf.Path {
+			cf.Path, cf.RemotePath = is, cmp.Or(cf.RemotePath, cf.Path)
+		}
 	}
 	return &pm, nil
 }
