@@ -149,13 +149,17 @@ func comparedPage(old, new *document.Document, units []comparedUnit, o CompareOp
 			c.unit(units[i])
 			continue
 		}
-		end, hidden := i, 0
+		end, hidden, first := i, 0, 0
 		for ; end < len(units) && !keep[end]; end++ {
-			if !emptyParagraph(units[end].new) {
-				hidden++
+			if emptyParagraph(units[end].block()) {
+				continue // it may be of the old version only
 			}
+			if hidden == 0 {
+				first = units[end].ni
+			}
+			hidden++
 		}
-		key := "fold:n" + strconv.Itoa(units[i].ni)
+		key := "fold:n" + strconv.Itoa(first)
 		if o.Open[key] {
 			for ; i < end; i++ {
 				c.unit(units[i])
@@ -732,8 +736,8 @@ func shownUnits(units []comparedUnit, pageChanged bool) []bool {
 		}
 	}
 	for i, u := range units {
-		if u.kind == unitSame {
-			continue
+		if u.kind == unitSame || u.kind != unitChanged && emptyParagraph(u.block()) {
+			continue // blank lines that came or went are no change to show
 		}
 		changed = true
 		keep[i] = true

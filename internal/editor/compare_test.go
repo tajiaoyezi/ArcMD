@@ -833,6 +833,48 @@ func TestCompareNestedItemsKeepTheirParents(t *testing.T) {
 	wantCompared(t, compareMarkdown(old, new), "bullet 桌面端", "⋯ 4", "bullet 戊", "bullet 白板[+和数据库+]")
 }
 
+// Blank lines that came or went are no change: they neither fold the text
+// around them nor count as part of what is folded.
+func TestCompareBlankLines(t *testing.T) {
+	page := func(blankAfter int, last string) *document.Document {
+		d := document.New()
+		d.Blocks = nil
+		for i := range 12 {
+			d.Blocks = append(d.Blocks, document.NewBlock("paragraph", fmt.Sprintf("第%d段", i)))
+			if i == blankAfter {
+				d.Blocks = append(d.Blocks, document.NewBlock("paragraph", ""))
+			}
+		}
+		d.Blocks = append(d.Blocks, document.NewBlock("paragraph", last))
+		return d
+	}
+	for name, at := range map[string][2]int{"added": {-1, 5}, "removed": {5, -1}, "moved": {2, 8}} {
+		c := Compare(page(at[0], "末尾"), page(at[1], "末尾"), CompareOptions{})
+		if len(c.Slots) != 0 || len(c.Places) != 0 {
+			t.Errorf("a blank line %s: %q, places %v", name, comparedLines(c), c.Places)
+		}
+	}
+	// The stretch above the change begins with the line that went.
+	old, new := page(-1, "末尾"), page(-1, "末尾改过")
+	old.Blocks = slices.Insert(old.Blocks, 0, document.NewBlock("paragraph", ""))
+	c := Compare(old, new, CompareOptions{})
+	wantCompared(t, c, "⋯ 11", "paragraph 第11段", "paragraph 末尾[+改过+]")
+	open := c.With(CompareOptions{Open: map[string]bool{c.Slots[0].Key: true}})
+	if len(open.Slots) != 0 || len(open.Doc.Blocks) != 13 {
+		t.Fatalf("opened: %q", comparedLines(open))
+	}
+	// Two stretches are two rows, whatever they begin with.
+	old, new = page(-1, "末尾"), page(-1, "末尾")
+	new.Blocks[5] = document.NewBlock("paragraph", "第5段改过")
+	old.Blocks = slices.Insert(old.Blocks, 7, document.NewBlock("paragraph", ""))
+	old.Blocks = slices.Insert(old.Blocks, 0, document.NewBlock("paragraph", ""))
+	c = Compare(old, new, CompareOptions{})
+	wantCompared(t, c, "⋯ 4", "paragraph 第4段", "paragraph 第5段[+改过+]", "paragraph 第6段", "⋯ 6")
+	if c.Slots[0].Key == c.Slots[1].Key {
+		t.Fatalf("both rows are %q", c.Slots[0].Key)
+	}
+}
+
 func TestCompareLines(t *testing.T) {
 	old := "一\n二\n三\n四\n五\n六\n七\n八\n九\n"
 	new := "一\n二\n三\n四\n五\n六改\n七\n八\n九\n"
