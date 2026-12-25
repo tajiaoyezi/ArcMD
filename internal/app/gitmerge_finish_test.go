@@ -12,7 +12,6 @@ import (
 	"time"
 
 	model "github.com/Ciao1019/ArcMD/internal/document"
-	"github.com/Ciao1019/ArcMD/internal/fsutil"
 	"github.com/Ciao1019/ArcMD/internal/spacegit"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/egoist/mygo/ui"
@@ -431,7 +430,7 @@ func TestMergeIsSavedBeforeTheEditorHasIt(t *testing.T) {
 	for name, source := range map[string]bool{"rich": false, "source": true} {
 		// save returns the document once the merge is saved, while between
 		// comes right after the file has it.
-		save := func(t *testing.T, between func(file string)) (*App, *document) {
+		save := func(t *testing.T, between func(a *App)) (*App, *document) {
 			t.Helper()
 			a, tt := newTestApp(t)
 			if source {
@@ -445,7 +444,7 @@ func TestMergeIsSavedBeforeTheEditorHasIt(t *testing.T) {
 				if disk, err := readFile(d.space, d.rel); err != nil || disk != merged {
 					t.Fatalf("the file has %q, %v", disk, err)
 				}
-				between(d.fullPath())
+				between(a)
 				changed()
 			}
 			if err := d.saveMerged(merged); err != nil {
@@ -457,8 +456,8 @@ func TestMergeIsSavedBeforeTheEditorHasIt(t *testing.T) {
 			return a, d
 		}
 		t.Run(name+", written since", func(t *testing.T) {
-			_, d := save(t, func(file string) {
-				if err := os.WriteFile(file, []byte(newer), 0o644); err != nil {
+			_, d := save(t, func(a *App) {
+				if err := os.WriteFile(a.doc.fullPath(), []byte(newer), 0o644); err != nil {
 					t.Fatal(err)
 				}
 			})
@@ -468,7 +467,7 @@ func TestMergeIsSavedBeforeTheEditorHasIt(t *testing.T) {
 		})
 		t.Run(name+", not saved again", func(t *testing.T) {
 			let := func() {}
-			a, d := save(t, func(file string) { let = fsutil.Leave(file) })
+			a, d := save(t, func(a *App) { let = failWrites(t, a) })
 			if d.saveErr == nil || !d.dirty() || d.conflict {
 				t.Fatalf("saveErr=%v dirty=%v conflict=%v", d.saveErr, d.dirty(), d.conflict)
 			}

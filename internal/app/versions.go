@@ -184,6 +184,7 @@ func (a *App) restoreVersion() {
 		a.notify("已恢复到 %s 的版本。", versionTime(at, time.Now()))
 		return
 	}
+	a.doc.syncSourceToModel() // which undo is to bring back
 	a.doc.ed.Engine.ReplaceDocument(v.doc)
 	if a.doc.source {
 		a.doc.refreshSourceFromModel()
