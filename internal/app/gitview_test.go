@@ -1418,29 +1418,36 @@ func TestPanelMadeAnewIsTheSame(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			bothPlaces(t, func(t *testing.T, d *gitDemo) {
 				tc.open(d)
-				d.tt.MoveTo(ui.Point{X: 600, Y: 30}) // for no tooltip
-				d.settle()
-				shows := func() map[string]ui.Rect {
-					all := map[string]ui.Rect{}
-					for _, n := range d.tt.AccessAll() {
-						all[fmt.Sprintf("%v %s", n.Role, n.Name)] = n.Bounds
-					}
-					return all
-				}
-				was := shows()
-				d.tt.SetDark(true)
-				d.settle()
-				now := shows()
-				for name, at := range was {
-					if now[name] != at {
-						t.Errorf("%s went from %v to %v", name, at, now[name])
-					}
-				}
-				if len(now) != len(was) {
-					t.Errorf("%d things show, before %d", len(now), len(was))
-				}
+				d.staysInTheDark()
 			})
 		})
+	}
+}
+
+// staysInTheDark turns the desktop dark and fails unless everything stays in
+// its place.
+func (d *gitDemo) staysInTheDark() {
+	d.t.Helper()
+	d.tt.MoveTo(ui.Point{X: 600, Y: 30}) // for no tooltip
+	d.settle()
+	shows := func() map[string]ui.Rect {
+		all := map[string]ui.Rect{}
+		for _, n := range d.tt.AccessAll() {
+			all[fmt.Sprintf("%v %s", n.Role, n.Name)] = n.Bounds
+		}
+		return all
+	}
+	was := shows()
+	d.tt.SetDark(true)
+	d.settle()
+	now := shows()
+	for name, at := range was {
+		if now[name] != at {
+			d.t.Errorf("%s went from %v to %v", name, at, now[name])
+		}
+	}
+	if len(now) != len(was) {
+		d.t.Errorf("%d things show, before %d", len(now), len(was))
 	}
 }
 

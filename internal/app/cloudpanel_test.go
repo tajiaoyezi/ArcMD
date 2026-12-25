@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"image"
 	"image/color"
 	"os"
 	"path/filepath"
@@ -2542,4 +2543,78 @@ func TestCloudPanelInEnglish(t *testing.T) {
 	d.click("Refresh")
 	settleGit(d.tt)
 	d.has("1 document waiting to upload")
+}
+
+// A panel that is made anew in other colors shows what the one before it did,
+// at the same places.
+func TestCloudPanelMadeAnewIsTheSame(t *testing.T) {
+	down := func(d *cloudDemo, name string, by float32) {
+		d.tt.Scroll(d.spot(name), 0, by)
+		d.settle()
+	}
+	for _, tc := range []struct {
+		name string
+		open func(d *cloudDemo)
+	}{
+		{"all changes", func(d *cloudDemo) {
+			d.lots(60)
+			d.show()
+			down(d, "本机改动", 5000)
+			d.click(gitPlural("还有 %d 个文件", 10))
+		}},
+		{"conflicts", func(d *cloudDemo) {
+			files := make([]string, 12)
+			for i := range files {
+				files[i] = fmt.Sprintf("Plans/%02d.md", i)
+			}
+			d.conflicts(files...)
+			d.sync()
+			d.show()
+			down(d, "需要你决定", 90)
+		}},
+		{"another space", func(d *cloudDemo) {
+			for i := range 30 {
+				d.workWrites(fmt.Sprintf("Plans/%02d.md", i), gitLines("计划", 3))
+			}
+			d.show()
+			d.click("工作")
+			down(d, "工作", 90)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cloudPlaces(t, func(t *testing.T, d *cloudDemo) {
+				tc.open(d)
+				d.staysInTheDark()
+			})
+		})
+	}
+}
+
+// The band crosses the cards when the changes are read again, not when the
+// panel is made anew in other colors.
+func TestCloudBandIsForReading(t *testing.T) {
+	cloudPlaces(t, func(t *testing.T, d *cloudDemo) {
+		d.changes(4)
+		d.show()
+		// early is the card 200 ms after do, and late when all is at rest.
+		early := func(do func()) (early, late *image.RGBA) {
+			card := func() *image.RGBA {
+				r := d.a.side.layout.parts[sideChanges].Bounds()
+				return d.tt.Image().SubImage(image.Rect(int(r.X), int(r.Y), int(r.X+r.W), int(r.Y+r.H))).(*image.RGBA)
+			}
+			do()
+			d.tt.Frame()
+			d.tt.Advance(200 * time.Millisecond)
+			early = card()
+			d.settle()
+			return early, card()
+		}
+		if early, late := early(func() { d.tt.ClickAt(d.spot("重新读取")) }); slices.Equal(early.Pix, late.Pix) {
+			t.Fatal("setup: no band crossed the card")
+		}
+		d.tt.MoveTo(ui.Point{X: 600, Y: 30}) // for no tooltip
+		d.settle()
+		now, late := early(func() { d.tt.SetDark(true) })
+		samePicture(t, "card", now, late)
+	})
 }
