@@ -1435,7 +1435,9 @@ func (a *App) sourceEditorBody(d *document, pg editor.Page, metrics *ui.Signal[s
 			// scrolling inside it does not reinstall ranges on the native field.
 			window := ui.NewMemo(func() [2]int {
 				l := lines.Get()
-				top := max(float32(0), d.previewScroll.Y()-padTop)
+				// The document's own scroll position may still be of the view
+				// before this one.
+				top := max(float32(0), l.ScrollY-padTop)
 				const group = 32
 				first, last := l.At(top), l.At(top+size.Get().Height)
 				return [2]int{max(0, first/group*group-1), (last/group + 1) * group}
