@@ -229,11 +229,17 @@ func TestMergeOfATextInAnotherSpace(t *testing.T) {
 	if m := d.a.openMerge(d.a.doc); m == nil || m.rel != rel || d.a.state.ActiveSpace() != other {
 		t.Fatalf("expected the file in its own space, which is %q", d.a.state.ActiveSpace().Name)
 	}
+	if d.a.isSpaceDeskActive() {
+		t.Fatal("the file is on the glass of the home page, not on paper")
+	}
 	d.tap("采用云端")
 	d.tap("完成合并")
 	b, err := os.ReadFile(filepath.Join(other.Root, rel))
 	if d.must(err); string(b) != theirs {
 		t.Fatalf("got %q", b)
+	}
+	if !d.a.isSpaceDeskActive() {
+		t.Fatal("the home page did not come back")
 	}
 }
 
