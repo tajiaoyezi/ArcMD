@@ -313,6 +313,14 @@ func (a *App) setDocumentReadOnly(d *document, on bool) {
 	a.saveState()
 }
 
+// locked reports whether the user has locked d.
+func (d *document) locked() bool {
+	if d.isWhiteboard() {
+		return d.boardReadOnly
+	}
+	return !d.isPDF() && !d.isBook() && !d.isMDZ() && d.ed != nil && d.ed.ReadOnly
+}
+
 // editors are those that show d.
 func (d *document) editors() []*editor.Editor {
 	if d.sourcePreviewEd != nil {

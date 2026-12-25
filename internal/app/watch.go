@@ -577,7 +577,7 @@ func (a *App) keepSide(d *document, mine bool) (tell func(), ok bool) {
 	switch {
 	case err != nil:
 	case !d.isMDZ() && (!a.cfg.Phone || sp.IsExternal()):
-		err = history.Retain(a.historyRoot(sp), rel, text, time.Now().Add(-time.Second))
+		err = history.Retain(a.historyRoot(sp), rel, text, time.Now())
 		tell = func() { a.tellKept(sp, rel, title, versions, text) }
 	case sp.IsExternal():
 		err = errors.New(i18n.T("MDZ 文件没有版本历史"))

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -8,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/database"
 	"github.com/Ciao1019/ArcMD/internal/history"
+	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/Ciao1019/ArcMD/internal/whiteboard"
 	"github.com/egoist/mygo/ui"
 )
@@ -123,13 +126,13 @@ func TestDatabaseVersions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	holds := func(text string) bool {
+	version := func(text string) int {
 		t.Helper()
 		versions, err := history.List(root(a), a.doc.rel)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return slices.ContainsFunc(versions, func(v history.Version) bool {
+		return slices.IndexFunc(versions, func(v history.Version) bool {
 			was, err := history.Read(root(a), a.doc.rel, v)
 			return err == nil && strings.Contains(was, text)
 		})
@@ -157,8 +160,8 @@ func TestDatabaseVersions(t *testing.T) {
 	}
 	setTitle("Second plan")
 	restore()
-	if !holds("Second plan") {
-		t.Fatal("what the database was before is in no version")
+	if at := version("Second plan"); at != 1 {
+		t.Fatalf("what the database was before is version %d", at)
 	}
 
 	// What another program wrote meanwhile is not replaced without a question.
@@ -174,8 +177,94 @@ func TestDatabaseVersions(t *testing.T) {
 	if text, err := os.ReadFile(at); err != nil || string(text) != theirs || !tt.HasText("保留我的修改") {
 		t.Fatalf("the file holds %q, %v; asks %v", text, err, tt.HasText("保留我的修改"))
 	}
-	if !holds("Mine") {
-		t.Fatal("what was not saved is in no version")
+	if at := version("Mine"); at != 0 || tt.HasText("已恢复到") {
+		t.Fatalf("what was not saved is version %d; told %q", at, tt.Texts())
+	}
+}
+
+// A version does not take the place of a locked document, and none is said to
+// be back that could not be saved.
+func TestVersionOfWhatStaysAsItIs(t *testing.T) {
+	const page, board, tasks = "Page.md", "Board.excalidraw.svg", "Tasks.db.md"
+	text := func(rel string, n int) string {
+		title := fmt.Sprintf("Plan %d", n)
+		text, err := "# "+title+"\n", error(nil)
+		switch rel {
+		case board:
+			scene := whiteboard.NewScene()
+			scene.Elements = append(scene.Elements, whiteboard.NewElement(whiteboard.KindRectangle, float32(n), 20, 120, 60))
+			text, err = encodeWhiteboardFile(rel, scene)
+		case tasks:
+			text, err = database.EncodeDatabaseMarkdown(database.NewDefault(title, database.SourceConfig{Type: database.SourceFolder}), nil)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+	open := func(t *testing.T, rel string) (a *App, tt *ui.Tester, was, is string) {
+		a, tt = newTestApp(t)
+		was, is = text(rel, 1), text(rel, 2)
+		if err := history.Record(root(a), rel, was, time.Now().Add(-2*time.Hour), false); err != nil {
+			t.Fatal(err)
+		}
+		writePage(t, a, rel, is)
+		a.open(rel)
+		settle(tt)
+		a.openVersions()
+		settle(tt)
+		a.selectVersion(len(a.versions.versions) - 1)
+		tt.Frame()
+		return a, tt, was, is
+	}
+	file := func(a *App, rel string) string {
+		text, _ := vault.Read(root(a), rel)
+		return text
+	}
+	const locked = "文档已锁定，解锁后才能恢复"
+	for _, rel := range []string{page, board, tasks} {
+		t.Run("locked "+rel, func(t *testing.T) {
+			a, tt, _, is := open(t, rel)
+			if tt.HasText(locked) {
+				t.Fatal("it is locked from the start")
+			}
+			a.setDocumentReadOnly(a.doc, true)
+			settle(tt)
+			_ = tt.Click("恢复此版本")
+			a.restoreVersion()
+			saveSettle(tt)
+			if got := file(a, rel); got != is || !tt.HasText(locked) || tt.HasText("已恢复到") {
+				t.Fatalf("the file has changed: %v; told %q", got != is, tt.Texts())
+			}
+			a.setDocumentReadOnly(a.doc, false)
+			settle(tt)
+			if err := tt.Click("恢复此版本"); err != nil {
+				t.Fatal(err)
+			}
+			saveSettle(tt)
+			if got := file(a, rel); got == is || !tt.HasText("已恢复到") {
+				t.Fatalf("the file has changed: %v; told %q", got != is, tt.Texts())
+			}
+		})
+	}
+	for _, rel := range []string{board, tasks} {
+		t.Run("not saved "+rel, func(t *testing.T) {
+			a, tt, _, _ := open(t, rel)
+			at := a.doc.fullPath()
+			if err := os.Remove(at); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(at, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := tt.Click("恢复此版本"); err != nil {
+				t.Fatal(err)
+			}
+			settle(tt)
+			if tt.HasText("已恢复到") || !tt.HasText("保存 "+a.doc.title()+" 失败。") {
+				t.Fatalf("told %q", tt.Texts())
+			}
+		})
 	}
 }
 
@@ -216,7 +305,7 @@ func TestBoardVersionInAConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	settle(tt)
-	if text, err := os.ReadFile(at); err != nil || string(text) != theirs || !tt.HasText("保留我的修改") {
-		t.Fatalf("the other program's board is there %v, %v; asks %v", string(text) == theirs, err, tt.HasText("保留我的修改"))
+	if text, err := os.ReadFile(at); err != nil || string(text) != theirs || !tt.HasText("保留我的修改") || tt.HasText("已恢复到") {
+		t.Fatalf("the other program's board is there %v, %v; told %q", string(text) == theirs, err, tt.Texts())
 	}
 }

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -183,16 +184,24 @@ func (a *App) selectVersion(i int) {
 // step of the editor's history.
 func (a *App) restoreVersion() {
 	v := &a.versions
-	if v.for_ != a.doc || (v.doc == nil && v.boardScene == nil && v.dbText == "") {
+	if v.for_ != a.doc || (v.doc == nil && v.boardScene == nil && v.dbText == "") || a.doc.locked() {
 		return
 	}
 	at := v.versions[v.sel].Time
+	// The strip over the page asks about what another program wrote meanwhile.
+	save := func(done string) {
+		switch err := a.doc.write(false); {
+		case err == nil:
+			a.notify(done, versionTime(at, time.Now()))
+		case !errors.Is(err, errConflict) && !errors.Is(err, errMissing):
+			a.notify("保存 %s 失败。%v", a.doc.title(), err)
+		}
+	}
 	if v.boardScene != nil && a.doc.isWhiteboard() {
 		a.doc.board.ReplaceScene(v.boardScene.Clone(), true)
 		a.doc.board.Focus()
 		v.open = false
-		_ = a.doc.write(false)
-		a.notify("已恢复到 %s 的版本，可用 ⌘Z 撤销。", versionTime(at, time.Now()))
+		save("已恢复到 %s 的版本，可用 ⌘Z 撤销。")
 		return
 	}
 	if v.dbText != "" && a.doc.isDatabase() {
@@ -206,7 +215,7 @@ func (a *App) restoreVersion() {
 		if a.doc.hasUnsavedChanges() {
 			now = a.doc.text()
 		}
-		if err := history.Retain(a.historyRoot(a.doc.space), a.doc.rel, now, time.Now().Add(-time.Second)); err != nil {
+		if err := history.Retain(a.historyRoot(a.doc.space), a.doc.rel, now, time.Now()); err != nil {
 			a.notify("恢复版本失败。%v", err)
 			return
 		}
@@ -214,9 +223,8 @@ func (a *App) restoreVersion() {
 		a.doc.dbView.Focus()
 		a.doc.dbDirtySnapshot = true
 		v.open = false
-		_ = a.doc.write(false)
+		save("已恢复到 %s 的版本。")
 		a.invalidatePageDBCache(a.doc.space.ID)
-		a.notify("已恢复到 %s 的版本。", versionTime(at, time.Now()))
 		return
 	}
 	if !a.doc.isArcmd() { // whose versions have the IDs
@@ -347,6 +355,7 @@ func (a *App) versionsView() {
 			shown, renaming, label string
 			count                  int
 			creating, filtered     bool
+			locked                 bool
 			err                    error
 		}
 		ui.DynamicOn(func() versionList {
@@ -355,7 +364,7 @@ func (a *App) versionsView() {
 			if v.sel >= 0 && v.sel < len(v.versions) {
 				label = v.versions[v.sel].Label
 			}
-			return versionList{v.shown, v.renamingFile, label, len(v.versions), v.creating, v.milestonesOnly, v.err}
+			return versionList{v.shown, v.renamingFile, label, len(v.versions), v.creating, v.milestonesOnly, v.for_.locked(), v.err}
 		}, func(versionList) { a.versionContents(t) })
 	})
 }
@@ -372,7 +381,10 @@ func (a *App) versionContents(t *ui.Theme) {
 				v.createFocused = false
 			})
 			if v.doc != nil || v.boardScene != nil || v.dbText != "" {
-				a.button("version-restore", i18n.T("恢复此版本"), sbtnPrimary, false).OnClick(func() {
+				if v.for_.locked() {
+					ui.Text(i18n.T("文档已锁定，解锁后才能恢复")).Style(s.FontSize(12), s.TextColor(t.TextMuted))
+				}
+				a.button("version-restore", i18n.T("恢复此版本"), sbtnPrimary, v.for_.locked()).OnClick(func() {
 					a.restoreVersion()
 				})
 			}

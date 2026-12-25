@@ -367,7 +367,7 @@ func (m *docMerge) recordOwn() (string, error) {
 	if err != nil {
 		text = own // a database that is no longer one, as the user is not done
 	}
-	return text, history.Record(m.a.historyRoot(sp), rel, text, time.Now(), true)
+	return text, history.Retain(m.a.historyRoot(sp), rel, text, time.Now())
 }
 
 // recordMerges keeps what the user wrote for conflicts that are not settled
@@ -1207,7 +1207,7 @@ func missingStrip() docStrip {
 // editor would drop the merged text.
 func (a *App) conflictLocked(c conflict) bool {
 	if d := a.residentDocument(c.space.ID, c.rel); d != nil {
-		return d.isWhiteboard() && d.boardReadOnly || !d.isWhiteboard() && !d.isPDF() && !d.isBook() && !d.isMDZ() && d.ed != nil && d.ed.ReadOnly
+		return d.locked()
 	}
 	return c.space.IsReadOnly(c.rel)
 }

@@ -940,6 +940,26 @@ func TestMergeOwnTextOfAFileTakenWhole(t *testing.T) {
 	}
 }
 
+// What the user wrote stays in the versions also when an ordinary one, which
+// the next that is taken would replace, has it already.
+func TestMergeOwnTextStaysAVersion(t *testing.T) {
+	const own = "先给内测用户，再给大家用。"
+	d := newMergeDemo(t, gitDemoMinutes)
+	d.tap("解决冲突")
+	d.writeOwn(own, true)
+	text, err := d.merge().recordOwn()
+	d.must(err)
+	root, now := d.a.historyRoot(d.a.state.ActiveSpace()), time.Now()
+	d.must(os.RemoveAll(filepath.Join(root, filepath.FromSlash(history.Dir))))
+	d.must(history.Record(root, gitDemoMinutes, text, now, false))
+	_, err = d.merge().recordOwn()
+	d.must(err)
+	d.must(history.Record(root, gitDemoMinutes, "later", now.Add(time.Minute), false))
+	if n := d.kept(gitDemoMinutes, own); n != 1 {
+		t.Fatalf("%d versions with the text", n)
+	}
+}
+
 // A document gets another name while the cloud's version waits. That is
 // another document to the cloud, so nothing is left to decide.
 func TestMergeOfADocumentThatGetsAnotherName(t *testing.T) {
