@@ -1664,6 +1664,48 @@ func TestGitDiscardOfANewFileAsksGitFirst(t *testing.T) {
 	}
 }
 
+// The pictures of a new document go with it, and what the panel shows follows,
+// also when the space was left meanwhile.
+func TestGitDiscardOfANewFileIsShown(t *testing.T) {
+	for _, away := range []bool{false, true} {
+		t.Run(fmt.Sprint("away ", away), func(t *testing.T) {
+			d := newGitDemo(t)
+			d.a.trashFile = os.RemoveAll
+			d.changes(2)
+			d.write("稿子.md", "# 稿子\n\n![图](稿子.assets/图.png)\n")
+			d.write("稿子.assets/图.png", "\x89PNG\r\n")
+			d.a.refreshTree()
+			d.show()
+			if _, ok := d.a.gitChange("稿子.assets/图.png"); !ok {
+				t.Fatalf("changes: %+v", d.a.gitPanel.snap.Changes)
+			}
+			release := d.held()
+			d.a.gitDiscardFile("稿子.md")
+			if away {
+				here := d.a.state.ActiveSpace()
+				d.visit(d.another("别的"))
+				d.visit(here)
+			}
+			release()
+			d.settle()
+			p := &d.a.gitPanel
+			added, removed := 0, 0
+			for _, ch := range p.snap.Changes {
+				added, removed = added+ch.Added, removed+ch.Removed
+			}
+			if len(p.snap.Changes) != 2 || p.snap.TotalAdded != added || p.snap.TotalRemoved != removed {
+				t.Errorf("%d and %d lines of %+v", p.snap.TotalAdded, p.snap.TotalRemoved, p.snap.Changes)
+			}
+			if d.exists("稿子.md") || d.exists("稿子.assets") {
+				t.Errorf("there are %q", d.names())
+			}
+			if slices.Contains(d.tt.Texts(), "稿子") {
+				t.Errorf("it still shows: %q", d.tt.Texts())
+			}
+		})
+	}
+}
+
 // 撤销 is about the version the changes were discarded in.
 func TestGitUndoOfADiscardEnds(t *testing.T) {
 	d := newGitDemo(t)

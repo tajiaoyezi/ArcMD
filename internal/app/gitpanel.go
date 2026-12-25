@@ -1809,7 +1809,7 @@ func (a *App) gitDiscardNew(sp *space.Space, rel, full string) {
 	gitRun(a, gitWorking, func(_ context.Context, root string) error { return spacegit.Unlist(root, rel) }, func(err error, d gitData) {
 		gone := discard(err)
 		if gone {
-			d.snap.Changes = slices.DeleteFunc(d.snap.Changes, func(ch spacegit.FileChange) bool { return ch.Path == rel })
+			d.dropGone(sp.Root)
 		}
 		a.gitFileChanged(sp, rel)
 		a.gitEnd(d, gitCue{})
@@ -1829,7 +1829,28 @@ func (a *App) gitDiscardNew(sp *space.Space, rel, full string) {
 			a.gitFileChanged(sp, rel)
 			a.refreshGitPanel()
 		})
-	}, func(err error) { discard(err) })
+	}, func(err error) {
+		if discard(err) {
+			a.gitFileChanged(sp, rel)
+			a.gitBack(sp)
+		}
+	})
+}
+
+// dropGone takes the new files out of d that went after it was read, such as a
+// document with its pictures.
+func (d *gitData) dropGone(root string) {
+	snap := &d.snap
+	snap.TotalAdded, snap.TotalRemoved = 0, 0
+	snap.Changes = slices.DeleteFunc(snap.Changes, func(ch spacegit.FileChange) bool {
+		if ch.Status == spacegit.StatusAdded || ch.Status == spacegit.StatusUntracked {
+			if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(ch.Path))); errors.Is(err, fs.ErrNotExist) {
+				return true
+			}
+		}
+		snap.TotalAdded, snap.TotalRemoved = snap.TotalAdded+ch.Added, snap.TotalRemoved+ch.Removed
+		return false
+	})
 }
 
 // gitTrashFile moves a file that was never committed to the system's trash,
