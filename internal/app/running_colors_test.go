@@ -500,23 +500,31 @@ func TestTypingGoesOnInNewColors(t *testing.T) {
 	}
 }
 
-// A source stays where the reader was when the desktop turns dark. The caret at
-// its start is a place like any other.
+// A source stays where the reader was when the desktop turns dark, and its
+// syntax colored there. The caret at its start is a place like any other.
 func TestSourceStaysInNewColors(t *testing.T) {
-	a, tt := colorsMain(t, followsDesktop, false)
-	sp := a.state.ActiveSpace()
-	if err := vault.Write(sp.Root, "Long.md", "# Long\n"+strings.Repeat("\nA line of text.\n", 200)); err != nil {
-		t.Fatal(err)
+	scrolled := func(dark bool) (*App, *ui.Tester) {
+		a, tt := colorsMain(t, followsDesktop, dark)
+		if err := vault.Write(a.state.ActiveSpace().Root, "Long.md", "# Long\n"+strings.Repeat("\nA line of **text** with `code`.\n", 200)); err != nil {
+			t.Fatal(err)
+		}
+		a.refreshTree()
+		a.open("Long.md")
+		settle(tt)
+		a.toggleSource()
+		settle(tt)
+		field, ok := tt.Find("Markdown 源码编辑器")
+		if !ok {
+			t.Fatal("no source")
+		}
+		tt.ClickAt(ui.Point{X: field.X + 2, Y: field.Y + sourcePadTop + 4})
+		tt.Scroll(ui.Point{X: 700, Y: 400}, 0, 3000)
+		settle(tt)
+		return a, tt
 	}
-	a.refreshTree()
-	a.open("Long.md")
-	settle(tt)
-	a.toggleSource()
-	settle(tt)
-	tt.Scroll(ui.Point{X: 700, Y: 400}, 0, 600)
-	settle(tt)
+	a, tt := scrolled(false)
 	before := a.doc.previewScroll.Y()
-	if before < 300 || a.doc.sourceCaret != 0 {
+	if before < 2000 || a.doc.sourceCaret != 0 {
 		t.Fatalf("scrolled to %v, the caret at %d", before, a.doc.sourceCaret)
 	}
 	tt.SetDark(true)
@@ -525,6 +533,9 @@ func TestSourceStaysInNewColors(t *testing.T) {
 	if y := a.doc.previewScroll.Y(); y != before {
 		t.Errorf("the source moved from %v to %v", before, y)
 	}
+	_, dark := scrolled(true)
+	settle(dark)
+	samePicture(t, "source", tt.Image(), dark.Image())
 	tt.Type("x")
 	settle(tt)
 	if text := a.doc.sourceEffectiveText(); !strings.HasPrefix(text, "x# Long") {
