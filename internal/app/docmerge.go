@@ -1580,12 +1580,11 @@ func (a *App) tellSettled() {
 	settled := a.settledUntold
 	a.settledUntold = nil
 	for _, cf := range settled {
-		if slices.ContainsFunc(a.loadPersistedConflicts(), func(it persistedConflict) bool {
-			return it.SpaceID == cf.SpaceID && it.Path == cf.Path && !it.sameAs(cf)
-		}) {
-			continue // the cloud has another version by now
+		left := a.recordedConflicts()
+		if !slices.ContainsFunc(left, cf.sameAs) {
+			continue // the sync has settled it too, or the cloud has another version by now
 		}
-		a.removePersistedConflict(cf.SpaceID, cf.Path)
+		a.savePersistedConflicts(slices.DeleteFunc(left, cf.sameAs))
 		if cf.remoteKnown() {
 			markBaselineResolvedAgainstRemote(a.cloudSyncStateDir(), cf.SpaceID, cf.Path, cf.RemoteSize, cf.RemoteETag, cf.RemoteModUnix)
 		}

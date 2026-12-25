@@ -164,28 +164,10 @@ func (a *App) loadPersistedConflicts() []persistedConflict {
 	if a.conflictsValid {
 		return a.conflictsCache
 	}
-	dir := a.cloudSyncStateDir()
-	if dir == "" {
-		a.conflictsCache = nil
-		a.conflictsValid = true
-		return nil
-	}
-	raw, err := os.ReadFile(filepath.Join(dir, "conflicts.json"))
-	if err != nil || len(raw) == 0 {
-		a.conflictsCache = nil
-		a.conflictsValid = true
-		return nil
-	}
-	var items []persistedConflict
-	if json.Unmarshal(raw, &items) != nil {
-		a.conflictsCache = nil
-		a.conflictsValid = true
-		return nil
-	}
 	// Filter out entries whose file or conflict copy is gone: nothing is left
 	// to put together.
 	var valid []persistedConflict
-	for _, it := range items {
+	for _, it := range a.recordedConflicts() {
 		sp := a.state.Get(it.SpaceID)
 		if sp == nil || sp.Root == "" || !inSpace(sp, it.Path) || it.ConflictCopyPath != "" && !inSpace(sp, it.ConflictCopyPath) {
 			continue
@@ -198,6 +180,21 @@ func (a *App) loadPersistedConflicts() []persistedConflict {
 	a.conflictsCache = valid
 	a.conflictsValid = true
 	return valid
+}
+
+// recordedConflicts are those the sync wrote down, whatever became of their
+// files.
+func (a *App) recordedConflicts() []persistedConflict {
+	dir := a.cloudSyncStateDir()
+	if dir == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "conflicts.json"))
+	var items []persistedConflict
+	if err != nil || json.Unmarshal(raw, &items) != nil {
+		return nil
+	}
+	return items
 }
 
 func (a *App) savePersistedConflicts(items []persistedConflict) {
@@ -214,31 +211,6 @@ func (a *App) savePersistedConflicts(items []persistedConflict) {
 	if out, err := json.Marshal(items); err == nil {
 		_ = fsutil.WriteFileAtomic(file, out, 0o600)
 	}
-}
-
-func (a *App) removePersistedConflict(spaceID, rel string) {
-	a.invalidateConflictsCache()
-	dir := a.cloudSyncStateDir()
-	if dir == "" {
-		return
-	}
-	file := filepath.Join(dir, "conflicts.json")
-	raw, err := os.ReadFile(file)
-	if err != nil || len(raw) == 0 {
-		return
-	}
-	var items []persistedConflict
-	if json.Unmarshal(raw, &items) != nil {
-		return
-	}
-	var kept []persistedConflict
-	for _, it := range items {
-		if it.SpaceID == spaceID && (it.Path == rel || it.ConflictCopyPath == rel) {
-			continue
-		}
-		kept = append(kept, it)
-	}
-	a.savePersistedConflicts(kept)
 }
 
 func readCloudBaseSnapshot(stateDir, spaceID, rel string) (string, bool) {

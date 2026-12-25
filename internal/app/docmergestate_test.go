@@ -2,6 +2,8 @@ package app
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -18,6 +20,7 @@ import (
 	model "github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/history"
+	"github.com/Ciao1019/ArcMD/internal/plugin"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -422,6 +425,50 @@ func TestCloudMergeDuringASync(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The sync on its way may take the merged text to the cloud itself. Then it
+// knows more of the file than the conflict did.
+func TestCloudMergeSentByTheSync(t *testing.T) {
+	m := cloudMerge(t, "Welcome.md")
+	m.click(t, "解决冲突")
+	m.click(t, m.theirs)
+	id, dir := m.a.state.ActiveSpace().ID, m.a.cloudSyncStateDir()
+	sent := persistedBaselineRow{LocalSize: 31, LocalSHA256: "as merged", RemoteSize: 31, RemoteETag: "v3"}
+	runs := 0
+	m.a.pluginsUI.instances[cloudSyncPluginID] = pluginRuns(func() {
+		if runs++; runs > 1 {
+			return
+		}
+		m.open().finish()
+		last, _ := readCloudBaseline(dir, id)
+		last.Files["Welcome.md"] = sent
+		out, err := json.Marshal(last)
+		if err == nil {
+			err = errors.Join(os.WriteFile(filepath.Join(dir, "baseline_"+id+".json"), out, 0o600), os.Remove(filepath.Join(dir, "conflicts.json")))
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	})
+	m.a.runPluginCommand(m.a.findInstalledPlugin(cloudSyncPluginID), "sync-now", nil, true)
+	settleMerge(m.tt)
+	if m.pending() != 0 || m.open() != nil || m.file(t) != mergeRemote {
+		t.Fatalf("setup: %d wait, the file has %q", m.pending(), m.file(t))
+	}
+	if last, _ := readCloudBaseline(dir, id); last.Files["Welcome.md"] != sent {
+		t.Fatalf("the sync knew %+v, and now %+v", sent, last.Files["Welcome.md"])
+	}
+}
+
+// pluginRuns is a plugin of which each command runs fn.
+type pluginRuns func()
+
+func (fn pluginRuns) Close() error { return nil }
+
+func (fn pluginRuns) Invoke(context.Context, plugin.Request) (*plugin.Response, error) {
+	fn()
+	return &plugin.Response{}, nil
 }
 
 // onRequest runs fn before each request with the method goes out.
