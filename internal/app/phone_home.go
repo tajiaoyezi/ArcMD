@@ -243,7 +243,7 @@ func (p *phoneUI) fileRow(sp *space.Space, it phoneFileItem) {
 			phoneRipple(row, false, p.reduceMotion)
 			row.Children(func() {
 				if it.dir {
-					look := lookOf(space.ThemeOf(sp), p.docTheme.Dark)
+					look := func() spaceLook { return lookOf(space.ThemeOf(sp), p.docTheme.Dark) }
 					ui.Box().Style(s.Width(21), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
 						folderGlyph(look, sp.IsExpanded(it.path), false, func() bool { p.watchModel(); return sp.IsExpanded(it.path) }).Style(s.Scale(1.25))
 					})

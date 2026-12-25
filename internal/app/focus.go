@@ -566,7 +566,7 @@ func (a *App) documentEditor(d *document, width float32, focus bool) {
 			commentPopOpen:   d.commentsPopoverOpen,
 			commentComposing: d.commentsComposing,
 			canComment:       a.canStartComment(d),
-			dark:             ui.Current().Theme().Dark,
+			dark:             a.paperDarkForDoc(d),
 			readOnly:         d.ed.ReadOnly,
 			resizing:         a.dockSliding || a.qa.resizing || a.splitResizing || a.sidebarResize.dragging,
 		}
@@ -628,13 +628,7 @@ func (a *App) editorOptionsFor(width float32, focus bool, d *document) editor.Op
 		uploadToHost = func(id string, inlineAt int, url string) { a.uploadSingleImageToHost(d, id, inlineAt, url) }
 	}
 
-	dark := a.paperDark
-	if a.inWindow(d) {
-		if c := ui.Current(); c != nil {
-			dark = c.Theme().Dark
-		}
-	}
-
+	dark := a.paperDarkForDoc(d)
 	opts := editor.Options{
 		OnDocumentChange:   func() { a.onEditorDocumentChange(d) },
 		BookmarkGeneration: a.bookmarkGen,

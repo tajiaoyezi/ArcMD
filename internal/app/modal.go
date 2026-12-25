@@ -24,7 +24,7 @@ func styleModalBackdrop(backdrop ui.Element, t *ui.Theme, l spaceLook) {
 func (a *App) button(key, label string, variant int, disabled bool) ui.Element {
 	c := ui.Current()
 	t := c.Theme()
-	l := a.look
+	l := a.paperLook // the space's own already while the window pages to it
 	l.Dark = t.Dark
 	return settingsBtn(settingsColors(t, l), key, label, variant, disabled)
 }

@@ -1181,7 +1181,7 @@ func (a *App) databaseWorkspace(d *document, cardWidth float32) {
 				a.dbPeek.panelWidth = curW
 				size.Set(curW)
 			})
-			dt := a.documentTheme(a.paperDark)
+			dt := a.documentTheme(a.paperDarkForDoc(d))
 			drawer := ui.Themed(dt).Key("db-side-peek").Style(style.Width(size.Get), style.NoShrink(true), style.MinHeight(0), style.Background(dt.Background), style.BorderColor(dt.Border), style.Shadow(style.BoxShadow{X: -6, Y: 0, Blur: 20, Spread: -4, Color: black.Alpha(0.08)}), style.Overflow(style.Clip), style.BorderWidth(0, 0, 0, 1))
 			if !a.reduceMotion {
 				drawer.Style(style.Of(ui.Animate(&ui.Transition{Animation: peekSpring, Width: !a.dbPeek.resizing, ExitDuration: 150 * time.Millisecond, ExitEase: ui.EaseIn, Opacity: true, Pose: true}), style.Enter(style.X(24), style.Opacity(0.88)), style.Exit(style.X(24), style.Collapse(true), style.Opacity(0))))
@@ -1226,7 +1226,7 @@ func (a *App) databasePeekModal() {
 	}
 	a.syncPeekBodyEdits()
 
-	dt := a.documentTheme(a.paperDark)
+	dt := a.documentTheme(a.paperDarkForDoc(d))
 	modalSpring := ui.Animation{Spring: ui.SpringOptions{Duration: 220 * time.Millisecond, Bounce: 0.04}}
 	a.dialog("db-center-peek", &a.dbPeek.open, a.closeRecordPeek, func(backdrop, panel ui.Element) {
 		styleModalBackdrop(backdrop, c.Theme(), a.look)
@@ -1643,7 +1643,7 @@ func (a *App) pagePropertiesHeader(d *document) {
 	key := d.space.ID + "\x00" + d.rel
 	collapsed := !a.pagePropsExpanded[key]
 	opts := a.databaseOptionsForStore(d.space, store, dbDoc, d)
-	ui.Themed(a.documentTheme(a.paperDark)).Key("page-props:" + key).Style(style.Background(style.Transparent)).Children(func() {
+	ui.Themed(a.documentTheme(a.paperDarkForDoc(d))).Key("page-props:" + key).Style(style.Background(style.Transparent)).Children(func() {
 		dbview.PagePropertiesView(store, recID, &collapsed, opts)
 	})
 	a.pagePropsExpanded[key] = !collapsed
@@ -1891,7 +1891,6 @@ func (a *App) databaseNodeMenu(m *editor.PopupMenu, sp *space.Space, n *vault.No
 // databaseViewTree renders a Feishu/WPS-style collapsible child tree of views
 // directly beneath a database node in the sidebar.
 func (a *App) databaseViewTree(sp *space.Space, n *vault.Node, depth int, live bool) {
-	c := ui.Current()
 	if sp == nil || n == nil || n.Dir || !vault.IsDatabase(n.Path) || !sp.IsExpanded(n.Path) {
 		return
 	}
@@ -1899,7 +1898,6 @@ func (a *App) databaseViewTree(sp *space.Space, n *vault.Node, depth int, live b
 	if len(views) == 0 {
 		return
 	}
-	t := spaceTheme(a.baseTheme(c), a.columnLook(sp))
 	indent := float32(depth * 16)
 	isDocActive := a.doc != nil && a.doc.space == sp && a.doc.rel == n.Path && a.doc.isDatabase()
 	activeViewID := ""
@@ -1919,7 +1917,7 @@ func (a *App) databaseViewTree(sp *space.Space, n *vault.Node, depth int, live b
 			chosen := isDocActive && activeViewID == vw.ID
 			renaming := live && a.dbViewRename.spaceID == sp.ID && a.dbViewRename.dbRel == n.Path && a.dbViewRename.viewID == vw.ID
 			if renaming {
-				ui.Row().Key("dbv-ren:"+sp.ID+"/"+n.Path+"/"+vw.ID).Style(style.Height(32), style.Margin(0, 0, 0, indent), style.Padding(0, 8, 0, 10), style.Radius(8), style.Gap(7), style.Background(glass(t)), style.Align(style.Center)).Children(func() {
+				ui.Row().Key("dbv-ren:"+sp.ID+"/"+n.Path+"/"+vw.ID).Style(style.Height(32), style.Margin(0, 0, 0, indent), style.Padding(0, 8, 0, 10), style.Radius(8), style.Gap(7), style.Background(glassTone), style.Align(style.Center)).Children(func() {
 					ui.Icon(dbview.ViewIcon(vw.Type)).Style(style.FontSize(13), style.TextColor(style.Palette.Accent))
 					cancel := func() { a.dbViewRename = sidebarDBViewRename{} }
 					in := uimenu.InlineInput(&a.dbViewRename.draft, func() {
@@ -1936,9 +1934,9 @@ func (a *App) databaseViewTree(sp *space.Space, n *vault.Node, depth int, live b
 				Role(ui.RoleTreeItem).AccessSelected(chosen).Label(vw.Name)
 			switch {
 			case chosen:
-				row.Style(style.Background(glass(t)))
+				row.Style(style.Background(glassTone))
 			case live:
-				row.Style(style.Hover(style.Background(hoverFill(t))))
+				row.Style(style.Hover(style.Background(hoverTone)))
 			}
 			row.Children(func() {
 				iconCol := style.Palette.TextMuted
@@ -1999,7 +1997,7 @@ func (a *App) databaseViewTree(sp *space.Space, n *vault.Node, depth int, live b
 						})
 					}
 				})
-				addRow.Style(style.Cursor(style.CursorPointer)).Style(style.Hover(style.Background(hoverFill(t))))
+				addRow.Style(style.Cursor(style.CursorPointer)).Style(style.Hover(style.Background(hoverTone)))
 			} else {
 				addRow = ui.Row()
 			}

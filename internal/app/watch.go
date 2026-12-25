@@ -572,8 +572,12 @@ func (a *App) documentConflictBars(d *document) {
 		conflict, missing bool
 		generation        uint64
 		path              string
+		shade             shade
 	}
-	ui.DynamicOn(func() state { a.watchModel(); return state{d.conflict, d.missing, a.docConflictGen, d.rel} }, func(state) {
+	ui.DynamicOn(func() state {
+		a.watchModel()
+		return state{d.conflict, d.missing, a.docConflictGen, d.rel, a.paperShade}
+	}, func(state) {
 		a.conflictBarFor(d)
 		a.syncConflictBarFor(d)
 	})

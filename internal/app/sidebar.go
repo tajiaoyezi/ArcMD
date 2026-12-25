@@ -1193,15 +1193,13 @@ func (a *App) renderSidebarItem(sp *space.Space, live bool, snap *ui.Memo[sideba
 			a.databaseViewTree(sp, n, it.depth, live)
 		}
 	case sbRowDBFilesHdr:
-		c := ui.Current()
-		t := c.Theme()
 		indent := float32(it.depth * rowIndent)
 		hdr := ui.Row().Key("db-files-hdr:"+sp.ID+"/"+it.path).Style(style.Height(28), style.Margin(2, 0, 0, indent), style.Padding(0, 8, 0, 10), style.Radius(8), style.Gap(6), style.Align(style.Center), style.Cursor(style.CursorPointer)).Focusable().FocusRingOffset(-1.5).
 			Role(ui.RoleButton).Label(i18n.T("收起数据文件")).Tooltip(i18n.T("收起数据文件"))
 		hdrTr := &ui.Transition{Animation: listAnim, Position: true, Opacity: true, Pose: true, ExitDuration: 140 * time.Millisecond, ExitEase: ui.EaseOut}
 		hdr.Style(style.Of(ui.Animate(hdrTr), style.Enter(style.Y(-6), style.Opacity(0)), style.Exit(style.Y(-6), style.Opacity(0))))
 		if live {
-			hdr.Style(style.Hover(style.Background(hoverFill(t))))
+			hdr.Style(style.Hover(style.Background(hoverTone)))
 		}
 		hdr.Children(func() {
 			ui.Icon(iconChevronDown).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
@@ -1318,7 +1316,14 @@ func (a *App) spaceColumnPersistent(sp *space.Space, live bool, pinHeight *ui.An
 		}
 
 		tree.Children(func() {
-			ui.Show(func() bool { return snap.Get().err != nil }, func() {
+			type offline struct {
+				failed bool
+				shade  shade
+			}
+			modelView(a, func() offline { return offline{snap.Get().err != nil, a.paperShade} }, func() {
+				if snap.Peek().err == nil {
+					return
+				}
 				card := ui.Column().Key("tree-offline").Style(style.Margin(4, 2), style.Padding(10, 10), style.Gap(6), style.Radius(10), style.Background(style.Palette.Danger.Alpha(0.1)), style.BorderWidth(1), style.BorderColor(style.Palette.Danger.Alpha(0.28)))
 				card.Children(func() {
 					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
@@ -1481,11 +1486,9 @@ var sectionMove = ui.Animate(&ui.Transition{Animation: listAnim, Position: true,
 // externalMissingBar appears directly under the External Space header only
 // when one or more registered external files no longer exist on disk.
 func (a *App) externalMissingBar(sp *space.Space, missing int, live bool) {
-	c := ui.Current()
-	t := c.Theme()
-	bar := ui.Row().Key("external-missing-bar").Style(style.Height(30), style.Margin(4, 0, 2, 0), style.Padding(0, 5, 0, 10), style.Gap(6), style.Radius(8), style.Align(style.Center), style.Background(hoverFill(t)))
+	bar := ui.Row().Key("external-missing-bar").Style(style.Height(30), style.Margin(4, 0, 2, 0), style.Padding(0, 5, 0, 10), style.Gap(6), style.Radius(8), style.Align(style.Center), style.Background(hoverTone))
 	bar.Draw(func(p *ui.Painter, r ui.Rect) {
-		p.Border(r, separator(t), 1, 8)
+		p.Border(r, separatorTone, 1, 8)
 	})
 	bar.Children(func() {
 		ui.Icon(iconAlert).Style(style.FontSize(13), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
@@ -1499,15 +1502,14 @@ func (a *App) externalMissingBar(sp *space.Space, missing int, live bool) {
 			btn.Style(style.Cursor(style.CursorPointer)).Focusable().Role(ui.RoleButton).
 				Label(i18n.T("清理不存在的文件")).Tooltip(i18n.T("仅从外部空间移除，不删除磁盘文件"))
 		}
-		fill := glass(t)
 		if live {
-			btn.Style(style.Hover(style.Background(glassHover(t))))
+			btn.Style(style.Hover(style.Background(glassHoverTone)))
 		}
-		btn.Style(style.Background(fill)).Draw(func(p *ui.Painter, r ui.Rect) {
-			if !t.Dark {
+		btn.Style(style.Background(glassTone)).Draw(func(p *ui.Painter, r ui.Rect) {
+			if !p.Theme().Dark {
 				p.Shadow(r, 6, 0, 1, 2, 0, black.Alpha(0.06))
 			}
-			p.Border(r, separator(t), 1, 6)
+			p.Border(r, separatorTone, 1, 6)
 		})
 		btn.Children(func() {
 			ui.Text(i18n.T("清理")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(style.Palette.Text), style.SingleLine(true))
@@ -1627,8 +1629,6 @@ func (a *App) pinPlaceholder(active bool) {
 }
 
 func (a *App) pinPlaceholderWith(active bool, rowEls map[string]ui.Element) {
-	c := ui.Current()
-	t := c.Theme()
 	rh, rad, insetY := a.sidebarRowHeight(), a.sidebarRowRadius(), a.sidebarRowInsetY()
 	row := ui.Row().Key("pin-placeholder").Style(style.Height(rh), style.Radius(rad), style.Gap(6), style.Align(style.Center), style.Justify(style.Center)).
 		Style(style.Of(ui.Animate(&ui.Transition{Animation: listAnim, Position: true, Opacity: true, Pose: true, ExitDuration: 120 * time.Millisecond, ExitEase: ui.EaseOut}), style.Enter(style.Scale(0.98), style.Opacity(0)), style.Exit(style.Opacity(0))))
@@ -1640,7 +1640,7 @@ func (a *App) pinPlaceholderWith(active bool, rowEls map[string]ui.Element) {
 	border := style.Palette.TextMuted.Alpha(0.3)
 	if active {
 		border = style.Palette.TextMuted.Alpha(0.6)
-		row.Style(style.Background(hoverFill(t)))
+		row.Style(style.Background(hoverTone))
 	}
 	row.Draw(func(p *ui.Painter, r ui.Rect) {
 		p.StrokeDashed(ui.Rect{X: r.X + 0.5, Y: r.Y + insetY + 0.5, W: r.W - 1, H: max(0, r.H-2*insetY-1)}, border, rad, 1)
@@ -1658,8 +1658,6 @@ func (a *App) dragSlot(depth int, parent string, index int, self bool) {
 }
 
 func (a *App) dragSlotWith(depth int, parent string, index int, self bool, rowEls map[string]ui.Element) {
-	c := ui.Current()
-	t := c.Theme()
 	rh, rad, insetY := a.sidebarRowHeight(), a.sidebarRowRadius(), a.sidebarRowInsetY()
 	row := ui.Box().Key("drag-slot").Style(style.Height(rh), style.Background(style.Transparent))
 	row.Style(ui.Animate(&ui.Transition{Match: "sidebar-drag-slot", Animation: listAnim, Position: true, Pose: true}))
@@ -1680,8 +1678,8 @@ func (a *App) dragSlotWith(depth int, parent string, index int, self bool, rowEl
 		})
 	}
 	inset := float32(depth * rowIndent)
-	fill, border := dashedSlotColors(t, 1)
 	row.Draw(func(p *ui.Painter, r ui.Rect) {
+		fill, border := dashedSlotColors(p.Theme(), 1)
 		fr := ui.Rect{X: r.X + inset + 0.5, Y: r.Y + insetY + 0.5, W: max(0, r.W-inset-1), H: max(0, r.H-2*insetY-1)}
 		if fill.A > 0 {
 			p.Fill(fr, fill, rad)
@@ -1948,7 +1946,6 @@ func (a *App) holdsOpen(sp *space.Space, rel string) bool {
 // expanded it shows a collapsible header row so the user can fold the raw data
 // files away in one click without collapsing the database's views.
 func (a *App) databaseManagedFolderContent(sp *space.Space, mdir *vault.Node, depth int, live bool, virt *sidebarVirtual) {
-	c := ui.Current()
 	if mdir == nil || sp.IsPinned(mdir.Path) {
 		return
 	}
@@ -1957,7 +1954,6 @@ func (a *App) databaseManagedFolderContent(sp *space.Space, mdir *vault.Node, de
 		return
 	}
 	virt.step(30, true)
-	t := c.Theme()
 	indent := float32(depth * rowIndent)
 	count := docCount(mdir)
 	hdr := ui.Row().Key("db-files-hdr:"+sp.ID+"/"+mdir.Path).Style(style.Height(28), style.Margin(2, 0, 0, indent), style.Padding(0, 8, 0, 10), style.Radius(8), style.Gap(6), style.Align(style.Center), style.Cursor(style.CursorPointer)).Focusable().FocusRingOffset(-1.5).
@@ -1970,7 +1966,7 @@ func (a *App) databaseManagedFolderContent(sp *space.Space, mdir *vault.Node, de
 	}
 	hdr.Style(style.Of(ui.Animate(hdrTr), style.Enter(style.Y(-6), style.Opacity(0))))
 	if live {
-		hdr.Style(style.Hover(style.Background(hoverFill(t))))
+		hdr.Style(style.Hover(style.Background(hoverTone)))
 	}
 	hdr.Children(func() {
 		ui.Icon(iconChevronDown).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
@@ -2390,7 +2386,7 @@ func (a *App) nodeRowWith(sp *space.Space, n *vault.Node, depth int, parent stri
 	if !settling {
 		buildContent := func() {
 			if n.Dir {
-				folderGlyph(a.columnLook(sp), open, a.holdsOpen(sp, n.Path), func() bool { a.watchModel(); return sp.IsExpanded(n.Path) })
+				folderGlyph(func() spaceLook { return a.columnLook(sp) }, open, a.holdsOpen(sp, n.Path), func() bool { a.watchModel(); return sp.IsExpanded(n.Path) })
 			} else if icon := fileIcon(n.Path, n.Title(), iconSize); rowEls != nil {
 				icon.Style(ui.LiveOpacity(func() float32 {
 					if isDim() {
@@ -2406,6 +2402,7 @@ func (a *App) nodeRowWith(sp *space.Space, n *vault.Node, depth int, parent stri
 				return
 			}
 			inkFn := func() style.Color {
+				a.watchModel()
 				if isDim() {
 					return closedInk(a.columnTheme(c, sp))
 				}
@@ -2453,7 +2450,7 @@ func (a *App) nodeRowWith(sp *space.Space, n *vault.Node, depth int, parent stri
 					}
 					fb := ui.Box().Key("db-views-fold").Style(style.Width(20), style.Height(20)).Style(style.Radius(5), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).
 						Focusable().Role(ui.RoleButton).Label(tipFn).Tooltip(tipFn)
-					fb.Style(style.Hover(style.Background(hoverFill(t))))
+					fb.Style(style.Hover(style.Background(hoverTone)))
 					fb.Children(func() { ui.Icon(glyphFn).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted)) })
 					fb.OnClick(func() {
 						_, dbOpen, mdir := dbState()
@@ -2500,7 +2497,7 @@ func (a *App) nodeRowWith(sp *space.Space, n *vault.Node, depth int, parent stri
 					closeSize := min(float32(24), rh-6)
 					b := ui.Box().Key("close-open").Style(style.Width(closeSize), style.Height(closeSize)).Style(style.Radius(6), style.NoShrink(true), style.Cursor(style.CursorPointer)).
 						Focusable().Role(ui.RoleButton).Label(i18n.T("关闭并保持置顶")).Tooltip(i18n.T("关闭并保持置顶"))
-					b.Style(style.Hover(style.Background(hoverFill(t))))
+					b.Style(style.Hover(style.Background(hoverTone)))
 					b.OnHover(func(in bool) {
 						if in {
 							a.overClose = place{sp.ID, n.Path}
@@ -2508,8 +2505,7 @@ func (a *App) nodeRowWith(sp *space.Space, n *vault.Node, depth int, parent stri
 							a.overClose = place{}
 						}
 					})
-					ink := closeMarkInk(t)
-					b.Draw(func(p *ui.Painter, r ui.Rect) { minusMark(p, r, ink) })
+					b.Draw(func(p *ui.Painter, r ui.Rect) { minusMark(p, r, closeMarkInk(p.Theme())) })
 					b.OnClick(func() {
 						a.closeOpen(sp, n.Path)
 						delete(a.picks, n.Path)
@@ -2948,6 +2944,9 @@ func (a *App) spaceBarContents() {
 	c := ui.Current()
 	barTheme := func() *ui.Theme {
 		a.watchModel()
+		if a.chromeTheme != nil {
+			return a.spaceBarTheme(a.chromeTheme)
+		}
 		return a.spaceBarTheme(c.Theme())
 	}
 	isDraft := func() bool {

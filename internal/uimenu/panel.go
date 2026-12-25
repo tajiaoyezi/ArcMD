@@ -145,6 +145,10 @@ func Highlight(dark bool) HighlightPalette {
 	}
 }
 
+// HighlightInk is Highlight's OnFill for a binding, which runs in the window's
+// theme: like the panel, it takes its side as it paints.
+var HighlightInk = s.LightDark(Highlight(false).OnFill, Highlight(true).OnFill)
+
 // Context opens a styled menu at the pointer or focused element.
 func Context(el ui.Element, build func(*ui.Menu)) {
 	el.PopoverMenu(func(m *ui.Menu) {

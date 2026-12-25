@@ -286,12 +286,13 @@ func (a *App) acquireHTMLWebView(win *mygo.Window, doc *document, slot, fullPath
 		return nil
 	}
 	key := htmlWebViewKey{win: win, slot: slot}
+	dark := a.paperDarkForDoc(doc)
 	if prev, ok := a.htmlViews[key]; ok && prev != nil && !prev.destroyed.Load() && prev.wv != nil && !prev.wv.IsDestroyed() {
 		prev.doc = doc
-		if prev.dark != a.paperDark {
-			prev.dark = a.paperDark
+		if prev.dark != dark {
+			prev.dark = dark
 			bgHex := "#FFFFFF"
-			if a.paperDark {
+			if dark {
 				bgHex = "#1F2023"
 			}
 			_ = prev.wv.SetBackgroundColor(bgHex)
@@ -309,7 +310,7 @@ func (a *App) acquireHTMLWebView(win *mygo.Window, doc *document, slot, fullPath
 		return prev
 	}
 
-	handle, err := newHTMLWebView(win, doc, fullPath, rev, anchor, scrollToContainer, a.paperDark)
+	handle, err := newHTMLWebView(win, doc, fullPath, rev, anchor, scrollToContainer, dark)
 	if err != nil {
 		return nil
 	}

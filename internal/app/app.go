@@ -308,6 +308,9 @@ type App struct {
 	docTheme    *ui.Theme
 	chromeTheme *ui.Theme
 	paperDark   bool
+	// shade is the set of colors the window came to rest in last; while
+	// paging between spaces, paperShade is already the one it moves to.
+	shade, paperShade shade
 	// pickFiles, when set, asks for pictures in place of the system's
 	// dialog: tests answer it.
 	pickFiles func(done func(paths []string))

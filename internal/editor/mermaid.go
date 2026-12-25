@@ -1135,7 +1135,7 @@ func (e *Editor) mermaidPreviewCanvas(w, h float32, watch func() uint64, notify 
 				p.RepaintNext()
 			}
 		}
-		t := c.Theme()
+		t := p.Theme()
 		if e.ready {
 			ct := e.cacheTheme
 			t = &ct

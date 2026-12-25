@@ -85,6 +85,13 @@ ARCMD_AI_KEY=sk-xxx go run ./cmd/arcmd ask -space 工作 "为什么延期？"   
 - **先查源码，不要凭印象写 API。** MyGo 更新很快，网上资料常常过时。以 module cache 中当前版本为准：
   `go doc github.com/egoist/mygo/ui <Name>`，或用 `go list -m -f '{{.Dir}}' github.com/egoist/mygo` 定位当前源码（`docs/`、`examples/` 很全，`examples/notes`、`examples/code-editor`、`examples/markdown-chat` 与本项目最接近）。
 - **保留模式**：窗口挂载时运行视图函数。可变的显示状态使用 signal 绑定到控件，条件内容使用 `ui.Show` / `ui.Dynamic`，列表使用 `ui.For`。在事件回调里更新状态。
+- **颜色要跟着变**：系统切换深浅色、空间换主题、切换空间时，已经显示的界面不会重新运行视图函数，在视图函数里算好的颜色会停在原来的样子。写界面时按下面的顺序选：
+  - 能用 `style.Palette.*` 或 `theme.go` 里名字以 `Tone` 结尾的颜色（`glassTone`、`hoverTone`、`separatorTone`、`fieldTone` 等）就用它们，它们在每次绘制时才取浅色或深色。这些颜色由 `style.LightDark` 生成，整个程序的数量有限，只能写成包级变量，不要在函数里新建。
+  - 跟随空间强调色的填充用 `style.Background(a.accentNow)`；其他要现算的颜色放进 `style.Dynamic`，先调用 `a.watchModel()`，再读 `a.look` 或 `a.chromeTheme`。
+  - 一块界面里要现算的颜色很多时，用 `modelView(a, a.currentShade, …)` 在颜色变化后重建这一块；内容卡片里的界面改用 `a.paperShade`，切换空间时它从一开始就是目标空间的颜色。正在输入的文字框不要一起重建，做不到时重建后要恢复焦点和选区。
+  - `c.Theme()` 只在视图函数里有效。在绑定、事件回调、菜单内容和 `Draw` 里，它返回整个窗口的主题，而不是外层 `ui.Themed` 的主题：绘制时用 `p.Theme()`，其他地方先在视图函数里取好。
+  - 文档可能显示在单独的窗口里，明暗与主窗口不同，所以按文档取明暗用 `a.paperDarkForDoc(d)`，不要用 `a.paperDark`。
+  - `running_colors_test.go` 比较「运行中换颜色」和「启动时就是这种颜色」的画面，新增的界面要加进它的场景。
 - **稳定身份**：列表、循环中创建的控件用稳定的数据键（`ui.For` 的 key 或元素的 `.Key(id)`），否则焦点/动画/滚动会串。
 - **线程**：View 和回调都在主线程。阻塞操作（`mygo.Dialog.*`、网络、大量 IO）放到 goroutine，结果用 `win.Update(func(){...})` 回到主线程。小文件的读写（打开/保存单个文档）可以在主线程。
 - **时间**：需要"过一会儿再做"时用 `c.After(d, fn)` 在窗口线程执行回调（见 autosave），不要起 ticker；测试用 `Tester.Advance` 推进时钟，**测试绝不 sleep**。
@@ -93,7 +100,7 @@ ARCMD_AI_KEY=sk-xxx go run ./cmd/arcmd ask -space 工作 "为什么延期？"   
 
 ## 设计语言（Arc / Zen）
 
-- **颜色只来自主题**：`internal/app/theme.go` 是唯一的设计 token 入口（`lookOf`/`spaceLook`、`spaceTheme`、`glass`、`hoverFill`、`tileFill`、`field`、`documentTheme`）；Space 主题的配色算法在 `internal/space/theme.go`（移植自 Cra，MIT）。其他文件只用这些函数和 `c.Theme()` 的字段，不要写死颜色。图标统一用 `icons.go` 里的 Lucide（ISC），新增图标也从 Lucide 取。
+- **颜色只来自主题**：`internal/app/theme.go` 是唯一的设计 token 入口（`lookOf`/`spaceLook`、`spaceTheme`、`glass`、`hoverFill`、`tileFill`、`field`、`documentTheme`，以及 `glassTone` 等在绘制时取色的颜色）；Space 主题的配色算法在 `internal/space/theme.go`（移植自 Cra，MIT）。其他文件只用这些函数和 `c.Theme()` 的字段，不要写死颜色。图标统一用 `icons.go` 里的 Lucide（ISC），新增图标也从 Lucide 取。
 - **菜单、弹窗与按钮只有一种样式**（issue #140）：
   - 强调色与菜单高亮：主按钮、设置里的开关与徽标仍用 `accentFill(a.look)`（当前空间的强调色，深色外观的中间色调会压暗到白字对比度 4.5:1），并经 `editor.Page.MenuAccent` 传给正文弹窗。所有菜单（正文右键、`/` 菜单、双链补全、「⋯」菜单、侧边栏/白板/数据库/设置下拉菜单）的行选中高亮不再跟随空间主题，统一使用 `uimenu.Highlight(dark)` 提供的两套固定中性灰（浅色浅灰胶囊+深字，深色半透明亮灰胶囊+浅字）。勾选标记用文字色，不再另用一种强调色。
   - 菜单：所有菜单（包括「⋯」菜单）都用 `editor.StyleGlassMenuPanel` / `editor.GlassMenuLookOf` 的同一块玻璃面板（圆角 14、内边距 6、行高 30、行圆角 8）。带勾选的菜单项用 `GlassCheckMenuItem`（有图标）、`GlassChoiceItem` / `menuChoiceItem`（纯文字）或 `GlassColorMenuItem(…, checked)`，勾选画在行尾；不要在玻璃菜单里调用 `MenuItem.Checked` / `Radio`，否则 MyGo 会给每一行加 24 DIP 的左侧空白。设置里的下拉按钮也走玻璃菜单（`a.menuButton`）。

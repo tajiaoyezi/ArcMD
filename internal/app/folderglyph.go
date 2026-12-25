@@ -33,9 +33,10 @@ func folderColors(l spaceLook) (outline, front, back style.Color) {
 	return style.Hex(o), style.Hex(f), style.Hex(b)
 }
 
-// folderGlyph draws the folder glyph, open or closed, turning between.
-func folderGlyph(look spaceLook, open, peeked bool, current ...func() bool) ui.Element {
-	outline, front, back := folderColors(look)
+// folderGlyph draws the folder glyph, open or closed, turning between. It
+// asks for the look as it paints, since a row outlives the look it was
+// made in.
+func folderGlyph(look func() spaceLook, open, peeked bool, current ...func() bool) ui.Element {
 	box := ui.Box().Style(style.Width(folderSide), style.Height(20)).Style(style.NoShrink(true))
 	target := float32(0)
 	if open {
@@ -49,6 +50,7 @@ func folderGlyph(look spaceLook, open, peeked bool, current ...func() bool) ui.E
 	}, folderTurn)
 	ui.Watch(p.Get, func(_, _ float32) { box.Repaint() })
 	box.Draw(func(pt *ui.Painter, r ui.Rect) {
+		outline, front, back := folderColors(look())
 		ox, oy := r.X, r.Y+(r.H-folderSide)/2
 		paintFolder(pt, ox, oy, float64(p.Peek()), outline, front, back, peeked && !open)
 	})

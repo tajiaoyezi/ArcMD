@@ -1057,7 +1057,7 @@ func (a *App) floatingDragCard(row dragRow, pose *ui.Signal[dragCardPose]) {
 		})
 		card.Children(func() {
 			if row.dir {
-				folderGlyph(a.look, row.openFolder, row.holdsOpen)
+				folderGlyph(func() spaceLook { return a.look }, row.openFolder, row.holdsOpen)
 			} else if icon := fileIcon(row.rel, row.title, a.sidebarRowIconSize()); icon != (ui.Element{}) {
 				icon.Style(ui.LiveOpacity(func() float32 {
 					a.watchModel()

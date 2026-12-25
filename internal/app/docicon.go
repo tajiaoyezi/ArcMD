@@ -35,9 +35,10 @@ func fileIconGlyph(rel string) *ui.SVG {
 }
 
 // fileIcon draws the icon of rel/title: a leading emoji if present, otherwise
-// the file type's monochrome Lucide glyph in a size×size box.
+// the file type's monochrome Lucide glyph in a size×size box, in the ink of
+// the theme around it.
 func fileIcon(rel, title string, size float32) ui.Element {
-	return fileIconWithInk(rel, title, size, docIconInk(ui.Untrack(ui.Current().Theme)))
+	return fileIconWithInk(rel, title, size, docIconTone)
 }
 
 // A page can be mounted before its space becomes active. A palette ink

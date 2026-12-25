@@ -331,7 +331,7 @@ func (a *App) externalFolderSidebar(sp *space.Space, dir string) {
 					})
 					row.Children(func() {
 						if item.folder {
-							folderGlyph(a.columnLook(sp), expanded(), false, expanded)
+							folderGlyph(func() spaceLook { return a.columnLook(sp) }, expanded(), false, expanded)
 							ui.Text(name).Style(style.FontSize(fontSize), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 							return
 						}

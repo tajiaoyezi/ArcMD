@@ -500,11 +500,53 @@ func pick(t *ui.Theme, light, dark style.Color) style.Color {
 	return mixColor(light, dark, darknessOf(t))
 }
 
+// These are the chrome's tones as a light and a dark color in one, of which
+// the theme around an element shows one as it paints. Views stay mounted
+// when the desktop turns dark or their space gets another theme, so they
+// style with these: a color read from the theme while a view is built stays
+// as it was. What the pager mixes between two spaces binds glass, hoverFill
+// and the like instead (navColor).
+var (
+	glassTone     = style.LightDark(white.Alpha(0.74), white.Alpha(0.13))
+	hoverTone     = style.LightDark(black.Alpha(0.045), white.Alpha(0.07))
+	separatorTone = style.LightDark(black.Alpha(0.09), white.Alpha(0.12))
+	fieldTone     = style.LightDark(white.Alpha(0.45), white.Alpha(0.08))
+	docIconTone   = style.LightDark(style.Palette.Text.Alpha(0.62), white.Alpha(0.68))
+
+	glassHoverTone    = style.LightDark(white.Alpha(0.90), white.Alpha(0.20))
+	fieldHoverTone    = toneMix(fieldTone, hoverTone, 0.6)
+	pillHoverTone     = toneMix(hoverTone, style.LightDark(black, white), 0.08)
+	librarySearchTone = style.LightDark(black.Alpha(0.05), white.Alpha(0.07))
+)
+
+// shade tells one set of the window's colors from another. A view that takes
+// colors while it is built and then stays mounted, as the assistant's
+// answers do, is built anew when the window comes to rest in another shade:
+// not on the way while paging between spaces, nor for the accent of a Sun
+// Cycle theme, which moves every minute.
+type shade struct {
+	dark, paperDark bool
+	accent          style.Color
+}
+
+func (a *App) currentShade() shade { return a.shade }
+
+// toneMix is the tone f of the way from x to y.
+func toneMix(x, y style.Color, f float32) style.Color {
+	xl, xd, _ := x.Pair()
+	yl, yd, _ := y.Pair()
+	return style.LightDark(xl.Mix(yl, f), xd.Mix(yd, f))
+}
+
+// toneIn is a tone as t shows it, mixed by how dark t is.
+func toneIn(t *ui.Theme, tone style.Color) style.Color {
+	light, dark, _ := tone.Pair()
+	return pick(t, t.Resolve(light), t.Resolve(dark))
+}
+
 // glass is the fill of what is chosen on the chrome: the document shown,
 // as Arc's current tab (Cra's selectedFill).
-func glass(t *ui.Theme) style.Color {
-	return pick(t, white.Alpha(0.74), white.Alpha(0.13))
-}
+func glass(t *ui.Theme) style.Color { return toneIn(t, glassTone) }
 
 // accentFill is the one accent of menus, primary buttons, switches and
 // badges: the space's accent, darkened until white text on it reads at
@@ -520,6 +562,13 @@ func accentFill(l spaceLook) style.Color {
 		c = c.Mix(black, 0.06)
 	}
 	return c
+}
+
+// accentNow is the accentFill of the window as it looks now, for what stays
+// mounted while the look changes.
+func (a *App) accentNow() style.Color {
+	a.watchModel()
+	return accentFill(a.look)
 }
 
 // accentInk derives a high-contrast foreground text/icon accent from t.Accent
@@ -563,19 +612,13 @@ func relLuminance(c style.Color) float64 {
 }
 
 // glassHover is the brighter chrome button fill under the pointer.
-func glassHover(t *ui.Theme) style.Color {
-	return pick(t, white.Alpha(0.90), white.Alpha(0.20))
-}
+func glassHover(t *ui.Theme) style.Color { return toneIn(t, glassHoverTone) }
 
 // separator is the hairline between the list's pinned and the rest.
-func separator(t *ui.Theme) style.Color {
-	return pick(t, black.Alpha(0.09), white.Alpha(0.12))
-}
+func separator(t *ui.Theme) style.Color { return toneIn(t, separatorTone) }
 
 // hoverFill is the fill of a row under the pointer on the chrome.
-func hoverFill(t *ui.Theme) style.Color {
-	return pick(t, black.Alpha(0.045), white.Alpha(0.07))
-}
+func hoverFill(t *ui.Theme) style.Color { return toneIn(t, hoverTone) }
 
 // captionCloseColors returns the hover/pressed fill and glyph ink for a
 // client-drawn window close button.
@@ -617,9 +660,7 @@ var docPalette = []style.Color{
 
 // docIconInk is the quiet monochrome tone of file-type icons in the sidebar,
 // toolbar, and cards, following the chrome's ink without noisy badge fills.
-func docIconInk(t *ui.Theme) style.Color {
-	return pick(t, t.Text.Alpha(0.62), white.Alpha(0.68))
-}
+func docIconInk(t *ui.Theme) style.Color { return toneIn(t, docIconTone) }
 
 // previewLook are the colors of the card a folder or a document shows
 // under the pointer (preview.go).
@@ -705,15 +746,11 @@ func scaleAlpha(c style.Color, f float32) style.Color {
 }
 
 // field is the fill of the address field.
-func field(t *ui.Theme) style.Color {
-	return pick(t, white.Alpha(0.45), white.Alpha(0.08))
-}
+func field(t *ui.Theme) style.Color { return toneIn(t, fieldTone) }
 
 // librarySearch is the fill of the library's search field: a faint shade
 // of the chrome's ink.
-func librarySearch(t *ui.Theme) style.Color {
-	return pick(t, black.Alpha(0.05), white.Alpha(0.07))
-}
+func librarySearch(t *ui.Theme) style.Color { return toneIn(t, librarySearchTone) }
 
 // pluginGlassSheen, pluginCardRimGradient and paintPluginGlassCard paint a
 // translucent frosted glass card in the library: an angled white frost sheen
@@ -2196,7 +2233,6 @@ func settingsContentTheme(base *ui.Theme, pal settingsLook) *ui.Theme {
 // accent so every Space tints its desk, badges, and ink calendar harmoniously.
 type spaceDeskPalette struct {
 	dark             bool
-	deskBg           style.Color
 	glassTop         style.Color
 	glassBot         style.Color
 	glassSheenTop    style.Color
@@ -2304,7 +2340,6 @@ func spaceDeskColors(dark bool, l spaceLook) spaceDeskPalette {
 		heat, heatBorder := spaceDeskHeatPalette(rawHex, l.Intensity, true, style.Hex("#ECEEF2"))
 		return spaceDeskPalette{
 			dark:          true,
-			deskBg:        style.Transparent,
 			glassTop:      style.RGBA(20, 20, 26, 0.30),
 			glassBot:      style.RGBA(14, 15, 20, 0.42),
 			glassSheenTop: white.Alpha(0.08),
@@ -2372,7 +2407,6 @@ func spaceDeskColors(dark bool, l spaceLook) spaceDeskPalette {
 	heat, heatBorder := spaceDeskHeatPalette(rawHex, l.Intensity, false, ink)
 	return spaceDeskPalette{
 		dark:          false,
-		deskBg:        style.Transparent,
 		glassTop:      white.Alpha(0.48),
 		glassBot:      white.Alpha(0.34),
 		glassSheenTop: white.Alpha(0.30),

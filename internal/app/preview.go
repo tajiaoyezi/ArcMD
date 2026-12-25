@@ -149,11 +149,12 @@ func (a *App) leavePreviewRow(id place) {
 
 func (a *App) previewView() {
 	// The search field keeps its focus while hover timers and filtering run.
-	ui.DynamicOn(func() *previewTarget {
-		a.watchModel()
-		return a.preview.shown
-	}, func(target *previewTarget) {
-		if target != nil {
+	type card struct {
+		target *previewTarget
+		shade  shade
+	}
+	modelView(a, func() card { return card{a.preview.shown, a.shade} }, func() {
+		if a.preview.shown != nil {
 			a.previewCard()
 		}
 	})

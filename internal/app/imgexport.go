@@ -78,7 +78,15 @@ type imgExport struct {
 	writtenFulls []string
 }
 
+// paperDarkForDoc reports whether d's page is dark: as the paper of its own
+// window, when it or the database previewing it has one, or else as the main
+// window's.
 func (a *App) paperDarkForDoc(d *document) bool {
+	for _, w := range a.windows {
+		if d != nil && w.paper != nil && (w.doc == d || d == a.dbPeek.doc && w.doc == a.dbPeek.dbDoc && d != a.doc) {
+			return w.paper.Get().Dark
+		}
+	}
 	if a.docTheme != nil {
 		return a.paperDark
 	}

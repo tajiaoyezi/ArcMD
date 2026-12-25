@@ -111,7 +111,6 @@ func (a *App) settingsView() {
 	if !a.settingsOpen {
 		return
 	}
-	t := c.Theme()
 
 	w, h := c.Size().Peek().Width, c.Size().Peek().Height
 	modalW := min(float32(800), max(float32(540), w-36))
@@ -123,8 +122,15 @@ func (a *App) settingsView() {
 	}
 	const modalRadius float32 = 16
 
-	pal := settingsColors(t, a.look)
-	contentTheme := settingsContentTheme(t, pal)
+	// The window stays while its colors change, and with it what is typed in
+	// it; the page in it is made anew, where it was scrolled to.
+	shell := func() settingsLook { a.watchModel(); return settingsColors(a.chromeTheme, a.look) }
+	type page struct {
+		tab   string
+		shade shade
+	}
+	var shown string
+	var scroll *ui.ScrollState
 
 	type navItem struct {
 		id, label, icon string
@@ -157,10 +163,15 @@ func (a *App) settingsView() {
 	}
 
 	a.dialog("settings", &a.settingsOpen, func() { a.settingsOpen = false }, func(backdrop, panel ui.Element) {
-		styleModalBackdrop(backdrop, t, a.look)
+		backdrop.Style(style.Background(func() style.Color { a.watchModel(); return modalScrim(a.look.Dark) }))
 
-		panel.Style(style.Width(modalW), style.Height(modalH), style.Radius(modalRadius), style.Background(pal.shellBg), style.Shadow(style.BoxShadow{Y: 24, Blur: 64, Spread: -12, Color: pal.shadow}), style.Overflow(style.Clip)).
+		panel.Style(style.Width(modalW), style.Height(modalH), style.Radius(modalRadius), style.Overflow(style.Clip)).
+			Style(style.Dynamic(func() style.Attr {
+				pal := shell()
+				return style.Of(style.Background(pal.shellBg), style.Shadow(style.BoxShadow{Y: 24, Blur: 64, Spread: -12, Color: pal.shadow}))
+			})).
 			Draw(func(pt *ui.Painter, r ui.Rect) {
+				pal := ui.Untrack(shell)
 				if len(a.look.stops) >= 2 {
 					a.look.paint(pt, r, modalRadius, false)
 				} else {
@@ -171,7 +182,12 @@ func (a *App) settingsView() {
 			Style(modalTransition)
 
 		panel.Children(func() {
-			ui.DynamicOn(func() string { a.watchModel(); return a.settingsTab }, func(string) {
+			ui.DynamicOn(func() page { a.watchModel(); return page{a.settingsTab, a.shade} }, func(page) {
+				pal := ui.Untrack(shell)
+				contentTheme := settingsContentTheme(a.chromeTheme, pal)
+				if scroll == nil || shown != a.settingsTab {
+					shown, scroll = a.settingsTab, ui.NewScrollState()
+				}
 				ui.Row().Key("settings-body").Style(style.Width(style.Fill), style.Height(style.Fill), style.Gap(0), style.Align(style.Stretch)).Children(func() {
 					// Left neutral navigation rail. Top header matches right sticky header
 					// height (8px inset + 54px bar = 62px) so RoleTabList aligns cleanly
@@ -328,7 +344,7 @@ func (a *App) settingsView() {
 										scrollPadTop, scrollPadBot = 4, 20
 									}
 									sv := ui.ScrollView().Key("settings-page-"+a.settingsTab).Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(scrollPadTop, max(padH, uiscroll.Gutter+4), scrollPadBot, padH), style.Gap(0))
-									uiscroll.Attach(sv, uiscroll.Options{Vertical: true})
+									uiscroll.Attach(sv, uiscroll.Options{Vertical: true, Track: scroll})
 									sv.Children(func() {
 										switch a.settingsTab {
 										case tabAppearance:

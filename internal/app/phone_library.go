@@ -41,8 +41,12 @@ func (p *phoneUI) libraryView() {
 	})
 	panel := ui.Column().Role(ui.RoleTabPanel).Key("phone-library-content").
 		Style(s.Grow(1), s.MinHeight(0), s.Overflow(s.Clip))
+	type state struct {
+		page          libraryPage
+		dark, docDark bool
+	}
 	panel.Children(func() {
-		modelView(p.App, func() libraryPage { return p.library.page }, func() {
+		modelView(p.App, func() state { return state{p.library.page, p.look.Dark, p.docTheme.Dark} }, func() {
 			if p.library.page == libSpaces {
 				p.librarySpaces(page)
 				return
@@ -250,7 +254,7 @@ func (p *phoneUI) librarySpaceCard(sp *space.Space) {
 					}
 				}).Style(s.Height(50), s.NoShrink(true), s.Padding(0, 12), s.Gap(12)).Children(func() {
 					if n.Dir {
-						folderGlyph(look, false, false)
+						folderGlyph(func() spaceLook { return look }, false, false)
 					} else {
 						fileIconWithInk(n.Path, n.Title(), 18, docIconInk(t))
 					}
@@ -288,13 +292,13 @@ func (p *phoneUI) libraryCards() {
 	query := ui.NewSignal(p.cardUI.query)
 	ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Margin(4, 4, 10, 4), s.NoShrink(true)).Children(func() {
 		ui.Row().Style(s.Height(48), s.Grow(1), s.MinWidth(0), s.Radius(16), s.Padding(0, 14), s.Gap(10), s.Align(s.Center),
-			s.Background(func() s.Color { return librarySearch(ui.Current().Theme()) })).Children(func() {
+			s.Background(librarySearchTone)).Children(func() {
 			ui.Icon(iconSearch).Style(s.FontSize(18), s.TextColor(s.Palette.TextMuted))
 			ui.TextInput(query).Placeholder(i18n.T("搜索卡片")).Label(i18n.T("搜索卡片")).
 				Style(s.Grow(1), s.MinWidth(0), s.Height(32), s.Padding(0), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent), s.FontSize(15))
 		})
 		phoneIcon("add-card", "新建卡片", iconPlus, func() { p.openNewCardModal(); p.present("card") }).
-			Style(s.Radius(16), s.Background(func() s.Color { return librarySearch(ui.Current().Theme()) }))
+			Style(s.Radius(16), s.Background(librarySearchTone))
 	})
 	initial := 0
 	if p.cardUI.allSpaces {
@@ -314,7 +318,7 @@ func (p *phoneUI) libraryCards() {
 			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Colors: true}),
 			s.Dynamic(func() s.Attr {
 				if scope.Get() == idx {
-					return s.Of(s.Background(glass(ui.Current().Theme())), s.TextColor(s.Palette.Text))
+					return s.Of(s.Background(glassTone), s.TextColor(s.Palette.Text))
 				}
 				return s.Of(s.Background(s.Transparent))
 			}))
@@ -344,7 +348,7 @@ func (p *phoneUI) libraryCards() {
 				phoneButton(ui.Column(), "card:"+it.SpaceID+"/"+it.ID, it.Title, func() {
 					p.openCardModal(it, false)
 					p.present("card")
-				}).Style(s.Align(s.Stretch), s.NoShrink(true), s.Gap(8), s.Padding(16), s.Background(func() s.Color { return glass(ui.Current().Theme()) })).Children(func() {
+				}).Style(s.Align(s.Stretch), s.NoShrink(true), s.Gap(8), s.Padding(16), s.Background(glassTone)).Children(func() {
 					phoneTitle(it.Title, 17)
 					if it.Excerpt != "" {
 						ui.Text(it.Excerpt).Style(s.FontSize(14), s.TextColor(s.Palette.Text))

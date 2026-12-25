@@ -54,7 +54,7 @@ func View(st *State, opts Options) {
 		}
 		cancel()
 	})
-	root := ui.Column().Key("db-root").Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Background(func() s.Color { return paletteOf(c.Theme()).Paper })).Focusable().Role(ui.RoleMain).Ref(&st.RootHandle)
+	root := ui.Column().Key("db-root").Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Background(s.Palette.Background)).Focusable().Role(ui.RoleMain).Ref(&st.RootHandle)
 	// When clicking a button or another cell while an inline cell editor is open,
 	// pointer-down blurs and commits the edit immediately. Defer the full subtree
 	// revision remount until pointer-up finishes so the clicked control is never

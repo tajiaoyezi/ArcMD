@@ -1226,7 +1226,7 @@ func (a *App) paintGitToolbarBadges(pal gitPanelPalette) {
 		ui.Box().Key("git-toolbar-count").Style(
 			s.Position(s.Absolute), s.Top(2), s.Right(1),
 			s.MinWidth(14), s.Height(13), s.Padding(0, 3), s.Radius(7),
-			s.Background(accentFill(a.look)), s.Align(s.Center), s.Justify(s.Center),
+			s.Background(a.accentNow), s.Align(s.Center), s.Justify(s.Center),
 		).PassThrough(true).Children(func() {
 			lbl := fmt.Sprintf("%d", dirty)
 			if dirty > 99 {

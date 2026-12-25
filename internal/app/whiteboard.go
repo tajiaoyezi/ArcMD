@@ -87,7 +87,7 @@ func (a *App) boardOptionsFor(d *document) editor.BoardOptions {
 	services := c
 	return editor.BoardOptions{
 		Theme:             c.Theme(),
-		Page:              a.pageStyle(a.paperDark),
+		Page:              a.pageStyle(a.paperDarkForDoc(d)),
 		Phone:             a.cfg.Phone,
 		ReadOnly:          d.boardReadOnly,
 		WikiSuggest:       func(q string) []string { return a.boardWikiNames(d, q) },

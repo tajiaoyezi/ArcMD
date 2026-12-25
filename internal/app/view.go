@@ -99,7 +99,7 @@ func (a *App) View() {
 	ui.Watch(func() appearance { return appearance{a.watchModel(), c.Theme(), c.Preferences().ReduceMotion} }, func(v, _ appearance) {
 		prevDocDark := a.docTheme != nil && a.docTheme.Dark
 		a.now, a.reduceMotion = c.Now(), v.reduced
-		prevLook := a.look
+		prevLook, prevShade := a.look, a.shade
 		next := a.updateWindowTheme(c, v.base)
 		if !looksEqual(prevLook, a.look) || a.pager.moving() {
 			lookRev.Set(lookRev.Peek() + 1)
@@ -107,7 +107,7 @@ func (a *App) View() {
 		if !reflect.DeepEqual(chrome.Peek(), next) {
 			chrome.Set(next)
 			a.modelChanged()
-		} else if prevDocDark != (a.docTheme != nil && a.docTheme.Dark) {
+		} else if prevShade != a.shade || prevDocDark != (a.docTheme != nil && a.docTheme.Dark) {
 			a.modelChanged()
 		}
 		a.maintainWindow(c)
@@ -244,7 +244,6 @@ func (a *App) windowContents(c *ui.Context, lookRev *ui.Signal[uint64]) {
 		editReplyID     string
 		anchor          ui.Rect
 		gen             uint64
-		paperDark       bool
 	}
 	ui.DynamicOn(func() commentPopKey {
 		a.watchModel()
@@ -263,7 +262,6 @@ func (a *App) windowContents(c *ui.Context, lookRev *ui.Signal[uint64]) {
 			editReplyID:  d.commentsEditingReplyID,
 			anchor:       d.commentsPopoverAnchor,
 			gen:          a.commentsOverlayGen(d),
-			paperDark:    a.paperDark,
 		}
 	}, func(k commentPopKey) {
 		if k.open && a.doc == k.doc {
@@ -376,7 +374,13 @@ func (a *App) updateWindowTheme(c *ui.Context, base *ui.Theme) *ui.Theme {
 			a.wakeModelAfter(time.Minute - time.Duration(sunNow.Second())*time.Second)
 		}
 	}
-	if !a.spaceForm.open && a.pager.moving() {
+	a.paperShade = shade{dark: a.look.Dark, paperDark: a.paperDark}
+	if !th.IsTimeGradient() {
+		a.paperShade.accent = a.look.accent
+	}
+	if a.spaceForm.open || !a.pager.moving() {
+		a.shade = a.paperShade
+	} else {
 		// Paging, the window's tint is the two spaces either side mixed.
 		pos := a.pagerShown(c.Now())
 		last := float64(len(a.state.Spaces) - 1)
@@ -800,7 +804,7 @@ func (a *App) mainWithDock(dock func() float32) {
 						gitOpen: a.gitPanel.open, gitDirty: len(a.gitPanel.snap.Changes), gitConflicts: a.gitPanelConflictCount(),
 						commentsOpen: commentsOpen, commentsCount: commentsCount,
 						width: int(cw), panel: int(pw + 0.5), caption: a.captionWidth(), bar: c.TitleBar().Get(),
-						dark: a.look.Dark, darkness: int(a.look.darkness*100 + 0.5),
+						dark: a.look.Dark, darkness: int(a.look.darkness*100 + 0.5), shade: a.shade,
 					}
 				}, func(state toolbarState) {
 					caption := max(0, state.caption-float32(state.panel))
@@ -938,6 +942,7 @@ type toolbarState struct {
 	bar                   ui.TitleBar
 	dark                  bool
 	darkness              int
+	shade                 shade
 	topTabs               bool
 	topTreeRev            uint64
 	activeSpace           string
@@ -958,7 +963,7 @@ func (a *App) documentContent(d *document, cardWidth float32) {
 			a.spaceHomeView(sp, cardWidth)
 			return
 		}
-		a.emptyState()
+		modelView(a, func() shade { return a.paperShade }, a.emptyState)
 		return
 	}
 	if d.loadErr != nil {
@@ -1131,7 +1136,7 @@ func (a *App) toolbar(compact bool, caption, cardWidth float32, bar ui.TitleBar)
 						ui.Box().Key("comments-toolbar-count").Style(
 							style.Position(style.Absolute), style.Top(2), style.Right(1),
 							style.MinWidth(14), style.Height(13), style.Padding(0, 3), style.Radius(7),
-							style.Background(accentFill(a.look)), style.Align(style.Center), style.Justify(style.Center),
+							style.Background(a.accentNow), style.Align(style.Center), style.Justify(style.Center),
 						).PassThrough(true).Children(func() {
 							ui.Text(label).Style(style.FontSize(8.5), style.FontWeight(700), style.TextColor(style.RGB(255, 255, 255)), style.SingleLine(true))
 						})
@@ -1259,8 +1264,7 @@ func (a *App) temporaryExternalControls(t *ui.Theme, sp *space.Space, rel string
 // iconButton is a quiet square button showing an icon, as in Arc's
 // toolbar.
 func iconButton(key string, icon *ui.SVG, label, tip string, disabled bool) ui.Element {
-	c := ui.Current()
-	return iconButtonWithTheme(ui.Untrack(func() *ui.Theme { return c.Theme() }), key, icon, label, tip, disabled)
+	return styleIconButtonInk(ui.Box().Role(ui.RoleButton), style.Palette.Text, style.Hover(style.Background(hoverTone)), key, icon, label, tip, disabled)
 }
 
 func iconButtonWithTheme(t *ui.Theme, key string, icon *ui.SVG, label, tip string, disabled bool) ui.Element {
