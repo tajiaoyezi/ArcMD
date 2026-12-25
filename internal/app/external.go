@@ -168,12 +168,10 @@ func (a *App) forgetExternal(sp *space.Space, rel string) {
 		return
 	}
 	doc := a.residentDocument(sp.ID, rel)
-	if !a.flush() {
+	if !a.confirmLeaveDocs(a.documentsIn(sp, rel), func() { a.forgetExternal(sp, doc.relOr(rel)) }) {
 		return
 	}
-	if doc != nil {
-		rel = doc.rel // the first save may have migrated Markdown
-	}
+	rel = doc.relOr(rel) // the first save may have migrated Markdown
 	for _, d := range a.residentDocuments() {
 		if d.space == sp && d.rel == rel {
 			a.replaceReferences(d, nil)

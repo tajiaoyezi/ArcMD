@@ -1486,6 +1486,45 @@ func TestGitWritingWhileADiscardIsAsked(t *testing.T) {
 	}
 }
 
+// Without autosave Git gets what was written in the documents of its space, and
+// those of another one stay unsaved.
+func TestGitSavesOnlyItsSpace(t *testing.T) {
+	for name, do := range map[string]func(d *gitDemo){
+		"commit": func(d *gitDemo) { d.a.gitSubmitCommit() },
+		"pull":   func(d *gitDemo) { d.a.gitPull() },
+		"rewind": func(d *gitDemo) { d.a.gitRewind(d.at("更新灰度范围"), ui.Element{}) },
+		"switch": func(d *gitDemo) { d.a.gitSwitchBranch("checkpoint-2") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newGitDemo(t)
+			home, other := d.a.state.ActiveSpace(), d.another("别处")
+			d.a.prefs.NoAutosave = true
+			d.visit(other)
+			d.a.togglePin(other, "别处 的草稿.md")
+			d.a.open("别处 的草稿.md")
+			d.settle()
+			draft := d.a.doc
+			draft.ed.ReplaceText(nil, "没有保存。")
+			d.visit(home)
+			d.a.open(gitDemoMinutes)
+			d.show()
+			d.a.doc.ed.ReplaceText(nil, "要提交的话。")
+			d.a.gitPanel.commitMsg = "改了纪要"
+			do(d)
+			d.settle()
+			if text, err := os.ReadFile(draft.fullPath()); err != nil || strings.Contains(string(text), "没有保存。") {
+				t.Errorf("the other space has %q, %v", text, err)
+			}
+			if !draft.hasUnsavedChanges() || !strings.Contains(draft.text(), "没有保存。") {
+				t.Error("what was written there is gone")
+			}
+			if !strings.Contains(d.read(gitDemoMinutes), "要提交的话。") {
+				t.Errorf("Git has %q", d.read(gitDemoMinutes))
+			}
+		})
+	}
+}
+
 // A new file goes once Git can do without it, and else stays as it is.
 func TestGitDiscardOfANewFileAsksGitFirst(t *testing.T) {
 	for name, test := range map[string]struct {

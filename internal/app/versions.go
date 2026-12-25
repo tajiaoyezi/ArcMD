@@ -85,7 +85,9 @@ func (a *App) openVersions() {
 		a.notify("这篇文档还没有版本历史。")
 		return
 	}
-	a.flush()
+	if a.autosaveEnabled() {
+		a.flush()
+	}
 	v := &a.versions
 	*v = versionsState{open: true, for_: d}
 	v.versions, v.err = history.List(a.historyRoot(d.space), d.rel)
@@ -248,8 +250,8 @@ func (a *App) createMilestone() {
 	if d == nil || label == "" {
 		return
 	}
-	if d.dirty() {
-		a.flush()
+	if d.dirty() && !a.flushDocs([]*document{d}) {
+		return
 	}
 	content := d.diskText
 	if content == "" {

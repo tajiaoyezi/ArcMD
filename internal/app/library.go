@@ -134,13 +134,11 @@ func (a *App) moveInSpace(sp *space.Space, rel, dir string) string {
 	if sp == nil || sp.IsExternal() || under(dir, rel) || parentDir(rel) == dir {
 		return ""
 	}
-	moving := a.residentDocument(sp.ID, rel)
-	if !a.flush() {
+	now, ok := a.flushFor(sp, rel)
+	if !ok {
 		return ""
 	}
-	if moving != nil {
-		rel = moving.rel
-	}
+	rel = now[0]
 	from := parentDir(rel)
 	to, _, err := a.moveWithResources(sp, rel, sp, dir)
 	if err != nil {

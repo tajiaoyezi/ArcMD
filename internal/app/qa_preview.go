@@ -425,7 +425,7 @@ func (a *App) saveMermaidAsWhiteboard(mermaidSrc string) (string, bool) {
 		a.notify("请在普通空间中另存为白板。")
 		return "", false
 	}
-	if !a.flush() {
+	if a.autosaveEnabled() && !a.flush() {
 		return "", false
 	}
 

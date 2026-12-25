@@ -68,7 +68,7 @@ func (a *App) openFileFromFolder(file string, folder *externalFolderView, shown 
 		return false
 	}
 	if info.IsDir() {
-		if !a.flush() {
+		if a.autosaveEnabled() && !a.flush() {
 			return false
 		}
 		return a.openFolderPathAsSpace(full)

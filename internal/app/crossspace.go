@@ -114,13 +114,11 @@ func (a *App) moveAcross(fromID, rel, toID, dir string) string {
 	if src == nil || dst == nil || src == dst {
 		return ""
 	}
-	moving := a.residentDocument(src.ID, rel)
-	if !a.flush() {
+	now, ok := a.flushFor(src, rel)
+	if !ok {
 		return ""
 	}
-	if moving != nil {
-		rel = moving.rel
-	}
+	rel = now[0]
 	to, copied, err := a.moveWithResources(src, rel, dst, dir)
 	if err != nil {
 		a.notify("移动 %s 到「%s」失败。%v", path.Base(rel), dst.Name, err)

@@ -919,7 +919,7 @@ func (a *App) gitAskCommit(n int, text, action string, from ui.Element, then fun
 	a.gitAsk(gitQuestion{
 		title: gitPlural("先提交现在的 %d 个改动？", n), text: text, action: action,
 		run: func() {
-			if !a.flush() {
+			if !a.flushIn(a.gitSpace()) {
 				return
 			}
 			a.gitCommitDraft(func() { a.gitLater(320, then) })
@@ -1081,7 +1081,7 @@ func (a *App) gitFailedAway(sp *space.Space, kind gitBusy, err error, cfg spaceg
 func (a *App) gitInitRepo() {
 	p := &a.gitPanel
 	sp := a.gitSpace()
-	if sp == nil || p.busy != gitIdle || !a.flush() {
+	if sp == nil || p.busy != gitIdle || !a.flushIn(sp) {
 		return
 	}
 	if spacegit.IsRepo(sp.Root) { // another program was faster
@@ -1216,7 +1216,7 @@ func (a *App) gitSubmitCommit() {
 		a.openGitRemoteModal()
 		return
 	}
-	if !a.flush() {
+	if !a.flushIn(a.gitSpace()) {
 		return
 	}
 	if !p.pushAfter {
@@ -1373,7 +1373,7 @@ func (a *App) gitPull() {
 		a.openGitRemoteModal()
 		return
 	}
-	if !a.flush() {
+	if !a.flushIn(sp) {
 		return
 	}
 	ask := func(n int) {
@@ -1501,7 +1501,7 @@ func gitPeople(authors []string) string {
 func (a *App) gitAbortMerge() {
 	p := &a.gitPanel
 	sp := a.gitReady()
-	if sp == nil || p.snap.PendingMerge == nil || !a.flush() {
+	if sp == nil || p.snap.PendingMerge == nil || !a.flushIn(sp) {
 		return
 	}
 	kept, keep := a.gitKeeps(sp)
@@ -1844,7 +1844,7 @@ func (a *App) gitRewind(hash string, from ui.Element) {
 func (a *App) gitRewindTo(node spacegit.CommitNode, from ui.Element) {
 	p := &a.gitPanel
 	sp, hash := a.gitReady(), node.Hash
-	if sp == nil || hash == p.snap.HeadHash || p.snap.PendingMerge != nil || !a.flush() {
+	if sp == nil || hash == p.snap.HeadHash || p.snap.PendingMerge != nil || !a.flushIn(sp) {
 		return
 	}
 	when := gitWhen(node.When, a.gitNow())
@@ -1940,7 +1940,7 @@ func (a *App) gitCurrentBranch() string {
 func (a *App) gitSwitchBranch(name string) {
 	p := &a.gitPanel
 	sp := a.gitReady()
-	if sp == nil || name == p.snap.Branch || p.snap.PendingMerge != nil || !a.flush() {
+	if sp == nil || name == p.snap.Branch || p.snap.PendingMerge != nil || !a.flushIn(sp) {
 		return
 	}
 	a.closeGitToast()
