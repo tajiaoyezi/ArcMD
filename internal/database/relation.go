@@ -610,7 +610,7 @@ func (s *Store) runExternalRelationSync(syncs []pendingExternalRelationSync) {
 	}
 	s.mu.RLock()
 	spaceRoot := s.spaceRoot
-	syncer := s.relationSyncer
+	syncer, guard := s.relationSyncer, s.guard
 	s.mu.RUnlock()
 
 	for _, ps := range syncs {
@@ -643,6 +643,7 @@ func (s *Store) runExternalRelationSync(syncs []pendingExternalRelationSync) {
 		if err != nil {
 			continue
 		}
+		extStore.guard = guard
 		affected, err := extStore.ApplySymmetricRelationDelta(ps.syncedPropID, ps.sourceRef, ps.addTargets, ps.removeTargets)
 		if err == nil {
 			for _, p := range affected {

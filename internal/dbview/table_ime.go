@@ -218,7 +218,7 @@ func (cl *tableIMEClient) SetMarkedText(r *ui.TextInputRange, s string, selected
 			return
 		}
 		recID, propID, ok := cl.targetCell()
-		if !ok {
+		if !ok || st.refuseEdit(recID) {
 			return
 		}
 		m.recordID = recID
@@ -260,7 +260,7 @@ func (cl *tableIMEClient) ReplaceText(r *ui.TextInputRange, s string) {
 			return
 		}
 		recID, propID, ok := cl.targetCell()
-		if !ok {
+		if !ok || st.refuseEdit(recID) {
 			return
 		}
 		m.recordID = recID

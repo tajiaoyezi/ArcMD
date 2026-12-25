@@ -53,6 +53,8 @@ type Store struct {
 	extCache          map[string]extDBCacheEntry
 	relationResolver  RelationResolver
 	relationSyncer    RelationSyncer
+	guard             RecordGuard
+	refused           []*Record // which the running operation left as they are
 	revision          uint64
 	revisionListeners map[uint64]func(uint64)
 	nextListener      uint64
@@ -506,6 +508,7 @@ type cellDelta struct {
 	recordID string
 	propID   string
 	path     string
+	schema   bool // the property changed: the record shows it, its document may stay
 	isTitle  bool
 	oldTitle string
 	newTitle string
@@ -541,16 +544,16 @@ func (s *Store) setCellsBatchInternal(edits []CellEdit, syncRelations bool) ([]s
 	for _, ed := range edits {
 		rec := s.byID[ed.RecordID]
 		if rec == nil {
-			s.mu.Unlock()
+			s.unlock()
 			return nil, fmt.Errorf("database: record %q not found", ed.RecordID)
 		}
 		prop, ok := s.propMap[ed.PropID]
 		if !ok {
-			s.mu.Unlock()
+			s.unlock()
 			return nil, fmt.Errorf("database: property %q not found", ed.PropID)
 		}
 		if prop.Type == PropCreatedTime || prop.Type == PropEditedTime || prop.Type == PropRollup || prop.Type == PropFormula {
-			s.mu.Unlock()
+			s.unlock()
 			return nil, fmt.Errorf("database: property %q (%s) is read-only", prop.ID, prop.Type)
 		}
 		if rec.Props == nil {
@@ -561,6 +564,10 @@ func (s *Store) setCellsBatchInternal(edits []CellEdit, syncRelations bool) ([]s
 			newTitle := coerced.Text
 			oldVal, hadOld := rec.Props[prop.ID]
 			if newTitle == rec.Title && (!s.isInlineLocked() || oldVal.Equal(coerced)) {
+				continue
+			}
+			if s.readOnlyLocked(rec) {
+				s.refuseLocked(rec)
 				continue
 			}
 			deltas = append(deltas, cellDelta{
@@ -580,6 +587,10 @@ func (s *Store) setCellsBatchInternal(edits []CellEdit, syncRelations bool) ([]s
 		coerced := CoerceValue(prop, ed.Value)
 		oldVal, hadOld := rec.Props[prop.ID]
 		if oldVal.Equal(coerced) && (!coerced.IsEmpty() || !hadOld) {
+			continue
+		}
+		if s.readOnlyLocked(rec) {
+			s.refuseLocked(rec)
 			continue
 		}
 		deltas = append(deltas, cellDelta{
@@ -624,6 +635,10 @@ func (s *Store) setCellsBatchInternal(edits []CellEdit, syncRelations bool) ([]s
 							if tOld.Equal(tNew) && (!tNew.IsEmpty() || !tHadOld) {
 								return
 							}
+							if s.readOnlyLocked(tr) {
+								s.refuseLocked(tr)
+								return
+							}
 							editedKey[tr.ID+"\x00"+syncedProp.ID] = true
 							deltas = append(deltas, cellDelta{
 								recordID: tr.ID,
@@ -655,7 +670,10 @@ func (s *Store) setCellsBatchInternal(edits []CellEdit, syncRelations bool) ([]s
 	}
 
 	if len(deltas) == 0 {
-		s.mu.Unlock()
+		if len(s.refused) > 0 {
+			s.bumpRevisionLocked() // the views show what stays instead of what was entered
+		}
+		s.unlock()
 		return nil, nil
 	}
 
@@ -670,7 +688,7 @@ func (s *Store) setCellsBatchInternal(edits []CellEdit, syncRelations bool) ([]s
 		},
 	})
 	s.bumpRevisionLocked()
-	s.mu.Unlock()
+	s.unlock()
 
 	if len(extSyncs) > 0 {
 		s.runExternalRelationSync(extSyncs)
@@ -682,6 +700,8 @@ func (s *Store) isInlineLocked() bool {
 	return s.db != nil && s.db.Source.Type == SourceInline
 }
 
+// applyCellDeltasLocked is a step of the history done, undone or done again.
+// Records that are read-only by then stay as they are.
 func (s *Store) applyCellDeltasLocked(deltas []cellDelta, redo bool) []string {
 	var paths []string
 	seenPath := map[string]bool{}
@@ -698,6 +718,11 @@ func (s *Store) applyCellDeltasLocked(deltas []cellDelta, redo bool) []string {
 	for _, d := range iter {
 		rec := s.byID[s.history.now(d.recordID)]
 		if rec == nil {
+			continue
+		}
+		readOnly := s.readOnlyLocked(rec)
+		if readOnly && !d.schema {
+			s.refuseLocked(rec)
 			continue
 		}
 		if rec.Props == nil {
@@ -736,7 +761,7 @@ func (s *Store) applyCellDeltasLocked(deltas []cellDelta, redo bool) []string {
 		}
 		if rec.Path != "" {
 			delete(s.fileCache, rec.Path)
-			if !seenPath[rec.Path] {
+			if !readOnly && !seenPath[rec.Path] {
 				seenPath[rec.Path] = true
 				paths = append(paths, rec.Path)
 			}
@@ -1299,6 +1324,7 @@ func (s *Store) UpdateProperty(prop Property) ([]string, error) {
 				recordID: rec.ID,
 				propID:   prop.ID,
 				path:     rec.Path,
+				schema:   true,
 				hadOld:   hadOld,
 				oldVal:   oldVal.Clone(),
 				newVal:   newVal.Clone(),
@@ -1371,6 +1397,7 @@ func (s *Store) DeleteProperty(propID string) ([]string, error) {
 				recordID: rec.ID,
 				propID:   propID,
 				path:     rec.Path,
+				schema:   true,
 				hadOld:   true,
 				oldVal:   oldVal.Clone(),
 				newVal:   EmptyValue(),
@@ -1621,8 +1648,12 @@ func (s *Store) SetManualOrder(viewID string, order []string) error {
 }
 
 // SetCellsAndManualOrder atomically applies cell edits and an optional manual
-// order update for viewID as a single undoable history step.
+// order update for viewID as a single undoable history step. A record that is
+// read-only stays where it is.
 func (s *Store) SetCellsAndManualOrder(edits []CellEdit, viewID string, order []string) ([]string, error) {
+	if slices.ContainsFunc(edits, func(ed CellEdit) bool { return s.RecordReadOnly(ed.RecordID) }) {
+		order = nil
+	}
 	if len(edits) == 0 {
 		if viewID == "" || len(order) == 0 {
 			return nil, nil
@@ -1662,20 +1693,13 @@ func (s *Store) SetCellsAndManualOrder(edits []CellEdit, viewID string, order []
 		s.history.entries[s.history.pos-1] = historyStep{
 			label: cellStep.label,
 			undo: func(st *Store) []string {
-				if st.db != nil {
-					if _, vi := st.db.ViewByID(viewID); vi >= 0 {
-						st.db.Views[vi].ManualOrder = slices.Clone(oldOrder)
-					}
-				}
-				return cellStep.undo(st)
+				paths := cellStep.undo(st)
+				st.restoreOrderLocked(viewID, oldOrder)
+				return paths
 			},
 			redo: func(st *Store) []string {
 				paths := cellStep.redo(st)
-				if st.db != nil {
-					if _, vi := st.db.ViewByID(viewID); vi >= 0 {
-						st.db.Views[vi].ManualOrder = slices.Clone(newOrder)
-					}
-				}
+				st.restoreOrderLocked(viewID, newOrder)
 				return paths
 			},
 		}
@@ -1687,6 +1711,17 @@ func (s *Store) SetCellsAndManualOrder(edits []CellEdit, viewID string, order []
 	}
 	s.bumpRevisionLocked()
 	return affected, nil
+}
+
+// restoreOrderLocked goes with the cells that a step of the history restored.
+// It leaves the order alone when they are read-only and did not change.
+func (s *Store) restoreOrderLocked(viewID string, order []string) {
+	if s.db == nil || len(s.refused) > 0 {
+		return
+	}
+	if _, i := s.db.ViewByID(viewID); i >= 0 {
+		s.db.Views[i].ManualOrder = slices.Clone(order)
+	}
 }
 
 func (s *Store) commitViewsLocked(label string, nextViews []ViewConfig, nextActive string) {
@@ -1728,10 +1763,13 @@ func (s *Store) commitViewsLocked(label string, nextViews []ViewConfig, nextActi
 // Undo reverts the most recent recorded database mutation and returns affected backing paths.
 func (s *Store) Undo() ([]string, bool) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlock()
 
 	paths, ok := s.history.undo(s)
 	if ok {
+		if len(paths) == 0 && len(s.refused) > 0 {
+			s.history.pos++ // the step stays for when its records can change again
+		}
 		s.bumpRevisionLocked()
 	}
 	return paths, ok
@@ -1740,10 +1778,13 @@ func (s *Store) Undo() ([]string, bool) {
 // Redo re-applies the most recently undone mutation and returns affected backing paths.
 func (s *Store) Redo() ([]string, bool) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlock()
 
 	paths, ok := s.history.redo(s)
 	if ok {
+		if len(paths) == 0 && len(s.refused) > 0 {
+			s.history.pos--
+		}
 		s.bumpRevisionLocked()
 	}
 	return paths, ok

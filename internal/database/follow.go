@@ -269,7 +269,7 @@ func (s *Store) Follow(root string, m Moved) bool {
 	}
 	if root != s.spaceRoot {
 		// What it knows of other databases is from the space that it left.
-		s.spaceRoot, s.relationResolver, s.relationSyncer = root, nil, nil
+		s.spaceRoot, s.relationResolver, s.relationSyncer, s.guard = root, nil, nil, nil
 		clear(s.fileCache)
 		changed = true
 	}

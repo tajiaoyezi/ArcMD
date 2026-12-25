@@ -3677,4 +3677,8 @@ var en = map[string]string{
 	"没有决定的冲突在文本里保留了两边的内容，改好后即可保存。": "Undecided conflicts appear here with both versions. Edit the text, then save.",
 
 	"「%s」刚刚在别处改过，现在显示最新的内容。刚才的改动如果没有了，请再改一次。": "“%s” was just changed elsewhere, and its latest version is shown now. If your change is gone, please make it again.",
+
+	// A locked document is a record of a database
+	"「%s」已锁定，解锁后才能修改。": "“%s” is locked. Unlock it to change it.",
+	"%d 条记录已锁定，没有修改。":  "%d records are locked and did not change.",
 }

@@ -106,12 +106,15 @@ func renderCalendarEventDetailPopover(
 	}
 	tp := db.TitleProperty()
 	catProp := df.catProp
-	readOnlyDate := opts.ReadOnly || dateProp.Type != database.PropDate
+	locked := st.Store.RecordReadOnly(ev.rec.ID)
+	readOnly := opts.ReadOnly || locked
+	tellLocked := func() { st.refuseEdit(ev.rec.ID) }
+	readOnlyDate := readOnly || dateProp.Type != database.PropDate
 	evCol := dayflowEventColors(pal.Dark, ev.color)
 
 	styledPopover("cal-det-pop:"+ev.rec.ID, anchor, st.CalendarDetailOpen, pal, func() {
 		commitTitle := func() {
-			if opts.ReadOnly || tp == nil {
+			if readOnly || tp == nil {
 				return
 			}
 			next := strings.TrimSpace(st.CalendarDetailTitleDraft)
@@ -128,7 +131,7 @@ func renderCalendarEventDetailPopover(
 				ui.Text(i18n.T("事件标题")).Style(s.FontSize(11.5), s.FontWeight(500), s.TextColor(pal.TextMuted))
 				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 
-					if !opts.ReadOnly && tp != nil {
+					if !readOnly && tp != nil {
 
 						tin := uimenu.TextInput(&st.CalendarDetailTitleDraft)
 						tin.
@@ -143,10 +146,13 @@ func renderCalendarEventDetailPopover(
 							title = i18n.T("未命名")
 						}
 
-						ui.Text(title).Style(s.FontSize(14), s.FontWeight(600), s.TextColor(pal.Text), s.Grow(1), s.MinWidth(0))
+						label := ui.Text(title).Style(s.FontSize(14), s.FontWeight(600), s.TextColor(pal.Text), s.Grow(1), s.MinWidth(0))
+						if locked {
+							label.OnClick(tellLocked)
+						}
 					}
 
-					if catProp != nil && !opts.ReadOnly {
+					if catProp != nil && !readOnly {
 
 						swBtn := ui.Row().Key("cdp-cat").Style(s.Height(32), s.Padding(0, 8), s.Radius(8), s.Gap(5), s.Background(pal.Paper), s.BorderWidth(1), s.BorderColor(pal.BorderStrong), s.Align(s.Center), s.Cursor(s.CursorPointer)).Role(ui.RoleMenuButton).Label(i18n.T("选择分类"))
 						swBtn.Children(func() {
@@ -267,6 +273,8 @@ func renderCalendarEventDetailPopover(
 										st.CalendarDetailMinScroll.ScrollTo(0, max(0, float32(t.Minute()/5)*24-56))
 									}
 								}
+							} else {
+								tellLocked()
 							}
 						})
 
@@ -297,6 +305,8 @@ func renderCalendarEventDetailPopover(
 										st.CalendarDetailMinScroll.ScrollTo(0, max(0, float32(t.Minute()/5)*24-56))
 									}
 								}
+							} else {
+								tellLocked()
 							}
 						})
 					})

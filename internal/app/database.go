@@ -350,6 +350,7 @@ func (h *appRelationHost) SyncExternalRelation(spaceRoot, targetDB, syncedPropID
 		if extStore, err = database.OpenText(spaceRoot, targetRel, text, h.app.liveDocsForSpace(h.sp)); err != nil {
 			return "", err
 		}
+		extStore.SetRecordGuard(h)
 		if affected, err = extStore.ApplySymmetricRelationDelta(syncedPropID, sourceRef, addTargets, removeTargets); err != nil {
 			return "", err
 		}
@@ -365,6 +366,27 @@ func (h *appRelationHost) SyncExternalRelation(spaceRoot, targetDB, syncedPropID
 		h.app.refreshOpenDatabasesExcept(h.sp.ID, h.src)
 	}
 	return affected, err
+}
+
+// RecordReadOnly reports whether the user locked the document at path.
+func (h *appRelationHost) RecordReadOnly(path string) bool {
+	if h.sp.IsReadOnly(path) {
+		return true
+	}
+	d := h.app.residentDocument(h.sp.ID, path)
+	return d != nil && d.ed != nil && d.ed.ReadOnly
+}
+
+func (h *appRelationHost) TellReadOnly(records []*database.Record) {
+	if len(records) > 1 {
+		h.app.notify("%d 条记录已锁定，没有修改。", len(records))
+		return
+	}
+	title := strings.TrimSpace(records[0].Title)
+	if title == "" {
+		title = vault.Title(records[0].Path)
+	}
+	h.app.notify("「%s」已锁定，解锁后才能修改。", title)
 }
 
 func (a *App) syncDatabaseEditsToDocs(sp *space.Space, dbDoc *document, store *database.Store, affectedPaths []string) {
@@ -655,11 +677,7 @@ func (a *App) databaseOptionsForStore(sp *space.Space, store *database.Store, db
 	}
 	now := nowFn()
 	ro := sp == nil || sp.IsExternal()
-	if !ro && store != nil && !store.HasRelationResolver() {
-		host := &appRelationHost{app: a, sp: sp, src: store}
-		store.SetRelationResolver(host)
-		store.SetRelationSyncer(host)
-	}
+	a.attachRelationHost(sp, store)
 	return dbview.Options{
 		ReadOnly: ro,
 		Now:      now,
@@ -1348,6 +1366,9 @@ func (a *App) databasePeekContent(dbDoc *document, width float32) {
 				titleRow.Style(style.Cursor(style.CursorText), style.Hover(style.Background(style.Palette.Text.Alpha(0.04)))).
 					Role(ui.RoleButton).Label(i18n.T("重命名"))
 				titleRow.OnClick(func() {
+					if store.RefuseEdit(a.dbPeek.recordID) {
+						return
+					}
 					if latest := store.Record(a.dbPeek.recordID); latest != nil {
 						a.dbPeek.titleDraft = latest.Title
 					} else {

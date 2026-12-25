@@ -476,3 +476,12 @@ restarts, and are cleared when the document is removed. Temporary external
 files keep their locks in memory until promoted. The engine rejects text and
 structural transactions, composition, undo and redo while locked. Selection,
 copy, search and navigation remain available.
+
+A locked document that is a record of a database keeps its values there as well.
+The host gives each `database.Store` a `RecordGuard`, which the store asks before
+it changes a cell, applies the other side of a two-way relation, or undoes and
+redoes a step. The store leaves such records as they are, changes the others, and
+tells the guard after it released its mutex, so that the user sees the reason. A
+step of the history that is only about locked records waits until they are
+unlocked. Changing or deleting a property changes how a locked record is shown,
+not its document. Its place in a view, its name and its folder can still change.

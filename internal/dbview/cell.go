@@ -409,11 +409,13 @@ func cellViewStyled(
 					} else if !val.IsEmpty() {
 						initial = val.PlainString()
 					}
-					st.StartEditCell(rec.ID, prop.ID, initial)
-					return
+					if st.StartEditCell(rec.ID, prop.ID, initial) {
+						return
+					}
 				} else if isPopoverProp(prop.Type) {
-					st.OpenCellPopover(rec, prop, opts.Now)
-					return
+					if st.OpenCellPopover(rec, prop, opts.Now) {
+						return
+					}
 				}
 			}
 			if onReturnFocus != nil {
