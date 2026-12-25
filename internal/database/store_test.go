@@ -1234,3 +1234,72 @@ func TestTwoWayRelationKeepsTheOtherFile(t *testing.T) {
 		t.Errorf("the column is %+v %+v now", got, got.Relation)
 	}
 }
+
+// A database file may say null where a row should be: a merge or another
+// program left it there. It is no row, and nothing trips over it.
+func TestNullRowsAreNoRows(t *testing.T) {
+	db := NewDefault("Tasks", SourceConfig{Type: SourceInline})
+	db.InlineRows = []*Record{nil, {ID: "r1", Title: "One"}, nil, {ID: "r2", Title: "Two"}, nil}
+	text, err := EncodeDatabaseMarkdown(db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(text, "null") != 3 {
+		t.Fatalf("the file has no null rows:\n%s", text)
+	}
+	for name, do := range map[string]func(t *testing.T, st *Store) error{
+		"set": func(t *testing.T, st *Store) error {
+			_, err := st.SetCell("r2", "prop_title", TextValue("Three"))
+			return err
+		},
+		"create": func(t *testing.T, st *Store) error {
+			_, err := st.CreateRecord("Three", nil, "")
+			return err
+		},
+		"delete": func(t *testing.T, st *Store) error {
+			_, err := st.DeleteRecord("r1")
+			return err
+		},
+		"follow": func(t *testing.T, st *Store) error {
+			st.db.Follow("Tasks.db.md", tasksToPlan)
+			return nil
+		},
+		"delete a column": func(t *testing.T, st *Store) error {
+			_, err := st.DeleteProperty("prop_status")
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st, err := OpenText(t.TempDir(), "Tasks.db.md", text, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check := func() {
+				t.Helper()
+				rows := len(st.Records())
+				if res := st.Query(db.ActiveView, QueryOptions{Search: "T"}); slices.Contains(res.Rows, nil) {
+					t.Error("a view has an empty row")
+				}
+				if now := st.Database(); slices.Contains(now.InlineRows, nil) || len(now.InlineRows) != rows || slices.Contains(st.Records(), nil) {
+					t.Errorf("%d records, and in the file %v", rows, now.InlineRows)
+				}
+				if text, err := st.EncodeMarkdown(time.Now()); err != nil || strings.Contains(text, "null") {
+					t.Errorf("encoded: %v\n%s", err, text)
+				}
+			}
+			check()
+			if err := do(t, st); err != nil {
+				t.Fatal(err)
+			}
+			check()
+			for st.History().CanUndo() {
+				st.Undo()
+				check()
+			}
+			for st.History().CanRedo() {
+				st.Redo()
+				check()
+			}
+		})
+	}
+}

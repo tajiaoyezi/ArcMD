@@ -238,6 +238,8 @@ func DecodeDatabaseMarkdown(text string) (*Database, error) {
 	if dec.Decode(new(any)) != io.EOF {
 		return nil, errors.New("database: trailing data in schema block")
 	}
+	// A merge or another program may have left null where a row was.
+	db.InlineRows = slices.DeleteFunc(db.InlineRows, func(r *Record) bool { return r == nil })
 
 	if db.Title == "" {
 		if h1 := extractFirstH1(body); h1 != "" {
