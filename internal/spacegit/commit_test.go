@@ -322,6 +322,13 @@ func TestIgnoreListsOutsideTheSpace(t *testing.T) {
 	if got := changed(); got != "#x.md" {
 		t.Fatalf("changed: %s", got)
 	}
+	// The repository may have another list than the user's others.
+	writeTestFile(t, root, ".git/lists/ignore", "local.txt\n*.md\n")
+	must(t, editConfig(root, func(cfg *format.Config) { cfg.Section("core").SetOption("excludesFile", ".git/lists/ignore") }))
+	if got := changed(); got != "sub/server.key" {
+		t.Fatalf("changed: %s", got)
+	}
+	must(t, editConfig(root, func(cfg *format.Config) { cfg.Section("core").RemoveOption("excludesFile") }))
 	// The space itself has the last word.
 	writeTestFile(t, root, ".gitignore", ".arcmd/\n!b.md\n")
 	if got := changed(); got != "#x.md .gitignore b.md" {

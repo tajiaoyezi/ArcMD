@@ -496,7 +496,7 @@ func mergeCommits(root string, repo *git.Repository, wt *git.Worktree, base map[
 	if err != nil {
 		return PullResult{}, err
 	}
-	if err := filtersIn(repo, their); err != nil {
+	if err := filtersIn(root, repo, their); err != nil {
 		return PullResult{}, err
 	}
 	here, there := sameNames(base, mine, their)

@@ -4,6 +4,7 @@ package spacegit
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -95,7 +96,7 @@ func openTree(root string) (*git.Repository, *git.Worktree, error) {
 	}
 	lists := memfs.New()
 	var rules []byte
-	for _, file := range []string{ignoredEverywhere(root), filepath.Join(commonDir(root), "info", "exclude")} {
+	for _, file := range []string{userFile(root, "core.excludesfile", "ignore"), filepath.Join(commonDir(root), "info", "exclude")} {
 		if raw, err := os.ReadFile(file); err == nil {
 			rules = slices.Concat(rules, raw, lf)
 		}
@@ -125,23 +126,21 @@ func (t *treeFiles) Open(name string) (billy.File, error) {
 	return t.Filesystem.Open(name)
 }
 
-// ignoredEverywhere returns the file with what Git ignores in all repositories
-// of the user, the one at root among them.
-func ignoredEverywhere(root string) string {
-	list := ""
-	userSettings(root, func(key, value string) {
-		if key == "core.excludesfile" {
-			list = value
+// userFile returns the file for all repositories of the user that a setting of
+// Git names for the one at root, or else the one called name.
+func userFile(root, setting, name string) string {
+	file := ""
+	set := func(key, value string) {
+		if key == setting {
+			file = value
 		}
-	})
-	if list != "" {
-		return ExpandHomePath(list)
 	}
-	dir := os.Getenv("XDG_CONFIG_HOME")
-	if dir == "" {
-		dir = ExpandHomePath("~/.config")
+	userSettings(root, set)
+	readSettings(root, filepath.Join(commonDir(root), "config"), 0, set)
+	if file != "" {
+		return under(root, ExpandHomePath(file))
 	}
-	return filepath.Join(dir, "git", "ignore")
+	return filepath.Join(cmp.Or(os.Getenv("XDG_CONFIG_HOME"), ExpandHomePath("~/.config")), "git", name)
 }
 
 // gitDir returns the folder of the repository at root. For a second working

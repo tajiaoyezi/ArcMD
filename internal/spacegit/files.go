@@ -293,8 +293,9 @@ func workingStatus(root string, repo *git.Repository, wt *git.Worktree) (git.Sta
 	if err != nil {
 		return nil, err
 	}
+	byUser := userFilters(root)
 	for rel, s := range st {
-		if s.Worktree == git.Untracked && filtersAt(root, rel) {
+		if s.Worktree == git.Untracked && (filtersAt(root, rel) || byUser(rel)) {
 			return nil, ErrFilters
 		}
 	}
@@ -652,7 +653,7 @@ func moveTo(root string, repo *git.Repository, wt *git.Worktree, branch plumbing
 	if err != nil {
 		return "", err
 	}
-	if err := filtersIn(repo, to); err != nil {
+	if err := filtersIn(root, repo, to); err != nil {
 		return "", err
 	}
 	listed, err := repo.Storer.Index()
