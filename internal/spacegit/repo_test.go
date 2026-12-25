@@ -66,6 +66,56 @@ func TestSettingsKeepTheRest(t *testing.T) {
 	}
 }
 
+// After a power cut the file of a branch can be empty or full of zeros. That
+// is not a branch without a commit, whose files are all new.
+func TestBrokenBranch(t *testing.T) {
+	t.Parallel()
+	for _, holds := range []string{"", strings.Repeat("\x00", 41), "something else\n"} {
+		for _, packed := range []bool{false, true} {
+			_, b := remotePair(t)
+			first := headOf(t, b)
+			commitFile(t, b, "doc.md", "two\n", "Second")
+			if packed {
+				writeTestFile(t, b, ".git/packed-refs", "# pack-refs with: peeled fully-peeled sorted \n"+first+" refs/heads/main\n")
+			}
+			writeTestFile(t, b, "doc.md", "mine\n")
+			writeTestFile(t, b, ".git/refs/heads/main", holds)
+			_, status := Status(b)
+			_, commit := CommitAll(b, "Third", "", "", "")
+			_, change := SwitchBranch(b, "main")
+			_, history := BuildTimeline(b, 0)
+			_, pulled := Pull(t.Context(), b, RemoteConfig{Name: "origin"})
+			_, discard := DiscardFile(b, "doc.md", []byte("mine\n"))
+			for what, err := range map[string]error{"status": status, "commit": commit, "switch": change, "timeline": history, "pull": pulled, "discard": discard} {
+				if !errors.Is(err, ErrBrokenBranch) {
+					t.Errorf("%q, packed %v, %s: %v", holds, packed, what, err)
+				}
+			}
+			if got := readTestFile(t, b, "doc.md"); got != "mine\n" {
+				t.Fatalf("the document is %q", got)
+			}
+			if _, url, err := GetRemote(b); err != nil || url == "" {
+				t.Fatalf("the remote %q, %v", url, err)
+			}
+		}
+	}
+}
+
+// As `git sparse-checkout set` and `git clone --filter` leave them.
+func TestRepositoryOfAnotherKind(t *testing.T) {
+	t.Parallel()
+	for _, needs := range []string{
+		"[extensions]\n\tworktreeConfig = true\n",
+		"[core]\n\trepositoryformatversion = 1\n[extensions]\n\tpartialclone = origin\n",
+	} {
+		_, b := remotePair(t)
+		writeTestFile(t, b, ".git/config", readTestFile(t, b, ".git/config")+needs)
+		if _, err := Status(b); !errors.Is(err, ErrNotSupported) {
+			t.Errorf("%q: %v", needs, err)
+		}
+	}
+}
+
 // `git worktree add` leaves a file in place of .git, and most of the
 // repository stays with the first working tree.
 func TestSecondWorkingTree(t *testing.T) {
@@ -111,7 +161,7 @@ func TestSecondWorkingTree(t *testing.T) {
 		}
 	}
 	// A merge that waits is not.
-	must(t, savePendingMerge(w, &PendingMerge{LocalHash: c, RemoteHash: c, Conflicts: []MergeConflict{{Path: "doc.md"}}}))
+	must(t, savePendingMerge(w, &PendingMerge{LocalHash: c, RemoteHash: strings.Repeat("1", 40), Conflicts: []MergeConflict{{Path: "doc.md"}}}))
 	if pm, err := LoadPendingMerge(a); err != nil || pm != nil {
 		t.Fatalf("the first tree has %+v waiting, %v", pm, err)
 	}

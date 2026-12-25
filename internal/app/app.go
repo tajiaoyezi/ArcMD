@@ -1176,6 +1176,15 @@ func (a *App) flush() bool {
 }
 
 func (a *App) flushCurrent() bool {
+	if !a.saveCurrent() {
+		return false
+	}
+	a.followTitle()
+	return true
+}
+
+// saveCurrent saves the open document under the name it has.
+func (a *App) saveCurrent() bool {
 	if a.doc == nil || a.doc.loadErr != nil {
 		return true
 	}
@@ -1199,7 +1208,6 @@ func (a *App) flushCurrent() bool {
 		a.flushMDZNotice(a.doc)
 	}
 	a.syncSavedSearch(a.doc)
-	a.followTitle()
 	return true
 }
 
@@ -1912,7 +1920,7 @@ func (a *App) followTitle() {
 	if d == nil || d.isWhiteboard() || d.isPDF() || d.isBook() || d.isMDZ() || d.isDatabase() || d.space.IsExternal() || d.loadErr != nil || d.conflict || d.missing || !vault.IsDocument(d.rel) || d.hasUnsavedChanges() {
 		return
 	}
-	if d.sourceModeComposing() {
+	if d.sourceModeComposing() || a.gitWrites(d.space) {
 		return
 	}
 	if _, composing := d.ed.MarkedRange(); composing {

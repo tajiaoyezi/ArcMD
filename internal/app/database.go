@@ -158,8 +158,7 @@ func (d *document) writeDatabase(force bool) error {
 		err = writeFile(d.space, d.rel, text)
 	}
 	if err != nil {
-		d.saveErr = err
-		return err
+		return d.notSaved(err, force)
 	}
 	before := d.diskText
 	d.diskText = text

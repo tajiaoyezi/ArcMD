@@ -103,7 +103,7 @@ var ErrShallow = errors.New("the history is cut off before the common commit")
 // GetRemote reads the configured remote URL (origin preferred). It only reads
 // the configuration and does not wait for a commit or a pull.
 func GetRemote(root string) (name, url string, err error) {
-	repo, err := openRepo(root)
+	repo, err := openConfig(root)
 	if err != nil {
 		return "origin", "", err
 	}
@@ -111,7 +111,7 @@ func GetRemote(root string) (name, url string, err error) {
 	if name == "" {
 		return "origin", "", nil
 	}
-	remote, err := repo.Remote(name)
+	remote, err := findRemote(repo, name)
 	if err != nil {
 		return name, "", err
 	}
@@ -229,7 +229,7 @@ func RemoteMoved(ctx context.Context, root string, cfg RemoteConfig) (bool, erro
 	repo, err := openRepo(root)
 	var remote *git.Remote
 	if err == nil {
-		remote, err = repo.Remote(name)
+		remote, err = findRemote(repo, name)
 	}
 	var branch string
 	if err == nil {
@@ -499,7 +499,7 @@ func mergeCommits(root string, repo *git.Repository, wt *git.Worktree, base map[
 	if err != nil {
 		return PullResult{}, err
 	}
-	if err := filtersIn(repo, their); err != nil {
+	if err := filtersIn(root, repo, their); err != nil {
 		return PullResult{}, err
 	}
 	here, there := sameNames(base, mine, their)

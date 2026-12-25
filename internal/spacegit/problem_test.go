@@ -26,6 +26,7 @@ func TestProblemOf(t *testing.T) {
 		{errors.New("ssh: handshake failed: knownhosts: key is unknown"), ProblemHostKey},
 		{errors.New("ssh: this private key is passphrase protected"), ProblemSSHKey},
 		{transport.ErrRepositoryNotFound, ProblemNotFound},
+		{git.ErrRemoteNotFound, ProblemNotFound},
 		{git.ErrNonFastForwardUpdate, ProblemBehind},
 		{context.DeadlineExceeded, ProblemTimeout},
 		{&net.OpError{Op: "dial", Err: errors.New("refused")}, ProblemUnreachable},

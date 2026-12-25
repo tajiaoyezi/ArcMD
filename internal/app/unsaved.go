@@ -66,13 +66,15 @@ func (a *App) discardCurrentEdits() {
 	a.discardEdits(a.doc)
 }
 
-func (a *App) flushDocs(docs []*document) bool {
+func (a *App) flushDocs(docs []*document) bool { return a.saveEach(docs, a.flushCurrent) }
+
+func (a *App) saveEach(docs []*document, save func() bool) bool {
 	for _, d := range docs {
 		if d == nil {
 			continue
 		}
 		ok := false
-		a.withDocument(d, func() { ok = a.flushCurrent() })
+		a.withDocument(d, func() { ok = save() })
 		if !ok {
 			a.showSaveFailure(d)
 			return false

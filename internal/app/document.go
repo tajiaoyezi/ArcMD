@@ -137,6 +137,7 @@ type document struct {
 	commentsErr                error
 	sourceSavedKnown           bool
 	sourceBaselineStale        bool
+	sourceRefreshed            bool // preview has what changed the rich model
 	sourceVersion              uint64
 	sourceComposing            bool
 	sourceFocusPending         bool
@@ -693,24 +694,31 @@ func (d *document) syncSourceToModel() bool {
 		d.sourceSynced = d.preview
 	}
 	if changed || d.sourceBaselineStale {
-		if matchesSaved {
-			committed := d.ed.Committed()
-			d.baseline, _ = committed.Digest()
-			d.rememberBaseline(committed)
-		} else {
-			if d.sourceBaselineStale {
-				d.baselinePending = false
-				d.ed.Engine.OnBeforeChange = nil
-				d.ed.Engine.OnBeforeLeafChange = nil
-				d.baseline = [32]byte{}
-			}
-			d.dirtyKnown = false
-			d.textDirtyKnown = false
-			d.skeletonDirty = false
-		}
-		d.sourceBaselineStale = false
+		d.settleBaseline(matchesSaved)
 	}
 	return changed
+}
+
+// settleBaseline is for the rich model once it has the source shown, and saved
+// tells whether that is what the file has. The model does not know: it lags
+// behind what is written and saved as source.
+func (d *document) settleBaseline(saved bool) {
+	if saved {
+		committed := d.ed.Committed()
+		d.baseline, _ = committed.Digest()
+		d.rememberBaseline(committed)
+	} else {
+		if d.sourceBaselineStale {
+			d.baselinePending = false
+			d.ed.Engine.OnBeforeChange = nil
+			d.ed.Engine.OnBeforeLeafChange = nil
+			d.baseline = [32]byte{}
+		}
+		d.dirtyKnown = false
+		d.textDirtyKnown = false
+		d.skeletonDirty = false
+	}
+	d.sourceBaselineStale = false
 }
 
 // refreshSourceFromModel updates the source editor buffer after an operation
@@ -734,10 +742,13 @@ func (d *document) refreshSourceFromModel() {
 	d.sourceSyncAnchors = nil
 	d.sourceVersion++
 	d.sourcePlainKnown = false
+	d.sourceRefreshed = true
+	if d.sourceBaselineStale {
+		d.settleBaseline(d.sourceSavedKnown && d.preview == d.sourceSavedText)
+	}
 	if !d.modelDirty() {
 		d.sourceSavedText = d.preview
 		d.sourceSavedKnown = true
-		d.sourceBaselineStale = false
 	}
 }
 
@@ -1490,8 +1501,7 @@ func (d *document) write(force bool) error {
 		err = writeFile(d.space, d.rel, text)
 	}
 	if err != nil {
-		d.saveErr = err
-		return err
+		return d.notSaved(err, force)
 	}
 	before := d.diskText
 	if !arcmd {
@@ -1526,6 +1536,17 @@ func (d *document) write(force bool) error {
 	}
 	d.justSaved = true
 	return nil
+}
+
+// notSaved takes in why the file of d could not be written. One on its way to
+// the trash is as good as gone.
+func (d *document) notSaved(err error, force bool) error {
+	if !force && isMissingDocFile(d.space, d.rel, err) {
+		d.missing = true
+		return errMissing
+	}
+	d.saveErr = err
+	return err
 }
 
 func (d *document) writeSource(force bool) error {
@@ -1564,8 +1585,7 @@ func (d *document) writeSource(force bool) error {
 		err = writeFile(d.space, d.rel, text)
 	}
 	if err != nil {
-		d.saveErr = err
-		return err
+		return d.notSaved(err, force)
 	}
 	before := d.diskText
 	d.diskText, d.saveErr = text, nil
@@ -1621,8 +1641,7 @@ func (d *document) writeWhiteboard(force bool) error {
 		err = writeFile(d.space, d.rel, text)
 	}
 	if err != nil {
-		d.saveErr = err
-		return err
+		return d.notSaved(err, force)
 	}
 	before := d.diskText
 	d.diskText, d.boardBaseline, d.saveErr = text, baseline, nil
@@ -1826,7 +1845,7 @@ func (d *document) startAsyncAutosave(post func(func())) {
 				}
 			}
 			if wErr := writeFile(&spClone, rel, outText); wErr != nil {
-				res.err = wErr
+				res.missing, res.err = isMissingDocFile(&spClone, rel, wErr), wErr
 			} else {
 				res.baselineRuns = computeBaselineRuns(snapshot, nil, nil)
 				res.baselineSkeleton = snapshot.SkeletonDigest()
@@ -1930,7 +1949,7 @@ func (d *document) startAsyncSourceAutosave(post func(func())) {
 				}
 			}
 			if wErr := writeFile(&spClone, rel, outText); wErr != nil {
-				res.err = wErr
+				res.missing, res.err = isMissingDocFile(&spClone, rel, wErr), wErr
 			} else if !historyOff {
 				if needInitialHistory {
 					_ = history.Record(histRoot, rel, expectedDisk, initialAt, true)
@@ -2013,7 +2032,7 @@ func (d *document) startAsyncWhiteboardAutosave(post func(func())) {
 				}
 			}
 			if wErr := writeFile(&spClone, rel, outText); wErr != nil {
-				res.err = wErr
+				res.missing, res.err = isMissingDocFile(&spClone, rel, wErr), wErr
 			} else if !historyOff {
 				if needInitialHistory {
 					_ = history.Record(histRoot, rel, expectedDisk, initialAt, true)
@@ -2098,7 +2117,7 @@ func (d *document) startAsyncDatabaseAutosave(post func(func())) {
 				}
 			}
 			if wErr := writeFile(&spClone, rel, outText); wErr != nil {
-				res.err = wErr
+				res.missing, res.err = isMissingDocFile(&spClone, rel, wErr), wErr
 			} else if !historyOff {
 				if needInitialHistory {
 					_ = history.Record(histRoot, rel, expectedDisk, initialAt, true)

@@ -2254,6 +2254,11 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 		if p.Manifest.ID == cloudSyncPluginID {
 			a.tellSettled()
 		}
+		for _, d := range a.residentDocuments() {
+			if d.missing { // unless the file could not be moved to the trash
+				a.withDocument(d, a.checkDisk)
+			}
+		}
 		showDiscovery := p.Manifest.ID == cloudSyncPluginID && cmdID == "test-connection" && a.cloudDiscoveryCurrent(discoveryGen)
 		if err != nil {
 			st.err = err.Error()

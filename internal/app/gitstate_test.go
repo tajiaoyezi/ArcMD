@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/comments"
+	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/space"
 	"github.com/Ciao1019/ArcMD/internal/spacegit"
@@ -881,6 +882,9 @@ func TestGitSaysWhyInPlainWords(t *testing.T) {
 		{spacegit.ErrMergeHeadMoved, "合并开始以后，另一个 Git 程序换了版本"},
 		{spacegit.ErrShallow, "这个文件夹里只有最近的提交"},
 		{spacegit.ErrDetached, "现在不在任何分支上"},
+		{spacegit.ErrBrokenBranch, "有一个分支的记录损坏了"},
+		{spacegit.ErrNotSupported, "这个仓库用了 ArcMD 还不支持的 Git 功能"},
+		{spacegit.ErrSparse, "这个文件夹里只取出了一部分文件"},
 		{errors.Join(errors.New("restore"), held), "不能改写「周会纪要.md」"},
 		{errors.New("something else"), "something else"},
 	} {
@@ -1525,6 +1529,174 @@ func TestGitSavesOnlyItsSpace(t *testing.T) {
 	}
 }
 
+// A comment that waits to be saved does not hide that the file changed.
+func TestGitDiscardWithACommentToSave(t *testing.T) {
+	d := newGitDemo(t)
+	d.a.prefs.NoAutosave = true
+	d.changes(2)
+	d.show()
+	d.a.doc.ed.SetSelection(0, 0)
+	d.a.doc.ed.ReplaceText(nil, "新")
+	addInlineTestNote(t, d.a, 0, 0, 2)
+	d.a.doc.ed.Engine.Undo()
+	if doc := d.a.doc; doc.rel != gitDemoMinutes || doc.dirty() || !doc.hasUnsavedChanges() {
+		t.Fatalf("%q, dirty %v, unsaved %v", doc.rel, doc.dirty(), doc.hasUnsavedChanges())
+	}
+	d.menu(gitDemoMinutes)
+	d.press("放弃改动…")
+	d.write(gitDemoMinutes, "别的程序写的。\n")
+	d.must(d.tt.Click("放弃改动"))
+	if !d.soon("「周会纪要」刚刚又改过，没有放弃它的改动。") {
+		t.Errorf("told %q", d.tt.Texts())
+	}
+	if d.settle(); d.read(gitDemoMinutes) != "别的程序写的。\n" || len(d.deleted()) != 0 {
+		t.Fatalf("the file has %q, and 最近删除 %+v", d.read(gitDemoMinutes), d.deleted())
+	}
+}
+
+// The Markdown of an .arcmd document does not tell all that it holds.
+func TestGitStampOfAnArcmdDocument(t *testing.T) {
+	const rel = "旧的.arcmd"
+	d := newGitDemo(t)
+	d.a.prefs.NoAutosave = true
+	old, err := editor.ImportMarkdown("# 标题\n\n## 小节\n\n正文\n").Encode()
+	d.must(err)
+	d.write(rel, old)
+	d.a.refreshTree()
+	d.a.open(rel)
+	d.tt.Frame()
+	d.a.doc.ed.SetSelection(0, 0)
+	d.a.doc.ed.ReplaceText(nil, "新")
+	was := d.a.gitStamp(d.a.state.ActiveSpace(), rel)
+	d.a.doc.ed.Engine.ToggleFold(d.a.doc.ed.Doc.Blocks[1].ID)
+	if text := d.a.doc.ed.Doc.Blocks[1]; !text.Folded || d.a.gitStamp(d.a.state.ActiveSpace(), rel) == was {
+		t.Fatalf("folded %v, and nothing changed", text.Folded)
+	}
+}
+
+// The question about a branch comes after its commits are counted. By then
+// something else may be going on.
+func TestGitLateQuestionAboutABranch(t *testing.T) {
+	const asks = "删除分支 checkpoint-2？"
+	for name, test := range map[string]struct {
+		meanwhile func(d *gitDemo)
+		asked     bool
+	}{
+		"nothing": {func(*gitDemo) {}, true},
+		"closed":  {func(d *gitDemo) { d.a.closeGitPanel() }, false},
+		"another": {func(d *gitDemo) { d.a.gitAskDiscard(gitDemoMinutes, ui.Element{}) }, false},
+		"switched": {func(d *gitDemo) {
+			_, err := spacegit.SwitchBranch(d.root, "checkpoint-2")
+			d.must(err)
+			d.a.refreshGitPanel()
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newGitDemo(t)
+			d.named()
+			if name == "another" {
+				d.changes(2)
+			}
+			d.show()
+			var counted func()
+			d.a.gitPanel.background = func(work func() func()) {
+				counted = work()
+				d.a.gitPanel.background = nil
+			}
+			d.a.gitAskDelete("checkpoint-2")
+			test.meanwhile(d)
+			d.settle()
+			open, before := d.a.sideOpen(), d.a.gitPanel.question
+			counted()
+			d.settle()
+			if d.tt.HasText(asks) != test.asked || d.a.sideOpen() != open || !test.asked && d.a.gitPanel.question != before {
+				t.Fatalf("asked %v, open %v and before %v, %q", d.tt.HasText(asks), d.a.sideOpen(), open, d.tt.Texts())
+			}
+		})
+	}
+}
+
+// A file that waits for its title is discarded under the name it has. What is
+// not saved yet goes along.
+func TestGitDiscardOfAnUntitledFile(t *testing.T) {
+	const rel, titled = untitled + ".md", "只是草稿.md"
+	for _, committed := range []bool{false, true} {
+		t.Run(fmt.Sprint("committed ", committed), func(t *testing.T) {
+			d := newGitDemo(t)
+			d.a.trashFile = os.Remove
+			d.a.prefs.NoAutosave = true
+			d.a.newDoc("")
+			was := d.read(rel)
+			if committed {
+				d.commit("空的文档", "", "林夏", d.now)
+			}
+			write := func(at int, text string) {
+				d.a.doc.ed.SetSelection(at, at)
+				d.a.doc.ed.ReplaceText(nil, text)
+				d.tt.Frame()
+			}
+			write(0, "\n已经保存的话。")
+			d.a.saveNow()
+			write(0, "只是草稿")
+			d.a.openGitPanel()
+			d.settle()
+			d.menu(rel)
+			d.press("放弃改动…")
+			d.press("放弃改动")
+			if d.exists(titled) || d.exists(rel) != committed || committed && d.read(rel) != was {
+				t.Fatalf("there are %q", d.names())
+			}
+			d.has("已放弃「未命名」的改动")
+			if items := d.deleted(); len(items) != 1 || items[0].Path != rel {
+				t.Fatalf("最近删除 has %+v", items)
+			}
+			d.press("撤销")
+			for _, name := range d.names() {
+				if text := d.read(name); (name == rel || name == titled) && strings.Contains(text, "只是草稿") && strings.Contains(text, "已经保存的话。") {
+					return
+				}
+			}
+			t.Fatalf("expected the draft back, there are %q", d.names())
+		})
+	}
+}
+
+// A document gets its name from its title after Git is done with the files.
+func TestGitWorksBeforeATitleNamesTheFile(t *testing.T) {
+	d := newGitDemo(t)
+	d.changes(2)
+	d.show()
+	d.a.newDoc("")
+	d.settle()
+	release := d.held()
+	d.a.gitDiscardFile(gitDemoMinutes)
+	d.a.doc.ed.SetSelection(0, 0)
+	d.a.doc.ed.ReplaceText(nil, "新的想法")
+	saveSettle(d.tt)
+	if !d.exists(untitled+".md") || !strings.Contains(d.read(untitled+".md"), "新的想法") {
+		t.Fatalf("there are %q", d.names())
+	}
+	release()
+	d.settle()
+	if !d.exists("新的想法.md") || d.exists(untitled+".md") || d.a.doc.rel != "新的想法.md" || d.read(gitDemoMinutes) != gitDemoMinutesV1 {
+		t.Fatalf("there are %q, open is %q", d.names(), d.a.doc.rel)
+	}
+}
+
+// names are the files in the space.
+func (d *gitDemo) names() []string {
+	d.t.Helper()
+	list, err := os.ReadDir(d.root)
+	d.must(err)
+	var names []string
+	for _, e := range list {
+		if !e.IsDir() {
+			names = append(names, e.Name())
+		}
+	}
+	return names
+}
+
 // A new file goes once Git can do without it, and else stays as it is.
 func TestGitDiscardOfANewFileAsksGitFirst(t *testing.T) {
 	for name, test := range map[string]struct {
@@ -1556,6 +1728,48 @@ func TestGitDiscardOfANewFileAsksGitFirst(t *testing.T) {
 			d.settle()
 			if !d.exists(gitDemoCheck) || d.read(gitDemoCheck) != text || !inPins(sp, gitDemoCheck) || len(d.deleted()) != 0 {
 				t.Fatalf("there: %v, pins: %q, deleted: %+v", d.exists(gitDemoCheck), sp.Pins, d.deleted())
+			}
+		})
+	}
+}
+
+// The pictures of a new document go with it, and what the panel shows follows,
+// also when the space was left meanwhile.
+func TestGitDiscardOfANewFileIsShown(t *testing.T) {
+	for _, away := range []bool{false, true} {
+		t.Run(fmt.Sprint("away ", away), func(t *testing.T) {
+			d := newGitDemo(t)
+			d.a.trashFile = os.RemoveAll
+			d.changes(2)
+			d.write("稿子.md", "# 稿子\n\n![图](稿子.assets/图.png)\n")
+			d.write("稿子.assets/图.png", "\x89PNG\r\n")
+			d.a.refreshTree()
+			d.show()
+			if _, ok := d.a.gitChange("稿子.assets/图.png"); !ok {
+				t.Fatalf("changes: %+v", d.a.gitPanel.snap.Changes)
+			}
+			release := d.held()
+			d.a.gitDiscardFile("稿子.md")
+			if away {
+				here := d.a.state.ActiveSpace()
+				d.visit(d.another("别的"))
+				d.visit(here)
+			}
+			release()
+			d.settle()
+			p := &d.a.gitPanel
+			added, removed := 0, 0
+			for _, ch := range p.snap.Changes {
+				added, removed = added+ch.Added, removed+ch.Removed
+			}
+			if len(p.snap.Changes) != 2 || p.snap.TotalAdded != added || p.snap.TotalRemoved != removed {
+				t.Errorf("%d and %d lines of %+v", p.snap.TotalAdded, p.snap.TotalRemoved, p.snap.Changes)
+			}
+			if d.exists("稿子.md") || d.exists("稿子.assets") {
+				t.Errorf("there are %q", d.names())
+			}
+			if slices.Contains(d.tt.Texts(), "稿子") {
+				t.Errorf("it still shows: %q", d.tt.Texts())
 			}
 		})
 	}

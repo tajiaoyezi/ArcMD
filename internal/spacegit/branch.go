@@ -20,8 +20,8 @@ var ErrDirtyWorktree = errors.New("working tree has uncommitted changes")
 // commit, although the files are as they were committed. So they may be in a
 // merge whose conflicts are settled, and it waits for a commit all the same.
 func isWorktreeDirty(root string, repo *git.Repository, wt *git.Worktree) (dirty bool, listed []fileChange, err error) {
-	if pm, _ := loadPendingMergeUnlocked(root); pm != nil {
-		return true, nil, nil
+	if pm, err := loadPendingMergeUnlocked(root); pm != nil || err != nil {
+		return true, nil, err
 	}
 	st, err := workingStatus(root, repo, wt)
 	if err != nil {
@@ -148,7 +148,8 @@ func checkFree(repo *git.Repository, name string) error {
 	})
 }
 
-// CreateBranch creates a new local branch at HEAD and switches to it (preserving working tree).
+// CreateBranch creates a new local branch at HEAD and switches to it (preserving
+// working tree). It answers with ErrDirtyWorktree while a merge is not committed.
 func CreateBranch(root, name string) error {
 	if root == "" {
 		return errors.New("empty repository root")
@@ -164,8 +165,12 @@ func CreateBranch(root, name string) error {
 	if err != nil {
 		return err
 	}
-	if pm, _ := loadPendingMergeUnlocked(root); pm != nil && len(pm.Conflicts) > 0 {
-		return ErrUnresolvedConflicts
+	pm, err := loadPendingMergeUnlocked(root)
+	if err != nil {
+		return err
+	}
+	if pm != nil {
+		return ErrDirtyWorktree // the branch it began on is to have it
 	}
 	if err := unfinished(root); err != nil {
 		return err

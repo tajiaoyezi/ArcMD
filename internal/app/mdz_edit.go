@@ -911,7 +911,7 @@ func executeMDZSave(snap mdzSaveSnapshot, force bool) asyncSaveResult {
 		}
 	}
 	if err := fsutil.WriteFileAtomic(snap.fullPath, outBytes, 0o644); err != nil {
-		res.err = err
+		res.missing, res.err = !force && fsutil.IsMissingFile(snap.fullPath, err), err
 		return res
 	}
 	info, err := os.Stat(snap.fullPath)
