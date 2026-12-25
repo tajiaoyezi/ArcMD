@@ -523,7 +523,9 @@ func (v *gitView) branchCard() {
 						})
 						ui.Row().Style(s.Justify(s.End), s.Gap(6), s.Padding(0, 7, 7, 7)).Children(func() {
 							a.button("git-branch-cancel", i18n.T("取消"), sbtnGhost, false).OnClick(a.closeBranchCard)
-							a.button("git-branch-ok", i18n.T("创建并切换"), sbtnPrimary, false).OnClick(a.gitCreateBranch)
+							a.inSpaceColor(func() {
+								a.button("git-branch-ok", i18n.T("创建并切换"), sbtnPrimary, false).OnClick(a.gitCreateBranch)
+							})
 						})
 					})
 				})
@@ -2326,13 +2328,16 @@ func (a *App) gitQuestionPopup(l *sideLayout) {
 						if q.danger {
 							variant = sbtnDanger
 						}
-						yes := a.button("git-ask-yes", q.action, variant, false).OnClick(func() {
-							open.Set(false)
-							q.run()
-							if p.question == q {
-								p.question = nil
-							}
-							a.modelChanged()
+						var yes ui.Element
+						a.inSpaceColor(func() {
+							yes = a.button("git-ask-yes", q.action, variant, false).OnClick(func() {
+								open.Set(false)
+								q.run()
+								if p.question == q {
+									p.question = nil
+								}
+								a.modelChanged()
+							})
 						})
 						if q.danger {
 							no.Focus()
