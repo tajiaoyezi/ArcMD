@@ -1669,10 +1669,11 @@ func (a *App) gitNotDiscarded(rel string, err error) {
 }
 
 // gitDiscardFile takes a file back to the last commit. What it held is copied
-// to 最近删除 first, and 撤销 puts it back.
+// to 最近删除 first, and 撤销 puts it back. A document that waits for its title
+// is not named by it now.
 func (a *App) gitDiscardFile(rel string) {
 	sp := a.gitReady()
-	if sp == nil || a.gitPanel.snap.PendingMerge != nil || !a.flushDocs([]*document{a.residentDocument(sp.ID, rel)}) {
+	if sp == nil || a.gitPanel.snap.PendingMerge != nil || !a.saveEach([]*document{a.residentDocument(sp.ID, rel)}, a.saveCurrent) {
 		return
 	}
 	ch, ok := a.gitChange(rel)

@@ -1456,6 +1456,87 @@ func TestGitWritingWhileADiscardIsAsked(t *testing.T) {
 	}
 }
 
+// A file that waits for its title is discarded under the name it has. What is
+// not saved yet goes along.
+func TestGitDiscardOfAnUntitledFile(t *testing.T) {
+	const rel, titled = untitled + ".md", "只是草稿.md"
+	for _, committed := range []bool{false, true} {
+		t.Run(fmt.Sprint("committed ", committed), func(t *testing.T) {
+			d := newGitDemo(t)
+			d.a.trashFile = os.Remove
+			d.a.prefs.NoAutosave = true
+			d.a.newDoc("")
+			was := d.read(rel)
+			if committed {
+				d.commit("空的文档", "", "林夏", d.now)
+			}
+			write := func(at int, text string) {
+				d.a.doc.ed.SetSelection(at, at)
+				d.a.doc.ed.ReplaceText(nil, text)
+				d.tt.Frame()
+			}
+			write(0, "\n已经保存的话。")
+			d.a.saveNow()
+			write(0, "只是草稿")
+			d.a.openGitPanel()
+			d.settle()
+			d.menu(rel)
+			d.press("放弃改动…")
+			d.press("放弃改动")
+			if d.exists(titled) || d.exists(rel) != committed || committed && d.read(rel) != was {
+				t.Fatalf("there are %q", d.names())
+			}
+			d.has("已放弃「未命名」的改动")
+			if items := d.deleted(); len(items) != 1 || items[0].Path != rel {
+				t.Fatalf("最近删除 has %+v", items)
+			}
+			d.press("撤销")
+			for _, name := range d.names() {
+				if text := d.read(name); (name == rel || name == titled) && strings.Contains(text, "只是草稿") && strings.Contains(text, "已经保存的话。") {
+					return
+				}
+			}
+			t.Fatalf("expected the draft back, there are %q", d.names())
+		})
+	}
+}
+
+// A document gets its name from its title after Git is done with the files.
+func TestGitWorksBeforeATitleNamesTheFile(t *testing.T) {
+	d := newGitDemo(t)
+	d.changes(2)
+	d.show()
+	d.a.newDoc("")
+	d.settle()
+	release := d.held()
+	d.a.gitDiscardFile(gitDemoMinutes)
+	d.a.doc.ed.SetSelection(0, 0)
+	d.a.doc.ed.ReplaceText(nil, "新的想法")
+	saveSettle(d.tt)
+	if !d.exists(untitled+".md") || !strings.Contains(d.read(untitled+".md"), "新的想法") {
+		t.Fatalf("there are %q", d.names())
+	}
+	release()
+	d.settle()
+	if !d.exists("新的想法.md") || d.exists(untitled+".md") || d.a.doc.rel != "新的想法.md" || d.read(gitDemoMinutes) != gitDemoMinutesV1 {
+		t.Fatalf("there are %q, open is %q", d.names(), d.a.doc.rel)
+	}
+}
+
+// names are the files in the space.
+func (d *gitDemo) names() []string {
+	d.t.Helper()
+	list, err := os.ReadDir(d.root)
+	d.must(err)
+	var names []string
+	for _, e := range list {
+		if !e.IsDir() {
+			names = append(names, e.Name())
+		}
+	}
+	return names
+}
+
 // A new file goes once Git can do without it, and else stays as it is.
 func TestGitDiscardOfANewFileAsksGitFirst(t *testing.T) {
 	for name, test := range map[string]struct {
