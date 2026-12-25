@@ -184,8 +184,8 @@ func (e *Editor) hasHeadings() bool {
 		}
 	}
 	has := false
-	for i, b := range e.Doc.Blocks {
-		if b.Kind == "heading" && b.VisibleText() != "" && !(i == 0 && b.Level <= 1) {
+	for _, b := range e.Doc.Blocks {
+		if b.Kind == "heading" && b.VisibleText() != "" && !(b.Level <= 1 && e.isFirstBlock(b)) {
 			has = true
 			break
 		}

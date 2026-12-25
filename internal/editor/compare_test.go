@@ -1124,3 +1124,18 @@ func TestAlignLongInputs(t *testing.T) {
 		}
 	}
 }
+
+// The YAML of the page stands above its title, which is no heading to list all
+// the same.
+func TestOutlineOfAComparedPageWithYAML(t *testing.T) {
+	const old, now = "---\ntags: a\n---\n\n# 标题\n\n正文\n", "---\ntags: b\n---\n\n# 标题\n\n正文\n"
+	for _, more := range []string{"", "\n## 小节\n"} {
+		c := compareMarkdown(old+more, now+more)
+		if c.Doc.Blocks[0].ID != comparedYAML {
+			t.Fatalf("setup: the page begins with %q", c.Doc.Blocks[0].ID)
+		}
+		if e := FromDocument(c.Doc); e.hasHeadings() != (more != "") {
+			t.Errorf("with %q more, there are headings to list: %v", more, e.hasHeadings())
+		}
+	}
+}
