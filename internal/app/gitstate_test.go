@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/comments"
+	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/space"
 	"github.com/Ciao1019/ArcMD/internal/spacegit"
@@ -1456,6 +1457,51 @@ func TestGitWritingWhileADiscardIsAsked(t *testing.T) {
 				t.Fatalf("the document has %q", d.a.doc.text())
 			}
 		})
+	}
+}
+
+// A comment that waits to be saved does not hide that the file changed.
+func TestGitDiscardWithACommentToSave(t *testing.T) {
+	d := newGitDemo(t)
+	d.a.prefs.NoAutosave = true
+	d.changes(2)
+	d.show()
+	d.a.doc.ed.SetSelection(0, 0)
+	d.a.doc.ed.ReplaceText(nil, "新")
+	addInlineTestNote(t, d.a, 0, 0, 2)
+	d.a.doc.ed.Engine.Undo()
+	if doc := d.a.doc; doc.rel != gitDemoMinutes || doc.dirty() || !doc.hasUnsavedChanges() {
+		t.Fatalf("%q, dirty %v, unsaved %v", doc.rel, doc.dirty(), doc.hasUnsavedChanges())
+	}
+	d.menu(gitDemoMinutes)
+	d.press("放弃改动…")
+	d.write(gitDemoMinutes, "别的程序写的。\n")
+	d.must(d.tt.Click("放弃改动"))
+	if !d.soon("「周会纪要」刚刚又改过，没有放弃它的改动。") {
+		t.Errorf("told %q", d.tt.Texts())
+	}
+	if d.settle(); d.read(gitDemoMinutes) != "别的程序写的。\n" || len(d.deleted()) != 0 {
+		t.Fatalf("the file has %q, and 最近删除 %+v", d.read(gitDemoMinutes), d.deleted())
+	}
+}
+
+// The Markdown of an .arcmd document does not tell all that it holds.
+func TestGitStampOfAnArcmdDocument(t *testing.T) {
+	const rel = "旧的.arcmd"
+	d := newGitDemo(t)
+	d.a.prefs.NoAutosave = true
+	old, err := editor.ImportMarkdown("# 标题\n\n## 小节\n\n正文\n").Encode()
+	d.must(err)
+	d.write(rel, old)
+	d.a.refreshTree()
+	d.a.open(rel)
+	d.tt.Frame()
+	d.a.doc.ed.SetSelection(0, 0)
+	d.a.doc.ed.ReplaceText(nil, "新")
+	was := d.a.gitStamp(d.a.state.ActiveSpace(), rel)
+	d.a.doc.ed.Engine.ToggleFold(d.a.doc.ed.Doc.Blocks[1].ID)
+	if text := d.a.doc.ed.Doc.Blocks[1]; !text.Folded || d.a.gitStamp(d.a.state.ActiveSpace(), rel) == was {
+		t.Fatalf("folded %v, and nothing changed", text.Folded)
 	}
 }
 

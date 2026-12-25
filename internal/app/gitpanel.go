@@ -1646,15 +1646,16 @@ func (a *App) gitAskDiscard(rel string, from ui.Element) {
 // gitStamp is another one after each change of a file, also after what is typed
 // in its document and not saved. It is empty when there is no file.
 func (a *App) gitStamp(sp *space.Space, rel string) string {
-	if d := a.residentDocument(sp.ID, rel); d != nil && d.hasUnsavedChanges() {
-		return fmt.Sprint(d.mdzRevision(), d.text())
-	}
+	stamp := ""
 	if full, err := vault.Resolve(sp.Root, rel); err == nil {
 		if info, err := os.Lstat(full); err == nil {
-			return fmt.Sprint(info.Size(), info.ModTime().UnixNano())
+			stamp = fmt.Sprint(info.Size(), info.ModTime().UnixNano())
 		}
 	}
-	return ""
+	if d := a.residentDocument(sp.ID, rel); d != nil && d.hasUnsavedChanges() {
+		stamp += fmt.Sprint(" ", d.mdzRevision(), d.ed.Revision(), d.text())
+	}
+	return stamp
 }
 
 func (a *App) gitChange(rel string) (spacegit.FileChange, bool) {
