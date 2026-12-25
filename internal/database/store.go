@@ -1305,6 +1305,9 @@ func RefreshSnapshot(spaceRoot, dbRel, text string, now time.Time) (string, erro
 	if err != nil {
 		return "", err
 	}
+	if strings.Contains(text, "\r\n") {
+		fresh = strings.ReplaceAll(fresh, "\n", "\r\n")
+	}
 	return withHeading(withSnapshotOf(text, fresh), db.Title), nil
 }
 

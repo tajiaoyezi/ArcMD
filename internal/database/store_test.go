@@ -1049,3 +1049,17 @@ func TestForkIsApart(t *testing.T) {
 		})
 	}
 }
+
+// The table is written anew with the line endings the file has.
+func TestRefreshSnapshotKeepsLineEndings(t *testing.T) {
+	db := NewDefault("Tasks", SourceConfig{Type: SourceInline})
+	db.InlineRows = []*Record{{ID: "1", Title: "Report"}}
+	want := encoded(t, db)
+	for _, le := range []string{"\n", "\r\n"} {
+		old := strings.Replace(strings.ReplaceAll(want, "\n", le), "| Report |", "| Old |", 1)
+		got, err := RefreshSnapshot(t.TempDir(), "Tasks.db.md", old, time.Now())
+		if err != nil || got == old || got != strings.ReplaceAll(want, "\n", le) {
+			t.Errorf("with %q: %v\n%q", le, err, got)
+		}
+	}
+}

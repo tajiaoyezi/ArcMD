@@ -3,10 +3,13 @@ package database
 import (
 	"fmt"
 	"math/rand"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Ciao1019/ArcMD/internal/merge"
 )
 
 func TestMergeOrders(t *testing.T) {
@@ -32,6 +35,10 @@ func TestMergeOrders(t *testing.T) {
 		if got := strings.Join(mergeOrders(strings.Fields(c.base), strings.Fields(c.local), strings.Fields(c.remote)), " "); got != c.want {
 			t.Errorf("%s: got %q, want %q", name, got, c.want)
 		}
+	}
+	// Rows without a value are a group as well, whose name is the empty string.
+	if got := mergeOrders([]string{""}, []string{"", "doing"}, []string{"new", "", "done"}); !slices.Equal(got, []string{"new", "", "doing", "done"}) {
+		t.Errorf("groups with one without a value: got %q", got)
 	}
 }
 
@@ -160,11 +167,12 @@ func withoutItem(text, in, id string) string {
 }
 
 // A column that may have been added there or deleted here is one question. What
-// the views and the records say about it goes with it.
+// the views, the templates and the records say about it goes with it.
 func TestMergeTextsOfAColumn(t *testing.T) {
 	version := func(column bool, value string) string {
 		store := NewStore(t.TempDir(), "Tasks.db.md", NewDefault("Tasks", SourceConfig{Type: SourceInline}))
 		store.db.ID = "db"
+		store.db.Templates = []Template{{ID: "template", Name: "Bug", Props: map[string]Value{"prop_status": TextValue("Todo")}}}
 		store.db.Views = append(store.db.Views, ViewConfig{ID: "view_list", Name: "List", Type: ViewList})
 		for _, id := range []string{"1", "2", "3"} {
 			store.db.InlineRows = append(store.db.InlineRows, &Record{ID: id, Title: "Row " + id, Props: map[string]Value{"left": TextValue("over")}})
@@ -177,6 +185,7 @@ func TestMergeTextsOfAColumn(t *testing.T) {
 			for _, r := range store.db.InlineRows {
 				r.Props["prop_owner"] = TextValue("Ann")
 			}
+			store.db.Templates[0].Props["prop_owner"] = TextValue("Ann")
 		}
 		return encoded(t, store.db)
 	}
@@ -201,6 +210,166 @@ func TestMergeTextsOfAColumn(t *testing.T) {
 	_, _, remote, _ := MergeTexts(version(true, "Todo"), version(false, "Todo"), strings.Replace(version(true, "Todo"), `"text": "Ann"`, `"text": "Bob"`, 1))
 	if !strings.Contains(remote, "Bob") || strings.Contains(MergedText(remote, version(true, "Todo"), remote), "Bob") {
 		t.Errorf("the value stays without its column:\n%s", remote)
+	}
+
+	// A file written by hand may have a row that is nothing.
+	broken := func(text string) string {
+		return strings.Replace(text, `"inlineRows": [`, `"inlineRows": [null,`, 1)
+	}
+	if got := MergedText(broken(version(false, "Todo")), broken(version(false, "Todo")), broken(version(true, "Todo"))); !strings.Contains(got, "Row 1") || strings.Contains(got, "Ann") {
+		t.Errorf("with a row that is nothing it is\n%s", got)
+	}
+}
+
+// decided merges three versions and has pick answer each question, with true for
+// what remote says. It returns the file, what it holds and how many there were.
+func decided(t *testing.T, base, local, remote string, pick func() bool) (text string, db *Database, asked int) {
+	t.Helper()
+	base, local, remote, ok := MergeTexts(base, local, remote)
+	if !ok {
+		t.Fatalf("they are not merged:\n%s\n---\n%s", local, remote)
+	}
+	parts, newline := merge.Places(base, local, remote, nil)
+	var lines []string
+	for _, p := range parts {
+		switch {
+		case !p.Conflict:
+			lines = append(lines, p.Lines...)
+			continue
+		case pick():
+			lines = append(lines, p.Remote...)
+		default:
+			lines = append(lines, p.Local...)
+		}
+		asked++
+	}
+	text = MergedText(merge.JoinLines(lines, newline), local, remote)
+	db, err := DecodeDatabaseMarkdown(text)
+	if err != nil {
+		t.Fatalf("%v in\n%s", err, text)
+	}
+	return text, db, asked
+}
+
+func mine() bool   { return false }
+func theirs() bool { return true }
+
+// What both sides made is not in the version both began with, which does not
+// say that a setting was off there.
+func TestMergeTextsOfWhatBothMade(t *testing.T) {
+	version := func(made, on bool) string {
+		db := NewDefault("Tasks", SourceConfig{Type: SourceFolder})
+		db.ID = "db"
+		if made {
+			db.Views[0].Sorts = []SortRule{{PropertyID: "prop_status", Desc: on}}
+			db.Views[0].Group = &GroupConfig{PropertyID: "prop_status", HideEmpty: on}
+			db.Views = append(db.Views, ViewConfig{ID: "view_list", Name: "List", Type: ViewList, Primary: on})
+		}
+		return encoded(t, db)
+	}
+	for base, places := range map[string]int{version(false, false): 2, "": 3} {
+		for _, here := range []bool{false, true} {
+			for _, pick := range []func() bool{mine, theirs} {
+				_, db, asked := decided(t, base, version(true, here), version(true, !here), pick)
+				want := here != pick()
+				if v := db.Views[0]; asked != places || v.Sorts[0].Desc != want || v.Group.HideEmpty != want || db.Views[1].Primary != want {
+					t.Errorf("%v here, answered %v: asked %d times, got %+v", here, pick(), asked, db.Views)
+				}
+			}
+		}
+		// What they made alike is nothing to ask about.
+		if _, db, asked := decided(t, base, version(true, true), version(true, true), mine); asked != 0 || len(db.Views) != 2 || !db.Views[0].Sorts[0].Desc {
+			t.Errorf("both made the same: asked %d times, got %+v", asked, db.Views)
+		}
+	}
+}
+
+// Without a version both began with, a tag that only one side has may have been
+// taken out on the other.
+func TestMergeTextsOfTagsWithoutABase(t *testing.T) {
+	version := func(tags ...string) string {
+		db := NewDefault("Tasks", SourceConfig{Type: SourceInline, TagFilter: tags})
+		db.ID = "db"
+		db.InlineRows = []*Record{{ID: "1", Title: "Report", Tags: tags}}
+		return encoded(t, db)
+	}
+	for _, c := range [][2][]string{{{"work"}, nil}, {{"work", "draft"}, {"work"}}, {{"work"}, {"home"}}} {
+		for _, turned := range []bool{false, true} {
+			if turned {
+				c[0], c[1] = c[1], c[0]
+			}
+			for i, pick := range []func() bool{mine, theirs} {
+				_, db, asked := decided(t, "", version(c[0]...), version(c[1]...), pick)
+				if asked != 2 || !slices.Equal(db.Source.TagFilter, c[i]) || !slices.Equal(db.InlineRows[0].Tags, c[i]) {
+					t.Errorf("%q: asked %d times, side %d gives %q and %q", c, asked, i, db.Source.TagFilter, db.InlineRows[0].Tags)
+				}
+			}
+		}
+	}
+}
+
+// The icon, the cover and the description stand in a database file twice. They
+// are asked about once, and are alike in both places after that.
+func TestMergeTextsAskOnce(t *testing.T) {
+	version := func(set func(*Database)) string {
+		db := NewDefault("Tasks", SourceConfig{Type: SourceFolder})
+		db.ID, db.Icon = "db", "X"
+		set(db)
+		text := encoded(t, db)
+		if yaml, ok := strings.CutPrefix(text, "---\n"); ok {
+			return "---\ntags: [mine]\n" + yaml // which someone wrote there by hand
+		}
+		return "---\ntags: [mine]\n---\n\n" + text
+	}
+	for name, set := range map[string]func(*Database, string){
+		"icon":        func(db *Database, to string) { db.Icon = to },
+		"cover":       func(db *Database, to string) { db.Cover = to },
+		"description": func(db *Database, to string) { db.Description = to },
+	} {
+		for _, c := range []struct {
+			versions [3]string
+			asked    int
+			want     [2]string // whether mine or theirs is taken
+		}{
+			{[3]string{"A", "B", "A"}, 0, [2]string{"B", "B"}},
+			{[3]string{"A", "A", "B"}, 0, [2]string{"B", "B"}},
+			{[3]string{"A", "B", "C"}, 1, [2]string{"B", "C"}},
+			{[3]string{"", "A", "B"}, 1, [2]string{"A", "B"}},
+			{[3]string{"A", "", "B"}, 1, [2]string{"", "B"}},
+		} {
+			at := func(to string) string { return version(func(db *Database) { set(db, to) }) }
+			for i, pick := range []func() bool{mine, theirs} {
+				text, _, asked := decided(t, at(c.versions[0]), at(c.versions[1]), at(c.versions[2]), pick)
+				if asked != c.asked || text != at(c.want[i]) {
+					t.Errorf("%s %q: asked %d times, side %d gives\n%s", name, c.versions, asked, i, text)
+				}
+			}
+		}
+	}
+
+	// Text above the schema that ArcMD did not write stays.
+	byHand := strings.Replace(version(func(*Database) {}), "\n\n<!--", "\n\nRead this first.\n\n<!--", 1)
+	if text, _, asked := decided(t, version(func(*Database) {}), byHand, version(func(db *Database) { db.Icon = "Y" }), mine); asked != 0 || text != strings.ReplaceAll(strings.ReplaceAll(byHand, "icon: X", "icon: Y"), `"icon": "X"`, `"icon": "Y"`) {
+		t.Errorf("asked %d times, the text above the schema is\n%s", asked, text)
+	}
+}
+
+// Both changed another part of one value. Half of each makes a value that
+// nobody entered.
+func TestMergeTextsKeepValuesWhole(t *testing.T) {
+	version := func(list ...string) string {
+		db := NewDefault("Tasks", SourceConfig{Type: SourceInline})
+		db.ID = "db"
+		db.InlineRows = []*Record{{ID: "1", Title: "Report", Props: map[string]Value{"prop_status": ListValue(list...)}}}
+		db.Templates = []Template{{ID: "template", Name: "Bug", Props: map[string]Value{"prop_status": ListValue(list...)}}}
+		return encoded(t, db)
+	}
+	lists := [2][]string{{"{", "b", "c"}, {"a", "b", "}"}}
+	for i, pick := range []func() bool{mine, theirs} {
+		_, db, asked := decided(t, version("a", "b", "c"), version(lists[0]...), version(lists[1]...), pick)
+		if got := db.InlineRows[0].Props["prop_status"].List; asked != 2 || !slices.Equal(got, lists[i]) || !slices.Equal(db.Templates[0].Props["prop_status"].List, lists[i]) {
+			t.Errorf("asked %d times, side %d gives %q", asked, i, got)
+		}
 	}
 }
 
@@ -323,6 +492,71 @@ func TestRandomMergesOfDatabases(t *testing.T) {
 					}
 				}
 			}
+		}
+	}
+}
+
+// Whatever the user answers, each value is as one side has it, and what stands
+// in the file twice is alike.
+func TestRandomAnswersAboutDatabases(t *testing.T) {
+	rng := rand.New(rand.NewSource(12))
+	pick := func(n int) int { return rng.Intn(n) }
+	list := func() Value {
+		items := []string{"a", "b", "c", "d"}
+		for range pick(3) {
+			items[pick(4)] = string(rune('p' + pick(4)))
+		}
+		return ListValue(items...)
+	}
+	for round := range 1500 {
+		base := NewDefault("Tasks", SourceConfig{Type: SourceInline})
+		base.ID, base.Icon, base.Description = "db", "X", "What it is for"
+		for i := range 3 {
+			base.InlineRows = append(base.InlineRows, &Record{ID: fmt.Sprint("r", i), Title: "Row", Props: map[string]Value{"prop_tags": list(), "prop_status": TextValue("Todo")}})
+		}
+		base.Templates = []Template{{ID: "template", Name: "Bug", Props: map[string]Value{"prop_tags": list()}}}
+		edit := func() *Database {
+			db := base.Clone()
+			for range pick(5) {
+				switch pick(7) {
+				case 0:
+					db.Icon = []string{"", "Y", "Z"}[pick(3)]
+				case 1:
+					db.Description = []string{"", "One line", "Two\n\nlines"}[pick(3)]
+				case 2:
+					db.Templates[0].Props["prop_tags"] = list()
+				case 3:
+					db.Views[0].Sorts = []SortRule{{PropertyID: "prop_status", Desc: pick(2) == 0}}
+				case 4:
+					delete(db.InlineRows[pick(3)].Props, "prop_status")
+				default:
+					db.InlineRows[pick(3)].Props["prop_tags"] = list()
+				}
+			}
+			return db
+		}
+		sides := [2]*Database{edit(), edit()}
+		was := encoded(t, base)
+		if pick(3) == 0 {
+			was = ""
+		}
+		text, db, _ := decided(t, was, encoded(t, sides[0]), encoded(t, sides[1]), func() bool { return pick(2) == 0 })
+		if want := encoded(t, db); withSnapshotOf(text, want) != want {
+			t.Fatalf("round %d: the file is\n%s\nthough ArcMD writes\n%s", round, text, want)
+		}
+		either := func(what string, of func(*Database) any) {
+			t.Helper()
+			if got := of(db); !reflect.DeepEqual(got, of(sides[0])) && !reflect.DeepEqual(got, of(sides[1])) {
+				t.Fatalf("round %d: %s is %v, neither %v nor %v", round, what, got, of(sides[0]), of(sides[1]))
+			}
+		}
+		either("the icon", func(db *Database) any { return db.Icon })
+		either("the description", func(db *Database) any { return db.Description })
+		either("the order", func(db *Database) any { return db.Views[0].Sorts })
+		either("a value of the template", func(db *Database) any { return db.Templates[0].Props["prop_tags"] })
+		for i := range 3 {
+			either("a list", func(db *Database) any { return db.InlineRows[i].Props["prop_tags"] })
+			either("a status", func(db *Database) any { return db.InlineRows[i].Props["prop_status"] })
 		}
 	}
 }
