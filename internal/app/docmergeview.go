@@ -334,9 +334,8 @@ func (m *docMerge) sideCard(p *mergePlace, k int, state func() placeState, told,
 					row.Style(s.TextColor(s.Palette.TextMuted)).Children(func() { ui.Text(i18n.T(w.none)) })
 					return
 				}
-				ink := func() s.Color { return stripColors(ui.Current().Theme().Dark).removed }
-				row.Style(s.TextColor(m.removedInk)).Children(func() {
-					ui.Icon(iconTrash).Style(s.FontSize(15), s.TextColor(ink))
+				row.Style(s.TextColor(m.removedInk())).Children(func() {
+					ui.Icon(iconTrash).Style(s.FontSize(15), s.TextColor(stripTones.removed))
 					ui.Text(i18n.T(w.gone))
 				})
 			})
@@ -359,7 +358,7 @@ func (m *docMerge) sideCard(p *mergePlace, k int, state func() placeState, told,
 }
 
 func (m *docMerge) removedInk() s.Color {
-	return m.a.pageStyle(ui.Current().Theme().Dark).Changes.RemovedText
+	return m.a.pageStyle(ui.Untrack(func() bool { return ui.Current().Theme().Dark })).Changes.RemovedText
 }
 
 // pageRows lists what a side says about the page itself.
@@ -439,7 +438,7 @@ func (m *docMerge) sideLines(p *mergePlace) {
 func (m *docMerge) doneRow(p *mergePlace) {
 	text := ""
 	ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Padding(3, 0), s.FontSize(12.5), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted)).Children(func() {
-		ui.Icon(iconCheck).Style(s.FontSize(15), s.TextColor(func() s.Color { return stripColors(ui.Current().Theme().Dark).ok }))
+		ui.Icon(iconCheck).Style(s.FontSize(15), s.TextColor(stripTones.ok))
 		if p.page { // what it has now shows at the top of the page
 			ui.Text(p.name).Style(s.FontWeight(600), s.NoWrap(true))
 		}
@@ -624,10 +623,10 @@ func (m *docMerge) passageView(p *mergePlace, name string, v *mergeVersion, card
 	if len(v.blocks) == 0 {
 		return
 	}
-	c := ui.Current()
+	dark := ui.Untrack(func() bool { return ui.Current().Theme().Dark })
 	at := func() passageAt {
 		m.a.watchModel()
-		return m.atWidth(v, width(), card(), c.Theme().Dark)
+		return m.atWidth(v, width(), card(), dark)
 	}
 	ps := m.lay(p, name, v, ui.Untrack(at))
 	cut := ui.NewSignal(ps.passageCut)
@@ -901,7 +900,6 @@ func (m *docMerge) halves() {
 
 func (m *docMerge) half(k int, room float32) {
 	a, side, w := m.a, m.whole.sides[k], m.words()[k]
-	ok := func() s.Color { return stripColors(ui.Current().Theme().Dark).ok }
 	chosen := func() int { a.watchModel(); return m.whole.chosen - 1 }
 	card := ui.Column().Key("merge-half-"+strconv.Itoa(k)).Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Radius(10), s.Padding(12), s.Background(s.Palette.Surface),
 		ui.Animate(&ui.Transition{Opacity: true, Pose: true, Shadow: true, Animation: ui.Animation{Duration: 250 * time.Millisecond}}))
@@ -909,7 +907,7 @@ func (m *docMerge) half(k int, room float32) {
 	card.Style(s.Dynamic(func() s.Attr {
 		switch at := chosen(); {
 		case at == k:
-			return s.Shadow(s.BoxShadow{Spread: 2, Color: ok()})
+			return s.Shadow(s.BoxShadow{Spread: 2, Color: stripTones.ok})
 		case at >= 0:
 			return s.Of(s.Opacity(.38), s.Scale(.97))
 		case over.Get():
@@ -948,8 +946,8 @@ func (m *docMerge) half(k int, room float32) {
 					ui.Text(path.Base(m.rel)).Style(s.FontSize(13), s.SingleLine(true), s.MaxWidth(room-32))
 					return
 				}
-				ui.Icon(iconTrash).Style(s.FontSize(22), s.TextColor(m.removedInk))
-				ui.Text(i18n.T(w.goneFile)).Style(s.FontSize(13), s.TextColor(m.removedInk))
+				ui.Icon(iconTrash).Style(s.FontSize(22), s.TextColor(m.removedInk()))
+				ui.Text(i18n.T(w.goneFile)).Style(s.FontSize(13), s.TextColor(m.removedInk()))
 			})
 		}
 		ui.Row().Style(s.Height(30), s.MarginTop(10), s.Align(s.Center), s.Gap(8), s.FontSize(12), s.TextColor(s.Palette.TextMuted)).Children(func() {
@@ -963,7 +961,7 @@ func (m *docMerge) half(k int, room float32) {
 				case -1:
 					a.button("merge-take-"+strconv.Itoa(k), take, sbtnSecondary, !st.ready).Label(name).OnClick(func() { m.take(k) })
 				case k:
-					ui.Row().Style(s.Gap(5), s.Align(s.Center), s.FontSize(12.5), s.TextColor(ok)).Children(func() {
+					ui.Row().Style(s.Gap(5), s.Align(s.Center), s.FontSize(12.5), s.TextColor(stripTones.ok)).Children(func() {
 						ui.Icon(iconCheck).Style(s.FontSize(15))
 						ui.Text(i18n.T("已采用")).Style(s.NoWrap(true))
 					})

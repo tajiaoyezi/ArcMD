@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"image"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/history"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
+	"github.com/Ciao1019/ArcMD/internal/space"
 	"github.com/Ciao1019/ArcMD/internal/spacegit"
 	"github.com/Ciao1019/ArcMD/internal/whiteboard"
 	"github.com/egoist/mygo/ui"
@@ -1680,5 +1682,45 @@ func TestMergePlacesFitWhatTheyHold(t *testing.T) {
 	settleMerge(d.tt)
 	if got := fits("unfolded"); got < at+300 {
 		t.Fatalf("the place is %.0f high now, was %.0f", got, at)
+	}
+}
+
+// The strip and what a conflict offers stand on the paper of the space, which
+// can be dark on a light desktop and light on a dark one.
+func TestMergeTakesTheColorsOfThePaper(t *testing.T) {
+	for _, shot := range mergeShots {
+		if !slices.Contains([]string{"offer", "failed", "gone", "picked"}, shot.name) {
+			continue
+		}
+		for _, paper := range []string{space.AppearanceLight, space.AppearanceDark} {
+			t.Run(shot.name+"-"+paper, func(t *testing.T) {
+				page := func(darkDesktop bool) image.Image {
+					d := shot.open(t)
+					d.tt.Resize(1360, 820)
+					d.a.state.ActiveSpace().Theme = &space.Theme{Colors: []string{"#10B981"}, Intensity: .6, Appearance: paper}
+					d.tt.SetDark(darkDesktop)
+					d.a.modelChanged()
+					settleMerge(d.tt)
+					if shot.do != nil {
+						shot.do(d)
+					}
+					settleMerge(d.tt)
+					return d.tt.Image()
+				}
+				light, dark := page(false), page(true)
+				n, where := 0, image.Rectangle{}
+				for y := 56; y < 800; y++ { // inside the card
+					for x := 246; x < 915; x++ {
+						if light.At(x, y) != dark.At(x, y) {
+							n++
+							where = where.Union(image.Rect(x, y, x+1, y+1))
+						}
+					}
+				}
+				if n > 0 {
+					t.Errorf("%d pixels at %v follow the desktop", n, where)
+				}
+			})
+		}
 	}
 }

@@ -3082,29 +3082,23 @@ func commentColors(dark bool, look spaceLook) commentPalette {
 	}
 }
 
-// stripPalette colors the strip over a document's page.
-type stripPalette struct {
+// stripTones color the strip over a document's page. Each is a light and a
+// dark color in one, of which the page shows its own as it paints: what a
+// binding reads from the theme is the desktop's, and the paper of a space can
+// be dark while the desktop is light.
+var stripTones = struct {
 	warn, warnFill     style.Color
 	failed, failedFill style.Color
 	ok                 style.Color
 	added, removed     style.Color
-}
-
-func stripColors(dark bool) stripPalette {
-	if dark {
-		return stripPalette{
-			warn: style.Hex("#F59E0B"), warnFill: style.Hex("#3A3124"),
-			failed: style.Hex("#EF4444"), failedFill: style.Hex("#3B2629"),
-			ok:    style.Hex("#4ADE80"),
-			added: style.Hex("#4ADE80"), removed: style.Hex("#FB923C"),
-		}
-	}
-	return stripPalette{
-		warn: style.Hex("#D97706"), warnFill: style.Hex("#FBF1E6"),
-		failed: style.Hex("#DC2626"), failedFill: style.Hex("#FCEBEB"),
-		ok:    style.Hex("#15803D"),
-		added: style.Hex("#15803D"), removed: style.Hex("#C2410C"),
-	}
+}{
+	warn:       style.LightDark(style.Hex("#D97706"), style.Hex("#F59E0B")),
+	warnFill:   style.LightDark(style.Hex("#FBF1E6"), style.Hex("#3A3124")),
+	failed:     style.LightDark(style.Hex("#DC2626"), style.Hex("#EF4444")),
+	failedFill: style.LightDark(style.Hex("#FCEBEB"), style.Hex("#3B2629")),
+	ok:         style.LightDark(style.Hex("#15803D"), style.Hex("#4ADE80")),
+	added:      style.LightDark(style.Hex("#15803D"), style.Hex("#4ADE80")),
+	removed:    style.LightDark(style.Hex("#C2410C"), style.Hex("#FB923C")),
 }
 
 // gitPalette holds the colors of the side panel's cards, which are paper as
