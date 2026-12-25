@@ -19,7 +19,7 @@ const (
 	ProblemLogin
 	ProblemSSHKey   // the private key cannot be read, or its passphrase is wrong
 	ProblemHostKey  // the server is not among the known hosts
-	ProblemNotFound // no repository at the address
+	ProblemNotFound // no repository at the address, or no address
 	ProblemTimeout
 	ProblemUnreachable
 	ProblemBehind // the remote has commits this machine does not
@@ -51,7 +51,7 @@ func ProblemOf(err error) Problem {
 		return ProblemHostKey
 	case has("ssh key path", "private key", "passphrase", "x509: decryption", "ssh: no key found", "cannot decode"):
 		return ProblemSSHKey
-	case errors.Is(err, transport.ErrRepositoryNotFound), has("repository not found", "repository does not exist"):
+	case errors.Is(err, git.ErrRemoteNotFound), errors.Is(err, transport.ErrRepositoryNotFound), has("repository not found", "repository does not exist"):
 		return ProblemNotFound
 	case errors.Is(err, git.ErrNonFastForwardUpdate), has("non-fast-forward", "fetch first"):
 		return ProblemBehind

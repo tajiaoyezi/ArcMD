@@ -182,7 +182,7 @@ func Status(root string) (RepoSnapshot, error) {
 	snap := RepoSnapshot{IsRepo: true}
 
 	if name := remoteName(repo); name != "" {
-		if r, err := repo.Remote(name); err == nil {
+		if r, err := findRemote(repo, name); err == nil {
 			snap.RemoteName, snap.RemoteURL = name, r.Config().URLs[0]
 		}
 	}

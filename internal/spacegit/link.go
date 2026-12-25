@@ -255,7 +255,7 @@ func exchange(ctx context.Context, root, name string, work func(ctx context.Cont
 	repo, err := openRepo(root)
 	var remote *git.Remote
 	if err == nil {
-		remote, err = repo.Remote(name)
+		remote, err = findRemote(repo, name)
 	}
 	before := memory.ReferenceStorage{}
 	if err == nil {

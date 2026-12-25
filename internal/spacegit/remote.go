@@ -108,7 +108,7 @@ func GetRemote(root string) (name, url string, err error) {
 	if name == "" {
 		return "origin", "", nil
 	}
-	remote, err := repo.Remote(name)
+	remote, err := findRemote(repo, name)
 	if err != nil {
 		return name, "", err
 	}
@@ -226,7 +226,7 @@ func RemoteMoved(ctx context.Context, root string, cfg RemoteConfig) (bool, erro
 	repo, err := openRepo(root)
 	var remote *git.Remote
 	if err == nil {
-		remote, err = repo.Remote(name)
+		remote, err = findRemote(repo, name)
 	}
 	var branch string
 	if err == nil {
