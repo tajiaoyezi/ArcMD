@@ -12,6 +12,7 @@ import (
 	"time"
 
 	model "github.com/Ciao1019/ArcMD/internal/document"
+	"github.com/Ciao1019/ArcMD/internal/fsutil"
 	"github.com/Ciao1019/ArcMD/internal/spacegit"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/egoist/mygo/ui"
@@ -419,6 +420,63 @@ func TestMergeSaveFailureKeepsSourceEdits(t *testing.T) {
 	tt.Frame()
 	if a.mergeUI.open || a.doc.conflict || a.doc.text() != theirs {
 		t.Fatalf("open=%v conflict=%v editor=%q", a.mergeUI.open, a.doc.conflict, a.doc.text())
+	}
+}
+
+// Once the file has the merge, the editor gets it and is saved like any other.
+// What another program writes in between is not lost, and when that save fails,
+// it can be tried again.
+func TestMergeIsSavedBeforeTheEditorHasIt(t *testing.T) {
+	const merged, newer = "# Merged\n\nBoth\n", "# Newer\n"
+	for name, source := range map[string]bool{"rich": false, "source": true} {
+		// save returns the document once the merge is saved, while between
+		// comes right after the file has it.
+		save := func(t *testing.T, between func(file string)) (*App, *document) {
+			t.Helper()
+			a, tt := newTestApp(t)
+			if source {
+				a.toggleSource()
+			}
+			tt.Frame()
+			d := a.doc
+			changed := d.ed.Engine.OnChange
+			d.ed.Engine.OnChange = func() {
+				d.ed.Engine.OnChange = changed
+				if disk, err := readFile(d.space, d.rel); err != nil || disk != merged {
+					t.Fatalf("the file has %q, %v", disk, err)
+				}
+				between(d.fullPath())
+				changed()
+			}
+			if err := d.saveMerged(merged); err != nil {
+				t.Fatal(err)
+			}
+			if d.text() != merged {
+				t.Fatalf("the editor has %q", d.text())
+			}
+			return a, d
+		}
+		t.Run(name+", written since", func(t *testing.T) {
+			_, d := save(t, func(file string) {
+				if err := os.WriteFile(file, []byte(newer), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if disk, err := readFile(d.space, d.rel); err != nil || disk != newer || !d.conflict || d.diskNow != newer {
+				t.Fatalf("the file has %q, %v, conflict=%v with %q", disk, err, d.conflict, d.diskNow)
+			}
+		})
+		t.Run(name+", not saved again", func(t *testing.T) {
+			let := func() {}
+			a, d := save(t, func(file string) { let = fsutil.Leave(file) })
+			if d.saveErr == nil || !d.dirty() || d.conflict {
+				t.Fatalf("saveErr=%v dirty=%v conflict=%v", d.saveErr, d.dirty(), d.conflict)
+			}
+			let()
+			if !a.flush() || d.dirty() || d.conflict || d.missing {
+				t.Fatalf("saveErr=%v dirty=%v conflict=%v missing=%v", d.saveErr, d.dirty(), d.conflict, d.missing)
+			}
+		})
 	}
 }
 
