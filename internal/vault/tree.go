@@ -198,8 +198,9 @@ func Mkdir(root, dir, name string) (string, error) {
 var ErrExists = errors.New("vault: a file or folder with that name already exists")
 
 // Rename gives the file or folder at rel a new name in the same folder; a
-// file keeps its extension when the new name has none of Markdown's. It
-// returns the new path.
+// file keeps its extension when the new name has none of Markdown's, and the
+// folder with the records of a database takes its name. It returns the new
+// path.
 func Rename(root, rel, name string) (string, error) {
 	name = sanitize(name)
 	if name == "" {
@@ -220,20 +221,39 @@ func Rename(root, rel, name string) (string, error) {
 	if to == rel {
 		return rel, nil
 	}
-	return to, move(root, rel, to)
+	return to, MoveAll(root, MovesIn(root, rel, to))
 }
 
-// Move moves the file or folder at rel into the folder dir ("" for the
-// root) and returns its new path.
+// Move moves the file or folder at rel, a database with its records, into
+// the folder dir ("" for the root) and returns its new path.
 func Move(root, rel, dir string) (string, error) {
-	if dir == rel || strings.HasPrefix(dir+"/", rel+"/") {
-		return "", errors.New("vault: a folder can't move into itself")
-	}
 	to := path.Join(dir, path.Base(rel))
 	if to == rel {
 		return rel, nil
 	}
-	return to, move(root, rel, to)
+	moves := MovesIn(root, rel, to)
+	if _, inside := moves.Path(dir); inside {
+		return "", errors.New("vault: a folder can't move into itself")
+	}
+	return to, MoveAll(root, moves)
+}
+
+// MoveAll gives files and folders of the vault their new paths, all of them
+// or none.
+func MoveAll(root string, moves Moves) error {
+	for i, m := range moves {
+		err := move(root, m.From, m.To)
+		if err == nil {
+			continue
+		}
+		for _, back := range moves[:i].Back() {
+			if backErr := move(root, back.From, back.To); backErr != nil {
+				err = errors.Join(err, backErr)
+			}
+		}
+		return err
+	}
+	return nil
 }
 
 func move(root, from, to string) error {

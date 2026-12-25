@@ -170,6 +170,7 @@ var en = map[string]string{
 	"打开的外部文档会显示在这里，文件保留在原位置。": "External documents appear here. Files stay in their original locations.",
 	"请在普通空间中新建文档。":            "Create new documents in a folder space.",
 	"外部空间只记录文件，不能作为移动目标。":     "External keeps file references and cannot be a move destination.",
+	"数据库不能移到存放自己记录的文件夹里。":     "A database can't be moved into the folder that holds its own records.",
 	"文件已被移动或删除：%s":            "The file has been moved or deleted: %s",
 	"文件已不存在":                  "File no longer exists",
 	"1 个文件已不存在":               "1 missing file",

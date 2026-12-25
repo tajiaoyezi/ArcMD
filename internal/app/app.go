@@ -2131,10 +2131,47 @@ func (a *App) movedKeepingTree(sp *space.Space, from, to string, relinkSections 
 }
 
 func (a *App) movedImpl(sp *space.Space, from, to string, refreshTree, relinkSections bool) {
+	root, moves := sp.Root, vault.Moves{{From: from, To: to}}
 	if sp.IsExternal() && from != to {
+		was, now := sp.ExternalFiles[from], sp.ExternalFiles[to]
+		root, moves = filepath.Dir(now), nil
+		if was != "" && filepath.Dir(was) == root {
+			moves = vault.Moves{{From: filepath.Base(was), To: filepath.Base(now)}}
+		}
 		delete(sp.ExternalFiles, from)
 		delete(sp.TemporaryExternal, from)
 	}
+	a.followRenamed(sp, from, to)
+	if len(moves) > 0 {
+		if records, went := a.movedRecords(sp, root, moves[0]); went {
+			moves = append(moves, records)
+			if !sp.IsExternal() {
+				a.followRenamed(sp, records.From, records.To)
+			}
+		}
+	}
+	a.invalidateResolvedImages()
+	a.invalidateConflictsCache()
+	a.saveState()
+	if refreshTree {
+		a.refreshTree()
+	} else {
+		a.invalidatePageDBCache("")
+		a.renameTreeInPlace(sp, from, to)
+	}
+	a.followDatabases(sp, sp, root, moves)
+	a.relinkWhiteboardEmbed(sp, from, to)
+	if relinkSections {
+		a.relinkNoteSectionFiles(noteSectionMove{sp, sp, from, to}, false)
+		if len(moves) > 1 {
+			a.relinkNoteSectionFiles(noteSectionMove{sp, sp, moves[1].From, moves[1].To}, false)
+		}
+	}
+}
+
+// followRenamed has all that is kept by path follow the file or folder of sp
+// that went from from to to.
+func (a *App) followRenamed(sp *space.Space, from, to string) {
 	_ = history.Move(a.historyRoot(sp), from, to)
 	if !sp.IsExternal() {
 		var cErr error
@@ -2151,8 +2188,6 @@ func (a *App) movedImpl(sp *space.Space, from, to string, refreshTree, relinkSec
 		}
 	}
 	a.state.Renamed(sp.ID, from, to)
-	a.invalidateResolvedImages()
-	a.invalidateConflictsCache()
 	if a.dragGrab.active && a.dragGrab.space == sp.ID && a.dragGrab.rel == from {
 		a.dragGrab.rel = to
 	}
@@ -2160,19 +2195,7 @@ func (a *App) movedImpl(sp *space.Space, from, to string, refreshTree, relinkSec
 	a.followCopied(sp.ID, from, sp.ID, to)
 	a.followOpen(sp.ID, from, sp.ID, to)
 	a.followSplitPaths(sp.ID, from, sp.ID, to)
-	a.followDatabaseRecordMove(sp, from, to)
 	a.followCardSourceMove(sp, from, to)
-	a.saveState()
-	if refreshTree {
-		a.refreshTree()
-	} else {
-		a.invalidatePageDBCache("")
-		a.renameTreeInPlace(sp, from, to)
-	}
-	a.relinkWhiteboardEmbed(sp, from, to)
-	if relinkSections {
-		a.relinkNoteSectionFiles(noteSectionMove{sp, sp, from, to}, false)
-	}
 }
 
 // renameTreeInPlace updates a single renamed document in the already-read

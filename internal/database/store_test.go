@@ -159,7 +159,7 @@ func TestStoreFolderSpaceLiveAndMtimeCache(t *testing.T) {
 	}
 }
 
-func TestStoreRenameRecordPath(t *testing.T) {
+func TestStoreFollowRecord(t *testing.T) {
 	db := NewDefault("Tasks", SourceConfig{Type: SourceFolder})
 	db.Properties = append(db.Properties, Property{ID: "p_rel", Key: "rel", Name: "Rel", Type: PropRelation})
 	db.Views[0].ManualOrder = []string{"Tasks/A.md", "Tasks/B.md"}
@@ -171,7 +171,7 @@ func TestStoreRenameRecordPath(t *testing.T) {
 	st.byID = map[string]*Record{recA.ID: recA, recB.ID: recB}
 	st.byPath = map[string]*Record{recA.Path: recA, recB.Path: recB}
 
-	st.RenameRecordPath("Tasks/A.md", "Tasks/Alpha.md")
+	st.Follow("", Moved{Moves: vault.Moves{{From: "Tasks/A.md", To: "Tasks/Alpha.md"}}})
 	if st.Record("Tasks/Alpha.md") == nil || st.Record("Tasks/A.md") != nil {
 		t.Fatal("record ID/path map not updated")
 	}
@@ -183,7 +183,7 @@ func TestStoreRenameRecordPath(t *testing.T) {
 	}
 }
 
-func TestStoreRenameFolderOfRecords(t *testing.T) {
+func TestStoreFollowFolderOfRecords(t *testing.T) {
 	db := NewDefault("Tasks", SourceConfig{Type: SourceFolder, Recursive: true})
 	db.Properties = append(db.Properties, Property{ID: "p_rel", Key: "rel", Name: "Rel", Type: PropRelation})
 	db.Views[0].ManualOrder = []string{"Tasks/sub/B.md", "Tasks/A.md", "Tasks 2/C.md"}
@@ -196,7 +196,7 @@ func TestStoreRenameFolderOfRecords(t *testing.T) {
 	st.byID = map[string]*Record{recA.ID: recA, recB.ID: recB, recC.ID: recC}
 	st.byPath = map[string]*Record{recA.Path: recA, recB.Path: recB, recC.Path: recC}
 
-	st.RenameRecordPath("Tasks", "Plan")
+	st.Follow("", Moved{Moves: vault.Moves{{From: "Tasks", To: "Plan"}}})
 	for from, to := range map[string]string{"Tasks/A.md": "Plan/A.md", "Tasks/sub/B.md": "Plan/sub/B.md", "Tasks 2/C.md": "Tasks 2/C.md"} {
 		if st.Record(to) == nil || st.RecordByPath(to) == nil || from != to && (st.Record(from) != nil || st.RecordByPath(from) != nil) {
 			t.Errorf("%s is not at %s", from, to)

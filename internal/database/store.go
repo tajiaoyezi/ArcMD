@@ -696,7 +696,7 @@ func (s *Store) applyCellDeltasLocked(deltas []cellDelta, redo bool) []string {
 	}
 
 	for _, d := range iter {
-		rec := s.byID[d.recordID]
+		rec := s.byID[s.history.now(d.recordID)]
 		if rec == nil {
 			continue
 		}
@@ -1010,97 +1010,6 @@ func (s *Store) DeleteRecord(recordID string) (backingPath string, err error) {
 	}
 	s.bumpRevisionLocked()
 	return backingPath, nil
-}
-
-// RenameRecordPath updates indexed paths, manual view orders, and relation values
-// when a backing record file, or a folder of them, is renamed or moved.
-func (s *Store) RenameRecordPath(oldRel, newRel string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	oldRel = filepath.ToSlash(oldRel)
-	newRel = filepath.ToSlash(newRel)
-	if oldRel == "" || newRel == "" || oldRel == newRel {
-		return
-	}
-
-	file := vault.IsMarkdown(oldRel)
-	moved := func(rel string) (string, bool) {
-		if file {
-			return newRel, rel == oldRel
-		}
-		rest, ok := strings.CutPrefix(rel, oldRel+"/")
-		return newRel + "/" + rest, ok
-	}
-
-	changed := false
-	for _, rec := range s.records {
-		from := rec.Path
-		to, ok := moved(from)
-		if !ok {
-			continue
-		}
-		delete(s.byPath, from)
-		if rec.ID == from {
-			delete(s.byID, from)
-			rec.ID = to
-			s.byID[to] = rec
-		}
-		rec.Path = to
-		s.byPath[to] = rec
-		if ce, okc := s.fileCache[from]; okc {
-			delete(s.fileCache, from)
-			s.fileCache[to] = ce
-		}
-		changed = true
-	}
-
-	if s.db != nil {
-		for vi := range s.db.Views {
-			mo := s.db.Views[vi].ManualOrder
-			for i, id := range mo {
-				if to, ok := moved(id); ok {
-					mo[i] = to
-					changed = true
-				}
-			}
-		}
-
-		oldTitle := vault.Title(oldRel)
-		newTitle := vault.Title(newRel)
-		for _, p := range s.db.Properties {
-			if p.Type != PropRelation {
-				continue
-			}
-			for _, rec := range s.records {
-				v, ok := rec.Props[p.ID]
-				if !ok || len(v.List) == 0 {
-					continue
-				}
-				updated := false
-				nextList := slices.Clone(v.List)
-				for i, target := range nextList {
-					to, ok := moved(target)
-					switch {
-					case ok:
-						nextList[i] = to
-						updated = true
-					case file && !strings.Contains(target, "/") && strings.EqualFold(target, oldTitle) && oldTitle != newTitle:
-						nextList[i] = newTitle
-						updated = true
-					}
-				}
-				if updated {
-					rec.Props[p.ID] = ListValue(nextList...)
-					changed = true
-				}
-			}
-		}
-	}
-
-	if changed {
-		s.bumpRevisionLocked()
-	}
 }
 
 // FlushRecord writes recordID's current property values back into its backing

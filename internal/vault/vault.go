@@ -16,6 +16,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -242,6 +244,16 @@ func IsMDZ(name string) bool {
 func IsDatabase(name string) bool {
 	base := path.Base(filepath.ToSlash(name))
 	return len(base) > len(ExtDatabase) && strings.EqualFold(FileExt(base), ExtDatabase)
+}
+
+// RecordsDir is the folder beside the database at rel that has its name and,
+// unless the database says otherwise, holds its records. It is "" for any
+// other file.
+func RecordsDir(rel string) string {
+	if !IsDatabase(rel) {
+		return ""
+	}
+	return rel[:len(rel)-len(ExtDatabase)]
 }
 
 // IsPDF reports whether name is a PDF document.
@@ -566,6 +578,64 @@ func Rewrite(root, rel string, change func(text string) (string, error)) (change
 	}
 	err = Write(root, rel, next)
 	return err == nil, err
+}
+
+// RewriteAll is Rewrite for many documents, several at a time, which change
+// must be able to do. It returns how many it wrote, and the errors of others.
+func RewriteAll(root string, docs []string, change func(text string) string) (changed int, failed map[string]error) {
+	defer fsutil.Exclusive()()
+	wrote, errs := make([]bool, len(docs)), make([]error, len(docs))
+	severalAtOnce(len(docs), func(i int) {
+		text, err := Read(root, docs[i])
+		if err == nil {
+			if next := change(text); next != text {
+				err = Write(root, docs[i], next)
+				wrote[i] = err == nil
+			}
+		}
+		errs[i] = err
+	})
+	failed = map[string]error{}
+	for i, rel := range docs {
+		if wrote[i] {
+			changed++
+		}
+		if errs[i] != nil {
+			failed[rel] = errs[i]
+		}
+	}
+	return changed, failed
+}
+
+// WithText returns the documents that can be read and have a text that is
+// wanted. It looks at several at a time, which wanted must be able to do.
+func WithText(root string, docs []string, wanted func(text string) bool) []string {
+	is := make([]bool, len(docs))
+	severalAtOnce(len(docs), func(i int) {
+		text, err := Read(root, docs[i])
+		is[i] = err == nil && wanted(text)
+	})
+	var out []string
+	for i, rel := range docs {
+		if is[i] {
+			out = append(out, rel)
+		}
+	}
+	return out
+}
+
+// severalAtOnce calls do with every number below n.
+func severalAtOnce(n int, do func(i int)) {
+	var next atomic.Int64
+	var all sync.WaitGroup
+	for range min(n, 8) {
+		all.Go(func() {
+			for i := int(next.Add(1)) - 1; i < n; i = int(next.Add(1)) - 1 {
+				do(i)
+			}
+		})
+	}
+	all.Wait()
 }
 
 // Create makes a new document named after title in the folder dir (""

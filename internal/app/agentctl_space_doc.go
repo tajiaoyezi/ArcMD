@@ -1618,30 +1618,18 @@ func (a *App) ctlDocOrganize(raw []byte) (any, error) {
 				return nil, mkErr
 			}
 		}
-		to, copied, mvErr := a.moveWithResources(sp, rel, dst, toDir)
+		went, mvErr := a.relocateInto(sp, rel, dst, toDir)
 		if mvErr != nil {
 			return nil, mvErr
 		}
-		if copied {
-			origFull, cleanupErr := resolveFile(sp, rel)
-			if cleanupErr == nil {
-				cleanupErr = a.trashDocOrItem(sp, rel, origFull)
-			}
-			if cleanupErr != nil {
-				return nil, fmt.Errorf("copied to %q but could not trash the original: %w", to, cleanupErr)
-			}
-		}
+		to := went.disk[0].To
 		if sp.ID == dst.ID {
 			if toDir != "" {
 				sp.SetExpanded(toDir, true)
 			}
 			a.movedAfterRelocate(sp, rel, to)
 		} else {
-			_ = history.Forget(a.historyRoot(sp), rel)
-			a.state.MovedAcross(sp.ID, rel, dst.ID, to)
-			a.followCopied(sp.ID, rel, dst.ID, to)
-			a.followOpen(sp.ID, rel, dst.ID, to)
-			a.followSplitPaths(sp.ID, rel, dst.ID, to)
+			_, cleanupErr := a.movedAcross(sp, rel, dst, went)
 			if toDir != "" {
 				dst.SetExpanded(toDir, true)
 			}
@@ -1650,6 +1638,10 @@ func (a *App) ctlDocOrganize(raw []byte) (any, error) {
 			a.invalidateConflictsCache()
 			_ = a.saveStateStrict()
 			a.refreshTree()
+			a.followDatabases(sp, dst, dst.Root, went.disk)
+			if cleanupErr != nil {
+				return nil, fmt.Errorf("copied to %q but could not trash the original: %w", to, cleanupErr)
+			}
 		}
 		return map[string]any{
 			"fromSpace": sp.Name,

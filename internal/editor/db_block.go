@@ -23,8 +23,11 @@ const (
 	dbMaxInlineH     = float32(760)
 	dbMargin         = float32(14)
 
-	dbViewOpenPrefix = "<!-- arcmd-db:view"
-	dbViewCloseTag   = "<!-- /arcmd-db:view -->"
+	dbViewOpenPrefix = "<!-- " + DatabaseEmbedMark
+	dbViewCloseTag   = "<!-- /" + DatabaseEmbedMark + " -->"
+
+	// DatabaseEmbedMark is in the source of every page that shows a database.
+	DatabaseEmbedMark = "arcmd-db:view"
 )
 
 // DatabaseEmbedSpec describes an amphibious database Linked View embedded in Markdown.

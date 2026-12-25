@@ -473,78 +473,6 @@ func (a *App) flushCachedDatabaseMarkdown(sp *space.Space, store *database.Store
 
 var errChangedElsewhere = errors.New("the database was changed elsewhere")
 
-func (a *App) followDatabaseRecordMove(sp *space.Space, from, to string) {
-	if sp == nil || from == to {
-		return
-	}
-	a.invalidatePageDBCache(sp.ID)
-
-	if vault.IsDatabase(from) && vault.IsDatabase(to) {
-		oldDir := strings.TrimSuffix(from, vault.ExtDatabase)
-		newDir := strings.TrimSuffix(to, vault.ExtDatabase)
-		movedDir := ""
-		if oldDir != "" && newDir != "" && oldDir != newDir {
-			if fullOld, err := resolveFile(sp, oldDir); err == nil {
-				if info, serr := os.Stat(fullOld); serr == nil && info.IsDir() {
-					if fullNew, nerr := resolveFile(sp, newDir); nerr == nil {
-						if _, existErr := os.Stat(fullNew); errors.Is(existErr, fs.ErrNotExist) {
-							a.releasePDFHandles(sp, oldDir)
-							var mvErr error
-							if parentDir(oldDir) == parentDir(newDir) {
-								movedDir, mvErr = vault.Rename(sp.Root, oldDir, path.Base(newDir))
-							} else {
-								movedDir, mvErr = vault.Move(sp.Root, oldDir, parentDir(newDir))
-							}
-							if mvErr != nil || movedDir == "" {
-								movedDir = ""
-								a.reopenResidentPDFs(sp, oldDir)
-							}
-						}
-					}
-				}
-			}
-		}
-		for _, res := range a.residentDocuments() {
-			if res != nil && res.space == sp && res.isDatabase() && res.rel == to {
-				db := res.dbView.Store.Database()
-				oldTitle := vault.Title(from)
-				newTitle := vault.Title(to)
-				if db != nil && db.Title == oldTitle && newTitle != "" && newTitle != db.Title {
-					_ = res.dbView.Store.SetTitle(newTitle)
-				}
-				spaceRoot, dbRel := databaseSpaceRoot(sp, to)
-				fresh := database.NewStore(spaceRoot, dbRel, res.dbView.Store.Database())
-				_, _ = fresh.Refresh(a.liveDocsForSpace(sp))
-				res.dbView.Store = fresh
-				res.dbDirtySnapshot = true
-			}
-		}
-		if movedDir != "" {
-			// The records moved with their folder as in any other: wherever they
-			// are open, and with their versions and comments. This comes after
-			// the new store, as the old one finds no records any more.
-			a.moved(sp, oldDir, movedDir)
-		}
-		return
-	}
-
-	for _, res := range a.residentDocuments() {
-		if res != nil && res.space == sp && res.loadErr == nil && res.isDatabase() {
-			res.dbView.Store.RenameRecordPath(from, to)
-			if within(res.rel, to) {
-				// The database is in the folder that moved, with its records.
-				spaceRoot, dbRel := databaseSpaceRoot(sp, res.rel)
-				res.dbView.Store = database.NewStore(spaceRoot, dbRel, res.dbView.Store.Database())
-			}
-			_, _ = res.dbView.Store.Refresh(a.liveDocsForSpace(sp))
-			res.dbDirtySnapshot = true
-		}
-	}
-	if a.dbPeek.open && a.dbPeek.dbDoc != nil && a.dbPeek.dbDoc.space == sp && under(a.dbPeek.recordID, from) {
-		a.dbPeek.recordID = to + a.dbPeek.recordID[len(from):]
-	}
-}
-
 func (a *App) renameDatabaseTitle(sp *space.Space, dbDoc *document, newTitle string) error {
 	name := strings.TrimSpace(newTitle)
 	if name == "" || sp == nil || sp.IsExternal() || dbDoc == nil || !dbDoc.isDatabase() {
@@ -576,6 +504,9 @@ func (a *App) renameDatabaseTitle(sp *space.Space, dbDoc *document, newTitle str
 		a.moved(sp, rel, to)
 		if vault.IsDocument(rel) {
 			a.relinkDoc(sp, rel, to, sources)
+		}
+		if d := a.residentDocument(sp.ID, to); d != nil {
+			dbDoc = d // another program may have written it
 		}
 	}
 	finalTitle := vault.Title(dbDoc.rel)
@@ -2053,38 +1984,17 @@ func (a *App) resolveDatabaseRef(d *document, target string) (*space.Space, stri
 		return nil, "", false
 	}
 	sp := d.space
-	clean := path.Clean(strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(target)), "/"))
-	if clean == "" || clean == "." {
+	rel, _, ok := findEmbedded(d.rel, target, func(rel string) bool {
+		info := statBelow(sp.Root, rel)
+		return info != nil && !info.IsDir()
+	}, func() []database.SpaceDBInfo {
+		infos, _ := database.ListSpaceDatabases(sp.Root)
+		return infos
+	})
+	if !ok {
 		return nil, "", false
 	}
-	var cands []string
-	if dir := path.Dir(filepath.ToSlash(d.rel)); dir != "" && dir != "." {
-		relCand := path.Clean(path.Join(dir, clean))
-		if filepath.IsLocal(filepath.FromSlash(relCand)) {
-			cands = append(cands, relCand)
-		}
-	}
-	if filepath.IsLocal(filepath.FromSlash(clean)) {
-		cands = append(cands, clean)
-	}
-	for _, cand := range cands {
-		if !vault.IsDatabase(cand) {
-			continue
-		}
-		if full, err := resolveFile(sp, cand); err == nil {
-			if st, serr := os.Stat(full); serr == nil && !st.IsDir() {
-				return sp, cand, true
-			}
-		}
-	}
-	if infos, err := database.ListSpaceDatabases(sp.Root); err == nil {
-		for _, info := range infos {
-			if info.ID == target || info.Title == target || info.RelPath == clean || strings.TrimSuffix(info.RelPath, vault.ExtDatabase) == clean {
-				return sp, info.RelPath, true
-			}
-		}
-	}
-	return nil, "", false
+	return sp, rel, true
 }
 
 func (a *App) loadDatabaseFor(d *document, target string) (*database.Store, dbview.Options, uint64, error) {

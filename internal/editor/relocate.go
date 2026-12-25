@@ -1,5 +1,7 @@
 package editor
 
+import "github.com/egoist/mygo/ui"
+
 // RelocateImages keeps compositions and undo history attached to the same
 // pictures after the host moves a document. No user edit is introduced.
 func (e *Editor) RelocateImages(urls map[string]string) {
@@ -54,4 +56,38 @@ func (e *Editor) RelocateLinks(urls map[string]string) {
 		e.leafComp.committedDoc = nil
 	}
 	e.sync()
+}
+
+// RelocateRaw keeps compositions and undo history attached to the same files
+// after the host moves what raw blocks and the front matter name. No user edit
+// is introduced.
+func (e *Editor) RelocateRaw(raw, frontmatter func(string) string) bool {
+	leafStart := func() int {
+		if e.leafComp == nil {
+			return 0
+		}
+		leaf, _ := e.Engine.LeafByID(e.leafComp.state.BlockID)
+		return leaf.Start
+	}
+	caret, start := e.Engine.Caret, leafStart()
+	if !e.Engine.RelocateRaw(raw, frontmatter) {
+		return false
+	}
+	if e.mark != nil {
+		by := e.Engine.Caret - caret
+		e.mark = &ui.TextInputRange{Start: e.mark.Start + by, End: e.mark.End + by}
+	}
+	if e.composition != nil {
+		e.composition.RelocateRaw(raw, frontmatter)
+	}
+	if e.leafComp != nil {
+		by := leafStart() - start
+		e.leafComp.state.Anchor += by
+		e.leafComp.state.Caret += by
+		e.leafComp.committedDoc = nil
+	}
+	clear(e.databaseSnapshots)
+	e.ready = false
+	e.sync()
+	return true
 }

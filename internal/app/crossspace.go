@@ -121,33 +121,20 @@ func (a *App) moveAcross(fromID, rel, toID, dir string) string {
 	if moving != nil {
 		rel = moving.rel
 	}
-	to, copied, err := a.moveWithResources(src, rel, dst, dir)
+	went, err := a.relocateInto(src, rel, dst, dir)
 	if err != nil {
 		a.notify("移动 %s 到「%s」失败。%v", path.Base(rel), dst.Name, err)
 		return ""
 	}
-	if copied {
-		// Another disk: the copy (including comments) is there; the original goes to the trash.
-		if p, err := resolveFile(src, rel); err == nil {
-			if err := a.trashDocOrItem(src, rel, p); err != nil {
-				a.notify("已复制 %s 到「%s」，但未能将原件移到废纸篓。%v", path.Base(rel), dst.Name, err)
-			}
-		}
-	}
-	a.state.MovedAcross(fromID, rel, toID, to)
-	if a.dragGrab.active && a.dragGrab.space == fromID && a.dragGrab.rel == rel {
-		a.dragGrab.space, a.dragGrab.rel = toID, to
-	}
-	if src.IsExternal() {
-		delete(src.ExternalFiles, rel)
+	to := went.disk[0].To
+	// On another disk there are copies now (including comments); the originals go to the trash.
+	follow, err := a.movedAcross(src, rel, dst, went)
+	if err != nil {
+		a.notify("已复制 %s 到「%s」，但未能将原件移到废纸篓。%v", path.Base(rel), dst.Name, err)
 	}
 	if dir != "" {
 		dst.SetExpanded(dir, true)
 	}
-	follow := a.split == nil && a.doc != nil && a.doc.space == src && within(a.doc.rel, rel)
-	a.followOpen(fromID, rel, toID, to)
-	a.followCopied(fromID, rel, toID, to)
-	a.followSplitPaths(fromID, rel, toID, to)
 	a.saveState()
 	if a.doc != nil && a.state.IsFavorite(a.doc.space.ID, a.doc.rel) {
 		follow = false
@@ -158,6 +145,7 @@ func (a *App) moveAcross(fromID, rel, toID, dir string) string {
 	delete(a.pageTrees, fromID)
 	delete(a.pageTrees, toID)
 	a.refreshTree()
+	a.followDatabases(src, dst, dst.Root, went.disk)
 	if follow && a.state.ActiveSpace() != dst {
 		a.followTo(dst)
 	}
