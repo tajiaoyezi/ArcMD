@@ -8,11 +8,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/database"
 	model "github.com/Ciao1019/ArcMD/internal/document"
+	"github.com/Ciao1019/ArcMD/internal/fsutil"
+	"github.com/Ciao1019/ArcMD/internal/history"
 	"github.com/Ciao1019/ArcMD/internal/plugin"
 	"github.com/Ciao1019/ArcMD/internal/whiteboard"
 )
@@ -102,9 +105,9 @@ func TestSaveAndSyncTakeTurns(t *testing.T) {
 				disk, readErr := os.ReadFile(full)
 				if deletes {
 					d.dirtyKnown = false // the whiteboard was changed behind its back
-					unsaved := (d.missing || d.saveErr != nil) && d.dirty()
+					unsaved := d.missing && d.saveErr == nil && d.dirty()
 					if gone := err == nil; gone != unsaved || gone != errors.Is(readErr, fs.ErrNotExist) || gone && trashed != kind.text {
-						t.Fatalf("round %d: deleting %s gave %v, the save %v, and the trash has %.40q", i, rel, err, d.saveErr, trashed)
+						t.Fatalf("round %d: deleting %s gave %v, the save %v, missing=%v, and the trash has %.40q", i, rel, err, d.saveErr, d.missing, trashed)
 					}
 					a.replaceReferences(d, nil)
 					continue
@@ -123,5 +126,92 @@ func TestSaveAndSyncTakeTurns(t *testing.T) {
 				a.replaceReferences(d, nil)
 			}
 		})
+	}
+}
+
+// The user keeps their own side of a conflict with the file while the sync
+// writes there. What it wrote is not lost either.
+func TestKeepingMineTakesOneTurn(t *testing.T) {
+	d := newDiskDemo(t)
+	const cloud = "# 周会纪要\n\n云端刚写的。\n"
+	rel, full, root := d.a.doc.rel, d.a.doc.fullPath(), d.a.historyRoot(d.a.state.ActiveSpace())
+	before, err := history.List(root, rel)
+	d.must(err)
+	began, synced := make(chan struct{}), make(chan error, 1)
+	go func() {
+		defer fsutil.Exclusive()()
+		close(began)
+		for range 200 { // until a copy of the file is kept, unless that waits for its turn
+			if now, _ := history.List(root, rel); len(now) > len(before) {
+				break
+			}
+		}
+		synced <- os.WriteFile(full, []byte(cloud), 0o644)
+	}()
+	<-began
+	d.a.keepMine()
+	d.must(<-synced)
+	if got := d.read(rel); got == cloud || d.kept(rel, cloud) != 1 {
+		t.Fatalf("%d versions have what the sync wrote, and the file holds %q", d.kept(rel, cloud), got)
+	}
+	fsutil.Exclusive()() // the turn is over
+}
+
+// A file goes to the trash while its document is saved at once. That says what
+// a save says later, when the file is gone.
+func TestSaveOfAFileOnItsWayToTheTrash(t *testing.T) {
+	a, tt := newTestApp(t)
+	for name, source := range map[string]bool{"rich": false, "source": true} {
+		d := a.doc
+		if d.source != source {
+			a.toggleSource()
+		}
+		d.ed.SetSelection(0, 0)
+		d.ed.ReplaceText(nil, "Mine ")
+		if source {
+			d.preview = "# Mine\n"
+		}
+		stay := fsutil.Leave(d.fullPath())
+		if err := d.write(false); !errors.Is(err, errMissing) || !d.missing || d.saveErr != nil || !d.dirty() {
+			t.Fatalf("%s: %v, missing=%v, saveErr=%v, dirty=%v", name, err, d.missing, d.saveErr, d.dirty())
+		}
+		a.keepMine() // which is still too early
+		if !d.missing || !d.dirty() {
+			t.Fatalf("%s: missing=%v, dirty=%v", name, d.missing, d.dirty())
+		}
+		stay()
+		a.checkDisk()
+		if d.missing || !a.flush() || d.dirty() || d.saveErr != nil {
+			t.Fatalf("%s: missing=%v, dirty=%v, saveErr=%v", name, d.missing, d.dirty(), d.saveErr)
+		}
+		tt.Frame()
+	}
+}
+
+// The user types while the sync moves the file to the trash, and then that
+// fails.
+func TestSaveOfAFileThatStayed(t *testing.T) {
+	a, tt, dav := setupSyncedWebDAVApp(t)
+	p := a.findInstalledPlugin(cloudSyncPluginID)
+	a.runPluginCommand(p, "sync-now", nil, false)
+	tt.Frame()
+	dav.mu.Lock()
+	delete(dav.files, "/dav/ArcMD/Personal/Welcome.md")
+	dav.mu.Unlock()
+	d := a.doc
+	var saved error
+	a.trashFile = func(string) error {
+		d.ed.SetSelection(0, 0)
+		d.ed.ReplaceText(nil, "Mine ")
+		saved = d.write(false)
+		return errors.New("the trash is full")
+	}
+	a.runPluginCommand(p, "sync-now", nil, false)
+	tt.Frame()
+	if !errors.Is(saved, errMissing) {
+		t.Fatalf("saving gave %v", saved)
+	}
+	if d.missing || !a.flush() || !strings.Contains(d.diskText, "Mine ") {
+		t.Fatalf("missing=%v, saveErr=%v, the file holds %q", d.missing, d.saveErr, d.diskText)
 	}
 }

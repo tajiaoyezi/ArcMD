@@ -272,7 +272,7 @@ func TestConflictAfterARenameInCase(t *testing.T) {
 		} else {
 			want = "one\nlocal and remote\n"
 			writeTestFile(t, b, "Doc.md", want)
-			left, err = MarkConflictResolved(b, "Doc.md")
+			left, err = MarkConflictResolved(b, "doc.md") // the caller may not know yet
 		}
 		if err != nil || len(left) != 0 {
 			t.Fatalf("still to decide: %+v, %v", left, err)

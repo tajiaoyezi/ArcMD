@@ -245,6 +245,16 @@ func remoteName(repo *git.Repository) string {
 	return names[0]
 }
 
+// findRemote returns the remote called name. The configuration can also have
+// one without an address, which is as good as none.
+func findRemote(repo *git.Repository, name string) (*git.Remote, error) {
+	remote, err := repo.Remote(name)
+	if err == nil && len(remote.Config().URLs) == 0 {
+		return nil, git.ErrRemoteNotFound
+	}
+	return remote, err
+}
+
 // newestCommits returns the newest limit commits reachable from tips, oldest
 // first, and more if head is an older one.
 func newestCommits(repo *git.Repository, tips []plumbing.Hash, head plumbing.Hash, limit int) []*object.Commit {

@@ -33,8 +33,8 @@ func TestMarksOf(t *testing.T) {
 		"~~~",                  // code
 		"````",                 // 4 closes, being longer
 		"> - ~~~",              // 5 opens in a quote and a list
-		"> ```",                // code
-		"> ~~~",                // 7 closes
+		">   ```",              // code
+		">   ~~~",              // 7 closes
 		"1. ```a`b",            // no fence: a backtick follows
 		"$$",                   // 9 opens
 		"x $$",                 // 10 closes
@@ -82,6 +82,94 @@ func TestMarksOf(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+}
+
+// What holds lines ends where the editor has its end.
+func TestMarksInQuotesAndLists(t *testing.T) {
+	for _, c := range []struct{ name, text, want string }{
+		{"a sample of a quote", "```\n> ```\ntext\n```", "0 ``` 3 /```"},
+		{"a sample that stands in", "```\n    ```\n   ```", "0 ``` 2 /```"},
+		{"in an item", "- a\n  ```\n      ```\n     ```", "1 ``` 3 /```"},
+		{"in an item of an item", "1. a\n   - b\n\n     ```\n     x\n     ```", "3 ``` 5 /```"},
+		{"with a tab", "- a\n\n\t```\n\tx\n\t```", "2 ``` 4 /```"},
+		{"code by its indentation", "a\n\n    ```\n\nb\n    ```\n```", "6 ```"},
+		{"to the end of a quote", "> ```\n> x\n\n```", "0 ``` 2 /``` 3 ```"},
+		{"to the end of an item", "- ```\n  x\n- b\n\n  ~~~\nc", "0 ``` 2 /``` 4 ~~~ 5 /~~~"},
+		{"below a paragraph of a quote", "> a\nb\n> ```\n> x\n> ```", "2 ``` 4 /```"},
+		{"a number in a paragraph", "a\n2. ```\nb\n1. ```\n   ```", "3 ``` 4 /```"},
+		{"a comment in a quote", "> <!-- a\n\n<div>", "0 <!-- 1 /<!-- 2 div"},
+		{"a formula", "$$ x\n$$\n\n$$ x $$\n\n$$x$$ is\n\n> $$\n> - x\n> y $$", "0 $$ 1 /$$ 7 $$ 9 /$$"},
+		{"text of a file", "<pre>\n\n```\n</pre>\n```", "0 <pre> 3 /<pre> 4 ```"},
+		{"a footnote", "[^1]: a\n\n    ```\n    x\n    ```\n\nb", "2 ``` 4 /```"},
+	} {
+		var got []string
+		for _, m := range marksOf(lines(c.text)) {
+			got = append(got, fmt.Sprint(m.line, map[bool]string{true: " ", false: " /"}[m.open], m.kind))
+		}
+		if strings.Join(got, " ") != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// One side adds code about Markdown, whose fences are none of the document. All
+// others keep their roles, and what the other one changes is taken.
+func TestCodeAboutMarkdown(t *testing.T) {
+	base := "# 写法\n\n第一段。\n\n```\nnpm install\n```\n\n第二段。\n\n```\nnpm start\n```\n\n第三段。\n"
+	for _, sample := range []string{"> ```\n> code", "    ```\n    code", "- a\n\n      ```"} {
+		added := func(text string) string {
+			return strings.Replace(text, "第一段。", "```md\n"+sample+"\n```\n\n第一段。", 1)
+		}
+		for _, change := range [][2]string{{"npm start", "npm run dev"}, {"第二段。\n\n", ""}, {"第二段。", "```\nyarn\n```"}} {
+			local, remote := added(base), strings.Replace(base, change[0], change[1], 1)
+			for _, sides := range [][2]string{{local, remote}, {remote, local}} {
+				s := NewSession(base, sides[0], sides[1])
+				s.ApplyNonConflicting()
+				if n := s.UnresolvedConflicts(); n != 0 || s.ResultText() != added(remote) {
+					t.Errorf("%q beside %q: %d conflicts in\n%s", sample, change, n, s.ResultText())
+				}
+			}
+		}
+	}
+}
+
+// What one side wrote can end what the other one put around it, or a part of it.
+func TestLinesThatEndWhatHoldsThem(t *testing.T) {
+	const text = "开头。\n\n第一行\n第二行\n第三行\n第四行\n第五行\n\n结尾。\n"
+	const quote = "> 第一行\n> 第二行\n> 第三行\n> 第四行\n> 第五行\n\n结尾。\n"
+	const list = "1. 运行：\n   第一行\n   第二行\n   第三行\n   第四行\n   第五行\n2. 完成。\n"
+	around := func(text, begin, end string) string {
+		first, last := strings.Index(text, "第一行"), strings.Index(text, "第五行")
+		head := strings.LastIndex(text[:first], "\n") + 1
+		return text[:head] + text[head:first] + begin + "\n" + text[head:last+len("第五行\n")] + text[head:first] + end + "\n" + text[last+len("第五行\n"):]
+	}
+	for _, c := range []struct {
+		name, base, begin, end, line string
+		conflicts                    bool
+	}{
+		{"a tag in an element", text, `<div class="box">`, "</div>", "说明 </div> 之后", true},
+		{"a tag in a toggle with empty lines", text, "<details>\n<summary>一</summary>\n", "\n</details>", "说明 </details> 之后", true},
+		{"a comment that goes on", text, "<details>", "</details>", "备注 <!-- 草稿", true},
+		{"a whole comment", text, "<details>", "</details>", "备注 <!-- 草稿 -->", false},
+		{"text in an element", text, `<div class="box">`, "</div>", "第三行，改过", false},
+		{"text in code", text, "```", "```", "第三行，改过", false},
+		{"a fence in code", text, "```", "```", "   ```", true},
+		{"a sample in code", text, "```", "```", "    ```", false},
+		{"the end of a formula", text, "$$", "$$", "x $$", true},
+		{"text out of a quote", quote, "```", "```", "第三行", true},
+		{"another line of a quote", quote, "```", "```", "> 第三行，改过", false},
+		{"another item", list, "```", "```", "2. 启动：", true},
+		{"another line of an item", list, "```", "```", "   第三行，改过", false},
+	} {
+		local := around(c.base, c.begin, c.end)
+		at := strings.LastIndex(c.base[:strings.Index(c.base, "第三行")], "\n") + 1
+		remote := c.base[:at] + c.line + c.base[at+strings.Index(c.base[at:], "\n"):]
+		for _, sides := range [][2]string{{local, remote}, {remote, local}} {
+			if n := NewSession(c.base, sides[0], sides[1]).UnresolvedConflicts(); n > 0 != c.conflicts {
+				t.Errorf("%s: %d conflicts\nlocal:\n%s\nremote:\n%s", c.name, n, sides[0], sides[1])
+			}
+		}
 	}
 }
 
@@ -303,6 +391,54 @@ func TestRandomPairsStayWhole(t *testing.T) {
 			}
 			if uneven := unevenMarks(strings.Join(text, "\n")); uneven != nil {
 				t.Fatalf("round %d: %q after undoing a tie\nbase:\n%s\nlocal:\n%s\nremote:\n%s\nmerged:\n%s", round, uneven, base, local, remote, strings.Join(text, "\n"))
+			}
+		}
+	}
+}
+
+// Whatever each side writes, and whichever one the conflicts are decided for,
+// every line is what it is on the side it comes from: text, code or a tag.
+func TestRandomLinesStayWhatTheyAre(t *testing.T) {
+	blocks := []string{
+		"甲\n乙\n丙", "```\n甲\n乙\n```", "> ```\n> 甲\n> 乙\n> ```", "- 甲\n  ```\n  乙\n  ```\n- 丙", "1. 甲\n   乙\n   丙\n2. 丁",
+		"<details>\n\n甲\n\n乙\n\n</details>", "<div>\n甲\n乙\n</div>", "$$\n甲\n乙\n$$", "````md\n```\n甲\n> ```\n````",
+	}
+	others := []string{"```", "    ```", "  ```", "> ```", "x $$", "$$", "甲 </div> 乙", "甲 <!-- 乙", "-->", "<div>", "</details>", "- 甲", "2. 甲", "> 甲", "  甲", "甲", ""}
+	around := [][2]string{{"```", "```"}, {"<div>", "</div>"}, {"<details>", "</details>"}, {"<!--", "-->"}, {"$$", "$$"}, {"<pre>", "</pre>"}, {"  ```", "  ```"}, {"> ```", "> ```"}}
+	rng := rand.New(rand.NewSource(11))
+	edit := func(lines []string) string {
+		out := slices.Clone(lines)
+		for range 1 + rng.Intn(3) {
+			i := rng.Intn(len(out) + 1)
+			j := min(len(out), i+rng.Intn(4))
+			if rng.Intn(2) == 0 {
+				pair := around[rng.Intn(len(around))]
+				out = slices.Insert(slices.Insert(out, j, pair[1]), i, pair[0])
+			} else {
+				out = slices.Replace(out, i, min(j, i+1), others[rng.Intn(len(others))])
+			}
+		}
+		return JoinLines(out, true)
+	}
+	for round := range 20000 {
+		var base []string
+		for range 1 + rng.Intn(3) {
+			base = append(base, append(lines(blocks[rng.Intn(len(blocks))]), "")...)
+		}
+		s := NewSession(JoinLines(base, true), edit(base), edit(base))
+		for side := range 2 {
+			var read, merged [2]reader // of the sides, and of what comes out
+			for _, ch := range s.Chunks {
+				sides := [2][]string{ch.LeftLines, ch.RightLines}
+				marks := [2][]mark{read[0].read(sides[0]), read[1].read(sides[1])}
+				from := side
+				if ch.Kind == ChunkLeftOnly || ch.Kind == ChunkRightOnly {
+					from = map[ChunkKind]int{ChunkLeftOnly: 0, ChunkRightOnly: 1}[ch.Kind]
+				}
+				got := merged[side].read(sides[from])
+				if !slices.Equal(got, marks[from]) && !(slices.Equal(sides[0], sides[1]) && slices.Equal(got, marks[1-from])) {
+					t.Fatalf("round %d: %q has %v and not %v, base %q: %+v", round, sides[from], got, marks[from], base, s.Chunks)
+				}
 			}
 		}
 	}

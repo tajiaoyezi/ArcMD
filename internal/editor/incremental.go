@@ -87,7 +87,7 @@ func (e *Editor) relayoutText(o Options) bool {
 			at = sort.Search(len(e.outline), func(j int) bool { return e.outline[j].y >= old.rect.Y })
 			e.outline = slices.Insert(e.outline, at, outlineItem{b.ID, text, b.Level, old.rect.Y, 0})
 			for k := range e.laidSlots {
-				if e.laidSlots[k].outStart >= at {
+				if e.laidSlots[k].y > old.rect.Y {
 					e.laidSlots[k].outStart++
 				}
 			}

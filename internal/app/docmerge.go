@@ -306,10 +306,15 @@ func (m *docMerge) document() (*space.Space, string) {
 
 // followMerges has the merges go with what moved from one name to another. A
 // pull and the cloud still know a document by its old name, so that something
-// else is left to decide about it, or nothing.
+// else is left to decide about it, or nothing: unless the disk ignores case,
+// and only that changed.
 func (a *App) followMerges(fromID, from, toID, to string) {
 	sp := a.state.Get(toID)
-	if len(a.merges) == 0 || sp == nil || fromID == toID && from == to {
+	if sp == nil || fromID == toID && from == to {
+		return
+	}
+	a.gitNameConflicts(sp)
+	if len(a.merges) == 0 {
 		return
 	}
 	goes := func(p *place) bool {
@@ -322,9 +327,12 @@ func (a *App) followMerges(fromID, from, toID, to string) {
 	for _, m := range a.merges {
 		own := m.own()
 		goes(&m.onto)
+		if m.source == mergeCloud {
+			m.cloud = m.cloud.on(m.space)
+		}
 		switch {
 		case !goes(&m.doc):
-		case m.source == mergeDisk:
+		case m.source == mergeDisk, m.space == sp && vault.Spelling(sp.Root, m.rel) == m.doc.rel:
 			m.space, m.rel = sp, m.doc.rel
 			if m.files != nil {
 				m.files.space, m.files.rel = m.space, m.rel
@@ -486,6 +494,9 @@ func (a *App) settleOn(d *document) {
 
 // openConflict opens the file of c and has the user settle it.
 func (a *App) openConflict(c conflict) {
+	if c.source != mergeDisk { // its name may have changed in case since
+		c.rel, c.cloud = vault.Spelling(c.space.Root, c.rel), c.cloud.on(c.space)
+	}
 	switch {
 	case inSpace(c.space, c.rel):
 		if vault.IsDocument(c.rel) {
@@ -1399,7 +1410,7 @@ func (m *docMerge) outdated() bool {
 		m.gone(true)
 		return true
 	}
-	if d := a.residentDocument(m.space.ID, m.rel); d != nil && d.conflict && m.source != mergeDisk {
+	if d := a.residentDocument(m.space.ID, m.rel); d != nil && (d.missing || d.conflict && m.source != mergeDisk) {
 		a.modelChanged()
 		return true // the strip of the document tells what happened
 	}
@@ -1610,14 +1621,13 @@ func (a *App) tellSettled() {
 	settled := a.settledUntold
 	a.settledUntold = nil
 	for _, cf := range settled {
-		if slices.ContainsFunc(a.loadPersistedConflicts(), func(it persistedConflict) bool {
-			return it.SpaceID == cf.SpaceID && it.Path == cf.Path && !it.sameAs(cf)
-		}) {
-			continue // the cloud has another version by now
+		left := a.recordedConflicts()
+		if !slices.ContainsFunc(left, cf.sameAs) {
+			continue // the sync has settled it too, or the cloud has another version by now
 		}
-		a.removePersistedConflict(cf.SpaceID, cf.Path)
+		a.savePersistedConflicts(slices.DeleteFunc(left, cf.sameAs))
 		if cf.remoteKnown() {
-			markBaselineResolvedAgainstRemote(a.cloudSyncStateDir(), cf.SpaceID, cf.Path, cf.RemoteSize, cf.RemoteETag, cf.RemoteModUnix)
+			markBaselineResolvedAgainstRemote(a.cloudSyncStateDir(), cf.SpaceID, cf.names()[0], cf.RemoteSize, cf.RemoteETag, cf.RemoteModUnix)
 		}
 	}
 }

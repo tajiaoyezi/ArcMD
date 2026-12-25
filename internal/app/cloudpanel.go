@@ -740,7 +740,10 @@ func (r *cloudRoot) read(ctx context.Context) cloudSpace {
 		out.places[conflictID{mergeDisk, place{r.ID, rel}}] = placesIn(rel, texts, 1)
 	}
 	decide := func(cf persistedConflict) {
-		waits[cf.Path], waits[cf.ConflictCopyPath] = true, true
+		known := cf.names()
+		for _, name := range []string{cf.Path, cf.ConflictCopyPath, known[0], known[1]} {
+			waits[name] = true
+		}
 		id := conflictID{mergeCloud, place{r.ID, cf.Path}}
 		if _, counted := out.places[id]; !counted && !cf.whole() {
 			out.places[id] = placesIn(cf.Path, r.texts(cf))
@@ -1101,7 +1104,7 @@ func (a *App) syncedConflicts() []persistedConflict {
 				for _, cf := range was {
 					if rel, ok := copiedFrom(sp, cf.ConflictCopyPath); ok {
 						cf.Path = rel
-						known.copies = append(known.copies, cf)
+						known.copies = append(known.copies, cf.on(sp))
 					}
 				}
 				p.spaces[sp.ID] = known

@@ -625,6 +625,23 @@ func TestCompareCode(t *testing.T) {
 	long[59] = "line sixty"
 	wantCompared(t, compareMarkdown(old, "```\n"+strings.Join(long, "\n")+"\n```\n"),
 		"code", "  0  ⋯", "  57  line 57", "  58  line 58", "  59  line 59", "  60- line [-60-]", "  60+ line [+sixty+]", "  61  line 61", "  62  line 62", "  63  line 63", "  0  ⋯")
+	// All of them show when none has changed, for there is no other way to see
+	// them.
+	for name, change := range map[string]func(b *document.Block){
+		"Go → Rust": func(b *document.Block) { b.Language = "rust" },
+		"增加缩进":      func(b *document.Block) { b.Indent++ },
+	} {
+		before, after := document.New(), document.New()
+		before.Blocks[0] = document.NewBlock("code", strings.Join(long[:longCode+1], "\n"))
+		before.Blocks[0].Language = "go"
+		after.Blocks[0] = before.Blocks[0].Clone()
+		change(after.Blocks[0])
+		want := []string{"code"}
+		for i, line := range long[:longCode+1] {
+			want = append(want, fmt.Sprintf("  %d  %s", i+1, line))
+		}
+		wantCompared(t, Compare(before, after, CompareOptions{}), append(want, "note "+name)...)
+	}
 }
 
 func TestComparePairs(t *testing.T) {
@@ -1104,6 +1121,21 @@ func TestAlignLongInputs(t *testing.T) {
 	for _, p := range align(a, b) {
 		if a[p[0]] != b[p[1]] {
 			t.Fatalf("pair %v", p)
+		}
+	}
+}
+
+// The YAML of the page stands above its title, which is no heading to list all
+// the same.
+func TestOutlineOfAComparedPageWithYAML(t *testing.T) {
+	const old, now = "---\ntags: a\n---\n\n# 标题\n\n正文\n", "---\ntags: b\n---\n\n# 标题\n\n正文\n"
+	for _, more := range []string{"", "\n## 小节\n"} {
+		c := compareMarkdown(old+more, now+more)
+		if c.Doc.Blocks[0].ID != comparedYAML {
+			t.Fatalf("setup: the page begins with %q", c.Doc.Blocks[0].ID)
+		}
+		if e := FromDocument(c.Doc); e.hasHeadings() != (more != "") {
+			t.Errorf("with %q more, there are headings to list: %v", more, e.hasHeadings())
 		}
 	}
 }

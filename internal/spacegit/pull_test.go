@@ -178,9 +178,6 @@ func TestUpstreamOfAnotherName(t *testing.T) {
 	if tl := timeline(t, b, 0); tl.Published || tl.Ahead != 1 || tl.Behind != 1 {
 		t.Fatalf("timeline: published %v, ahead %d, behind %d", tl.Published, tl.Ahead, tl.Behind)
 	}
-	if st, err := Status(b); err != nil || st.Ahead != 1 || st.Behind != 1 {
-		t.Fatalf("status: ahead %d, behind %d, %v", st.Ahead, st.Behind, err)
-	}
 	if moved, err := RemoteMoved(t.Context(), b, RemoteConfig{}); err != nil || moved {
 		t.Fatalf("moved: %v, %v", moved, err)
 	}

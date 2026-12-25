@@ -626,19 +626,23 @@ func (e *Editor) paintCodeLineChanges(p *ui.Painter, bounds ui.Rect, d decoratio
 	visBot := e.Scroll.Y() + e.viewport + 40
 	cs := e.page.Changes
 
-	first := 0
+	first, end := 0, len(starts)
 	if compact || clip {
-		top := visTop - r.y
+		top, bottom := visTop-r.y, visBot-r.y
 		if compact {
-			top = scrollY - 24
+			top, bottom = scrollY-24, scrollY+viewH+24
 		}
 		first = sort.Search(len(starts), func(li int) bool {
 			_, botY, _ := codeLogicalLineSpan(r, starts, li, lineH)
 			return botY >= top
 		})
+		end = sort.Search(len(starts), func(li int) bool {
+			topY, _, _ := codeLogicalLineSpan(r, starts, li, lineH)
+			return topY > bottom
+		})
 	}
 	drawLines := func() {
-		for li := first; li < len(starts); li++ {
+		for li := first; li < end; li++ {
 			kind, marked := e.codeLineKind(d.id, li)
 			if !marked {
 				continue
@@ -646,21 +650,6 @@ func (e *Editor) paintCodeLineChanges(p *ui.Painter, bounds ui.Rect, d decoratio
 			topY, botY, firstH := codeLogicalLineSpan(r, starts, li, lineH)
 			lineY := r.y + topY - scrollY
 			h := botY - topY
-			if compact {
-				if topY > scrollY+viewH+24 {
-					break
-				}
-				if botY < scrollY-24 {
-					continue
-				}
-			} else if clip {
-				if lineY > visBot {
-					break
-				}
-				if lineY+h < visTop {
-					continue
-				}
-			}
 			fill, ok := e.changeBlockFillColor(kind, alpha*progress)
 			if ok {
 				rowW := max(0, d.rect.W-2) * progress
@@ -1243,9 +1232,8 @@ func sanitizeSlotHeight(h float32) float32 {
 func (e *Editor) setSlots(slots []Slot) {
 	if len(slots) == 0 {
 		e.slots = nil
-		if e.slotBuilds != nil {
-			clear(e.slotBuilds)
-		}
+		clear(e.slotBuilds)
+		clear(e.slotFit)
 		return
 	}
 	seen := make(map[string]bool, len(slots))

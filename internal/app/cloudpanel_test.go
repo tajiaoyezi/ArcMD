@@ -1043,6 +1043,43 @@ func TestCloudConflictInAPicture(t *testing.T) {
 	}
 }
 
+// TestCloudConflictRenamedInCase has the folder of a document that waits get its
+// name in another case, for which many disks do not care. The sync that recorded
+// it still calls it by the old name, which is no file that went.
+func TestCloudConflictRenamedInCase(t *testing.T) {
+	const copied = "Journal/周会纪要 (冲突副本 2026-10-15 1001).md"
+	for _, copy := range []bool{false, true} {
+		t.Run(fmt.Sprint("copy ", copy), func(t *testing.T) {
+			d := newCloudDemo(t)
+			if _, err := os.Stat(filepath.Join(d.root, "JOURNAL")); err != nil {
+				t.Skip("this disk has both")
+			}
+			if copy {
+				d.write(copied, mergeDemoMinutes[2])
+				d.a.refreshTree()
+			} else {
+				d.conflicts(gitDemoMinutes)
+				d.sync()
+			}
+			d.show()
+			d.has("需要你决定")
+			d.a.closeCloudPanel()
+			d.moves("Journal", "journal")
+			waits := d.a.syncedConflicts()
+			if len(waits) != 1 || waits[0].Path != strings.ToLower(gitDemoMinutes) || copy && waits[0].ConflictCopyPath != strings.ToLower(copied) {
+				t.Fatalf("waiting are %+v", waits)
+			}
+			d.show()
+			d.has("需要你决定")
+			for _, f := range d.a.cloudRows(d.here()) {
+				if !copy && strings.Contains(f.path, "周会纪要") {
+					t.Errorf("%q is listed as %v", f.path, f.status)
+				}
+			}
+		})
+	}
+}
+
 // TestCloudConflictInAPictureOfAnotherSpace has the user settle one from the
 // space they are in.
 func TestCloudConflictInAPictureOfAnotherSpace(t *testing.T) {

@@ -630,8 +630,12 @@ func compareLines(old, new []string) []comparedLine {
 	return out
 }
 
-// nearLines tells which lines are within context lines of a change.
+// nearLines tells which lines are within context lines of a change, or that
+// all are when none has changed.
 func nearLines(lines []comparedLine, context int) []bool {
+	if !slices.ContainsFunc(lines, func(l comparedLine) bool { return l.kind != unitSame }) {
+		return slices.Repeat([]bool{true}, len(lines))
+	}
 	near := make([]bool, len(lines))
 	for i, l := range lines {
 		if l.kind == unitSame {
@@ -688,11 +692,6 @@ func pageOfLines(lines []comparedLine, name string, o CompareOptions) *Compariso
 	c.out.again = func(o CompareOptions) *Comparison { return pageOfLines(lines, name, o) }
 	c.out.Doc.Blocks = nil
 	near := nearLines(lines, 1)
-	if !slices.Contains(near, true) {
-		for i := range near {
-			near[i] = true
-		}
-	}
 	card := func(from, to int) {
 		b := &document.Block{ID: "l" + strconv.Itoa(from), Kind: "code", Language: FileLanguage(name)}
 		c.codeText(b, lines[from:to])

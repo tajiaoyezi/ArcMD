@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/config"
+	format "github.com/go-git/go-git/v5/plumbing/format/config"
 	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
@@ -50,9 +51,27 @@ func TestFiltersAreRefused(t *testing.T) {
 		"committed": func(root string) {
 			byAnother(t, root, map[string]string{".gitattributes": "[attr]big filter=lfs\n*.psd big\n"})
 		},
-		"committed, in a folder": func(root string) { byAnother(t, root, map[string]string{"design/.gitattributes": lfsRule}) },
-		"not shared":             func(root string) { writeTestFile(t, root, ".git/info/attributes", lfsRule) },
-		"another program's":      func(root string) { writeTestFile(t, root, ".gitattributes", "keys/** filter=git-crypt\n") },
+		"committed, in a folder":     func(root string) { byAnother(t, root, map[string]string{"design/.gitattributes": lfsRule}) },
+		"committed, in another case": func(root string) { byAnother(t, root, map[string]string{"design/.GITATTRIBUTES": lfsRule}) },
+		"committed, now empty": func(root string) {
+			byAnother(t, root, map[string]string{".gitattributes": lfsRule})
+			writeTestFile(t, root, ".gitattributes", "")
+		},
+		"committed, now gone": func(root string) {
+			byAnother(t, root, map[string]string{"design/.gitattributes": lfsRule})
+			must(t, os.Remove(filepath.Join(root, "design", ".gitattributes")))
+		},
+		"committed, to be deleted by the next commit": func(root string) {
+			byAnother(t, root, map[string]string{".gitattributes": lfsRule})
+			repo, err := git.PlainOpen(root)
+			must(t, err)
+			wt, err := repo.Worktree()
+			must(t, err)
+			_, err = wt.Remove(".gitattributes")
+			must(t, err)
+		},
+		"not shared":        func(root string) { writeTestFile(t, root, ".git/info/attributes", lfsRule) },
+		"another program's": func(root string) { writeTestFile(t, root, ".gitattributes", "keys/** filter=git-crypt\n") },
 	} {
 		t.Run(where, func(t *testing.T) {
 			t.Parallel()
@@ -156,6 +175,69 @@ func TestFiltersOfAnotherVersion(t *testing.T) {
 			}
 			// The space goes on without it.
 			commitFile(t, b, "doc.md", "still\n", "Still")
+		})
+	}
+}
+
+// The user can tell Git so for all repositories, too. That is about those that
+// have such files.
+func TestFiltersOfTheUser(t *testing.T) {
+	for where, tell := range map[string]func(home, root string){
+		"the usual file": func(home, _ string) { writeTestFile(t, home, ".config/git/attributes", "# Large\n"+lfsRule) },
+		"a file of the user": func(home, _ string) {
+			writeTestFile(t, home, ".gitconfig", "[core]\n\tattributesFile = ~/large\n")
+			writeTestFile(t, home, "large", "[attr]big filter=lfs -text\n/design/** big\n")
+		},
+		"a file of the repository": func(home, root string) {
+			writeTestFile(t, home, "large", "*.PSD filter=lfs\n")
+			must(t, editConfig(root, func(cfg *format.Config) { cfg.Section("core").SetOption("attributesFile", "~/large") }))
+		},
+	} {
+		t.Run(where, func(t *testing.T) {
+			home := gitHome(t)
+			root, other := remotePair(t)
+			first := headOf(t, root)
+			refused := func(what string, err error) {
+				t.Helper()
+				if !errors.Is(err, ErrFilters) {
+					t.Errorf("%s: %v", what, err)
+				}
+			}
+			tell(home, root)
+			commitFile(t, root, "doc.md", "new\n", "No such file")
+			push(t, root)
+
+			writeTestFile(t, root, "design/poster.psd", "a large file")
+			_, err := Status(root)
+			refused("reading a new file", err)
+			_, err = CommitAll(root, "All", "", "", "")
+			refused("committing it", err)
+
+			byAnother(t, root, map[string]string{"design/poster.psd": lfsPointer})
+			writeTestFile(t, root, "design/poster.psd", "a large file")
+			_, err = Status(root)
+			refused("reading", err)
+			_, err = DiscardFile(root, "design/poster.psd", []byte("a large file"))
+			refused("discarding", err)
+			if got := readTestFile(t, root, "design/poster.psd"); got != "a large file" {
+				t.Errorf("the file has %q", got)
+			}
+			_, err = Push(context.Background(), root, RemoteConfig{Name: "origin"})
+			refused("pushing", err)
+			_, _, err = RewindToCommit(root, first)
+			refused("rewinding", err)
+
+			// Another one of the user's, that gets such a file with a version.
+			tell(home, other)
+			repo, err := git.PlainOpen(root)
+			must(t, err)
+			must(t, repo.Push(&git.PushOptions{RemoteName: "origin", RefSpecs: []config.RefSpec{"refs/heads/main:refs/heads/main"}}))
+			_, err = Pull(context.Background(), other, RemoteConfig{Name: "origin"})
+			refused("pulling", err)
+			if _, err := os.Stat(filepath.Join(other, "design")); err == nil {
+				t.Error("there is a file that only stands for one")
+			}
+			commitFile(t, other, "doc.md", "still\n", "Still")
 		})
 	}
 }

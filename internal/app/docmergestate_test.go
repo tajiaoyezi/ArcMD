@@ -2,6 +2,8 @@ package app
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -18,6 +20,7 @@ import (
 	model "github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/history"
+	"github.com/Ciao1019/ArcMD/internal/plugin"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -196,6 +199,39 @@ func TestMergeOfAFileThatWent(t *testing.T) {
 				t.Fatal("expected the merge committed")
 			}
 		})
+	}
+}
+
+// The file is gone when the merge is to be saved, and its document has what was
+// never saved. The user is told before it is there again.
+func TestMergeOfADocumentWhoseFileWent(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes)
+	d.a.prefs.NoAutosave = true
+	d.a.doc.ed.SetSelection(0, 0)
+	d.a.doc.ed.ReplaceText(nil, "新的")
+	d.tap("解决冲突")
+	d.merge().chooseRest(1)
+	settleMerge(d.tt)
+	d.must(os.Remove(filepath.Join(d.root, filepath.FromSlash(gitDemoMinutes)))) // no watch tells
+	d.tap("完成合并")
+	settleGit(d.tt)
+	settleMerge(d.tt)
+	if d.exists(gitDemoMinutes) || d.a.gitPanel.snap.PendingMerge == nil {
+		t.Fatalf("the file is there again: %v, the merge waits: %v", d.exists(gitDemoMinutes), d.a.gitPanel.snap.PendingMerge != nil)
+	}
+	d.has("文件已被移动或删除，这里还有没保存的修改")
+	d.tap("重新保存到原位置")
+	settleGit(d.tt)
+	d.tap("解决冲突")
+	d.has("2 处都决定好了")
+	d.tap("完成合并")
+	settleGit(d.tt)
+	d.noMerge()
+	got := d.read(gitDemoMinutes)
+	for _, want := range []string{"新的周会纪要", mergeDecisionTheirs, mergeTodoTheirs} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected %q in %q", want, got)
+		}
 	}
 }
 
@@ -422,6 +458,50 @@ func TestCloudMergeDuringASync(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The sync on its way may take the merged text to the cloud itself. Then it
+// knows more of the file than the conflict did.
+func TestCloudMergeSentByTheSync(t *testing.T) {
+	m := cloudMerge(t, "Welcome.md")
+	m.click(t, "解决冲突")
+	m.click(t, m.theirs)
+	id, dir := m.a.state.ActiveSpace().ID, m.a.cloudSyncStateDir()
+	sent := persistedBaselineRow{LocalSize: 31, LocalSHA256: "as merged", RemoteSize: 31, RemoteETag: "v3"}
+	runs := 0
+	m.a.pluginsUI.instances[cloudSyncPluginID] = pluginRuns(func() {
+		if runs++; runs > 1 {
+			return
+		}
+		m.open().finish()
+		last, _ := readCloudBaseline(dir, id)
+		last.Files["Welcome.md"] = sent
+		out, err := json.Marshal(last)
+		if err == nil {
+			err = errors.Join(os.WriteFile(filepath.Join(dir, "baseline_"+id+".json"), out, 0o600), os.Remove(filepath.Join(dir, "conflicts.json")))
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	})
+	m.a.runPluginCommand(m.a.findInstalledPlugin(cloudSyncPluginID), "sync-now", nil, true)
+	settleMerge(m.tt)
+	if m.pending() != 0 || m.open() != nil || m.file(t) != mergeRemote {
+		t.Fatalf("setup: %d wait, the file has %q", m.pending(), m.file(t))
+	}
+	if last, _ := readCloudBaseline(dir, id); last.Files["Welcome.md"] != sent {
+		t.Fatalf("the sync knew %+v, and now %+v", sent, last.Files["Welcome.md"])
+	}
+}
+
+// pluginRuns is a plugin of which each command runs fn.
+type pluginRuns func()
+
+func (fn pluginRuns) Close() error { return nil }
+
+func (fn pluginRuns) Invoke(context.Context, plugin.Request) (*plugin.Response, error) {
+	fn()
+	return &plugin.Response{}, nil
 }
 
 // onRequest runs fn before each request with the method goes out.
@@ -1580,51 +1660,69 @@ func TestMergeOfAPictureThatComesTooLate(t *testing.T) {
 }
 
 // A folder is renamed only in case while a document in it waits. On many disks
-// that is still the same file, and it opens once.
+// that is still the same file: it opens once, and stays in conflict. A page that
+// shows keeps what was decided, and the sync hears of it by the name it knows.
 func TestConflictOfADocumentRenamedInCase(t *testing.T) {
 	const renamed = "journal/周会纪要.md"
-	for name, demo := range map[string]func(t *testing.T) *gitDemo{
-		"of a pull": func(t *testing.T) *gitDemo { return newMergeDemo(t, gitDemoMinutes) },
-		"of the cloud's": func(t *testing.T) *gitDemo {
-			return newSyncDemo(t, gitDemoMinutes, mergeDemoMinutes, persistedConflict{})
-		},
+	both := mergedMinutes(mergeDecisionMine, mergeTodoTheirs)
+	for name, c := range map[string]struct {
+		open  func(t *testing.T) *gitDemo
+		start string
+		taps  []string
+		want  string
+	}{
+		"of a pull": {func(t *testing.T) *gitDemo { return newMergeDemo(t, gitDemoMinutes) },
+			"解决冲突", []string{"采用本机", "采用远端"}, both},
+		"of the cloud's": {func(t *testing.T) *gitDemo {
+			return newSyncDemo(t, gitDemoMinutes, mergeDemoMinutes, persistedConflict{RemoteETag: "v2"})
+		}, "解决冲突", []string{"采用本机", "采用云端"}, both},
+		"of a copy": {newCopyDemo, "合并到原文档", []string{"采用云端"}, "十月第四周开始灰度，先覆盖 10%"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			d := demo(t)
-			if _, err := os.Stat(filepath.Join(d.root, "JOURNAL")); err != nil {
-				t.Skip("this disk has both")
-			}
-			c, ok := d.a.conflictOf(d.a.doc)
-			if !ok {
-				t.Fatal("setup: no conflict")
-			}
-			d.moves("Journal", "journal")
-			d.a.openConflict(c) // which still says how the folder was called
-			settleMerge(d.tt)
-			for _, r := range d.a.residentDocuments() {
-				if r.rel == gitDemoMinutes {
-					t.Fatal("it is open twice")
+		for _, begun := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, begun %v", name, begun), func(t *testing.T) {
+				d := c.open(t)
+				if _, err := os.Stat(filepath.Join(d.root, "JOURNAL")); err != nil {
+					t.Skip("this disk has both")
 				}
-			}
-			d.a.refreshGitPanel()
-			settleGit(d.tt)
-			if name != "of a pull" { // the next sync sees both names
-				if _, ok := d.a.conflictOf(d.a.doc); ok || len(d.a.loadPersistedConflicts()) != 0 {
-					t.Fatal("still in conflict")
+				d.a.trashFile = os.Remove
+				waits, ok := d.a.conflictOf(d.a.doc)
+				if !ok {
+					t.Fatal("setup: no conflict")
 				}
-				return
-			}
-			d.tap("解决冲突")
-			d.tap("采用本机")
-			d.tap("采用远端")
-			d.tap("完成合并")
-			settleGit(d.tt)
-			d.noMerge()
-			want := mergedMinutes(mergeDecisionMine, mergeTodoTheirs)
-			if got := d.read(renamed); got != want || d.a.doc.rel != renamed || d.a.gitPanel.snap.PendingMerge != nil {
-				t.Fatalf("%q has %q", d.a.doc.rel, got)
-			}
-		})
+				taps := append([]string{c.start}, c.taps...)
+				if begun {
+					for ; len(taps) > 1; taps = taps[1:] {
+						d.tap(taps[0])
+					}
+				}
+				d.moves("Journal", "journal")
+				if !begun {
+					d.a.openConflict(waits) // which still says how the folder was called
+					settleMerge(d.tt)
+					taps = taps[1:]
+				}
+				for _, r := range d.a.residentDocuments() {
+					if !strings.HasPrefix(r.rel, "journal/") {
+						t.Fatalf("%q is open twice", r.rel)
+					}
+				}
+				d.a.refreshGitPanel()
+				settleGit(d.tt)
+				for _, label := range append(taps, "完成合并") {
+					d.tap(label)
+				}
+				settleGit(d.tt)
+				d.noMerge()
+				if got := d.read(renamed); !strings.Contains(got, c.want) || d.a.doc.rel != renamed || d.a.gitPanel.snap.PendingMerge != nil {
+					t.Fatalf("%q has %q", d.a.doc.rel, got)
+				}
+				last, _ := readCloudBaseline(d.a.cloudSyncStateDir(), d.a.state.ActiveSpace().ID)
+				told := last.Files[gitDemoMinutes]
+				if left := d.a.recordedConflicts(); len(left) != 0 || told.RemoteETag != waits.cloud.RemoteETag || (told.LocalSHA256 == "resolved-pending-upload") != (waits.source == mergeCloud) {
+					t.Fatalf("%d are left, and the sync was told %+v", len(left), told)
+				}
+			})
+		}
 	}
 }
 

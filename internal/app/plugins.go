@@ -2289,6 +2289,11 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 			a.cloudCopied(spaceSvc.Touched())
 			defer a.keepSyncedTexts()
 		}
+		for _, d := range a.residentDocuments() {
+			if d.missing { // unless the file could not be moved to the trash
+				a.withDocument(d, a.checkDisk)
+			}
+		}
 		showDiscovery := p.Manifest.ID == cloudSyncPluginID && cmdID == "test-connection" && a.cloudDiscoveryCurrent(discoveryGen)
 		if err != nil {
 			off := gone || a.enabledPluginVersion(p.Manifest) == nil

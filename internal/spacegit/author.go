@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/go-git/gcfg"
 	format "github.com/go-git/go-git/v5/plumbing/format/config"
 )
 
@@ -71,35 +72,30 @@ func userSettings(root string, set func(key, value string)) {
 }
 
 // readSettings tells set what a file with settings of Git holds, and those it
-// includes.
+// includes, one after the other: the last one counts. go-git would put sections
+// of the same name together.
 func readSettings(root, file string, depth int, set func(key, value string)) {
 	raw, err := os.ReadFile(file)
 	if err != nil || depth > 10 { // as deep as Git goes
 		return
 	}
-	cfg := format.New()
-	if format.NewDecoder(bytes.NewReader(raw)).Decode(cfg) != nil {
+	type setting struct{ section, of, key, value string }
+	var all []setting
+	if gcfg.ReadWithCallback(bytes.NewReader(raw), func(section, of, key, value string, _ bool) error {
+		all = append(all, setting{strings.ToLower(section), of, strings.ToLower(key), strings.TrimSpace(value)})
+		return nil
+	}) != nil {
 		return // Git itself does nothing then but say so
 	}
-	include := func(options format.Options) {
-		for _, at := range options.GetAll("path") {
-			readSettings(root, under(filepath.Dir(file), ExpandHomePath(at)), depth+1, set)
-		}
-	}
-	for _, s := range cfg.Sections {
+	for _, s := range all {
 		switch {
-		case s.IsName("include"):
-			include(s.Options)
-		case s.IsName("includeIf"):
-			for _, when := range s.Subsections {
-				if holdsFor(root, file, when.Name) {
-					include(when.Options)
-				}
+		case s.key == "": // where the section begins
+		case s.section == "include" && s.of == "", s.section == "includeif" && holdsFor(root, file, s.of):
+			if s.key == "path" {
+				readSettings(root, under(filepath.Dir(file), ExpandHomePath(s.value)), depth+1, set)
 			}
-		default:
-			for _, o := range s.Options {
-				set(strings.ToLower(s.Name+"."+o.Key), strings.TrimSpace(o.Value))
-			}
+		case s.of == "":
+			set(s.section+"."+s.key, s.value)
 		}
 	}
 }
@@ -121,17 +117,23 @@ func holdsFor(root, file, when string) bool {
 			pattern = "**/" + pattern
 		}
 		dir := gitDir(root)
-		real, _ := filepath.EvalSymlinks(dir)
-		have = []string{filepath.ToSlash(dir), filepath.ToSlash(real)}
+		have = []string{filepath.ToSlash(dir)}
+		if real, err := filepath.EvalSymlinks(dir); err == nil {
+			have = append(have, filepath.ToSlash(real))
+		}
 	case "onbranch":
-		if repo, err := openRepo(root); err == nil {
+		if repo, err := openConfig(root); err == nil {
 			if branch, err := currentBranch(repo); err == nil {
 				have = []string{branch}
 			}
 		}
 	case "hasconfig":
-		pattern = strings.TrimPrefix(pattern, "remote.*.url:")
-		if repo, err := openRepo(root); err == nil {
+		url, ok := strings.CutPrefix(pattern, "remote.*.url:")
+		if !ok {
+			return false
+		}
+		pattern = url
+		if repo, err := openConfig(root); err == nil {
 			remotes, _ := repo.Remotes()
 			for _, r := range remotes {
 				have = append(have, r.Config().URLs...)

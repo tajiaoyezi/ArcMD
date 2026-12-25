@@ -208,7 +208,7 @@ func markConflictResolvedUnlocked(root, rel string) ([]MergeConflict, error) {
 	if pm == nil {
 		return nil, nil
 	}
-	return pm.decide(root, filepath.ToSlash(rel))
+	return pm.decide(root, vault.Spelling(root, filepath.ToSlash(rel)))
 }
 
 // decide takes rel off the conflicts and returns those that are left.
@@ -239,7 +239,7 @@ func ResolveBinaryConflict(root, rel string, chooseRemote bool, keep func(rel st
 	if pm == nil {
 		return nil, nil
 	}
-	rel = filepath.ToSlash(rel)
+	rel = vault.Spelling(root, filepath.ToSlash(rel))
 	if chooseRemote {
 		repo, err := openRepo(root)
 		if err != nil {
@@ -253,13 +253,13 @@ func ResolveBinaryConflict(root, rel string, chooseRemote bool, keep func(rel st
 		if err != nil {
 			return nil, err
 		}
-		there := rel
+		here, there := rel, rel
 		for _, cf := range pm.Conflicts {
 			if filepath.ToSlash(cf.Path) == rel {
-				there = cmp.Or(cf.RemotePath, rel)
+				here, there = cmp.Or(cf.LocalPath, rel), cmp.Or(cf.RemotePath, rel)
 			}
 		}
-		ch, err := replaceKept(root, repo, rel, remote[there], local[rel].Hash, keep)
+		ch, err := replaceKept(root, repo, rel, remote[there], local[here].Hash, keep)
 		if err != nil {
 			return nil, err
 		}
@@ -445,11 +445,13 @@ func DiscardFile(root, rel string, was []byte) (undo func() error, err error) {
 	if err := filtersHere(root, repo); err != nil {
 		return nil, err
 	}
-	head := map[string]object.TreeEntry{}
-	if ref, err := repo.Head(); err == nil {
-		if head, err = commitFiles(repo, ref.Hash()); err != nil {
-			return nil, err
-		}
+	var head map[string]object.TreeEntry
+	ref, err := repo.Head()
+	if err == nil {
+		head, err = commitFiles(repo, ref.Hash())
+	}
+	if err != nil && !errors.Is(err, plumbing.ErrReferenceNotFound) {
+		return nil, err
 	}
 	rel = filepath.ToSlash(rel)
 	ch, err := changeOf(rel, object.TreeEntry{Mode: head[rel].Mode}, head[rel])

@@ -299,8 +299,9 @@ func workingStatus(root string, repo *git.Repository, wt *git.Worktree) (git.Sta
 	if err != nil {
 		return nil, err
 	}
+	byUser := userFilters(root)
 	for rel, s := range st {
-		if s.Worktree == git.Untracked && filtersAt(root, rel) {
+		if s.Worktree == git.Untracked && (filtersAt(root, rel) || byUser(rel)) {
 			return nil, ErrFilters
 		}
 	}
@@ -432,10 +433,21 @@ func writeBlob(repo *git.Repository, data []byte) (plumbing.Hash, error) {
 	return repo.Storer.SetEncodedObject(obj)
 }
 
+// ErrSparse is returned when Git was told to leave some of the files out of the
+// folder. ArcMD would take those for deleted.
+var ErrSparse = errors.New("some files of this repository are left out of the folder")
+
 // applyChanges makes all of changes or none. undo takes them back, except where
 // somebody wrote since. What a repository has of ArcMD's own folder is changed
 // where that can be done: the panel does not show it, so nobody could help.
 func applyChanges(root string, repo *git.Repository, wt *git.Worktree, changes []fileChange) (undo func(), err error) {
+	idx, err := repo.Storer.Index()
+	if err != nil {
+		return nil, err
+	}
+	if slices.ContainsFunc(idx.Entries, func(e *index.Entry) bool { return e.SkipWorktree }) {
+		return nil, ErrSparse
+	}
 	var made []func()
 	undo = func() {
 		for _, back := range slices.Backward(made) {
@@ -658,7 +670,7 @@ func moveTo(root string, repo *git.Repository, wt *git.Worktree, branch plumbing
 	if err != nil {
 		return "", err
 	}
-	if err := filtersIn(repo, to); err != nil {
+	if err := filtersIn(root, repo, to); err != nil {
 		return "", err
 	}
 	listed, err := repo.Storer.Index()

@@ -21,8 +21,9 @@ import (
 //
 // Each line of a schema that ends something has a comma, whether anything
 // follows or not, so that a part can be taken or left out without a change to
-// the one before it. A value stands on one line, as half of one and half of
-// another make no value. MergedText puts that right in what comes of them.
+// the one before it. A value and a filter stand on one line each, as half of one
+// and half of another make neither. MergedText puts that right in what comes of
+// them.
 func MergeTexts(base, local, remote string) (_, _, _ string, ok bool) {
 	was, err := DecodeDatabaseMarkdown(base)
 	if err != nil {
@@ -99,7 +100,7 @@ func MergedText(text, local, remote string) string {
 		}
 	}
 	if schema, err := encodeSchema(db); err == nil {
-		text = withPage(withSchema(text, schema), db)
+		text = withPage(withHeading(withSchema(text, schema), db.Title), db)
 	}
 	return text
 }
@@ -109,7 +110,7 @@ func MergedText(text, local, remote string) string {
 func readMerged(text string) (string, *Database) {
 	_, rest, _ := strings.Cut(text, schemaStartMarker)
 	schema, _, _ := strings.Cut(rest, schemaEndMarker)
-	text = withSchema(text, withCommas(strings.Trim(schema, "\n"), false))
+	text = withSchema(text, withCommas(strings.TrimSpace(schema), false))
 	db, _ := DecodeDatabaseMarkdown(text)
 	return text, db
 }
@@ -121,13 +122,15 @@ func withSchema(text, schema string) string {
 	if !found {
 		return text
 	}
-	return before + schemaStartMarker + "\n" + schema + "\n" + schemaEndMarker + after
+	_, _, _, le := SplitFrontmatter(text)
+	return before + schemaStartMarker + le + strings.ReplaceAll(schema, "\n", le) + le + schemaEndMarker + after
 }
 
-// withCommas returns schema, which has a value or a bracket on each line, with
-// a comma wherever something follows, or with all wherever something ends.
+// withCommas returns schema, which has a value or a bracket on each line that is
+// not empty, with a comma wherever something follows, or with all wherever
+// something ends.
 func withCommas(schema string, all bool) string {
-	lines := strings.Split(schema, "\n")
+	lines := slices.DeleteFunc(strings.Split(schema, "\n"), func(l string) bool { return strings.TrimSpace(l) == "" })
 	for i := range len(lines) - 1 {
 		line := strings.TrimRight(lines[i], ", \t\r")
 		next := strings.TrimSpace(lines[i+1])
@@ -139,8 +142,8 @@ func withCommas(schema string, all bool) string {
 	return strings.Join(lines, "\n")
 }
 
-// oneLineValues returns schema with each value of a record, a template, a
-// filter or a form on a line of its own.
+// oneLineValues returns schema with each value of a record, a template or a
+// form, and each filter, on a line of its own.
 func oneLineValues(schema string) string {
 	var out []string
 	in, value := "", "" // how far in the values stand, and how the one that has begun ends
@@ -160,7 +163,7 @@ func oneLineValues(schema string) string {
 			in = ""
 		case in == "" && text == `"props": {`:
 			in = indent + "  "
-		case strings.HasSuffix(text, ": {") && (in != "" || text == `"value": {` || text == `"default": {`):
+		case strings.HasSuffix(text, ": {") && (in != "" || text == `"filter": {` || text == `"default": {`):
 			value = indent + "}"
 		}
 		out = append(out, line)
@@ -311,8 +314,27 @@ func (m merger) parts(base, local, remote reflect.Value) {
 
 func (m merger) fields(base, local, remote reflect.Value) {
 	switch here := local.Interface().(type) {
-	case Value: // a part of it means nothing without the others
+	case Value, FilterGroup: // a part of it means nothing without the others
 		return
+	case GroupConfig: // all of it is about the column
+		was, there := base.Interface().(GroupConfig), remote.Interface().(GroupConfig)
+		switch known := !m.apart && !m.fresh; {
+		case known && here.PropertyID == was.PropertyID && there.PropertyID != was.PropertyID:
+			base.Set(remote)
+			local.Set(remote)
+			return
+		case known && there.PropertyID == was.PropertyID && here.PropertyID != was.PropertyID:
+			base.Set(local)
+			remote.Set(local)
+			return
+		case here.PropertyID != there.PropertyID:
+			return
+		case known && here.PropertyID != was.PropertyID:
+			if m.made(local, remote) {
+				base.Set(local)
+			}
+			return
+		}
 	case time.Time:
 		if there := remote.Interface().(time.Time); there.After(here) {
 			local.Set(remote)

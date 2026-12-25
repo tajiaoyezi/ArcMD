@@ -18,6 +18,17 @@ import (
 // the way back. What the user put on them, their pins, locks, comments and
 // bookmarks, stays for that. It is let go of when a document is really gone.
 
+// gitWrites reports whether an operation of the panel runs that may change
+// files of sp. A push does not.
+func (a *App) gitWrites(sp *space.Space) bool {
+	p := &a.gitPanel
+	busy := p.busy
+	if p.spaceID != sp.ID {
+		busy = p.away[sp.ID].busy
+	}
+	return p.running[sp.ID] > 0 && busy != gitPushing
+}
+
 // awayFiles returns which of these missing files and folders of sp are only in
 // another version of it. During an operation of the panel that is not known
 // yet, and all of them count.
@@ -25,12 +36,7 @@ func (a *App) awayFiles(sp *space.Space, rels ...string) map[string]bool {
 	if sp == nil || sp.IsExternal() || len(rels) == 0 {
 		return nil
 	}
-	p := &a.gitPanel
-	busy := p.busy
-	if p.spaceID != sp.ID {
-		busy = p.away[sp.ID].busy
-	}
-	if p.running[sp.ID] == 0 || busy == gitPushing { // which changes no files
+	if !a.gitWrites(sp) {
 		return spacegit.Elsewhere(sp.Root, rels)
 	}
 	all := make(map[string]bool, len(rels))

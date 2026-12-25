@@ -10,7 +10,8 @@ import (
 	"strings"
 
 	"github.com/go-git/go-git/v5"
-	"github.com/go-git/go-git/v5/plumbing/format/index"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/format/gitattributes"
 	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
@@ -35,13 +36,17 @@ func setsFilters(text []byte) bool {
 	return false
 }
 
+// isAttributes reports whether rel tells Git how to treat files. Where the disk
+// ignores case, it does so under any name that differs only in that.
+func isAttributes(rel string) bool { return strings.EqualFold(path.Base(rel), attributesFile) }
+
 // filtersAt reports whether rel is a file of the space that tells Git to run a
 // program on others.
 func filtersAt(root, rel string) bool {
-	if path.Base(rel) != attributesFile {
+	if !isAttributes(rel) {
 		return false
 	}
-	file, err := resolveRepoPath(root, rel)
+	file, err := resolveRepoPath(root, path.Join(path.Dir(rel), attributesFile))
 	if err != nil {
 		return false
 	}
@@ -49,27 +54,77 @@ func filtersAt(root, rel string) bool {
 	return setsFilters(text)
 }
 
+// userFilters returns whether the user has Git run a program on a file, in
+// whatever repository it is.
+func userFilters(root string) func(rel string) bool {
+	text, _ := os.ReadFile(userFile(root, "core.attributesfile", "attributes"))
+	var rules []gitattributes.Pattern
+	named := map[string]bool{} // what sets a filter by another name
+	for line := range strings.Lines(strings.ToLower(string(text))) {
+		rule, err := gitattributes.ParseAttributesLine(line, nil, true)
+		if err != nil || !slices.ContainsFunc(rule.Attributes, func(a gitattributes.Attribute) bool {
+			return a.IsValueSet() && a.Name() == "filter" || a.IsSet() && named[a.Name()]
+		}) {
+			continue
+		}
+		if rule.Pattern == nil {
+			named[rule.Name] = true
+		} else {
+			rules = append(rules, rule.Pattern)
+		}
+	}
+	return func(rel string) bool {
+		at := strings.Split(strings.ToLower(rel), "/")
+		return slices.ContainsFunc(rules, func(p gitattributes.Pattern) bool { return p.Match(at) })
+	}
+}
+
 // filtersHere returns ErrFilters if Git would run a program on files of the
-// space. Of the files that tell so, only workingStatus knows those that are new
-// and in a folder.
+// space, or did so for the last commit: what tells it to may have gone since.
+// Of the files that tell so, only workingStatus knows those that are new and in
+// a folder.
 func filtersHere(root string, repo *git.Repository) error {
+	own, _ := os.ReadFile(filepath.Join(commonDir(root), "info", "attributes"))
+	if setsFilters(own) || filtersAt(root, attributesFile) {
+		return ErrFilters
+	}
 	idx, err := repo.Storer.Index()
 	if err != nil {
 		return err
 	}
-	own, _ := os.ReadFile(filepath.Join(commonDir(root), "info", "attributes"))
-	if setsFilters(own) || filtersAt(root, attributesFile) ||
-		slices.ContainsFunc(idx.Entries, func(e *index.Entry) bool { return filtersAt(root, e.Name) }) {
-		return ErrFilters
+	listed := map[string]object.TreeEntry{}
+	for _, e := range idx.Entries {
+		if filtersAt(root, e.Name) {
+			return ErrFilters
+		}
+		listed[e.Name] = object.TreeEntry{Mode: e.Mode, Hash: e.Hash}
 	}
-	return nil
+	if err := filtersIn(root, repo, listed); err != nil {
+		return err
+	}
+	head, err := repo.Head()
+	if errors.Is(err, plumbing.ErrReferenceNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	files, err := commitFiles(repo, head.Hash())
+	if err != nil {
+		return err
+	}
+	return filtersIn(root, repo, files)
 }
 
 // filtersIn returns ErrFilters if Git would run a program on files of a
 // version.
-func filtersIn(repo *git.Repository, files map[string]object.TreeEntry) error {
+func filtersIn(root string, repo *git.Repository, files map[string]object.TreeEntry) error {
+	byUser := userFilters(root)
 	for rel, e := range files {
-		if path.Base(rel) != attributesFile {
+		if byUser(rel) {
+			return ErrFilters
+		}
+		if !isAttributes(rel) {
 			continue
 		}
 		text, err := readBlob(repo, e.Hash)

@@ -138,7 +138,7 @@ func (d *document) writeDatabase(force bool) error {
 		d.saveErr = nil
 		return nil
 	}
-	defer fsutil.Exclusive()()
+	defer d.exclusive()()
 	if !force {
 		disk, err := readFile(d.space, d.rel)
 		switch {
@@ -158,8 +158,7 @@ func (d *document) writeDatabase(force bool) error {
 		err = writeFile(d.space, d.rel, text)
 	}
 	if err != nil {
-		d.saveErr = err
-		return err
+		return d.notSaved(err, force)
 	}
 	before := d.diskText
 	d.diskText = text

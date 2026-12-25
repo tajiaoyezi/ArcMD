@@ -616,6 +616,43 @@ func TestWholeFileChoiceUnderANameInOtherCase(t *testing.T) {
 	}
 }
 
+// Of a file that was only given another name there is nothing to keep.
+func TestWholeFileChoiceAfterARenameInCase(t *testing.T) {
+	t.Parallel()
+	for _, edited := range []bool{false, true} {
+		_, b := remotePair(t)
+		if _, err := os.Stat(filepath.Join(b, "Doc.md")); err != nil {
+			t.Skip("this disk has both")
+		}
+		add := func(who string) map[string]*object.TreeEntry {
+			return map[string]*object.TreeEntry{"pic.png": text("\x00" + who), "a.png": text("\x01" + who + "\x00")}
+		}
+		onRemote(t, b, add("base"))
+		pull(t, b)
+		onRemote(t, b, add("theirs"))
+		writeTestFile(t, b, "a.png", "\x01mine\x00")
+		commitFile(t, b, "pic.png", "\x00mine", "Mine")
+		if res := pull(t, b); len(res.Conflicts) != 2 {
+			t.Fatalf("conflicts: %+v", res.Conflicts)
+		}
+		must(t, os.Rename(filepath.Join(b, "pic.png"), filepath.Join(b, "Pic.png")))
+		want := 0
+		if edited {
+			writeTestFile(t, b, "Pic.png", "\x00later")
+			want = 1
+		}
+		_, err := ResolveBinaryConflict(b, "a.png", false, nil)
+		must(t, err)
+		kept := 0
+		// The caller may not know yet.
+		left, err := ResolveBinaryConflict(b, "pic.png", true, func(string) error { kept++; return nil })
+		must(t, err)
+		if got := readAll(t, b); kept != want || len(left) != 0 || got["Pic.png"] != "\x00theirs" {
+			t.Fatalf("edited %v: kept %d, left %+v, files %q", edited, kept, left, got)
+		}
+	}
+}
+
 // Files Git ignores keep a folder there under its old name.
 func TestPullOfAFolderInOtherCase(t *testing.T) {
 	t.Parallel()
@@ -778,6 +815,38 @@ func TestCommitWhileAPullTakesIn(t *testing.T) {
 	}
 	if res := pull(t, b); !res.AutoMerged || readTestFile(t, b, "mine.md") != "mine\n" {
 		t.Fatalf("the next pull: %+v", res)
+	}
+}
+
+// Git can leave a part of the files out of the folder. They are not deleted.
+func TestFilesLeftOutOfTheFolder(t *testing.T) {
+	t.Parallel()
+	a, b := remotePair(t)
+	first := commitFile(t, b, "out/b.md", "b\n", "First")
+	commitFile(t, b, "out/b.md", "b two\n", "Second")
+	push(t, b)
+	pull(t, a)
+	inTerminalIndex(t, b, func(idx *index.Index) {
+		e, err := idx.Entry("out/b.md")
+		must(t, err)
+		e.SkipWorktree, idx.Version = true, 3
+	})
+	must(t, os.RemoveAll(filepath.Join(b, "out")))
+	last := commitFile(t, b, "doc.md", "mine\n", "Mine")
+	if got := filesAt(t, b, last); got["out/b.md"] != "b two\n" {
+		t.Fatalf("the commit has %q", got)
+	}
+	commitFile(t, a, "out/b.md", "b three\n", "Theirs")
+	push(t, a)
+	_, _, rewind := RewindToCommit(b, first)
+	_, pulled := Pull(t.Context(), b, RemoteConfig{Name: "origin"})
+	for what, err := range map[string]error{"rewind": rewind, "pull": pulled} {
+		if !errors.Is(err, ErrSparse) {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	if snap, err := Status(b); err != nil || snap.HeadHash != last || len(snap.Changes) != 0 || snap.PendingMerge != nil {
+		t.Fatalf("%+v, %v", snap, err)
 	}
 }
 

@@ -624,14 +624,20 @@ func (a *App) keepMine() {
 	if d == nil {
 		return
 	}
-	tell := func() {}
-	if d.conflict {
-		var ok bool
-		if tell, ok = a.keepSide(d, false); !ok {
-			return
+	var err error
+	tell, ok := func() {}, true
+	d.inOneTurn(func() {
+		if d.conflict {
+			tell, ok = a.keepSide(d, false)
 		}
+		if ok {
+			err = d.write(true)
+		}
+	})
+	if !ok {
+		return
 	}
-	if err := d.write(true); err != nil {
+	if err != nil {
 		a.notify("保存 %s 失败。%v", d.title(), err)
 		return
 	}

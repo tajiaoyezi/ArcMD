@@ -797,7 +797,8 @@ func TestMergeOfADatabaseWithOwnText(t *testing.T) {
 	ed.SetSelection(from, from+ui.UTF16Len("本周任务"))
 	d.tt.Type("灰度任务")
 	d.tap("用这段")
-	if got, want := m.text(), strings.Replace(d.read(docDemoTasks), `"title": "本周任务"`, `"title": "灰度任务"`, 1); got != want {
+	named := strings.NewReplacer(`"title": "本周任务"`, `"title": "灰度任务"`, "# 本周任务\n", "# 灰度任务\n")
+	if got, want := m.text(), named.Replace(d.read(docDemoTasks)); got != want {
 		t.Fatalf("got %q\nwant %q", got, want)
 	}
 	d.tap("完成合并")

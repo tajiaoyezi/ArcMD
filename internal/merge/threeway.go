@@ -53,12 +53,7 @@ func NewSession(baseText, localText, remoteText string) *Session {
 		b, l, r = b+blankAfter(base, b), l+blankAfter(local, l), r+blankAfter(remote, r)
 	}
 
-	marks := [2][]mark{marksOf(local[l:]), marksOf(remote[r:])}
-	texts := [3]passage{
-		newPassage(base[b:], marksOf(base[b:])),
-		newPassage(local[l:], marks[0]),
-		newPassage(remote[r:], marks[1]),
-	}
+	texts := [3]passage{newPassage(base[b:]), newPassage(local[l:]), newPassage(remote[r:])}
 
 	// When no prior baseline exists (e.g. two devices independently created the
 	// same filename before their first sync), synthesize common LCS lines of
@@ -77,7 +72,7 @@ func NewSession(baseText, localText, remoteText string) *Session {
 		leaveOpen(chunks)
 		leaveOpen(yaml)
 	}
-	tie(chunks, marks)
+	tie(chunks)
 	chunks = append(yaml, chunks...)
 	left := 0
 	for i := range chunks {
@@ -131,10 +126,10 @@ type passage struct {
 
 // newPassage tells the fences of code apart by whether it begins or ends there,
 // and the lines of a database by what they are about.
-func newPassage(lines []string, marks []mark) passage {
+func newPassage(lines []string) passage {
 	p := passage{lines: lines, keys: slices.Clone(lines)}
 	keySchema(lines, p.keys)
-	for _, m := range marks {
+	for _, m := range marksOf(lines) {
 		if m.open {
 			p.keys[m.line] += "\x00"
 		}

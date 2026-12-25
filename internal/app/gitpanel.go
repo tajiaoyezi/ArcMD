@@ -1007,6 +1007,12 @@ func gitKnown(err error) string {
 		return i18n.T("现在不在任何分支上。请先新建一个分支，再推送或拉取。")
 	case errors.Is(err, spacegit.ErrFilters):
 		return i18n.T("这个仓库的文件要经过 Git LFS 这样的附加程序，ArcMD 还不支持。请改用别的 Git 程序。")
+	case errors.Is(err, spacegit.ErrNotSupported):
+		return i18n.T("这个仓库用了 ArcMD 还不支持的 Git 功能，例如只取回一部分文件。请改用别的 Git 程序。")
+	case errors.Is(err, spacegit.ErrSparse):
+		return i18n.T("这个文件夹里只取出了一部分文件，ArcMD 还不能在这里换版本或拉取。请改用别的 Git 程序。")
+	case errors.Is(err, spacegit.ErrBrokenBranch):
+		return i18n.T("有一个分支的记录损坏了，读不出它停在哪个提交，可能是断电造成的。请先用别的 Git 程序修复。")
 	}
 	if at := gitHeldFile(err); at != "" {
 		return fmt.Sprintf(i18n.T("不能改写「%s」，它可能正被别的程序使用。请关掉那个程序，再试一次。"), at)
@@ -1600,15 +1606,16 @@ func (a *App) gitAskDiscard(rel string, from ui.Element) {
 // gitStamp is another one after each change of a file, also after what is typed
 // in its document and not saved. It is empty when there is no file.
 func (a *App) gitStamp(sp *space.Space, rel string) string {
-	if d := a.residentDocument(sp.ID, rel); d != nil && d.hasUnsavedChanges() {
-		return fmt.Sprint(d.mdzRevision(), d.text())
-	}
+	stamp := ""
 	if full, err := vault.Resolve(sp.Root, rel); err == nil {
 		if info, err := os.Lstat(full); err == nil {
-			return fmt.Sprint(info.Size(), info.ModTime().UnixNano())
+			stamp = fmt.Sprint(info.Size(), info.ModTime().UnixNano())
 		}
 	}
-	return ""
+	if d := a.residentDocument(sp.ID, rel); d != nil && d.hasUnsavedChanges() {
+		stamp += fmt.Sprint(" ", d.mdzRevision(), d.ed.Revision(), d.text())
+	}
+	return stamp
 }
 
 func (a *App) gitChange(rel string) (spacegit.FileChange, bool) {
@@ -1629,10 +1636,11 @@ func (a *App) gitNotDiscarded(rel string, err error) {
 }
 
 // gitDiscardFile takes a file back to the last commit. What it held is copied
-// to 最近删除 first, and 撤销 puts it back.
+// to 最近删除 first, and 撤销 puts it back. A document that waits for its title
+// is not named by it now.
 func (a *App) gitDiscardFile(rel string) {
 	sp := a.gitReady()
-	if sp == nil || a.gitPanel.snap.PendingMerge != nil || !a.flushDocs([]*document{a.residentDocument(sp.ID, rel)}) {
+	if sp == nil || a.gitPanel.snap.PendingMerge != nil || !a.saveEach([]*document{a.residentDocument(sp.ID, rel)}, a.saveCurrent) {
 		return
 	}
 	ch, ok := a.gitChange(rel)
@@ -1761,7 +1769,7 @@ func (a *App) gitDiscardNew(sp *space.Space, rel, full string) {
 	gitRun(a, gitWorking, func(_ context.Context, root string) error { return spacegit.Unlist(root, rel) }, func(err error, d gitData) {
 		gone := discard(err)
 		if gone {
-			d.snap.Changes = slices.DeleteFunc(d.snap.Changes, func(ch spacegit.FileChange) bool { return ch.Path == rel })
+			d.dropGone(sp.Root)
 		}
 		a.gitFileChanged(sp, rel)
 		a.gitEnd(d, gitCue{})
@@ -1781,7 +1789,28 @@ func (a *App) gitDiscardNew(sp *space.Space, rel, full string) {
 			a.gitFileChanged(sp, rel)
 			a.refreshGitPanel()
 		})
-	}, func(err error) { discard(err) })
+	}, func(err error) {
+		if discard(err) {
+			a.gitFileChanged(sp, rel)
+			a.gitBack(sp)
+		}
+	})
+}
+
+// dropGone takes the new files out of d that went after it was read, such as a
+// document with its pictures.
+func (d *gitData) dropGone(root string) {
+	snap := &d.snap
+	snap.TotalAdded, snap.TotalRemoved = 0, 0
+	snap.Changes = slices.DeleteFunc(snap.Changes, func(ch spacegit.FileChange) bool {
+		if ch.Status == spacegit.StatusAdded || ch.Status == spacegit.StatusUntracked {
+			if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(ch.Path))); errors.Is(err, fs.ErrNotExist) {
+				return true
+			}
+		}
+		snap.TotalAdded, snap.TotalRemoved = snap.TotalAdded+ch.Added, snap.TotalRemoved+ch.Removed
+		return false
+	})
 }
 
 // gitTrashFile moves a file that was never committed to the system's trash,
@@ -2114,6 +2143,9 @@ func (a *App) gitAskDelete(name string) {
 		}
 		return n
 	}, func(n int) {
+		if p := &a.gitPanel; !a.sideOpen() || p.question != nil || a.gitReady() == nil || name == p.snap.Branch {
+			return // something else came up meanwhile
+		}
 		text := i18n.T("这个分支上的提交在别的分支上也有，删除以后不会丢内容。")
 		if n > 0 {
 			text = gitPlural("有 %d 个提交只在这个分支上，删除以后就找不回来了。", n)
@@ -2220,6 +2252,20 @@ func (a *App) followNames(sp *space.Space) {
 				a.moved(sp, path.Join(was[:i+1]...), path.Join(path.Join(was[:i]...), name))
 			}
 		}
+	}
+}
+
+// gitNameConflicts has what a pull left in sp go by the names the files have on
+// the disk now, before the panel reads them again. Only their case can differ.
+func (a *App) gitNameConflicts(sp *space.Space) {
+	p := &a.gitPanel
+	if p.pending == nil || sp != a.gitSpace() {
+		return
+	}
+	for i, cf := range p.pending.Conflicts {
+		name := vault.Spelling(sp.Root, cf.Path)
+		p.pending.Conflicts[i].Path = name
+		p.pending.Places[name], p.pending.Gone[name] = p.pending.Places[cf.Path], p.pending.Gone[cf.Path]
 	}
 }
 
