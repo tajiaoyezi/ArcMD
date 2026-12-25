@@ -1514,15 +1514,7 @@ func (e *Editor) relayoutSlots(o Options) bool {
 			e.slotYOff.addRange(d.idx+1, dy)
 		} else {
 			for j := s.rowStart; j < len(e.rows); j++ {
-				r := e.indexedRow(j)
-				r.rect.Y += dy
-				r.y += dy
-				if f := r.picture; f != nil {
-					f.bounds.Y += dy
-					for k := range f.actions {
-						f.actions[k].bounds.Y += dy
-					}
-				}
+				e.indexedRow(j).moveY(dy)
 			}
 			e.rowSpace.refitSuffix(s.rowStart)
 			for j := s.decStart; j < len(e.decorations); j++ {

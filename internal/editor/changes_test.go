@@ -1720,6 +1720,76 @@ func TestSlotsIncrementalEditsMatchFullRelayout(t *testing.T) {
 	t.Run("virtualized", func(t *testing.T) { runCase(t, 900) })
 }
 
+// Whatever moves a page's rows down moves the embeds in them, too.
+func TestEmbedsMoveWithTheirRows(t *testing.T) {
+	embeds := []*document.Block{
+		{Kind: "code", ID: "board", Language: "excalidraw", Runs: []document.Run{{Text: `{"type":"excalidraw","elements":[]}`}}},
+		{Kind: "image", ID: "board-file", URL: "a.excalidraw.svg"},
+		{Kind: "image", ID: "pdf", URL: "a.pdf"},
+		{Kind: "image", ID: "book", URL: "a.epub"},
+		{Kind: "image", ID: "picture", URL: "a.png"},
+		{Kind: "raw", ID: "database", Runs: []document.Run{{Text: FormatDatabaseEmbed(DatabaseEmbedSpec{Target: "Tasks.db.md", Height: 300}, "")}}},
+	}
+	places := func(t *testing.T, e *Editor) map[string]float32 {
+		t.Helper()
+		out := map[string]float32{}
+		for i := range e.rows {
+			r := e.indexedRow(i)
+			for name, box := range map[string]ui.Rect{"row": r.rect, "board": r.boardRect, "pdf": r.pdfRect, "book": r.bookRect, "database": r.dbRect} {
+				if box.W > 0 {
+					out[r.leaf.Block.ID+" "+name] = box.Y
+				}
+			}
+			if r.picture != nil {
+				out[r.leaf.Block.ID+" picture"] = r.picture.bounds.Y
+			}
+		}
+		for _, name := range []string{"board board", "board-file board", "pdf pdf", "book book", "database database", "picture picture"} {
+			if _, ok := out[name]; !ok {
+				t.Fatalf("%s is not on the page", name)
+			}
+		}
+		return out
+	}
+	for name, count := range map[string]int{"short page": 2, "long page": 900} {
+		t.Run(name, func(t *testing.T) {
+			first := document.NewBlock("paragraph", "first")
+			blocks := append([]*document.Block{first}, embeds...)
+			for i := range count {
+				blocks = append(blocks, document.NewBlock("paragraph", fmt.Sprintf("Paragraph %d.", i)))
+			}
+			height := float32(40)
+			e, tt, _, _ := newChangesTester((&document.Document{Blocks: blocks}).Clone(), false, 780, 4000, func(o *Options) {
+				o.Slots = []Slot{{Key: "slot", Before: first.ID, Height: height}}
+			})
+			for _, step := range []struct {
+				name string
+				do   func()
+			}{
+				{"a taller slot", func() {
+					height = 140
+					changeOptions(e, func(o *Options) { o.Slots = []Slot{{Key: "slot", Before: first.ID, Height: height}} })
+				}},
+				{"a longer paragraph", func() {
+					e.SetSelection(5, 5)
+					e.ReplaceText(nil, strings.Repeat(" more words", 40))
+				}},
+			} {
+				step.do()
+				tt.Frame()
+				got := places(t, e)
+				e.ready = false
+				e.layout(e.mount.options)
+				for name, want := range places(t, e) {
+					if y := got[name]; max(y-want, want-y) > 0.5 {
+						t.Errorf("%s: %s is at %.1f, want %.1f", step.name, name, y, want)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestSlotsExcludedFromPrintThumbnailAndDocument(t *testing.T) {
 	p0 := document.NewBlock("paragraph", "Alpha paragraph above slot.")
 	p1 := document.NewBlock("paragraph", "Beta paragraph below slot.")

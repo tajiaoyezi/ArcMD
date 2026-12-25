@@ -3276,30 +3276,37 @@ func (e *Editor) blockLayouter(o Options, leafOf func(string) document.Leaf, hid
 	return blockLayout
 }
 
+// moveY moves everything the row has a place on the page for by dy.
+func (r *row) moveY(dy float32) {
+	r.rect.Y += dy
+	r.y += dy
+	if f := r.picture; f != nil {
+		f.bounds.Y += dy
+		for k := range f.actions {
+			f.actions[k].bounds.Y += dy
+		}
+	}
+	if r.boardRect.W > 0 {
+		r.boardRect.Y += dy
+	}
+	if r.pdfRect.W > 0 {
+		r.pdfRect.Y += dy
+	}
+	if r.dbRect.W > 0 {
+		r.dbRect.Y += dy
+	}
+	if r.bookRect.W > 0 {
+		r.bookRect.Y += dy
+	}
+}
+
 // indexedRow resolves absolute text offsets only when a row is used. Geometry
 // and shaping stay cached, so text edits need not rewrite every later row.
 func (e *Editor) indexedRow(i int) *row {
 	r := &e.rows[i]
 	if e.hasLazyY {
 		if off := e.rowYOff.query64(i); off != r.yApplied {
-			dy := float32(off - r.yApplied)
-			r.rect.Y += dy
-			r.y += dy
-			if f := r.picture; f != nil {
-				f.bounds.Y += dy
-				for k := range f.actions {
-					f.actions[k].bounds.Y += dy
-				}
-			}
-			if r.boardRect.W > 0 {
-				r.boardRect.Y += dy
-			}
-			if r.pdfRect.W > 0 {
-				r.pdfRect.Y += dy
-			}
-			if r.dbRect.W > 0 {
-				r.dbRect.Y += dy
-			}
+			r.moveY(float32(off - r.yApplied))
 			r.yApplied = off
 		}
 	}
