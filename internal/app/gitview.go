@@ -518,7 +518,14 @@ func (v *gitView) branchCard() {
 						ui.Text(i18n.T("从当前版本新开一个分支")).Style(s.FontSize(12.5), s.FixedLineHeight(18), s.TextColor(v.pal.dim), s.Padding(9, 12, 0, 12))
 						in := a.textInput(&p.branchName).Placeholder(i18n.T("分支名")).OnSubmit(a.gitCreateBranch)
 						v.bare(in.Element).Key("git-branch-name").Label(i18n.T("分支名")).Style(s.Padding(11, 12, 8, 12))
-						in.Focus(ui.FocusOptions{PreventScroll: true})
+						v.resumes("branch", in, func(start, end int) { in.SetTextSelection(start, end) })
+						ui.Effect(func() {
+							a.watchModel()
+							if p.branchFocus {
+								p.branchFocus = false
+								in.Focus(ui.FocusOptions{PreventScroll: true})
+							}
+						})
 						ui.Row().Style(s.Justify(s.End), s.Gap(6), s.Padding(0, 7, 7, 7)).Children(func() {
 							a.button("git-branch-cancel", i18n.T("取消"), sbtnGhost, false).OnClick(a.closeBranchCard)
 							a.button("git-branch-ok", i18n.T("创建并切换"), sbtnPrimary, false).OnClick(a.gitCreateBranch)
@@ -528,6 +535,21 @@ func (v *gitView) branchCard() {
 			})
 		})
 	})
+}
+
+// gitField is a field of the panel that takes text.
+type gitField interface {
+	Focused() bool
+	TextSelection() (start, end int)
+}
+
+// resumes has a field that is made anew under the user's hands, as when the
+// desktop turns dark, go on with the caret where it was. sel puts it there.
+func (v *gitView) resumes(key string, in gitField, sel func(start, end int)) {
+	if was := v.p.fields[key]; was != nil && ui.Untrack(was.Focused) {
+		sel(was.TextSelection())
+	}
+	v.p.fields[key] = in
 }
 
 // bare takes the look of an input away: what is around it draws one.
@@ -1595,6 +1617,7 @@ func (v *gitView) message(line, tall func() bool) {
 				}
 				return s.Auto
 			}))
+		v.resumes("message", in, func(start, end int) { in.SetTextSelection(start, end) })
 		p.message = in.Element
 		noted := func() bool { a.watchModel(); return p.noteOpen }
 		shown := opens(noted, 140, 130)
@@ -1622,6 +1645,7 @@ func (v *gitView) message(line, tall func() bool) {
 					}
 					return shown.Get()
 				})
+				v.resumes("note", area, func(start, end int) { area.SetTextSelection(start, end) })
 				if !ui.Untrack(func() bool { return shown.Get() == 1 }) {
 					note.Focus(ui.FocusOptions{PreventScroll: true})
 				}
