@@ -853,6 +853,17 @@ func TestCompareLines(t *testing.T) {
 	}
 }
 
+// A plain file can have the name of a language that is drawn in documents.
+func TestCompareLinesOfFilesNamedLikeDrawings(t *testing.T) {
+	for _, name := range []string{"mermaid", "Mermaid", "excalidraw", "WHITEBOARD"} {
+		c := CompareLines("a\nb\n", "a\nc\n", name, CompareOptions{})
+		wantCompared(t, c, "code", "  1  a", "  2- b", "  2+ c")
+		if b := c.Doc.Blocks[0]; !isNormalCodeBlock(b) || !strings.HasSuffix(b.Language, name) {
+			t.Errorf("%s shows as %q", name, b.Language)
+		}
+	}
+}
+
 // TestCompareRandomDocuments checks what must hold for any two versions: each
 // of them can be read off the page again, whatever changed.
 func TestCompareRandomDocuments(t *testing.T) {

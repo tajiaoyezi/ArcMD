@@ -659,6 +659,16 @@ func CompareLines(old, new, name string, o CompareOptions) *Comparison {
 	return pageOfLines(compareLines(textLines(old), textLines(new)), name, o)
 }
 
+// FileLanguage is the language of a code block that shows the lines of the
+// file name, which heads the block. A name that means a drawing in a document
+// is written as a path: it is the lines that show.
+func FileLanguage(name string) string {
+	if !isNormalCodeBlock(&document.Block{Kind: "code", Language: name}) {
+		return "./" + name
+	}
+	return name
+}
+
 func pageOfLines(lines []comparedLine, name string, o CompareOptions) *Comparison {
 	c := &comparer{out: &Comparison{Doc: document.New()}}
 	c.out.again = func(o CompareOptions) *Comparison { return pageOfLines(lines, name, o) }
@@ -670,7 +680,7 @@ func pageOfLines(lines []comparedLine, name string, o CompareOptions) *Compariso
 		}
 	}
 	card := func(from, to int) {
-		b := &document.Block{ID: "l" + strconv.Itoa(from), Kind: "code", Language: name}
+		b := &document.Block{ID: "l" + strconv.Itoa(from), Kind: "code", Language: FileLanguage(name)}
 		c.codeText(b, lines[from:to])
 		c.block(b)
 		if slices.ContainsFunc(lines[from:to], func(l comparedLine) bool { return l.kind != unitSame }) {

@@ -673,6 +673,17 @@ func TestMergeTextNumbersLines(t *testing.T) {
 	}
 }
 
+// The lines around a place are those of the file, whatever it is called.
+func TestMergeTextOfFilesNamedLikeDrawings(t *testing.T) {
+	for _, name := range []string{"mermaid", "Excalidraw", "whiteboard", "a.txt"} {
+		m := newMergeText("a\nb\n", "a\nB\n", "a\nbb\n", name)
+		b := m.page().doc.Blocks[0]
+		if drawn := []string{"mermaid", "excalidraw", "whiteboard"}; slices.Contains(drawn, strings.ToLower(b.Language)) || !strings.HasSuffix(b.Language, name) {
+			t.Errorf("%s shows as %q", name, b.Language)
+		}
+	}
+}
+
 // What only one side changed about a block is in every version of it, but was
 // not there before.
 func TestMergeTextKnowsWhatWasThereBefore(t *testing.T) {
