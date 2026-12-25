@@ -202,6 +202,39 @@ func TestMergeOfAFileThatWent(t *testing.T) {
 	}
 }
 
+// The file is gone when the merge is to be saved, and its document has what was
+// never saved. The user is told before it is there again.
+func TestMergeOfADocumentWhoseFileWent(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes)
+	d.a.prefs.NoAutosave = true
+	d.a.doc.ed.SetSelection(0, 0)
+	d.a.doc.ed.ReplaceText(nil, "新的")
+	d.tap("解决冲突")
+	d.merge().chooseRest(1)
+	settleMerge(d.tt)
+	d.must(os.Remove(filepath.Join(d.root, filepath.FromSlash(gitDemoMinutes)))) // no watch tells
+	d.tap("完成合并")
+	settleGit(d.tt)
+	settleMerge(d.tt)
+	if d.exists(gitDemoMinutes) || d.a.gitPanel.snap.PendingMerge == nil {
+		t.Fatalf("the file is there again: %v, the merge waits: %v", d.exists(gitDemoMinutes), d.a.gitPanel.snap.PendingMerge != nil)
+	}
+	d.has("文件已被移动或删除，这里还有没保存的修改")
+	d.tap("重新保存到原位置")
+	settleGit(d.tt)
+	d.tap("解决冲突")
+	d.has("2 处都决定好了")
+	d.tap("完成合并")
+	settleGit(d.tt)
+	d.noMerge()
+	got := d.read(gitDemoMinutes)
+	for _, want := range []string{"新的周会纪要", mergeDecisionTheirs, mergeTodoTheirs} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected %q in %q", want, got)
+		}
+	}
+}
+
 // The document that both devices changed is gone, but the copy of the other
 // one stays: that is a document like any other.
 func TestConflictCopyOfADocumentThatWent(t *testing.T) {

@@ -1389,7 +1389,7 @@ func (m *docMerge) outdated() bool {
 		m.gone(true)
 		return true
 	}
-	if d := a.residentDocument(m.space.ID, m.rel); d != nil && d.conflict && m.source != mergeDisk {
+	if d := a.residentDocument(m.space.ID, m.rel); d != nil && (d.missing || d.conflict && m.source != mergeDisk) {
 		a.modelChanged()
 		return true // the strip of the document tells what happened
 	}
