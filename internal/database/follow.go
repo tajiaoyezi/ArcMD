@@ -298,9 +298,10 @@ func (s *Store) renameLocked(n names) bool {
 }
 
 // FollowLinks is the document source after a move: the links in its front
-// matter, as the values of relations are, name the same documents. Links
-// without a folder name a title and stay.
-func FollowLinks(source string, m Moved) string {
+// matter, as the values of relations are, name the same documents. So do the
+// paths under the keys of relations, which others write without brackets.
+// Links without a folder name a title and stay.
+func FollowLinks(source string, m Moved, relations map[string]bool) string {
 	return ApplyFrontmatter(source, func(fm *FrontmatterDoc) {
 		for i := range fm.entries {
 			e := &fm.entries[i]
@@ -310,7 +311,7 @@ func FollowLinks(source string, m Moved) string {
 			val, lines := cloneFMValue(e.val), slices.Clone(e.rawLines)
 			changed := false
 			link := func(s *string) {
-				if !strings.HasPrefix(*s, "[[") || !strings.HasSuffix(*s, "]]") {
+				if !relations[e.key] && (!strings.HasPrefix(*s, "[[") || !strings.HasSuffix(*s, "]]")) {
 					return
 				}
 				if to := m.record(*s); to != *s {

@@ -354,6 +354,8 @@ func TestFollowLinks(t *testing.T) {
 		{"Windows lines", "---\r\nnext:\r\n  - \"[[Work/Tasks/a]]\"\r\n---\r\n\r\n# T\r\n", "---\r\nnext:\r\n  - \"[[Job/Plan/a]]\"\r\n---\r\n\r\n# T\r\n"},
 		{"a title", "---\nnext:\n  - \"[[a]]\"\n---\n# T\n", ""},
 		{"a path that is no link", "---\nnext: Work/Tasks/a\n---\n# T\n", ""},
+		{"the path of a relation", "---\ntask: Work/Tasks/a # keep\n---\n# T\n", "---\ntask: Job/Plan/a # keep\n---\n# T\n"},
+		{"paths of relations", "---\ntask:\n  - Work/Tasks/a.md\n  - Work/Tasks 2/a\n  - a\n---\n# T\n", "---\ntask:\n  - Job/Plan/a.md\n  - Work/Tasks 2/a\n  - a\n---\n# T\n"},
 		{"another folder", "---\nnext:\n  - \"[[Work/Tasks 2/a]]\"\n---\n# T\n", ""},
 		{"the text", "---\ntitle: T\n---\n# T\n\n[[Work/Tasks/a]]\n", ""},
 		{"no front matter", "# T\n\n- \"[[Work/Tasks/a]]\"\n", ""},
@@ -362,13 +364,13 @@ func TestFollowLinks(t *testing.T) {
 		if want == "" {
 			want = tc.text
 		}
-		if got := FollowLinks(tc.text, tasksToPlan); got != want {
+		if got := FollowLinks(tc.text, tasksToPlan, map[string]bool{"task": true}); got != want {
 			t.Errorf("%s:\n%q\nnot\n%q", tc.name, got, want)
 		}
 	}
 	// Links that can't stand in the entry as it is written are written anew.
 	odd := Moved{Moves: vault.Moves{{From: "Work/Tasks", To: `Job "x"`}}}
-	text := FollowLinks("---\nother: 1 # keep\nnext:\n  - \"[[Work/Tasks/a]]\"\n---\n# T\n", odd)
+	text := FollowLinks("---\nother: 1 # keep\nnext:\n  - \"[[Work/Tasks/a]]\"\n---\n# T\n", odd, nil)
 	fm, _, _, _ := SplitFrontmatter(text)
 	if v, ok := fm.Get("next"); !ok || !slices.Equal(v.List, []string{`[[Job "x"/a]]`}) || !strings.Contains(text, "other: 1 # keep\n") {
 		t.Errorf("the front matter is %q", text)
