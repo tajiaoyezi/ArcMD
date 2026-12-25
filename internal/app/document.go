@@ -669,6 +669,7 @@ func (d *document) syncSourceToModel() bool {
 			importSrc = editor.NormalizeLineEndings(d.preview, d.targetLineEnding())
 		}
 		nextDoc := editor.ImportMarkdown(importSrc)
+		keepIDs(nextDoc.Blocks, d.ed.Engine.Doc.Blocks)
 		d.ed.Engine.ReplaceDocument(nextDoc)
 		d.ed.ReadOnly = wasRO
 		d.sourceSynced = d.preview

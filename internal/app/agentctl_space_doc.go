@@ -1404,7 +1404,9 @@ func (a *App) commitMarkdownForControl(sp *space.Space, rel, nextText string) er
 		res.ed.UnmarkText()
 		wasRO := res.ed.ReadOnly
 		res.ed.ReadOnly = false
-		res.ed.Engine.ReplaceDocument(editor.ImportMarkdown(nextText))
+		next := editor.ImportMarkdown(nextText)
+		keepIDs(next.Blocks, res.ed.Engine.Doc.Blocks)
+		res.ed.Engine.ReplaceDocument(next)
 		res.ed.ReadOnly = wasRO
 		if res.source {
 			res.refreshSourceFromModel()
