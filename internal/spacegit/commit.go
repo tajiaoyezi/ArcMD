@@ -207,7 +207,7 @@ func markConflictResolvedUnlocked(root, rel string) ([]MergeConflict, error) {
 	if pm == nil {
 		return nil, nil
 	}
-	return pm.decide(root, filepath.ToSlash(rel))
+	return pm.decide(root, vault.Spelling(root, filepath.ToSlash(rel)))
 }
 
 // decide takes rel off the conflicts and returns those that are left.
@@ -238,7 +238,7 @@ func ResolveBinaryConflict(root, rel string, chooseRemote bool, keep func(rel st
 	if pm == nil {
 		return nil, nil
 	}
-	rel = filepath.ToSlash(rel)
+	rel = vault.Spelling(root, filepath.ToSlash(rel))
 	if chooseRemote {
 		repo, err := openRepo(root)
 		if err != nil {
@@ -252,13 +252,13 @@ func ResolveBinaryConflict(root, rel string, chooseRemote bool, keep func(rel st
 		if err != nil {
 			return nil, err
 		}
-		there := rel
+		here, there := rel, rel
 		for _, cf := range pm.Conflicts {
 			if filepath.ToSlash(cf.Path) == rel {
-				there = cmp.Or(cf.RemotePath, rel)
+				here, there = cmp.Or(cf.LocalPath, rel), cmp.Or(cf.RemotePath, rel)
 			}
 		}
-		ch, err := replaceKept(root, repo, rel, remote[there], local[rel].Hash, keep)
+		ch, err := replaceKept(root, repo, rel, remote[there], local[here].Hash, keep)
 		if err != nil {
 			return nil, err
 		}

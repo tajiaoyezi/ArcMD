@@ -616,6 +616,43 @@ func TestWholeFileChoiceUnderANameInOtherCase(t *testing.T) {
 	}
 }
 
+// Of a file that was only given another name there is nothing to keep.
+func TestWholeFileChoiceAfterARenameInCase(t *testing.T) {
+	t.Parallel()
+	for _, edited := range []bool{false, true} {
+		_, b := remotePair(t)
+		if _, err := os.Stat(filepath.Join(b, "Doc.md")); err != nil {
+			t.Skip("this disk has both")
+		}
+		add := func(who string) map[string]*object.TreeEntry {
+			return map[string]*object.TreeEntry{"pic.png": text("\x00" + who), "a.png": text("\x01" + who + "\x00")}
+		}
+		onRemote(t, b, add("base"))
+		pull(t, b)
+		onRemote(t, b, add("theirs"))
+		writeTestFile(t, b, "a.png", "\x01mine\x00")
+		commitFile(t, b, "pic.png", "\x00mine", "Mine")
+		if res := pull(t, b); len(res.Conflicts) != 2 {
+			t.Fatalf("conflicts: %+v", res.Conflicts)
+		}
+		must(t, os.Rename(filepath.Join(b, "pic.png"), filepath.Join(b, "Pic.png")))
+		want := 0
+		if edited {
+			writeTestFile(t, b, "Pic.png", "\x00later")
+			want = 1
+		}
+		_, err := ResolveBinaryConflict(b, "a.png", false, nil)
+		must(t, err)
+		kept := 0
+		// The caller may not know yet.
+		left, err := ResolveBinaryConflict(b, "pic.png", true, func(string) error { kept++; return nil })
+		must(t, err)
+		if got := readAll(t, b); kept != want || len(left) != 0 || got["Pic.png"] != "\x00theirs" {
+			t.Fatalf("edited %v: kept %d, left %+v, files %q", edited, kept, left, got)
+		}
+	}
+}
+
 // Files Git ignores keep a folder there under its old name.
 func TestPullOfAFolderInOtherCase(t *testing.T) {
 	t.Parallel()

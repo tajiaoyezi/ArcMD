@@ -64,8 +64,10 @@ type ConflictSnippet struct {
 // MergeConflict stores one unresolved three-way merge conflict produced by Pull.
 type MergeConflict struct {
 	Path string `json:"path"`
-	// RemotePath is what the remote calls the file, if that differs in case.
+	// RemotePath is what the remote calls the file, and LocalPath what the
+	// last commit does, if that differs in case.
 	RemotePath   string            `json:"remotePath,omitempty"`
+	LocalPath    string            `json:"localPath,omitempty"`
 	Binary       bool              `json:"binary,omitempty"`
 	LocalExists  bool              `json:"localExists,omitempty"`
 	RemoteExists bool              `json:"remoteExists,omitempty"`
@@ -146,7 +148,7 @@ func loadPendingMergeUnlocked(root string) (*PendingMerge, error) {
 	for i := range pm.Conflicts {
 		cf := &pm.Conflicts[i]
 		if is := vault.Spelling(root, cf.Path); is != cf.Path {
-			cf.Path, cf.RemotePath = is, cmp.Or(cf.RemotePath, cf.Path)
+			cf.Path, cf.RemotePath, cf.LocalPath = is, cmp.Or(cf.RemotePath, cf.Path), cmp.Or(cf.LocalPath, cf.Path)
 		}
 	}
 	return &pm, nil
