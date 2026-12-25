@@ -724,7 +724,7 @@ func TestMergeWaitsForDiskConflict(t *testing.T) {
 func cloudConflict(t *testing.T, a *App, rel, remote string) *docMerge {
 	t.Helper()
 	sp := a.state.ActiveSpace()
-	old, ok := a.currentDocumentText(sp, rel)
+	old, _, ok := a.currentDocumentText(sp, rel)
 	if !ok {
 		t.Fatalf("no text of %s", rel)
 	}

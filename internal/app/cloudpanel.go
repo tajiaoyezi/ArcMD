@@ -729,7 +729,7 @@ func (r *cloudRoot) read(ctx context.Context) cloudSpace {
 	waits := map[string]bool{} // the user has to decide about them
 	for rel, texts := range r.disk {
 		waits[rel] = true
-		out.places[conflictID{mergeDisk, place{r.ID, rel}}] = placesIn(rel, texts)
+		out.places[conflictID{mergeDisk, place{r.ID, rel}}] = placesIn(rel, texts, 1)
 	}
 	decide := func(cf persistedConflict) {
 		waits[cf.Path], waits[cf.ConflictCopyPath] = true, true

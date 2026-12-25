@@ -329,21 +329,23 @@ func isDiffableDocPath(rel string) bool {
 	return false
 }
 
-func (a *App) currentDocumentText(sp *space.Space, rel string) (string, bool) {
+// currentDocumentText is the text of the document rel: that in its editor,
+// which open tells, or else its file.
+func (a *App) currentDocumentText(sp *space.Space, rel string) (text string, open, ok bool) {
 	for _, d := range a.residentDocuments() {
 		if d.space != nil && d.space.ID == sp.ID && d.rel == rel && d.loadErr == nil && !d.isWhiteboard() {
-			return d.text(), true
+			return d.text(), true, true
 		}
 	}
 	full, err := vault.Resolve(sp.Root, rel)
 	if err != nil {
-		return "", false
+		return "", false, false
 	}
 	b, err := os.ReadFile(full)
 	if err != nil {
-		return "", false
+		return "", false, false
 	}
-	return string(b), true
+	return string(b), false, true
 }
 
 // saveMerged gives the open document the merged text and saves it. It writes

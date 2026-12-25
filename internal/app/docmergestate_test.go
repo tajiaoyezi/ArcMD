@@ -1275,6 +1275,54 @@ func TestDiskConflictWithANewerArcMD(t *testing.T) {
 	}
 }
 
+// What the user writes may look like the file itself.
+func TestDiskConflictAboutTextLikeAFile(t *testing.T) {
+	const rel = "Journal/格式.arcmd"
+	encode := func(text string) string {
+		out, err := editor.ImportMarkdown(text).EncodeFile()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	whole := strings.Join(strings.Fields(encode("别的内容。\n")), " ")
+	for name, typed := range map[string]string{"its beginning": `{"format":"arcmd"}`, "all of one": whole} {
+		t.Run(name, func(t *testing.T) {
+			a, tt, w := watchApp(t)
+			d := &gitDemo{t: t, a: a, tt: tt, root: root(a), now: time.Now()}
+			d.write(rel, encode("第一段。\n\n第二段。\n"))
+			a.refreshTree()
+			a.open(rel)
+			settleMerge(tt)
+			a.doc.ed.SetSelection(0, len([]rune("第一段。")))
+			a.doc.ed.ReplaceText(nil, typed)
+			tt.Frame()
+			mine := a.doc.text()
+			d.write(rel, encode("第一段，别处改过。\n\n第二段。\n"))
+			w.fire(t, a, tt, written(rel))
+			settleMerge(tt)
+			a.openCloudPanel()
+			settleMerge(tt)
+			d.has("文件在别处改过 · 1 处冲突")
+			d.tap("逐处选择")
+			m := d.merge()
+			if len(m.places) != 1 || m.from[1] != mine {
+				t.Fatalf("%d places, and mine is %q", len(m.places), m.from[1])
+			}
+			m.chooseRest(0)
+			settleMerge(tt)
+			m.finish()
+			settleMerge(tt)
+			if got := a.doc.text(); got != mine || a.doc.dirty() {
+				t.Fatalf("the document is %q", got)
+			}
+			if doc, err := model.Decode(d.read(rel)); err != nil || editor.ExportMarkdown(doc) != mine {
+				t.Fatalf("the file holds %q: %v", d.read(rel), err)
+			}
+		})
+	}
+}
+
 // What the user wrote for a conflict that is not settled is in the versions of
 // the document when ArcMD has closed.
 func TestMergeWhenArcMDCloses(t *testing.T) {

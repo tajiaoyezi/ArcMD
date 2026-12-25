@@ -584,7 +584,16 @@ func (m *docMerge) show() {
 func (m *docMerge) texts() (_ [3]string, ok bool) {
 	a := m.a
 	var out [3]string
-	out[1], _ = a.currentDocumentText(m.space, m.rel)
+	var open []int // which of them an editor has
+	now := func(i int, rel string) {
+		if text, typed, ok := a.currentDocumentText(m.space, rel); ok {
+			out[i] = text
+			if typed {
+				open = append(open, i)
+			}
+		}
+	}
+	now(1, m.rel)
 	switch m.source {
 	case mergeGit:
 		if pm := a.gitPanel.snap.PendingMerge; pm != nil {
@@ -597,29 +606,31 @@ func (m *docMerge) texts() (_ [3]string, ok bool) {
 	case mergeCloud:
 		out[0], out[2] = m.cloud.BaseText, m.cloud.RemoteText
 		if copy := m.cloud.ConflictCopyPath; copy != "" {
-			if text, ok := a.currentDocumentText(m.space, copy); ok {
-				out[2] = text
-			}
+			now(2, copy)
 		}
 	case mergeDisk:
 		if d := a.residentDocument(m.space.ID, m.rel); d != nil {
 			out[0], out[2] = d.diskText, d.diskNow
 		}
 	}
-	return mergeTexts(m.rel, out)
+	return mergeTexts(m.rel, out, open...)
 }
 
-// mergeTexts are three versions of the file rel as they are merged. Without ok
-// one of them has to be taken whole.
-func mergeTexts(rel string, texts [3]string) (_ [3]string, ok bool) {
-	if unread(rel, texts[1]) || unread(rel, texts[2]) {
+// mergeTexts are three versions of the file rel as they are merged. Those at
+// open are what an editor has, which is Markdown whatever it looks like.
+// Without ok one of them has to be taken whole.
+func mergeTexts(rel string, texts [3]string, open ...int) (_ [3]string, ok bool) {
+	file := func(i int) bool { return !isArcmdFile(rel) || !slices.Contains(open, i) }
+	if file(1) && unread(rel, texts[1]) || file(2) && unread(rel, texts[2]) {
 		return texts, false
 	}
 	if unread(rel, texts[0]) {
 		texts[0] = "" // as if nothing were known of it
 	}
 	for i, text := range texts {
-		texts[i] = mergeSourceText(rel, text)
+		if file(i) {
+			texts[i] = mergeSourceText(rel, text)
+		}
 	}
 	if ok = true; vault.IsDatabase(rel) {
 		texts[0], texts[1], texts[2], ok = database.MergeTexts(texts[0], texts[1], texts[2])
@@ -672,15 +683,15 @@ func countPlaces(conflicts []spacegit.MergeConflict) map[string]int {
 }
 
 // placesIn counts where the user has to decide in the file rel, by the version
-// both sides started from, this device's and the other one's. It is -1 when
-// they cannot be put together.
-func placesIn(rel string, texts [3]string) int {
-	key := sha256.Sum256([]byte(rel + "\x00" + strings.Join(texts[:], "\x00")))
+// both sides started from, this device's and the other one's, and those of them
+// that an editor has. It is -1 when they cannot be put together.
+func placesIn(rel string, texts [3]string, open ...int) int {
+	key := sha256.Sum256([]byte(rel + "\x00" + fmt.Sprint(open) + "\x00" + strings.Join(texts[:], "\x00")))
 	if n, ok := placeCounts.Load(key); ok {
 		return n.(int)
 	}
 	n := -1
-	if texts, ok := mergeTexts(rel, texts); ok {
+	if texts, ok := mergeTexts(rel, texts, open...); ok {
 		n = 0
 		parts, _ := mergeParts(fileName(rel), texts)
 		for _, part := range parts {
