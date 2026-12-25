@@ -1582,6 +1582,31 @@ func TestGitRemoteSettingsAreSavedBehind(t *testing.T) {
 	}
 }
 
+// Of two saves that wait for the repository the later one counts, whichever
+// gets there first.
+func TestGitRemoteSettingsSavedTwice(t *testing.T) {
+	d := newGitDemo(t)
+	d.show()
+	p := &d.a.gitPanel
+	background := p.background
+	var waits []func() func()
+	for _, word := range []string{"first", "second"} {
+		d.a.openGitRemoteModal()
+		p.remote.url, p.remote.authType, p.remote.token = "https://example.com/"+word+".git", spacegit.AuthHTTPSToken, word
+		p.background = func(work func() func()) { waits = append(waits, work) }
+		d.a.submitGitRemote()
+		d.a.closeGitRemoteModal()
+		p.background = background
+	}
+	for _, work := range slices.Backward(waits) {
+		work()()
+	}
+	d.settle()
+	if cfg := d.a.loadGitRemoteConfig(d.a.state.ActiveSpace()); cfg.URL != "https://example.com/second.git" || cfg.Token != "second" {
+		t.Fatalf("it has the address %q and the token of the %s", cfg.URL, cfg.Token)
+	}
+}
+
 func TestGitRemoteTestEndsInAnotherSpace(t *testing.T) {
 	d := newGitDemo(t)
 	d.show()
