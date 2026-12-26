@@ -3902,6 +3902,7 @@ var en = map[string]string{
 	"没有保存成功：%s。你的选择都还在":    "Couldn't save: %s. Your choices are all kept",
 	"磁盘空间不足":               "the disk is full",
 	"没有权限写入这个文件":           "no permission to write this file",
+	"别的程序正在使用这个文件":         "another program is using this file",
 	"「%s」刚才又被改过，请再看一遍":     "“%s” was changed again. Please take another look",
 	"你写的内容还在，点「自己改」就能看到":   "Your text is still there. Choose Write My Own to see it",
 	"「%s」的冲突已经不在了":         "“%s” has no conflict any more",

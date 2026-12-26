@@ -1504,6 +1504,8 @@ func saveProblem(err error) string {
 		return i18n.T("云端的数据库文件已损坏，或来自更新版本的 ArcMD")
 	case errors.Is(err, syscall.ENOSPC), runtime.GOOS == "windows" && errors.As(err, &code) && (code == 39 || code == 112):
 		return i18n.T("磁盘空间不足")
+	case runtime.GOOS == "windows" && errors.As(err, &code) && (code == 32 || code == 33):
+		return i18n.T("别的程序正在使用这个文件")
 	case errors.Is(err, fs.ErrPermission):
 		return i18n.T("没有权限写入这个文件")
 	case errors.As(err, &move):

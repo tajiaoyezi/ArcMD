@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -1624,6 +1625,14 @@ func TestSaveProblem(t *testing.T) {
 	} {
 		if got := saveProblem(c.err); got != c.want {
 			t.Errorf("%v: got %q, want %q", c.err, got, c.want)
+		}
+	}
+	if runtime.GOOS != "windows" {
+		return
+	}
+	for _, code := range []syscall.Errno{32, 33} { // the system says it in English
+		if got := saveProblem(&fs.PathError{Op: "open", Path: "x.md", Err: code}); got != "别的程序正在使用这个文件" {
+			t.Errorf("%d: got %q", code, got)
 		}
 	}
 }
