@@ -235,6 +235,50 @@ func TestSyncOfALostFolder(t *testing.T) {
 	}
 }
 
+// The folder is lost and made again with some of the files it had. The others
+// were not deleted, and come back from the cloud.
+func TestSyncOfAFolderMadeAgain(t *testing.T) {
+	t.Run("for the open document", func(t *testing.T) {
+		d := newMirrorDemo(t)
+		root, files := d.synced()
+		d.a.refreshTree()
+		d.a.open("计划.md")
+		d.tt.Frame()
+		caretAtEnd(d.a, d.tt)
+		d.tt.Type("还没有保存的话")
+		d.must(os.Rename(root, filepath.Join(t.TempDir(), "away")))
+		d.a.checkDisk()
+		settle(d.tt)
+		d.must(d.tt.Click("重新保存到原位置"))
+		settle(d.tt)
+		d.sync()
+		d.has(files)
+		if got := filesUnder(t, root); !slices.Equal(got, files) {
+			t.Errorf("the folder has %q, want %q", got, files)
+		}
+		if text, err := os.ReadFile(filepath.Join(root, "计划.md")); err != nil || !strings.Contains(string(text), "还没有保存的话") {
+			t.Errorf("the open document is saved as %q, %v", text, err)
+		}
+	})
+	t.Run("from a backup", func(t *testing.T) {
+		d := newMirrorDemo(t)
+		root, _ := d.synced()
+		backup := filepath.Join(t.TempDir(), "backup")
+		d.must(os.CopyFS(backup, os.DirFS(root)))
+		writeTestFile(t, filepath.Join(root, "计划.md"), "# 计划\n\n第二版。\n")
+		writeTestFile(t, filepath.Join(root, "新的.md"), "# 新的\n")
+		d.sync()
+		files := slices.Sorted(maps.Keys(d.cloud))
+		d.must(os.RemoveAll(root))
+		d.must(os.CopyFS(root, os.DirFS(backup)))
+		d.sync()
+		d.has(files)
+		if !strings.Contains(d.cloud["计划.md"], "第二版") || !slices.Equal(d.asked, []string{"计划.md"}) {
+			t.Errorf("the cloud has %q, asked about %q", d.cloud["计划.md"], d.asked)
+		}
+	})
+}
+
 // Whoever deletes all files of a space deletes them in the cloud too.
 func TestSyncOfAnEmptiedFolder(t *testing.T) {
 	d := newMirrorDemo(t)

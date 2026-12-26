@@ -2911,4 +2911,11 @@ func TestCloudPanelOfASpaceWithAnotherFolder(t *testing.T) {
 	if n := deleted(); n != 0 || !strings.Contains(d.a.cloudHere().failed, "更换文件夹…") {
 		t.Errorf("%d files are deleted, and the panel says %q", n, d.a.cloudHere().failed)
 	}
+
+	// One with a document that was synced. The next sync compares them all.
+	d.write(gitDemoIdeas, "# 灵感\n")
+	d.a.cloudReadAgain()
+	if n := deleted(); n != 0 || d.a.cloudHere().failed != "" {
+		t.Errorf("with one of the files %d are deleted, and the panel says %q", n, d.a.cloudHere().failed)
+	}
 }

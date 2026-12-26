@@ -815,7 +815,7 @@ func (r *cloudRoot) read(ctx context.Context) cloudSpace {
 // baseline is how the files of the space were when it was last synced. ok is
 // false when it never was, or not to where it is synced now.
 func (r *cloudRoot) baseline() (last persistedBaseline, ok bool) {
-	if !r.syncs || r.elsewhere || folderChosen(r.stateDir, r.ID, r.Root) {
+	if !r.syncs || r.elsewhere || folderReplaced(r.stateDir, r.ID, r.Root) {
 		return persistedBaseline{}, false
 	}
 	return readCloudBaseline(r.stateDir, r.ID)

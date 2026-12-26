@@ -45,26 +45,33 @@ func syncsFolder(stateDir, spaceID, root string) {
 	}
 }
 
-// folderChosen reports whether the space got root as another folder since it
-// was last synced. The folder it had may have moved there.
-func folderChosen(stateDir, spaceID, root string) bool {
+// folderReplaced reports whether root is not the folder in which the space was
+// last synced. That one may have moved to root.
+func folderReplaced(stateDir, spaceID, root string) bool {
 	last := readSyncedFolder(stateDir, spaceID)
-	return last.Root != "" && last.Root != root && (last.ID == "" || last.ID != fsutil.FolderID(root))
+	if id := fsutil.FolderID(root); id != "" && last.ID != "" {
+		return id != last.ID
+	}
+	return last.Root != "" && last.Root != root
 }
 
-// filesLastSynced returns the files the space had in the folder root when it
-// was last synced. It fails when none of them is there and the folder is not
-// the same any more, though nobody chose another.
+// filesLastSynced returns the files the space had when it was last synced, or
+// none when it has another folder since: what is missing there was not deleted.
+// It fails when none of them is there, though nobody chose another folder.
 func filesLastSynced(stateDir, spaceID, root string) (map[string]bool, error) {
 	last, ok := readCloudBaseline(stateDir, spaceID)
-	if !ok || folderChosen(stateDir, spaceID, root) {
+	if !ok {
+		return nil, nil
+	}
+	was, is := readSyncedFolder(stateDir, spaceID), fsutil.FolderID(root)
+	replaced := folderReplaced(stateDir, spaceID, root)
+	if replaced && was.Root != root { // the user chose it
 		return nil, nil
 	}
 	files := make(map[string]bool, len(last.Files))
 	for rel := range last.Files {
 		files[rel] = true
 	}
-	was, is := readSyncedFolder(stateDir, spaceID), fsutil.FolderID(root)
 	if len(files) == 0 || is == was.ID && is != "" {
 		return files, nil
 	}
@@ -73,11 +80,15 @@ func filesLastSynced(stateDir, spaceID, root string) (map[string]bool, error) {
 		return files, nil // the reader of the folder tells
 	}
 	for rel := range files {
-		if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(rel))); err == nil {
-			return files, nil
+		if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(rel))); err != nil {
+			continue
 		}
+		if replaced { // from a backup, or made again for a document that was open
+			return nil, nil
+		}
+		return files, nil
 	}
-	if was.ID == "" || is == "" { // it may be the same: the user may have renamed or deleted them all
+	if !replaced { // it may be the same: the user may have renamed or deleted them all
 		for _, e := range entries {
 			if !strings.HasPrefix(e.Name(), ".") {
 				return files, nil
@@ -102,10 +113,11 @@ func settleSyncedFolder(stateDir, spaceID, root string) {
 	if stateDir == "" || !isDir(root) {
 		return
 	}
-	if folderChosen(stateDir, spaceID, root) {
-		forgetLastSync(stateDir, spaceID)
-	} else if _, err := filesLastSynced(stateDir, spaceID, root); err != nil {
+	if _, err := filesLastSynced(stateDir, spaceID, root); err != nil {
 		return
+	}
+	if folderReplaced(stateDir, spaceID, root) {
+		forgetLastSync(stateDir, spaceID)
 	}
 	syncsFolder(stateDir, spaceID, root)
 }
