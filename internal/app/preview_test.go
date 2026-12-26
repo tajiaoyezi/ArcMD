@@ -440,3 +440,43 @@ func TestNoPreviewOverTheMenuOfARow(t *testing.T) {
 		tt.Frame()
 	}
 }
+
+// What takes the keys while a preview is shown keeps them when the preview
+// goes.
+func TestPreviewLeavesTheKeysWhereTheyAre(t *testing.T) {
+	for _, tc := range []struct{ name, rel string }{{"document", "Journal/Ideas.md"}, {"folder", "Journal"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			a.state.Favorites = nil
+			a.state.ActiveSpace().SetExpanded("Journal", tc.name == "document")
+			a.sidebarChanged()
+			settle(tt)
+			caretAtEnd(a, tt)
+			hoverRow(t, a, tt, tc.rel)
+			tt.Advance(time.Second)
+			tt.Frame()
+			if a.preview.shown == nil {
+				t.Fatal("no preview")
+			}
+			tt.Key(ui.Cmd, ui.KeyK)
+			for range 20 {
+				tt.Advance(33 * time.Millisecond)
+				tt.Frame()
+			}
+			before := a.doc.ed.Text()
+			tt.Type("x")
+			settle(tt)
+			if a.palette.query != "x" || a.doc.ed.Text() != before {
+				t.Errorf("the command bar has %q, the document %q", a.palette.query, a.doc.ed.Text())
+			}
+			tt.Key(0, ui.KeyEscape)
+			settle(tt)
+			if a.palette.open {
+				t.Fatal("the command bar is still open")
+			}
+			if tc.name == "document" && !a.doc.ed.Focused() {
+				t.Error("the document does not get the keys back")
+			}
+		})
+	}
+}

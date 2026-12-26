@@ -116,8 +116,9 @@ type preview struct {
 	thumbs     map[string]thumb
 	thumbOrder []string
 	// refocus gives the editor the keys back once the search field had
-	// them.
+	// them. Only the preview of a folder has a field.
 	refocus bool
+	field   ui.Element
 	// suppress prevents the hover preview from popping up on a row the user
 	// just clicked until the pointer leaves that row; pointer tracks whichever
 	// sidebar row is currently under the pointer (expanded folders included).
@@ -260,7 +261,9 @@ func (a *App) openPreview(t previewTarget) {
 	} else if a.thumbOf(t.space, t.rel) == nil {
 		return
 	}
-	if p.shown == nil || p.closing {
+	if t.kind == previewDoc {
+		a.leavePreviewField()
+	} else if p.shown == nil || p.closing || p.shown.kind == previewDoc {
 		p.refocus = a.doc != nil && a.doc.ed.Focused()
 	}
 	tt := t
@@ -320,11 +323,18 @@ func (a *App) closePreview(now time.Time) {
 	if p.hover != nil && p.shown.same(*p.hover) {
 		p.suppress = place{p.hover.space.ID, p.hover.rel}
 	}
-	if p.refocus && a.doc != nil {
+	a.leavePreviewField()
+	a.modelChanged()
+}
+
+// leavePreviewField gives the editor the keys back that the search field took
+// from it, unless something else has them by now, such as the command bar.
+func (a *App) leavePreviewField() {
+	p := &a.preview
+	if p.refocus && a.doc != nil && p.field.Focused() {
 		a.doc.ed.Focus()
 	}
 	p.refocus = false
-	a.modelChanged()
 }
 
 // folderItems are the documents under the folder rel of the space, at any
@@ -749,6 +759,7 @@ func (a *App) folderPreview() {
 		in := a.textInput(&p.query).Placeholder(i18n.T("搜索 ") + path.Base(t.rel) + "…")
 		in.Style(s.Grow(1), s.MinWidth(0), s.Height(24), s.Padding(0), s.TextColor(p.col.title), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent), s.FontSize(13)).Label(i18n.T("搜索文件夹"))
 
+		p.field = in.Element
 		if !p.closing {
 			in.AutoFocus()
 		}
