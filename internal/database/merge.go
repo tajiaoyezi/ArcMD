@@ -2,6 +2,7 @@ package database
 
 import (
 	"cmp"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -13,7 +14,8 @@ import (
 // changed is in all of them. Columns, views and records are told apart by
 // their ids for that, as many of their lines are the same. What stands above
 // the schema and the table are made from it, so they are alike too, and the
-// icon and the cover, which are read back, are left out.
+// icon and the cover, which are read back, are left out. Records that both
+// sides gave the same number have different ones.
 // base is empty where the two sides have no version in common. Then what only
 // one of them has is in that one alone: it may have been added there, or
 // deleted on the other side.
@@ -42,7 +44,9 @@ func MergeTexts(base, local, remote string) (_, _, _ string, ok bool) {
 		return "", local, remote, false
 	}
 	said := [3]string{was.Description, here.Description, there.Description}
+	numbers := [3]map[numbered]string{numbersIn(was), numbersIn(here), numbersIn(there)}
 	merger{apart: apart}.databases(was, here, there)
+	renumber([3]*Database{was, here, there}, numbers)
 	texts := [3]string{base, local, remote}
 	for i, db := range []*Database{was, here, there} {
 		if texts[i] == "" {
@@ -56,6 +60,87 @@ func MergeTexts(base, local, remote string) (_, _, _ string, ok bool) {
 		texts[i] = withSchema(withPage(text, &Database{}), withCommas(oneLineValues(schema), true))
 	}
 	return withSpanOf(texts[0], local, snapshotSpan), texts[1], withSpanOf(texts[2], local, snapshotSpan), true
+}
+
+// numbered is a record and a column of numbers.
+type numbered struct{ record, column string }
+
+// numbersIn are the numbers of the records in db.
+func numbersIn(db *Database) map[numbered]string {
+	out := map[numbered]string{}
+	for _, p := range db.Properties {
+		for _, r := range db.InlineRows {
+			if p.Type == PropUniqueID && r != nil {
+				out[numbered{r.ID, p.ID}] = r.Props[p.ID].Text
+			}
+		}
+	}
+	return out
+}
+
+// renumber gives records new numbers that have the same one only since they
+// were merged, as each side gave the next number to what it added. before are
+// the numbers that the versions had. A record that both sides began with keeps
+// its number, and else the one that was made first, so it does not matter which
+// device merges.
+func renumber(dbs [3]*Database, before [3]map[numbered]string) {
+	rows := map[string][]*Record{} // as the versions have them
+	for _, db := range dbs {
+		for _, r := range db.InlineRows {
+			if r != nil {
+				rows[r.ID] = append(rows[r.ID], r)
+			}
+		}
+	}
+	ids := slices.Collect(maps.Keys(rows))
+	for _, p := range slices.Concat(dbs[1].Properties, dbs[2].Properties) {
+		if p.Type != PropUniqueID || p.UniqueID == nil {
+			continue
+		}
+		began := func(id string) int { return min(len(before[0][numbered{id, p.ID}]), 1) }
+		slices.SortFunc(ids, func(a, b string) int {
+			return cmp.Or(began(b)-began(a), rows[a][0].CreatedAt.Compare(rows[b][0].CreatedAt), strings.Compare(a, b))
+		})
+		// Numbers that one side had twice itself, as an import may have them, stay.
+		had := func(a, b, no string) bool {
+			return slices.ContainsFunc(before[:], func(in map[numbered]string) bool {
+				return in[numbered{a, p.ID}] == no && in[numbered{b, p.ID}] == no
+			})
+		}
+		taken := map[string]bool{}
+		for _, id := range ids {
+			for _, r := range rows[id] {
+				taken[r.Props[p.ID].Text] = true
+			}
+		}
+		keep := map[string][]string{} // the records that keep a number
+		next := max(p.UniqueID.Next, 1)
+		for _, id := range ids {
+			no := rows[id][len(rows[id])-1].Props[p.ID].Text
+			if no == "" {
+				continue
+			}
+			if !slices.ContainsFunc(keep[no], func(other string) bool { return !had(id, other, no) }) {
+				keep[no] = append(keep[no], id)
+				continue
+			}
+			for taken[p.UniqueID.number(next)] {
+				next++
+			}
+			no = p.UniqueID.number(next)
+			taken[no] = true
+			for _, r := range rows[id] {
+				if r.Props[p.ID].Text != "" {
+					r.Props[p.ID] = TextValue(no)
+				}
+			}
+			for _, db := range dbs {
+				if in, _ := db.PropertyByID(p.ID); in != nil && in.UniqueID != nil {
+					in.UniqueID.Next = next + 1
+				}
+			}
+		}
+	}
 }
 
 // fit reports whether there is a database with all that a and b have, as the

@@ -210,6 +210,14 @@ type UniqueIDConfig struct {
 	Next   int    `json:"next,omitempty"`
 }
 
+// number is what a record shows whose number is seq.
+func (c UniqueIDConfig) number(seq int) string {
+	if c.Prefix != "" && !strings.HasSuffix(c.Prefix, "-") {
+		return fmt.Sprintf("%s-%d", c.Prefix, seq)
+	}
+	return fmt.Sprintf("%s%d", c.Prefix, seq)
+}
+
 // Property defines one column/field in a database schema.
 type Property struct {
 	ID          string          `json:"id"`

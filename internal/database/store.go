@@ -853,11 +853,7 @@ func (s *Store) CreateRecord(title string, initialProps map[string]Value, body s
 		if seq <= 0 {
 			seq = 1
 		}
-		idStr := fmt.Sprintf("%s%d", p.UniqueID.Prefix, seq)
-		if p.UniqueID.Prefix != "" && !strings.HasSuffix(p.UniqueID.Prefix, "-") {
-			idStr = fmt.Sprintf("%s-%d", p.UniqueID.Prefix, seq)
-		}
-		props[p.ID] = TextValue(idStr)
+		props[p.ID] = TextValue(p.UniqueID.number(seq))
 		p.UniqueID.Next = seq + 1
 		bumps = append(bumps, uidBump{propIdx: i, oldNext: oldNext, newNext: seq + 1})
 	}
