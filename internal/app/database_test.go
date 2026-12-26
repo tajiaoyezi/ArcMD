@@ -2975,6 +2975,148 @@ func TestCellKeepsTheRestOfAnOpenPage(t *testing.T) {
 	}
 }
 
+// cellIn changes a value of the record called title in the open database db, as
+// its table does.
+func cellIn(t *testing.T, a *App, tt *ui.Tester, db *document, title, prop string, v database.Value) {
+	t.Helper()
+	store := db.dbView.Store
+	i := slices.IndexFunc(store.Records(), func(r *database.Record) bool { return r.Title == title })
+	if i < 0 {
+		t.Fatalf("no record %q", title)
+	}
+	affected, err := store.SetCell(store.Records()[i].ID, prop, v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.syncDatabaseEditsToDocs(db.space, db, store, affected)
+	saveSettle(tt)
+}
+
+// The page of a record can show as Markdown source. A cell and the title of
+// that record, changed in the database beside it, reach what the page shows
+// and saves, and nothing written there is lost.
+func TestCellReachesAPageShownAsSource(t *testing.T) {
+	const rel = "Tasks/b.md"
+	for _, name := range []string{"untouched", "written and saved", "written, not saved", "written in the preview"} {
+		t.Run(name, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			tt.Resize(2400, 900)
+			sp := a.state.ActiveSpace()
+			_, dbRel := seedAppDatabase(t, a, "Tasks")
+			writeSpaceFiles(t, sp, map[string]string{rel: otherTask})
+			a.refreshTree()
+			a.open(dbRel)
+			settle(tt)
+			db := a.doc
+			a.openSplit(sp, rel, false, false)
+			settle(tt)
+			page := a.doc
+			a.toggleSource()
+			settle(tt)
+			if page.rel != rel || !page.source {
+				t.Fatalf("%s is open, source: %v", page.rel, page.source)
+			}
+			wants := []string{"score: 100", "# Gamma"}
+			switch name {
+			case "written, not saved":
+				a.prefs.NoAutosave = true
+				fallthrough
+			case "written and saved":
+				writeInSource(a, tt, page.preview+"\n*  Written  here.\n")
+				wants = append(wants, "*  Written  here.")
+			case "written in the preview":
+				a.toggleSourceSplit(page)
+				settle(tt)
+				page.sourcePreviewEd.Engine.InsertAt(1, model.NewBlock("paragraph", "Written here."))
+				page.sourcePreviewEd.OnChange()
+				saveSettle(tt)
+				wants = append(wants, "Written here.")
+			}
+
+			cellIn(t, a, tt, db, "Beta", "prop_score", database.NumberValue(100))
+			cellIn(t, a, tt, db, "Beta", "prop_title", database.TextValue("Gamma"))
+			if !a.flush() {
+				t.Fatalf("not saved: %v", a.notices)
+			}
+			check := func(when string) {
+				t.Helper()
+				text, err := vault.Read(sp.Root, rel)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, want := range wants {
+					if !strings.Contains(text, want) || !strings.Contains(page.text(), want) {
+						t.Errorf("%s: %q is missing in\n%s\nor in\n%s", when, want, text, page.text())
+					}
+				}
+			}
+			check("as source")
+			a.toggleSource()
+			saveSettle(tt)
+			check("as rich text")
+			if page.dirty() {
+				t.Error("there is still something to save")
+			}
+		})
+	}
+}
+
+// The title of a record, changed in the table, reaches its page the same way
+// whether that is open or not, and whatever it begins with.
+func TestTitleCellReachesTheOpenPage(t *testing.T) {
+	const rel = "Tasks/a.md"
+	for name, text := range map[string]string{
+		"heading first":         "---\nscore: 1\n---\n\n# Old\n\nText.\n",
+		"no heading":            "---\nscore: 1\n---\n\nText.\n",
+		"nothing":               "",
+		"heading after text":    "Text.\n\n# Old\n\nMore.\n",
+		"second level first":    "## Part\n\nText.\n\n# Old\n",
+		"no first level":        "## Part\n\nText.\n",
+		"empty heading, second": "Text.\n\n# \n\nMore.\n",
+	} {
+		for _, title := range []string{"New", "a"} {
+			t.Run(name+" "+title, func(t *testing.T) {
+				var files []string
+				for _, open := range []bool{false, true} {
+					a, tt := newTestApp(t)
+					tt.Resize(2400, 900)
+					sp := a.state.ActiveSpace()
+					_, dbRel := seedAppDatabase(t, a, "Tasks")
+					writeSpaceFiles(t, sp, map[string]string{rel: text})
+					a.refreshTree()
+					a.open(dbRel)
+					settle(tt)
+					db := a.doc
+					if open {
+						a.openSplit(sp, rel, false, false)
+						settle(tt)
+						a.doc.ed.SetSelection(a.doc.ed.Len(), a.doc.ed.Len())
+					}
+					cellIn(t, a, tt, db, db.dbView.Store.RecordByPath(rel).Title, "prop_title", database.TextValue(title))
+					if page := a.doc; open && text != "" && page.ed.Engine.Caret != page.ed.Len() {
+						t.Errorf("the caret went from the end to %d of %d", page.ed.Engine.Caret, page.ed.Len())
+					}
+					file, err := vault.Read(sp.Root, rel)
+					if err != nil {
+						t.Fatal(err)
+					}
+					read, err := database.Open(sp.Root, dbRel, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got, shown := read.Records()[0].Title, db.dbView.Store.Records()[0].Title; got != title || shown != title {
+						t.Errorf("open %v: the file is titled %q, the table shows %q: %q", open, got, shown, file)
+					}
+					files = append(files, strings.TrimSpace(file))
+				}
+				if files[0] != files[1] {
+					t.Errorf("the closed page has %q, the open one %q", files[0], files[1])
+				}
+			})
+		}
+	}
+}
+
 // Whatever writes the file of a database leaves there what others wrote into
 // it: YAML of their own, a note under the heading, a chapter under the table.
 func TestDatabaseFileKeepsWhatOthersWrote(t *testing.T) {

@@ -414,24 +414,7 @@ func (a *App) flushDatabaseEditsToDocs(sp *space.Space, dbDoc *document, store *
 		if res := a.residentDocument(sp.ID, rel); res != nil && res.loadErr == nil && !res.isDatabase() && !res.isWhiteboard() && !res.isPDF() && res.ed != nil {
 			if !res.ed.ReadOnly {
 				wasDirty := res.hasUnsavedChanges()
-				var fm *database.FrontmatterDoc
-				if strings.TrimSpace(res.ed.Doc.Frontmatter) != "" {
-					fm, _, _, _ = database.SplitFrontmatter("---\n" + res.ed.Doc.Frontmatter + "\n---\n")
-				} else {
-					fm = &database.FrontmatterDoc{}
-				}
-				edits := store.TakeEdits(rec.ID)
-				edits.Apply(fm)
-				res.ed.Engine.SetFrontmatter(fm.Format())
-
-				if edits.Title != "" && len(res.ed.Doc.Blocks) > 0 &&
-					res.ed.Doc.Blocks[0].Kind == "heading" &&
-					res.ed.Doc.Blocks[0].Level == 1 &&
-					res.ed.Doc.Blocks[0].Text() != edits.Title {
-					blk := res.ed.Doc.Blocks[0]
-					anchor, caret := res.ed.Engine.Anchor, res.ed.Engine.Caret
-					res.ed.Engine.ReplaceBlockRuns(blk.ID, []model.Run{{Text: edits.Title}}, anchor, caret, res.ed.Engine.Typing, res.ed.Engine.Explicit)
-				}
+				res.enterEdits(store.TakeEdits(rec.ID))
 				if (a.autosaveEnabled() || !wasDirty) && !res.ed.Composing() {
 					_ = res.write(false)
 				}
@@ -448,6 +431,62 @@ func (a *App) flushDatabaseEditsToDocs(sp *space.Space, dbDoc *document, store *
 	if dbDoc == nil && !sp.IsExternal() {
 		a.flushCachedDatabaseMarkdown(sp, store)
 	}
+}
+
+// enterEdits writes what was entered into a record into its open page, as
+// Store.FlushRecord does in the file of one that is not open.
+func (d *document) enterEdits(edits database.Edits) {
+	// The model lags behind the source shown, which is what gets saved.
+	d.syncSourceToModel()
+	before := d.ed.Version()
+	var fm *database.FrontmatterDoc
+	if strings.TrimSpace(d.ed.Doc.Frontmatter) != "" {
+		fm, _, _, _ = database.SplitFrontmatter("---\n" + d.ed.Doc.Frontmatter + "\n---\n")
+	} else {
+		fm = &database.FrontmatterDoc{}
+	}
+	edits.Apply(fm)
+	d.ed.Engine.SetFrontmatter(fm.Format())
+	if edits.Title != "" {
+		d.enterTitle(edits.Title)
+	}
+	if d.source && d.ed.Version() != before {
+		d.refreshSourceFromModel()
+	}
+}
+
+// enterTitle writes title into the heading that names the record: the first of
+// level 1, wherever it is. A page without one gets it at the top, unless title
+// is the name of its file already. The caret stays with the text it is in.
+func (d *document) enterTitle(title string) {
+	engine := d.ed.Engine
+	anchor, caret := engine.Anchor, engine.Caret
+	for i, b := range engine.Doc.Blocks {
+		if b.Kind != "heading" || b.Level != 1 || i > 0 && strings.TrimSpace(b.Text()) == "" {
+			continue
+		}
+		leaf, ok := engine.LeafByID(b.ID)
+		if !ok || b.Text() == title {
+			return
+		}
+		end := leaf.Start + model.Len(title)
+		along := func(at int) int {
+			if at >= leaf.End {
+				return at + end - leaf.End
+			}
+			return min(at, end)
+		}
+		engine.ReplaceBlockRuns(b.ID, []model.Run{{Text: title}}, along(anchor), along(caret), engine.Typing, engine.Explicit)
+		return
+	}
+	if title == vault.Title(d.rel) {
+		return
+	}
+	heading := model.NewBlock("heading", title)
+	heading.Level = 1
+	engine.InsertAt(0, heading)
+	above := model.Len(title) + 1
+	engine.SetSelection(anchor+above, caret+above)
 }
 
 func (a *App) flushCachedDatabaseMarkdown(sp *space.Space, store *database.Store) {
@@ -982,6 +1021,9 @@ func (a *App) openRecordPeek(dbDoc *document, store *database.Store, sp *space.S
 			if !inPins(sp, rec.Path) {
 				delete(a.openDocs, place{sp.ID, rec.Path}) // where detachPeekDoc kept it
 			}
+			if existing.source {
+				existing.toggleMode() // the panel edits rich text
+			}
 		} else {
 			text, err := readFile(sp, rec.Path)
 			if err != nil {
@@ -1123,7 +1165,9 @@ func (a *App) syncPeekBodyEdits() {
 	if !a.dbPeek.open {
 		return
 	}
-	if a.dbPeek.dbDoc != nil && !a.isResidentDocument(a.dbPeek.dbDoc) {
+	// The panel goes with its database, and gives way to a pane or window that
+	// turns the record into source.
+	if a.dbPeek.dbDoc != nil && !a.isResidentDocument(a.dbPeek.dbDoc) || a.dbPeek.doc != nil && a.dbPeek.doc.source {
 		a.closeRecordPeek()
 		return
 	}

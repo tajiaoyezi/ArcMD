@@ -347,3 +347,51 @@ func TestLeavingThePanelOfAnInlineRecord(t *testing.T) {
 		t.Fatalf("panel: %v, asked: %v, text: %q", a.dbPeek.open, a.unsaved.open, store.Record(rec.ID).Body)
 	}
 }
+
+// The panel edits rich text. A record that shows as source elsewhere turns to
+// rich text for it, and the panel closes when that turns it into source again:
+// what is written in the one does not reach the other.
+func TestTheRecordPanelOfAPageShownAsSource(t *testing.T) {
+	const rel = "Tasks/first.md"
+	a, tt := newTestApp(t)
+	tt.Resize(2400, 900)
+	sp := a.state.ActiveSpace()
+	_, dbRel := seedAppDatabase(t, a, "Tasks")
+	writeSpaceFiles(t, sp, map[string]string{rel: "# First\n\nBody one.\n"})
+	a.refreshTree()
+	a.open(dbRel)
+	settle(tt)
+	db := a.doc
+	a.openSplit(sp, rel, false, false)
+	settle(tt)
+	page := a.doc
+	a.toggleSource()
+	settle(tt)
+	writeInSource(a, tt, page.preview+"\nWritten as source.\n")
+
+	store := db.dbView.Store
+	a.openRecordPeek(db, store, sp, store.RecordByPath(rel), dbview.OpenSidePeek)
+	settle(tt)
+	if a.dbPeek.doc != page {
+		t.Fatal("the panel does not show the record")
+	}
+	page.ed.SetSelection(page.ed.Len(), page.ed.Len())
+	page.ed.Focus()
+	tt.Frame()
+	tt.Type(" In the panel.")
+	saveSettle(tt)
+	text, err := vault.Read(sp.Root, rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "Written as source. In the panel."; !strings.Contains(text, want) || !strings.Contains(page.text(), want) {
+		t.Fatalf("%q is missing in %q or %q", want, text, page.text())
+	}
+
+	a.activateDocument(page)
+	a.toggleSource()
+	settle(tt)
+	if a.dbPeek.open || !page.source || !strings.Contains(page.preview, "In the panel.") {
+		t.Fatalf("panel: %v, source: %v, %q", a.dbPeek.open, page.source, page.preview)
+	}
+}
