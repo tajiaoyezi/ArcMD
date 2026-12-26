@@ -742,7 +742,7 @@ func (v *gitView) meta(r func() *gitRow, hides *ui.Memo[bool], dimmed func() flo
 		// goes on there is no arrow, and its name needs the room.
 		starts := func() bool { return r().kind == gitStartRow }
 		ui.Show(starts, func() {}, func() {
-			ui.Row().Style(s.Width(34), s.Gap(5), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.MinWidth(34), s.PaddingEnd(8), s.Gap(5), s.Align(s.Center)).Children(func() {
 				ui.Show(func() bool { return r().count > 0 }, func() {
 					ui.Box().Style(s.Width(13), s.Height(12), s.NoShrink(true)).Draw(func(p *ui.Painter, b ui.Rect) { paintGitFolder(p, b, pal.dim.Alpha(.8)) })
 					ui.Text(func() string { return fmt.Sprint(r().count) }).Style(s.NoWrap(true), s.FontFeatures("tnum"))

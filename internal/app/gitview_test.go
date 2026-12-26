@@ -1528,3 +1528,29 @@ func TestTypingGoesOnWhenThePanelIsMadeAnew(t *testing.T) {
 		})
 	}
 }
+
+// The number of files of a version stays apart from its time.
+func TestVersionWithManyFiles(t *testing.T) {
+	bothPlaces(t, func(t *testing.T, d *gitDemo) {
+		for i := range 128 {
+			d.write(fmt.Sprintf("Many/%d.md", i), "x\n")
+		}
+		d.commit("很多文件", "", "林夏", time.Date(2026, 10, 15, 11, 20, 0, 0, time.Local))
+		d.show()
+		var count, when ui.Rect
+		for _, n := range d.tt.AccessAll() {
+			switch n.Name {
+			case "128":
+				count = n.Bounds
+			case "今天 11:20":
+				when = n.Bounds
+			}
+		}
+		if count.W == 0 || when.W == 0 {
+			t.Fatalf("got %v", d.tt.Texts())
+		}
+		if gap := when.X - count.X - count.W; gap < 6 {
+			t.Errorf("%v apart: %+v and %+v", gap, count, when)
+		}
+	})
+}
