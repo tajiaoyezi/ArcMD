@@ -12,6 +12,8 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/filemode"
+	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
 func writeTestFile(t *testing.T, root, rel, content string) {
@@ -278,6 +280,88 @@ func TestRemotePushPullAutoMergeAndConflict(t *testing.T) {
 	}
 	if pm, _ := LoadPendingMerge(cloneB); pm != nil {
 		t.Fatalf("expected PendingMerge cleared after merge commit")
+	}
+}
+
+// Lines of JSON do not tell which block they are of. A pull takes the lines of
+// both sides of an old document together only where each block is as the side
+// has it that changed it.
+func TestPullOfNativeDocuments(t *testing.T) {
+	block := func(id, kind string, runs ...document.Run) *document.Block {
+		return &document.Block{ID: id, Kind: kind, Runs: runs}
+	}
+	words := func(text string) document.Run { return document.Run{Text: text} }
+	bold := func(text string) document.Run {
+		return document.Run{Text: text, Style: document.Style{Bold: true}}
+	}
+	page := func(blocks ...*document.Block) string {
+		doc := document.New()
+		doc.Blocks = blocks
+		text, err := doc.EncodeFile()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+	one, two, three := block("one", "paragraph", words("One.")), block("two", "paragraph", words("Two.")), block("three", "paragraph", words("Three."))
+	task, code := block("task", "task", words("Task.")), block("code", "code", words("go build"))
+	ticked := block("task", "task", words("Task."))
+	ticked.Checked = true
+	for name, c := range map[string]struct {
+		base, local, remote string
+		merged              string // nothing if the user has to say
+	}{
+		"words beside new paragraphs": {
+			base: page(one, two), local: page(block("one", "paragraph", words("One."), bold("Mine.")), two),
+			remote: page(block("above", "paragraph", words("Above.")), one, block("below", "paragraph", words("Below.")), two),
+		},
+		"words beside a divider": {
+			base:   page(task, code, block("last", "task", words("Last."))),
+			local:  page(block("above", "paragraph", words("Above.")), task, block("rule", "rule", words("")), code, block("last", "task", words("Last."))),
+			remote: page(block("task", "task", words("Task."), bold("Theirs.")), code, block("last", "task", words("Last."))),
+		},
+		"blocks apart": {
+			base: page(one, two, three), local: page(block("one", "paragraph", words("One, mine.")), two, three), remote: page(one, two, block("three", "paragraph", words("Three, theirs."))),
+			merged: page(block("one", "paragraph", words("One, mine.")), two, block("three", "paragraph", words("Three, theirs."))),
+		},
+		"words of a task and its box": {
+			base: page(one, task, three), local: page(one, block("task", "task", words("Task, mine.")), three), remote: page(one, ticked, three),
+			merged: page(one, &document.Block{ID: "task", Kind: "task", Runs: []document.Run{words("Task, mine.")}, Checked: true}, three),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, sides := range [][2]string{{c.local, c.remote}, {c.remote, c.local}} {
+				root := t.TempDir()
+				if err := Init(root); err != nil {
+					t.Fatal(err)
+				}
+				repo, err := openRepo(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var versions [3]object.TreeEntry
+				for i, text := range [...]string{c.base, sides[0], sides[1]} {
+					hash, err := writeBlob(repo, []byte(text))
+					if err != nil {
+						t.Fatal(err)
+					}
+					versions[i] = object.TreeEntry{Mode: filemode.Regular, Hash: hash}
+				}
+				to, conflict, err := mergeFile(repo, "a.arcmd", versions[0], versions[1], versions[2])
+				if err != nil {
+					t.Fatal(err)
+				}
+				if c.merged == "" {
+					if conflict == nil || conflict.Binary || to != versions[1] || conflict.RemoteText != sides[1] {
+						t.Errorf("the user is not asked: %+v", conflict)
+					}
+					continue
+				}
+				if got, _ := readBlob(repo, to.Hash); conflict != nil || string(got) != c.merged {
+					t.Errorf("got %s, %+v", got, conflict)
+				}
+			}
+		})
 	}
 }
 

@@ -3,6 +3,7 @@ package spacegit
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -648,15 +649,13 @@ func mergeFile(repo *git.Repository, rel string, b, l, r object.TreeEntry) (obje
 		sess.ApplyNonConflicting()
 		if sess.UnresolvedConflicts() == 0 {
 			text := sess.ResultText()
-			var opens error
+			var wrong error
 			if strings.EqualFold(filepath.Ext(rel), ".arcmd") {
-				// An old .arcmd document cannot be opened with a block in it
-				// twice, which both moved.
-				_, opens = document.Decode(text)
+				wrong = blocksAgree(texts[0], texts[1], texts[2], text)
 			} else if vault.IsDatabase(rel) {
 				text = database.MergedText(text, texts[1], texts[2])
 			}
-			if opens == nil {
+			if wrong == nil {
 				to.Hash, err = writeBlob(repo, []byte(merge.WithLineEndingsOf(text, sides[1])))
 				return to, nil, err
 			}
@@ -672,6 +671,63 @@ func mergeFile(repo *git.Repository, rel string, b, l, r object.TreeEntry) (obje
 		return object.TreeEntry{Mode: to.Mode, Hash: l.Hash}, cf, nil
 	}
 	return l, cf, nil
+}
+
+// blocksAgree reports what is wrong with merged, which the lines of the versions
+// of an old .arcmd document were put together to. Lines of JSON do not tell
+// which block they are of: what one side wrote may stand in another block now,
+// or one that both moved be there twice.
+func blocksAgree(base, local, remote, merged string) error {
+	var parts [4]map[string]string
+	for i, text := range [...]string{base, local, remote, merged} {
+		doc, err := document.Decode(text)
+		if err != nil {
+			return err
+		}
+		parts[i] = blockParts(doc)
+	}
+	for _, version := range parts {
+		for part := range version {
+			b, l, r, is := parts[0][part], parts[1][part], parts[2][part], parts[3][part]
+			want := l
+			if l == b {
+				want = r
+			}
+			if is != want || l != r && l != b && r != b {
+				return fmt.Errorf("%s is %s here, %s there, and %s when merged", part, l, r, is)
+			}
+		}
+	}
+	return nil
+}
+
+// blockParts are the attributes of doc and of each of its blocks, and which
+// block that is in.
+func blockParts(doc *document.Document) map[string]string {
+	parts := map[string]string{}
+	add := func(id string, v any) {
+		var attributes map[string]json.RawMessage
+		data, _ := json.Marshal(v)
+		_ = json.Unmarshal(data, &attributes)
+		for name, value := range attributes {
+			parts[id+" "+name] = string(value)
+		}
+	}
+	var walk func(in string, blocks []*document.Block)
+	walk = func(in string, blocks []*document.Block) {
+		for _, b := range blocks {
+			own := *b
+			own.Children = nil
+			add(b.ID, own)
+			parts[b.ID+" in"] = in
+			walk(b.ID, b.Children)
+		}
+	}
+	page := *doc
+	page.Blocks = nil
+	add("", page)
+	walk("the page", doc.Blocks)
+	return parts
 }
 
 // sameNames has every file go by one name in the versions that are to be
