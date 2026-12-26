@@ -296,6 +296,13 @@ func CoerceValue(prop Property, v Value) Value {
 		if v.IsEmpty() {
 			return EmptyValue()
 		}
+		if prop.Type == PropRelation {
+			v = v.Clone()
+			v.Text = linkedName(v.Text)
+			for i, link := range v.List {
+				v.List[i] = linkedName(link)
+			}
+		}
 		switch v.Kind {
 		case ValStringList:
 			return dedupeStrings(v.List)

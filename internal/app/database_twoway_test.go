@@ -1553,6 +1553,210 @@ func TestBothSidesOfARelationComeBack(t *testing.T) {
 	}
 }
 
+// linkedAs checks the links of both sides, by the lower-case titles.
+func linkedAs(t *testing.T, a *App, when, rel, prop, back string, tasks, goals map[string]string) {
+	t.Helper()
+	if !a.flush() {
+		t.Fatalf("%s: not saved: %q", when, a.notices)
+	}
+	for _, side := range []struct {
+		rel, prop string
+		want      map[string]string
+	}{{"Tasks.db.md", prop, tasks}, {rel, back, goals}} {
+		got := linksIn(t, a, side.rel, side.prop)
+		for title, want := range side.want {
+			if got[title] != want {
+				t.Errorf("%s: %s of %s has %q, not %q", when, title, side.rel, got[title], want)
+			}
+		}
+	}
+}
+
+// bothShown has the databases side by side, and returns how to go to each.
+func bothShown(t *testing.T, a *App, tt *ui.Tester) (tasks, goals func()) {
+	t.Helper()
+	var show [2]func()
+	openAt(t, a, tt, "Tasks.db.md")
+	for i := range show {
+		if i == 1 {
+			a.openSplit(a.state.ActiveSpace(), "Goals.db.md", false, false)
+			settle(tt)
+		}
+		d := a.doc
+		show[i] = func() { a.activateDocument(d); settle(tt) }
+	}
+	return show[0], show[1]
+}
+
+// A step finds its link however that was written, and wherever the record is by
+// now that it leads to.
+func TestUndoOfALinkThatReadsAnotherWayNow(t *testing.T) {
+	for _, link := range []string{"[[Goals/h]]", "[[Goals/h|H]]", "Goals/h.md", "h"} {
+		t.Run(link, func(t *testing.T) {
+			a, tt := twoWaySpace(t, nil, map[string]string{"Tasks/c.md": "# C\n"})
+			openAt(t, a, tt, "Tasks.db.md")
+			if _, err := a.ctlDatabaseRecords([]byte(`{"path":"Tasks.db.md","op":"update","record":"Tasks/b.md","fields":{"Goals":["` + link + `"]}}`)); err != nil {
+				t.Fatal(err)
+			}
+			settle(tt)
+			relate(t, a, tt, "Tasks/c.md", "p_rel", "Goals/g")
+			undo(t, a, tt)
+			linkedAs(t, a, "undone", "Goals.db.md", "p_rel", "p_back", map[string]string{"c": ""}, map[string]string{"g": "Tasks/a", "h": "Tasks/b"})
+			undo(t, a, tt)
+			linkedAs(t, a, "undone twice", "Goals.db.md", "p_rel", "p_back", map[string]string{"b": ""}, map[string]string{"g": "Tasks/a", "h": ""})
+		})
+	}
+	t.Run("moved while the task is gone", func(t *testing.T) {
+		a, tt := twoWaySpace(t, func(_, goals *database.Database) { goals.Source.Recursive = true }, map[string]string{"Goals/2026/x.md": "# X\n"})
+		a.trashFile = os.Remove
+		openAt(t, a, tt, "Tasks.db.md")
+		relate(t, a, tt, "Tasks/b.md", "p_rel", "Goals/h")
+		restore := remove(t, a, tt, "Tasks/b.md")
+		a.moveInto("Goals/h.md", "Goals/2026")
+		settle(tt)
+		restore()
+		settle(tt)
+		linkedAs(t, a, "back", "Goals.db.md", "p_rel", "p_back", map[string]string{"b": "Goals/2026/h"}, map[string]string{"h": "Tasks/b"})
+		undo(t, a, tt)
+		linkedAs(t, a, "undone", "Goals.db.md", "p_rel", "p_back", map[string]string{"b": ""}, map[string]string{"h": ""})
+		redo(t, a, tt)
+		linkedAs(t, a, "redone", "Goals.db.md", "p_rel", "p_back", map[string]string{"b": "Goals/2026/h"}, map[string]string{"h": "Tasks/b"})
+	})
+}
+
+// A row that got a goal back which was deleted for a while leaves no link there
+// when it goes by redoing its deletion or undoing that it was made.
+func TestRowGoesAfterItsGoalIsBack(t *testing.T) {
+	for _, made := range []bool{false, true} {
+		t.Run(map[bool]string{false: "deleted", true: "made"}[made], func(t *testing.T) {
+			more := map[string]string{}
+			a, tt := twoWaySpace(t, func(tasks, _ *database.Database) {
+				more["Goals/g.md"] = rowsOf(tasks)
+				if !made {
+					tasks.InlineRows[0].Props["p_rel"] = database.ListValue("Goals/g", "Goals/h")
+					more["Goals/h.md"] = "---\nback:\n  - \"[[A]]\"\n---\n\n# H\n"
+				}
+			}, more)
+			a.trashFile = os.Remove
+			tasks, goals := bothShown(t, a, tt)
+			tasks()
+			row, name, was := "r1", "A", ""
+			if made {
+				row, name, was = create(t, a, tt, "N", map[string]database.Value{"p_rel": database.ListValue("Goals/g")}).ID, "N", "A"
+				relate(t, a, tt, row, "p_rel", "Goals/g", "Goals/h")
+			}
+			goals()
+			restore := remove(t, a, tt, "Goals/h.md")
+			tasks()
+			if !made {
+				remove(t, a, tt, row)
+			}
+			undo(t, a, tt)
+			restore()
+			settle(tt)
+			tasks()
+			both := strings.TrimSpace(was + " " + name)
+			linkedAs(t, a, "back", "Goals.db.md", "p_rel", "p_back", map[string]string{strings.ToLower(name): "Goals/g Goals/h"}, map[string]string{"g": both, "h": name})
+			for range 2 {
+				if !made {
+					redo(t, a, tt)
+				}
+				for made && a.doc.dbView.Store.Record(row) != nil {
+					undo(t, a, tt)
+				}
+				linkedAs(t, a, "gone", "Goals.db.md", "p_rel", "p_back", nil, map[string]string{"g": was, "h": ""})
+				if made {
+					redo(t, a, tt)
+				} else {
+					undo(t, a, tt)
+				}
+				linkedAs(t, a, "there again", "Goals.db.md", "p_rel", "p_back", map[string]string{strings.ToLower(name): "Goals/g Goals/h"}, map[string]string{"g": both, "h": name})
+			}
+		})
+	}
+}
+
+// chain is a database of tasks that follow each other.
+func chain(t *testing.T, limitPrev bool) (*App, *ui.Tester) {
+	a, tt := twoWaySpace(t, func(tasks, _ *database.Database) {
+		tasks.Properties = append(tasks.Properties,
+			database.Property{ID: "p_next", Key: "next", Name: "Next", Type: database.PropRelation, Relation: &database.RelationConfig{TargetDB: "Tasks.db.md", SyncedPropID: "p_prev"}},
+			database.Property{ID: "p_prev", Key: "prev", Name: "Previous", Type: database.PropRelation, Relation: &database.RelationConfig{TargetDB: "Tasks.db.md", SyncedPropID: "p_next", LimitOne: limitPrev}})
+	}, map[string]string{"Tasks/c.md": "# C\n"})
+	a.trashFile = os.Remove
+	openAt(t, a, tt, "Tasks.db.md")
+	return a, tt
+}
+
+// A record that is locked while a step is undone keeps its link. Once it is
+// unlocked, redo and undo change it with the others.
+func TestUndoOfALinkWhileOneSideIsLocked(t *testing.T) {
+	t.Run("goals", func(t *testing.T) {
+		a, tt := twoWaySpace(t, func(tasks, _ *database.Database) {
+			tasks.Properties[len(tasks.Properties)-1].Relation.LimitOne = true
+		}, nil)
+		sp := a.state.ActiveSpace()
+		openAt(t, a, tt, "Goals.db.md")
+		relate(t, a, tt, "Goals/h.md", "p_back", "Tasks/a")
+		sp.SetReadOnly("Goals/g.md", true)
+		undo(t, a, tt)
+		sp.SetReadOnly("Goals/g.md", false)
+		redo(t, a, tt)
+		linkedAs(t, a, "redone", "Goals.db.md", "p_rel", "p_back", map[string]string{"a": "Goals/h"}, map[string]string{"g": "", "h": "Tasks/a"})
+		undo(t, a, tt)
+		linkedAs(t, a, "undone", "Goals.db.md", "p_rel", "p_back", map[string]string{"a": "Goals/g"}, map[string]string{"g": "Tasks/a", "h": ""})
+	})
+	t.Run("tasks", func(t *testing.T) {
+		a, tt := chain(t, false)
+		sp := a.state.ActiveSpace()
+		relate(t, a, tt, "Tasks/a.md", "p_next", "Tasks/b")
+		sp.SetReadOnly("Tasks/b.md", true)
+		undo(t, a, tt)
+		sp.SetReadOnly("Tasks/b.md", false)
+		redo(t, a, tt)
+		linkedAs(t, a, "redone", "Tasks.db.md", "p_next", "p_prev", map[string]string{"a": "Tasks/b"}, map[string]string{"b": "Tasks/a"})
+		undo(t, a, tt)
+		linkedAs(t, a, "undone", "Tasks.db.md", "p_next", "p_prev", map[string]string{"a": ""}, map[string]string{"b": ""})
+	})
+}
+
+// A step of a database related to itself that is undone after a record is back
+// changes both sides, also those that the step did not change.
+func TestUndoInARelationWithItselfAfterARestore(t *testing.T) {
+	t.Run("another task has it", func(t *testing.T) {
+		a, tt := chain(t, true)
+		relate(t, a, tt, "Tasks/c.md", "p_next", "Tasks/b")
+		restore := remove(t, a, tt, "Tasks/c.md")
+		relate(t, a, tt, "Tasks/a.md", "p_next", "Tasks/b")
+		relate(t, a, tt, "Tasks/a.md", "p_next")
+		restore()
+		settle(tt)
+		linkedAs(t, a, "back", "Tasks.db.md", "p_next", "p_prev", map[string]string{"a": "", "c": "Tasks/b"}, map[string]string{"b": "Tasks/c"})
+		for range 2 {
+			undo(t, a, tt)
+			linkedAs(t, a, "undone", "Tasks.db.md", "p_next", "p_prev", map[string]string{"a": "Tasks/b", "c": ""}, map[string]string{"b": "Tasks/a"})
+			redo(t, a, tt)
+			linkedAs(t, a, "redone", "Tasks.db.md", "p_next", "p_prev", map[string]string{"a": "", "c": "Tasks/b"}, map[string]string{"b": "Tasks/c"})
+		}
+	})
+	t.Run("the former task was gone", func(t *testing.T) {
+		a, tt := chain(t, true)
+		relate(t, a, tt, "Tasks/a.md", "p_next", "Tasks/c")
+		first := remove(t, a, tt, "Tasks/c.md")
+		second := remove(t, a, tt, "Tasks/a.md")
+		first()
+		settle(tt)
+		relate(t, a, tt, "Tasks/c.md", "p_prev", "Tasks/b")
+		second()
+		settle(tt)
+		linkedAs(t, a, "back", "Tasks.db.md", "p_next", "p_prev", map[string]string{"a": "", "b": "Tasks/c"}, map[string]string{"c": "Tasks/b"})
+		undo(t, a, tt)
+		linkedAs(t, a, "undone", "Tasks.db.md", "p_next", "p_prev", map[string]string{"a": "Tasks/c", "b": ""}, map[string]string{"c": "Tasks/a"})
+		redo(t, a, tt)
+		linkedAs(t, a, "redone", "Tasks.db.md", "p_next", "p_prev", map[string]string{"a": "", "b": "Tasks/c"}, map[string]string{"c": "Tasks/b"})
+	})
+}
+
 // The document of a record that cannot be written waits with the link, as any
 // document with changes does, and is written once that works.
 func TestRecordOfARelationThatCannotBeWritten(t *testing.T) {

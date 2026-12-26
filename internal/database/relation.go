@@ -200,14 +200,7 @@ func LinkRef(records []*Record, rec *Record) string {
 // MatchRelationRecord resolves ref against records using path, link target,
 // ID, filename stem, and page title (exact match before case-insensitive match).
 func MatchRelationRecord(records []*Record, ref string) *Record {
-	clean := strings.TrimSpace(ref)
-	if strings.HasPrefix(clean, "[[") && strings.HasSuffix(clean, "]]") {
-		clean = clean[2 : len(clean)-2]
-		if target, _, hasAlias := strings.Cut(clean, "|"); hasAlias {
-			clean = target
-		}
-		clean = strings.TrimSpace(clean)
-	}
+	clean := linkedName(ref)
 	if clean == "" {
 		return nil
 	}
@@ -232,6 +225,15 @@ func MatchRelationRecord(records []*Record, ref string) *Record {
 		}
 	}
 	return nil
+}
+
+// linkedName is what a link says without its brackets and alias.
+func linkedName(link string) string {
+	link = strings.TrimSpace(link)
+	if strings.HasPrefix(link, "[[") && strings.HasSuffix(link, "]]") && len(link) >= 4 {
+		link, _, _ = strings.Cut(link[2:len(link)-2], "|")
+	}
+	return strings.TrimSpace(link)
 }
 
 // SetRelationResolver attaches a host resolver for cross-database reads.
@@ -729,15 +731,29 @@ func (s *Store) ApplySymmetricRelationDelta(syncedPropID string, deltas ...Relat
 // LinkBack makes both sides of the two-way relations of records alike that were
 // deleted and came back: those they link to link back, and they link to those
 // that do. Where a side has room for one link, one that both sides have stays,
-// and the other record loses its link. None of that is a step to undo: nobody
-// entered it. The changed records of s are among the Unwritten.
+// and the other record loses its link. Links to what moved meanwhile get its
+// name of now. None of that is a step to undo: nobody entered it. The changed
+// records of s are among the Unwritten.
 func (s *Store) LinkBack(recordIDs ...string) {
 	if len(recordIDs) == 0 {
 		return
 	}
 	s.mu.Lock()
+	var renamed []CellEdit
+	for _, id := range recordIDs {
+		rec, since := s.byID[id], s.history.goneSince(id)
+		if rec == nil || since == len(s.history.moved) {
+			continue
+		}
+		for _, prop := range s.db.Properties {
+			if prop.goesBothWays() {
+				renamed = append(renamed, CellEdit{RecordID: id, PropID: prop.ID, Value: ListValue(s.history.linksNow(prop.ID, rec.Props[prop.ID].List, since)...)})
+			}
+		}
+	}
 	s.history.cameBack(func(id string) bool { return s.byID[id] != nil })
 	s.mu.Unlock()
+	_, _ = s.setCellsBatchInternal(renamed, false, false, false)
 	for _, prop := range s.SchemaSnapshot().Properties {
 		if back, others := s.otherSide(prop); back != nil {
 			s.linkBackTo(prop, *back, others, recordIDs)
@@ -931,6 +947,12 @@ func (s *Store) linkBackLocked(links []CellEdit, takers map[string][]*Record) []
 // unlinkLocked takes the links in two-way relations out of rec, which is about
 // to go, so that the other sides no longer link to it. It returns what changed.
 func (s *Store) unlinkLocked(rec *Record) []cellDelta {
+	if rec == nil {
+		return nil
+	}
+	// That is by the names of now, also as part of a step from before a move.
+	defer func(since int) { s.history.since = since }(s.history.since)
+	s.history.since = len(s.history.moved)
 	var links []CellEdit
 	for _, prop := range s.db.Properties {
 		if prop.goesBothWays() && len(rec.Props[prop.ID].List) > 0 {
@@ -1013,17 +1035,19 @@ func (s *Store) takers(edits []CellEdit) map[string][]*Record {
 	return out
 }
 
-// takeOverAgain is takeOverLocked for the links to other databases that step,
-// which was just undone or done again, brought back. The other side may have
-// got room for one link only since then. It returns the documents that change.
+// takeOverAgain is takeOverLocked for the links that step, which was just undone
+// or done again, brought back. The other side may have got room for one link
+// only since then, or a link to a record that came back. In a database related
+// to itself it also has records link back that were not there when the step was
+// made. It returns the documents that change.
 func (s *Store) takeOverAgain(step *historyStep) []string {
 	step.took = nil
-	var edits []CellEdit
-	var was [][]string
+	edits, was := s.linksBackLocked()
+	shared := s.sharedLocked()
 	for _, c := range s.relinked {
 		links := c.rec.Props[c.propID].List
 		added, _ := diffStringSets(c.was, links)
-		if len(added) == 0 || s.byID[c.rec.ID] != c.rec || s.isSelfTargetLocked(s.propMap[c.propID].Relation.TargetDB) ||
+		if len(added) == 0 || s.byID[c.rec.ID] != c.rec || !shared(c.propID, added) ||
 			slices.ContainsFunc(edits, func(ed CellEdit) bool { return ed.RecordID == c.rec.ID && ed.PropID == c.propID }) {
 			continue
 		}
@@ -1042,6 +1066,89 @@ func (s *Store) takeOverAgain(step *historyStep) []string {
 	}
 	step.took, step.tookMoved = deltas, len(s.history.moved)
 	return s.applyCellDeltasLocked(deltas, true)
+}
+
+// matcherLocked is MatchRelationRecord for the records of s, to match many links.
+func (s *Store) matcherLocked() func(link string) *Record {
+	known := map[string]*Record{}
+	return func(link string) *Record {
+		rec, ok := known[link]
+		if !ok {
+			rec = MatchRelationRecord(s.records, link)
+			known[link] = rec
+		}
+		return rec
+	}
+}
+
+// sharedLocked tells whether takeOverLocked has to look at links of the relation
+// prop: always if they lead to another database, and else if more than one
+// record has one of them.
+func (s *Store) sharedLocked() func(prop string, links []string) bool {
+	match := s.matcherLocked()
+	known := map[string]map[*Record]int{}
+	return func(prop string, links []string) bool {
+		if !s.isSelfTargetLocked(s.propMap[prop].Relation.TargetDB) {
+			return true
+		}
+		from, ok := known[prop]
+		if !ok {
+			from = map[*Record]int{}
+			for _, rec := range s.records {
+				if rec != nil {
+					for _, link := range rec.Props[prop].List {
+						from[match(link)]++
+					}
+				}
+			}
+			known[prop] = from
+		}
+		return slices.ContainsFunc(links, func(link string) bool { return match(link) != nil && from[match(link)] > 1 })
+	}
+}
+
+// linksBackLocked are the edits, with the links before them, that make the other
+// sides in s of the relinked cells follow those.
+func (s *Store) linksBackLocked() (edits []CellEdit, was [][]string) {
+	match := s.matcherLocked()
+	for _, c := range s.relinked {
+		prop := s.propMap[c.propID]
+		back := s.propMap[prop.Relation.SyncedPropID]
+		if s.byID[c.rec.ID] != c.rec || !s.isSelfTargetLocked(prop.Relation.TargetDB) || !isOtherSide(s.spaceRoot, s.dbRel, back, s.dbRel, prop.ID) {
+			continue
+		}
+		links := c.rec.Props[c.propID].List
+		added, removed := diffStringSets(c.was, links)
+		for i, link := range slices.Concat(added, removed) {
+			other := match(link)
+			if other == nil {
+				continue
+			}
+			at := slices.IndexFunc(edits, func(ed CellEdit) bool { return ed.RecordID == other.ID && ed.PropID == back.ID })
+			before := other.Props[back.ID].List
+			if at >= 0 {
+				before = edits[at].Value.List
+			}
+			has := slices.ContainsFunc(links, func(link string) bool { return match(link) == other })
+			after := slices.DeleteFunc(slices.Clone(before), func(link string) bool { return match(link) == c.rec })
+			if add := i < len(added); add != has || has == (len(after) < len(before)) {
+				continue
+			}
+			if has {
+				if back.Relation.LimitOne {
+					after = nil
+				}
+				after = append(after, LinkRef(s.records, c.rec))
+			}
+			if at >= 0 {
+				edits[at].Value = ListValue(after...)
+				continue
+			}
+			edits = append(edits, CellEdit{RecordID: other.ID, PropID: back.ID, Value: ListValue(after...)})
+			was = append(was, before)
+		}
+	}
+	return edits, was
 }
 
 // takeOverLocked adds to edits what they take from other records of s: a record
