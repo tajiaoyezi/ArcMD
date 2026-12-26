@@ -19,6 +19,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/fsutil"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/space"
+	"github.com/Ciao1019/ArcMD/internal/trashbin"
 	"github.com/Ciao1019/ArcMD/internal/uimenu"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/egoist/mygo"
@@ -734,9 +735,9 @@ func (a *App) embeddedStore(sp *space.Space, rel string) *database.Store {
 	return entry.store
 }
 
-func (a *App) trashDatabaseBackingPath(sp *space.Space, rel string) bool {
+func (a *App) trashDatabaseBackingPath(sp *space.Space, rel string) (trashbin.Item, bool, bool) {
 	if sp == nil || sp.IsExternal() || rel == "" {
-		return false
+		return trashbin.Item{}, false, false
 	}
 	doc := a.residentDocument(sp.ID, rel)
 	if a.autosaveEnabled() {
@@ -745,16 +746,16 @@ func (a *App) trashDatabaseBackingPath(sp *space.Space, rel string) bool {
 	// The row has gone already, so nobody is asked: what was written in its
 	// document goes along to Recently Deleted.
 	if !a.flushDocs(a.documentsIn(sp, doc.relOr(rel))) {
-		return false
+		return trashbin.Item{}, false, false
 	}
 	rel = doc.relOr(rel)
 	p, err := resolveFile(sp, rel)
 	if err != nil {
 		a.notify("将 %s 移到废纸篓失败。%v", path.Base(rel), err)
-		return false
+		return trashbin.Item{}, false, false
 	}
 	if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
-		return true
+		return trashbin.Item{}, false, true
 	}
 	if a.renameSpace == sp.ID && a.renaming != "" && under(a.renaming, rel) {
 		a.renaming = ""
@@ -763,7 +764,7 @@ func (a *App) trashDatabaseBackingPath(sp *space.Space, rel string) bool {
 	kept, ok, commentArchID, kErr := a.keepDeletedChecked(sp.ID, sp.Name, sp.Root, rel)
 	if kErr != nil {
 		a.notify("将 %s 移到废纸篓失败。%v", path.Base(rel), kErr)
-		return false
+		return trashbin.Item{}, false, false
 	}
 	a.releasePDFHandles(sp, rel)
 	itemTrashPath, assetsTrashPath, err := a.trashDocOrItemResult(sp, rel, p)
@@ -776,7 +777,7 @@ func (a *App) trashDatabaseBackingPath(sp *space.Space, rel string) bool {
 			comments.DiscardTrashBackup(sp.Root, commentArchID)
 		}
 		a.notify("将 %s 移到废纸篓失败。%v", path.Base(rel), err)
-		return false
+		return trashbin.Item{}, false, false
 	}
 	a.recordOSTrashPaths(&kept, ok, itemTrashPath, assetsTrashPath)
 	for _, d := range a.residentDocuments() {
@@ -794,7 +795,44 @@ func (a *App) trashDatabaseBackingPath(sp *space.Space, rel string) bool {
 	a.state.Forget(sp.ID, rel)
 	delete(a.pageTrees, sp.ID)
 	a.saveState()
-	return true
+	return kept, ok, true
+}
+
+func (a *App) restoreDatabaseTrashedItems(sp *space.Space, dbDoc *document, items []trashbin.Item) {
+	if sp == nil || sp.IsExternal() || len(items) == 0 {
+		return
+	}
+	if cur := a.state.Get(sp.ID); cur != nil {
+		sp = cur
+	} else {
+		a.notify("「%s」所在的空间「%s」已从 ArcMD 移除，无法恢复。", items[0].Name(), items[0].SpaceName)
+		return
+	}
+	restored := 0
+	for _, it := range items {
+		rel, err := a.restoreTrashItem(sp, it)
+		if rel == "" {
+			a.notify("恢复「%s」失败。%v", it.Name(), err)
+			continue
+		}
+		if err != nil {
+			a.notify("「%s」正文已恢复，但评论恢复失败（可重新恢复或运行「重试恢复评论」）：%v", it.Name(), err)
+		}
+		restored++
+	}
+	if restored == 0 {
+		return
+	}
+	a.invalidateResolvedImages()
+	a.invalidateConflictsCache()
+	a.library.items, a.library.err = a.bin.List(time.Now())
+	if dbDoc != nil {
+		dbDoc.dbDirtySnapshot = true
+	}
+	a.refreshOpenDatabases(sp.ID)
+	a.refreshTree()
+	a.refreshSearch()
+	a.modelChanged()
 }
 
 func (a *App) databaseOptionsFor(d *document) dbview.Options {
@@ -881,9 +919,15 @@ func (a *App) databaseOptionsForStore(sp *space.Space, store *database.Store, db
 				return
 			}
 			anyDeleted := false
+			var keptItems []trashbin.Item
+			var trashedPaths []string
 			for _, rel := range backingPaths {
-				if a.trashDatabaseBackingPath(sp, rel) {
+				if kept, ok, deleted := a.trashDatabaseBackingPath(sp, rel); deleted {
 					anyDeleted = true
+					if ok {
+						keptItems = append(keptItems, kept)
+						trashedPaths = append(trashedPaths, rel)
+					}
 				}
 			}
 			if a.dbPeek.open && a.dbPeek.dbDoc == dbDoc && dbDoc != nil {
@@ -899,6 +943,16 @@ func (a *App) databaseOptionsForStore(sp *space.Space, store *database.Store, db
 				a.refreshSearch()
 			}
 			a.refreshOpenDatabases(spaceIDOf(sp))
+			if len(keptItems) > 0 {
+				label := path.Base(trashedPaths[0])
+				if len(trashedPaths) > 1 {
+					label = countLabel(trashedPaths)
+				}
+				a.offerUndo(i18n.T("已移到废纸篓"), label, func() {
+					a.restoreDatabaseTrashedItems(sp, dbDoc, keptItems)
+				})
+				a.modelChanged()
+			}
 		},
 		OnOpenURL: func(rawURL string) {
 			if ui.SafeToOpen(rawURL) && a.win != nil {

@@ -1440,3 +1440,101 @@ func TestColumnWithTheOldNameOfAnother(t *testing.T) {
 		t.Errorf("the imported row has %+v", recs[len(recs)-1].Props)
 	}
 }
+
+func TestFileBackedCreateAndDeleteRecordBlockUndo(t *testing.T) {
+	root := t.TempDir()
+	db := NewDefault("旅行计划", SourceConfig{Type: SourceFolder})
+	rawDB, err := EncodeDatabaseMarkdown(db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := vault.Write(root, "旅行计划.db.md", rawDB); err != nil {
+		t.Fatal(err)
+	}
+	if err := vault.Write(root, "旅行计划/酒店.md", "---\nstatus: 未开始\ndate: 2026-12-20\n---\n\n# 酒店\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := vault.Write(root, "旅行计划/机票.md", "---\nstatus: 未开始\ndate: 2026-12-21\n---\n\n# 机票\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := Open(root, "旅行计划.db.md", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Edit a record's date range (like stretching a Gantt bar).
+	if _, err := st.SetCell("旅行计划/酒店.md", "prop_date", DateRangeValue("2026-12-20", "2026-12-25", false)); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Create a new file-backed record.
+	created, err := st.CreateRecord("新记录", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Undo must NOT skip CreateRecord and revert the earlier date edit.
+	if paths, ok := st.Undo(); ok || len(paths) > 0 {
+		t.Fatalf("Undo after file-backed CreateRecord unexpectedly succeeded (ok=%v paths=%v)", ok, paths)
+	}
+	if msg := st.UndoBlockedMessage(); !strings.Contains(msg, "新建记录") {
+		t.Fatalf("expected create-record undo barrier message, got %q", msg)
+	}
+	if got := st.Record("旅行计划/酒店.md").Props["prop_date"].Date.End; got != "2026-12-25" {
+		t.Fatalf("earlier date edit was silently reverted: end=%q, want 2026-12-25", got)
+	}
+	// A second Undo must still stay blocked.
+	if paths, ok := st.Undo(); ok || len(paths) > 0 {
+		t.Fatalf("second Undo past CreateRecord barrier unexpectedly succeeded (ok=%v paths=%v)", ok, paths)
+	}
+
+	// 4. Subsequent edits after CreateRecord can still be undone and redone up to the barrier.
+	if _, err := st.SetCell(created.ID, "prop_status", TextValue("进行中")); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := st.Undo(); !ok {
+		t.Fatal("expected Undo to revert edit made after CreateRecord")
+	}
+	if got := st.Record(created.ID).Props["prop_status"].Text; got != "" {
+		t.Fatalf("post-create edit not reverted: status=%q", got)
+	}
+	if _, ok := st.Redo(); !ok {
+		t.Fatal("expected Redo to restore edit made after CreateRecord")
+	}
+	if got := st.Record(created.ID).Props["prop_status"].Text; got != "进行中" {
+		t.Fatalf("post-create edit not redone: status=%q", got)
+	}
+	if _, ok := st.Undo(); !ok {
+		t.Fatal("expected Undo to revert redone edit")
+	}
+	if _, ok := st.Undo(); ok {
+		t.Fatal("Undo must stop again at CreateRecord barrier")
+	}
+
+	// 5. Edit another record, then DeleteRecord: Undo must NOT revert the earlier edit.
+	if _, err := st.SetCell("旅行计划/酒店.md", "prop_status", TextValue("已完成")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DeleteRecord("旅行计划/机票.md"); err != nil {
+		t.Fatal(err)
+	}
+	if paths, ok := st.Undo(); ok || len(paths) > 0 {
+		t.Fatalf("Undo after file-backed DeleteRecord unexpectedly succeeded (ok=%v paths=%v)", ok, paths)
+	}
+	if msg := st.UndoBlockedMessage(); !strings.Contains(msg, "最近删除") {
+		t.Fatalf("expected delete-record undo barrier message, got %q", msg)
+	}
+	if got := st.Record("旅行计划/酒店.md").Props["prop_status"].Text; got != "已完成" {
+		t.Fatalf("earlier status edit was silently reverted after DeleteRecord: status=%q, want 已完成", got)
+	}
+
+	// 6. Consecutive barriers coalesce instead of multiplying entries.
+	lenBefore := st.History().Len()
+	if _, err := st.DeleteRecord(created.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.History().Len(); got != lenBefore {
+		t.Fatalf("consecutive delete barriers did not coalesce: len %d -> %d", lenBefore, got)
+	}
+}

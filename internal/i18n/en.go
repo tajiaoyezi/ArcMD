@@ -3995,4 +3995,8 @@ var en = map[string]string{
 	// A locked document is a record of a database
 	"「%s」已锁定，解锁后才能修改。": "“%s” is locked. Unlock it to change it.",
 	"%d 条记录已锁定，没有修改。":  "%d records are locked and did not change.",
+
+	// File-backed database record undo barriers
+	"新建记录无法撤销，请从行菜单移到废纸篓。":   "New records can't be undone. Use the row menu to move it to Trash.",
+	"删除记录无法在此撤销，请从「最近删除」恢复。": "Deleted records can't be undone here. Restore them from Recently Deleted.",
 }
