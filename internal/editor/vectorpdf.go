@@ -536,7 +536,10 @@ func (e *Editor) exportVectorRows(
 		}
 
 		if r.dbEmbed {
-			ExportDatabaseEmbedToVectorPage(vp, r.dbPrintTitle, r.dbPrintRows, pg, t, px(r.dbRect.X), py(r.dbRect.Y), pw(r.dbRect.W), ph(r.dbRect.H), sc)
+			if r.dbPrint == nil {
+				continue
+			}
+			ExportDatabaseEmbedToVectorPage(vp, r.dbPrint.title, r.dbPrint.rows, pg, t, px(r.dbRect.X), py(r.dbRect.Y), pw(r.dbRect.W), ph(r.dbRect.H), sc)
 			continue
 		}
 

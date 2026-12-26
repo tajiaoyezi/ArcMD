@@ -252,7 +252,6 @@ type Block struct {
 	MarkdownEscapes []int `json:"-"`
 
 	MapList     *ListPlacement  `json:"-"`
-	RawSpacer   bool            `json:"-"`                     // Transient import provenance for standalone HTML spacers (e.g. <br>).
 	ImageWidth  float32         `json:"imageWidth,omitempty"`  // Preferred DIP width; zero is natural.
 	ImageHeight float32         `json:"imageHeight,omitempty"` // Preferred DIP height; zero is natural (version 11).
 	NoteLabel   string          `json:"noteLabel,omitempty"`   // Footnote definition label (version 6).
@@ -264,6 +263,7 @@ type Block struct {
 	Indent      int             `json:"indent,omitempty"`
 	Start       int             `json:"start,omitempty"`
 	Checked     bool            `json:"checked,omitempty"`
+	RawSpacer   bool            `json:"-"` // Transient import provenance for standalone HTML spacers (e.g. <br>). Beside Checked it takes no memory of its own.
 	Language    string          `json:"language,omitempty"`
 	URL         string          `json:"url,omitempty"`
 	Align       string          `json:"align,omitempty"`

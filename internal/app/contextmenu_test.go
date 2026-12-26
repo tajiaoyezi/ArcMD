@@ -729,8 +729,17 @@ func TestGlassMoreMenuSlidingHighlightPill(t *testing.T) {
 	tt.MoveTo(ui.Point{X: importR.X + importR.W/2, Y: importR.Y + importR.H/2})
 	tt.Advance(150 * time.Millisecond)
 	tt.Frame()
-	if got := countMatchingPixels(tt.Image(), importR, pillCol); got < baseImport+200 {
+	onImport := tt.Image()
+	if got := countMatchingPixels(onImport, importR, pillCol); got < baseImport+200 {
 		t.Fatalf("expected bright accent capsule on 导入数据, got %d matching pixels (baseline %d)", got, baseImport)
+	}
+	// The label stays white while the row dims, and depending on the font its
+	// edges blend to the capsule color. Look at the row between its label and
+	// its chevron, where only the capsule is.
+	bare := ui.Rect{X: importR.X + importR.W/2, Y: importR.Y, W: importR.W/2 - 32, H: importR.H}
+	bright := countMatchingPixels(onImport, bare, pillCol)
+	if bright < 1000 {
+		t.Fatalf("expected the capsule to fill 导入数据 beside its label, got %d matching pixels", bright)
 	}
 	folderR, ok := tt.Find("导入文件夹…")
 	if !ok {
@@ -743,8 +752,8 @@ func TestGlassMoreMenuSlidingHighlightPill(t *testing.T) {
 	if got := countMatchingPixels(subImg, folderR, pillCol); got < 200 {
 		t.Fatalf("expected bright accent capsule on submenu item 导入文件夹…, got %d matching pixels", got)
 	}
-	if got := countMatchingPixels(subImg, importR, pillCol); got > baseImport+20 {
-		t.Fatalf("expected parent 导入数据 to dim out of bright accent while submenu item is highlighted, got %d pixels (baseline %d)", got, baseImport)
+	if got := countMatchingPixels(subImg, bare, pillCol); got > 0 {
+		t.Fatalf("expected parent 导入数据 to dim out of bright accent while submenu item is highlighted, got %d pixels (%d while bright)", got, bright)
 	}
 	tt.Key(0, ui.KeyLeft)
 	tt.Advance(150 * time.Millisecond)
