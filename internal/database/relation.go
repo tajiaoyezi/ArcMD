@@ -58,7 +58,8 @@ type RelationDelta struct {
 	Source      string
 	Add, Remove []string
 	// Fill adds links that were there before the other side was. They do not
-	// take the place of one in a column that has room for one only.
+	// take the place of one in a column that has room for one only, and undoing
+	// this does not take them from the side that had them.
 	Fill bool
 }
 
@@ -184,24 +185,21 @@ func MatchRelationRecord(records []*Record, ref string) *Record {
 	cleanSlash := strings.TrimSuffix(filepath.ToSlash(clean), ".md")
 	baseClean := path.Base(cleanSlash)
 
-	for _, r := range records {
-		if r == nil {
-			continue
-		}
-		stem := strings.TrimSuffix(r.Path, ".md")
-		if r.Path == clean || stem == cleanSlash || r.ID == clean || r.Title == clean || (r.Path != "" && vault.Title(r.Path) == baseClean) {
-			return r
-		}
+	// Records in different folders can have one name, so those that are it by
+	// their path or ID come before those that are only called so.
+	path := func(r *Record) string { return strings.TrimSuffix(r.Path, ".md") }
+	named := func(r *Record, is func(a, b string) bool) bool {
+		return is(r.Title, clean) || r.Path != "" && is(vault.Title(r.Path), baseClean)
 	}
-	for _, r := range records {
-		if r == nil {
-			continue
-		}
-		stem := strings.TrimSuffix(r.Path, ".md")
-		if strings.EqualFold(r.Path, clean) || strings.EqualFold(stem, cleanSlash) ||
-			strings.EqualFold(r.ID, clean) || strings.EqualFold(r.Title, clean) ||
-			(r.Path != "" && strings.EqualFold(vault.Title(r.Path), baseClean)) {
-			return r
+	same := func(a, b string) bool { return a == b }
+	for _, match := range []func(r *Record) bool{
+		func(r *Record) bool { return path(r) == cleanSlash || r.ID == clean },
+		func(r *Record) bool { return strings.EqualFold(path(r), cleanSlash) || strings.EqualFold(r.ID, clean) },
+		func(r *Record) bool { return named(r, same) },
+		func(r *Record) bool { return named(r, strings.EqualFold) },
+	} {
+		if i := slices.IndexFunc(records, func(r *Record) bool { return r != nil && match(r) }); i >= 0 {
+			return records[i]
 		}
 	}
 	return nil
@@ -613,10 +611,12 @@ func (s *Store) ApplySymmetricRelationDelta(syncedPropID string, deltas ...Relat
 	limitOne := prop.Relation != nil && prop.Relation.LimitOne
 	links := map[string][]string{} // of the records that change, by ID
 	var changed []string
+	fill := false
 	for _, d := range deltas {
 		if strings.TrimSpace(d.Source) == "" {
 			continue
 		}
+		fill = fill || d.Fill
 		seen := map[string]bool{}
 		plan := func(ref string, add bool) {
 			tr := MatchRelationRecord(s.records, ref)
@@ -656,7 +656,7 @@ func (s *Store) ApplySymmetricRelationDelta(syncedPropID string, deltas ...Relat
 	for _, id := range changed {
 		edits = append(edits, CellEdit{RecordID: id, PropID: syncedPropID, Value: ListValue(links[id]...)})
 	}
-	return s.setCellsBatchInternal(edits, false)
+	return s.setCellsBatchInternal(edits, false, fill)
 }
 
 // relinkedCell is a value of a two-way relation that changed, and the links it
