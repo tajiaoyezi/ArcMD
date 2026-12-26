@@ -611,7 +611,7 @@ func TestMergeTextsOfColumnsWithOneKey(t *testing.T) {
 	}
 	for _, sides := range [][2]string{{version("mine", "prop_a"), version("theirs", "prop_b")}, {version("theirs", "prop_b"), version("mine", "prop_a")}} {
 		_, db, asked := decided(t, version(""), sides[0], sides[1], mine)
-		if got := keys(db); asked > 0 || !slices.Equal(got, []string{"prop_a 优先级", "prop_b 优先级_2"}) {
+		if got := keys(db); asked > 0 || !slices.Equal(got, []string{"prop_a 优先级", "prop_b 优先级_b"}) {
 			t.Errorf("asked %d times, the columns are %q", asked, got)
 		}
 		for _, r := range db.InlineRows {
@@ -624,9 +624,40 @@ func TestMergeTextsOfColumnsWithOneKey(t *testing.T) {
 		}
 	}
 	// Without a version in common, each column is a question.
-	for pick, want := range map[bool]string{false: "prop_a 优先级", true: "prop_b 优先级_2"} {
+	for pick, want := range map[bool]string{false: "prop_a 优先级", true: "prop_b 优先级_b"} {
 		if _, db, _ := decided(t, "", version("mine", "prop_a"), version("theirs", "prop_b"), func() bool { return pick }); !slices.Equal(keys(db), []string{want}) {
 			t.Errorf("the columns are %q, want %q", keys(db), want)
+		}
+	}
+}
+
+// Three devices add a column of the same name, and two of them take in what the
+// third one has before they get to know of each other.
+func TestMergeTextsOfColumnsWithOneKeyOnThreeDevices(t *testing.T) {
+	version := func(id string) string {
+		db := NewDefault("Tasks", SourceConfig{Type: SourceInline})
+		db.ID = "db"
+		if id != "" {
+			db.Properties = append(db.Properties, Property{ID: id, Key: "优先级", Name: "优先级", Type: PropText})
+			db.InlineRows = []*Record{{ID: "of " + id, Title: id, Props: map[string]Value{id: TextValue(id)}}}
+		}
+		return encoded(t, db)
+	}
+	for _, ids := range [][3]string{{"prop_a", "prop_b", "prop_c"}, {"prop_a", "prop_c", "prop_b"}, {"prop_b", "prop_a", "prop_c"}, {"prop_b", "prop_c", "prop_a"}, {"prop_c", "prop_a", "prop_b"}, {"prop_c", "prop_b", "prop_a"}} {
+		a, b, c := version(ids[0]), version(ids[1]), version(ids[2])
+		ab, _, askedA := decided(t, version(""), a, b, mine)
+		cb, _, askedC := decided(t, version(""), c, b, mine)
+		_, db, asked := decided(t, b, cb, ab, mine)
+		if asked+askedA+askedC > 0 || len(db.InlineRows) != 3 {
+			t.Errorf("%q: asked %d, %d and %d times, there are %d rows", ids, askedA, askedC, asked, len(db.InlineRows))
+		}
+		for _, r := range db.InlineRows {
+			if r.Props[r.Title].Text != r.Title {
+				t.Errorf("%q: the row of %s has %v", ids, r.Title, r.Props)
+			}
+		}
+		if err := db.Validate(); err != nil {
+			t.Error(err)
 		}
 	}
 }
