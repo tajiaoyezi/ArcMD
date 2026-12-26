@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Ciao1019/ArcMD/internal/document"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -257,5 +258,30 @@ func TestFrontmatterAddButtonWithCoverAndIcon(t *testing.T) {
 	tt.Frame()
 	if !e.header.fmEditing || e.header.fmRect.H <= 0 {
 		t.Fatalf("clicking 添加元数据 did not enter edit mode: editing=%v rect=%+v", e.header.fmEditing, e.header.fmRect)
+	}
+}
+
+// Two dividers of which the first begins the page are not the YAML of the page
+// when it is opened again.
+func TestDividerAtTheTopOfAPage(t *testing.T) {
+	rule := func() *document.Block { return document.NewBlock("rule", "") }
+	text := func(s string) *document.Block { return document.NewBlock("paragraph", s) }
+	for _, source := range []string{"", "One.\n\n---\n\nTwo.\n", "---\n\nOne.\n", "---\r\n\r\nOne.\r\n"} {
+		doc := document.New()
+		doc.ImportSource = source
+		doc.Blocks = []*document.Block{rule(), text("One."), rule(), text("Two.")}
+		out := ExportMarkdown(doc)
+		back := ImportMarkdown(out)
+		if len(back.Blocks) != 4 || back.Frontmatter != "" || back.Blocks[0].Kind != "rule" || back.Blocks[1].Text() != "One." {
+			t.Errorf("from %q: %q is read as %d blocks with YAML %q", source, out, len(back.Blocks), back.Frontmatter)
+		}
+		if again := ExportMarkdown(back); again != out {
+			t.Errorf("%q becomes %q", out, again)
+		}
+	}
+	doc := document.New()
+	doc.Blocks = []*document.Block{rule(), text("One.")}
+	if got := ExportMarkdown(doc); got != "---\n\nOne.\n" {
+		t.Errorf("a single divider is written as %q", got)
 	}
 }

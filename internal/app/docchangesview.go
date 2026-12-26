@@ -85,7 +85,7 @@ func (a *App) reviewText(r *docReview, width float32) {
 		if len(r.cmp.Places) == 0 {
 			return
 		}
-		if y, h, view, ok := r.ed.PlaceView(r.cmp.Places[0]); ok && !placeSeen(y, h, view) {
+		if y, h, view, ok := r.ed.PlaceView(r.cmp.Places[0]); ok && (!placeSeen(y, h, view) || r.ed.PlaceHidden(r.cmp.Places[0])) {
 			r.ed.GlideToPlace(r.cmp.Places[0])
 			r.glided = true
 		}
@@ -242,6 +242,7 @@ func (a *App) readingOptions(dark bool) editor.Options {
 func (r *docReview) loads(o *editor.Options) {
 	o.LoadImage = func(url string) editor.ImageResource { return r.picture(url, false) }
 	o.ProbeImage = func(url string) editor.ImageResource { return r.picture(url, true) }
+	o.LoadWhiteboard = r.board
 }
 
 // changes are the marks of the page: the bar of the place the strip counts

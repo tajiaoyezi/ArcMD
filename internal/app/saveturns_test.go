@@ -215,3 +215,39 @@ func TestSaveOfAFileThatStayed(t *testing.T) {
 		t.Fatalf("missing=%v, saveErr=%v, the file holds %q", d.missing, d.saveErr, d.diskText)
 	}
 }
+
+// The user goes on typing while a save waits for its turn, and turns to the
+// source. That still has all of it when the save is through.
+func TestTurningToTheSourceDuringASave(t *testing.T) {
+	a, tt := newTestApp(t)
+	d := a.doc
+	caretAtEnd(a, tt)
+	tt.Type(" first")
+	turn, saved := fsutil.Exclusive(), make(chan struct{})
+	d.startAsyncAutosave(func(func()) { close(saved) })
+	tt.Type(" second")
+	tt.Frame()
+	a.toggleSource()
+	tt.Frame()
+	if !d.saving || !strings.Contains(d.preview, " first second") {
+		t.Fatalf("setup: saving %v, the source is %q", d.saving, d.preview)
+	}
+	turn()
+	<-saved
+	d.waitAsyncSave()
+	tt.Frame()
+	if text, _ := os.ReadFile(d.fullPath()); strings.Contains(string(text), "second") || !strings.Contains(string(text), "first") {
+		t.Fatalf("setup: the file has %q", text)
+	}
+	if !strings.Contains(d.preview, " first second") || !d.hasUnsavedChanges() {
+		t.Fatalf("unsaved %v, the source is %q", d.hasUnsavedChanges(), d.preview)
+	}
+	tt.Type("!")
+	tt.Frame()
+	if err := d.save(); err != nil {
+		t.Fatal(err)
+	}
+	if text, _ := os.ReadFile(d.fullPath()); !strings.Contains(string(text), " first second!") {
+		t.Fatalf("the file has %q", text)
+	}
+}

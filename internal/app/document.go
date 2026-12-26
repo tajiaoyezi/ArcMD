@@ -1352,14 +1352,23 @@ func (d *document) applyAsyncSave(res asyncSaveResult) {
 			d.historyStarted = true
 		}
 		d.conflict, d.missing, d.diskNow = false, false, ""
-		if d.ed.Committed() == res.committed && d.ed.Version() == res.version && d.ed.Revision() == res.revision {
+		saved := d.ed.Committed() == res.committed && d.ed.Version() == res.version && d.ed.Revision() == res.revision
+		if saved {
 			d.applyBaselineState(d.baselineRuns, d.baselineSkeleton)
 		} else {
 			d.dirtyKnown = false
 			d.textDirtyKnown = false
 			d.skeletonDirty = false
 		}
-		if d.source && d.sourceInit && !d.sourceHasPendingEdits() {
+		switch {
+		case !d.source || !d.sourceInit:
+		case !saved || d.sourceHasPendingEdits():
+			// The source has more than was saved: what was typed meanwhile.
+			if !res.arcmd {
+				d.sourceSavedText = editor.NormalizeLineEndings(res.text, editor.LineEndingLF)
+				d.sourceSavedKnown = true
+			}
+		default:
 			if !res.arcmd {
 				d.preview = editor.NormalizeLineEndings(res.text, editor.LineEndingLF)
 			} else {

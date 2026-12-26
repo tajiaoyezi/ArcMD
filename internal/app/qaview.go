@@ -291,7 +291,14 @@ func (a *App) qaPanel(targetW, shown func() float32) {
 			ui.Column().Key("qa-card").Style(style.Grow(1), style.MinHeight(0), style.Radius(10), style.Background(glassTone), style.BorderWidth(1), style.BorderColor(style.Palette.Border.Alpha(0.35)), style.Overflow(style.Clip)).Children(func() {
 				a.qaBody(sp.ID, sp.Name, s)
 				a.modalView(func() bool { return a.qa.historyOpen }, func() {
-					modelView(a, a.currentShade, func() { a.qaHistoryDrawer(sp.ID, s) })
+					held := true // when it opens, it takes the keyboard
+					modelView(a, a.currentShade, func() {
+						// With other colors it is made anew, and has the
+						// keyboard then only when it had it before.
+						if drawer := a.qaHistoryDrawer(sp.ID, s, held); drawer.Valid() {
+							ui.Effect(func() { held = drawer.FocusWithin() })
+						}
+					})
 				})
 			})
 		})

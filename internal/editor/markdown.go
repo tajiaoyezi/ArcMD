@@ -3450,6 +3450,11 @@ func formatExportedMarkdown(fm, body string, trailingBlankHeading bool, trailing
 		}
 		return fm + "\n\n" + bodyStr + tail
 	}
+	if _, yaml, _, _, _, _, _, _, _ := splitFrontmatter(bodyStr); yaml != "" {
+		// The page begins with a divider and has another one. What is between
+		// them would be read as its YAML.
+		bodyStr = "***" + strings.TrimPrefix(bodyStr, "---")
+	}
 	return bodyStr + tail
 }
 

@@ -275,7 +275,7 @@ func (a *App) phoneView() {
 			})
 			p.sheets()
 			a.pluginDialogs()
-			a.modalView(func() bool { return a.unsaved.open }, a.unsavedPromptView)
+			a.unsavedModal(func() bool { return true })
 		})
 	})
 	a.clearStartupGuard()

@@ -2,6 +2,7 @@ package editor
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	"image/color"
 	"strings"
@@ -343,5 +344,85 @@ func TestPlaceholderOfAnEmptyPage(t *testing.T) {
 		if !same(page("有字了", "写下这一段", focus), page("有字了", "", focus)) {
 			t.Errorf("focus %v: the hint stays beside a text", focus)
 		}
+	}
+}
+
+// A place taller than the view is shown in stops, which together show every
+// change in it, also in a code block that scrolls by itself.
+func TestStopsInATallPlace(t *testing.T) {
+	code := func(word string) string {
+		var b strings.Builder
+		b.WriteString("# Setup\n\nFirst.\n\n```yaml\n")
+		for i := range 160 {
+			if i%16 == 8 {
+				fmt.Fprintf(&b, "state: %s%d\n", word, i)
+			} else {
+				fmt.Fprintf(&b, "key%d: value\n", i)
+			}
+		}
+		return b.String() + "```\n\nLast.\n"
+	}
+	quote := func(word string) string {
+		var b strings.Builder
+		b.WriteString("# Said\n\n")
+		for i := range 80 {
+			if i == 30 || i == 70 {
+				fmt.Fprintf(&b, "> It is %s%d.\n>\n", word, i)
+			} else {
+				fmt.Fprintf(&b, "> Line %d.\n>\n", i)
+			}
+		}
+		return b.String() + "> End.\n"
+	}
+	for _, c := range []struct {
+		name, old, new string
+		codeHeight     float32
+		changes        int
+		one            bool
+	}{
+		{"code", code("one"), code("other"), 0, 10, false},
+		{"code that scrolls by itself", code("one"), code("other"), 300, 10, false},
+		{"quote", quote("one"), quote("other"), 0, 2, false},
+		{"a section that is new as a whole", "# Setup\n\nFirst.\n", strings.Replace(code("other"), "Last.", strings.Repeat("New.\n\n", 60), 1), 0, 0, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cmp := compareMarkdown(c.old, c.new)
+			e, tt, _, _ := newChangesTester(cmp.Doc, false, 900, 600, func(o *Options) {
+				o.Changes, o.CodeMaxHeight = cmp.Changes, c.codeHeight
+			})
+			tt.Frame()
+			p := cmp.Places[0]
+			stops := e.PlaceStops(p)
+			if (stops == 1) != c.one {
+				t.Fatalf("%d stops", stops)
+			}
+			seen := map[string]bool{}
+			for p.Stop = range stops {
+				e.GlideToPlace(p)
+				tt.Frame()
+				tt.Advance(time.Second)
+				if e.PlaceHidden(Place{Blocks: p.Blocks}) != (c.codeHeight > 0 && p.Stop > 0) {
+					t.Fatalf("PlaceHidden is wrong at stop %d", p.Stop)
+				}
+				for i := range e.rows {
+					r := *e.indexedRow(i)
+					text := r.leaf.Block.Text()
+					_, _, view, _, inner, compact := e.codeVScrollFor(r)
+					for at := range text {
+						if !strings.HasPrefix(text[at:], "other") {
+							continue
+						}
+						line := r.layout.LineOf(len([]rune(text[:at])))
+						y := r.y + line.Y - e.Scroll.Y() - inner
+						if y >= 0 && y+line.H <= e.viewport && (!compact || line.Y >= inner && line.Y+line.H <= inner+view) {
+							seen[strings.Fields(text[at:])[0]] = true
+						}
+					}
+				}
+			}
+			if c.changes > 0 && len(seen) != c.changes {
+				t.Fatalf("%d stops show %v, and not all of the %d changes", stops, seen, c.changes)
+			}
+		})
 	}
 }

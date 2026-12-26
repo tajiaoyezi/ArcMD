@@ -56,8 +56,9 @@ func (a *App) initDocComments(d *document) {
 	if !d.supportsComments() {
 		return
 	}
+	revived := comments.ReviveMissing(d.space.Root, d.rel, d.diskText)
 	loaded, err := comments.Load(d.space.Root, d.rel)
-	if err != nil {
+	if err = errors.Join(err, revived); err != nil {
 		d.commentsErr = err
 		d.comments = comments.NewSession(d.rel, nil)
 	} else {
@@ -89,6 +90,53 @@ func (a *App) initDocComments(d *document) {
 			a.modelChanged()
 		}
 	})
+}
+
+// carryComments has next, which takes the place of d with what another program
+// wrote, go on with the comments that are not in a file yet: those that wait
+// for the text to be saved, and what is being written.
+func (a *App) carryComments(d, next *document) {
+	if d.comments == nil || next.comments == nil || !next.supportsComments() {
+		return
+	}
+	now := next.ed.Committed()
+	for _, th := range d.comments.Threads {
+		if _, ok := a.findThread(next, th.ID); th.Pending && !ok {
+			th = th.Clone()
+			th.Anchor = comments.RebindAnchor(now, th.Anchor)
+			next.comments.Threads = append(next.comments.Threads, th)
+		}
+	}
+	if err := next.flushPendingCommentsIfClean(); err != nil {
+		a.notify(i18n.T("保存评论失败：%v"), err)
+	}
+	next.commentsReplyBuf = d.commentsReplyBuf
+	next.commentsOpen, next.commentsFilter, next.commentsActiveID = d.commentsOpen, d.commentsFilter, d.commentsActiveID
+	next.commentsPopoverOpen, next.commentsPopoverAnchor = d.commentsPopoverOpen, d.commentsPopoverAnchor
+	next.commentsPopoverThreadID = d.commentsPopoverThreadID
+	next.commentsEditingThreadID, next.commentsEditingReplyID = d.commentsEditingThreadID, d.commentsEditingReplyID
+	next.commentsEditingText, next.commentsEditingOriginal = d.commentsEditingText, d.commentsEditingOriginal
+	next.commentsEditingFocus = d.commentsEditingThreadID != ""
+	next.commentsDraftText = d.commentsDraftText
+	if d.commentsPopoverBlockID != "" {
+		next.commentsPopoverOpen = false
+	}
+	if !d.commentsComposing || d.commentsDraftTracker == nil {
+		return
+	}
+	anchor := comments.RebindAnchor(now, d.commentsDraftTracker.Threads[0].Anchor)
+	if anchor.Status != comments.AnchorAttached || next.source {
+		// The text is there for the next selection.
+		next.commentsPopoverOpen = false
+		if strings.TrimSpace(d.commentsDraftText) != "" {
+			a.notify(i18n.T("原选区已失效，请重新划词评论。"))
+		}
+		return
+	}
+	sel := *d.commentsDraftSel
+	sel.BlockID, sel.Start, sel.End, sel.Quote = anchor.BlockID, anchor.Start, anchor.End, anchor.Quote
+	next.commentsDraftTracker = comments.NewSession(next.rel, &comments.DocumentComments{Threads: []comments.Thread{{ID: "draft", Anchor: anchor}}})
+	next.commentsComposing, next.commentsDraftFocus, next.commentsDraftSel = true, true, &sel
 }
 
 func (d *document) closeComments() {

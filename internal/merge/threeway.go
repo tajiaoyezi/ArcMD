@@ -48,6 +48,9 @@ func NewSession(baseText, localText, remoteText string) *Session {
 	base := SplitLines(baseText)
 	local := SplitLines(localText)
 	remote := SplitLines(remoteText)
+	if len(base) > 0 {
+		remote = ownFootnotes(base, local, remote)
+	}
 
 	// What a document says about itself at its top is not compared with its text.
 	// The blank line below comes and goes with it.

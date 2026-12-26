@@ -102,13 +102,28 @@ func (a *App) syncOpen() {
 			evicted = append(evicted, d)
 		}
 	}
-	if d := a.doc; d != nil && d.loadErr == nil && inPins(d.space, d.rel) {
-		a.openDocs[place{d.space.ID, d.rel}] = d
+	pinned := func(d *document) {
+		if d != nil && d.loadErr == nil && inPins(d.space, d.rel) {
+			a.stayOpen(d)
+		}
 	}
+	for _, session := range a.sessions { // one can get pinned while another is the active one
+		pinned(session.doc)
+		if session.split != nil {
+			for _, p := range session.split.panes {
+				pinned(p.doc)
+			}
+		}
+	}
+	pinned(a.doc)
 	if len(evicted) > 0 || len(a.imgResolved) > 0 {
 		a.retireClosedDocuments(evicted...)
 	}
 }
+
+// stayOpen keeps d open behind the one shown: while it is pinned, or has text
+// that is only in its editor.
+func (a *App) stayOpen(d *document) { a.openDocs[place{d.space.ID, d.rel}] = d }
 
 // keptDoc is the open document kept for rel of the space sp, when it still
 // says what the file does; one the file moved on from closes.

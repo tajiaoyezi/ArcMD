@@ -957,6 +957,14 @@ func PDFView(v *PDFViewer, opts PDFOptions) ui.Element {
 	navigate(ui.Cmd, ui.KeyUp, first)
 	navigate(0, ui.KeyEnd, last)
 	navigate(ui.Cmd, ui.KeyDown, last)
+	// A new view, on a paper of another color for one, begins at the top.
+	if v.pendingJumpPage < 0 && v.lastViewH > 0 {
+		ui.Untrack(func() bool {
+			v.pendingJumpPage, v.pendingJumpFrac = v.Position()
+			v.pendingInstant = true
+			return true
+		})
+	}
 	root.Children(func() {
 		ui.DynamicOn(func() [4]uint64 {
 			v.observe()

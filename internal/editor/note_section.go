@@ -464,7 +464,6 @@ func (e *Editor) noteSectionControls(options *Options, layout, frame *ui.Signal[
 				})
 			return
 		}
-		box.Y += e.ownerVisualDY(item.id)
 		const revealW = float32(104)
 		width := box.W
 		if item.reveal {

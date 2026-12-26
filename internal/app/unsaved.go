@@ -182,15 +182,41 @@ func (a *App) showDraft(sp *space.Space, rel string) {
 	if a.doc != nil || active == nil || a.documentContext > 0 {
 		return
 	}
-	session := a.session(active.ID)
-	d := session.doc
-	if d == nil || !d.hasUnsavedChanges() || d.space == sp && d.rel == rel || inPins(d.space, d.rel) {
-		return
+	if d := a.draftIn(active); d != nil && (d.space != sp || d.rel != rel) {
+		a.doc, a.session(active.ID).doc = d, nil
 	}
-	if group := session.split; group != nil && slices.ContainsFunc(group.panes, func(p *splitPane) bool { return p.doc == d }) {
-		return
+}
+
+// draftIn is the document that sp was left with when only its editor has what
+// was written there, and nothing else keeps that open.
+func (a *App) draftIn(sp *space.Space) *document {
+	session := a.sessions[sp.ID]
+	if session == nil || session.doc == nil || !session.doc.hasUnsavedChanges() || inPins(session.doc.space, session.doc.rel) {
+		return nil
 	}
-	a.doc, session.doc = d, nil
+	if group := session.split; group != nil && slices.ContainsFunc(group.panes, func(p *splitPane) bool { return p.doc == session.doc }) {
+		return nil
+	}
+	return session.doc
+}
+
+// confirmFollow asks about the draftIn dst when the window is to go there with
+// the document it shows, which is among rels in src and takes its place.
+func (a *App) confirmFollow(src, dst *space.Space, rels []string, proceed func()) bool {
+	draft := a.draftIn(dst)
+	if draft == nil || a.split != nil || a.doc == nil || a.doc.space != src || a.state.ActiveSpace() == dst || a.state.IsFavorite(src.ID, a.doc.rel) ||
+		!slices.ContainsFunc(rels, func(rel string) bool { return within(a.doc.rel, rel) }) {
+		return true
+	}
+	return a.confirmLeaveDocs([]*document{draft}, proceed)
+}
+
+// leftBehind has the space with the ID forget the document it showed last when
+// that went to dst. A favorite shows in every space.
+func (a *App) leftBehind(id string, dst *space.Space) {
+	if session := a.sessions[id]; session != nil && session.doc != nil && session.doc.space == dst && !a.state.IsFavorite(dst.ID, session.doc.rel) {
+		session.doc = nil
+	}
 }
 
 // leavingCurrentDoc returns the currently shown document if navigating away in
@@ -207,6 +233,18 @@ func (a *App) leavingCurrentDoc() []*document {
 		return nil
 	}
 	return []*document{d}
+}
+
+// unsavedModal shows the question while it is one to be asked here. The answer
+// to one can lead to the next at once, so every list of documents gets a dialog
+// of its own.
+func (a *App) unsavedModal(here func() bool) {
+	modelView(a, func() **document {
+		if !a.unsaved.open || len(a.unsaved.docs) == 0 || !here() {
+			return nil
+		}
+		return &a.unsaved.docs[0]
+	}, a.unsavedPromptView)
 }
 
 func (a *App) unsavedPromptView() {

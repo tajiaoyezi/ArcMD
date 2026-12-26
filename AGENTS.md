@@ -37,7 +37,7 @@ internal/wiki/        [[双链]] 与 #标签 的解析、重命名改写、未�
 internal/tex/         公式排版：TeX 子集 → 盒子与绘制操作，由调用方测量文字和绘制（不依赖 UI）
 internal/mermaid/     原生 Mermaid 排版：flowchart/graph、sequenceDiagram、stateDiagram、timeline 与 erDiagram → 矢量图形与路径原语（不依赖 UI）
 internal/history/     版本历史：空间内 .arcmd/history 的快照、命名里程碑、合并、上限与字素级行内差异（不依赖 UI）
-internal/merge/       Git 统一差异分块（含折叠上下文与行内字素高亮）与三路合并：`Places` 把每处冲突扩大到完整的段落、表格或代码块，YAML Frontmatter 逐个属性合并（不依赖 UI）
+internal/merge/       Git 统一差异分块（含折叠上下文与行内字素高亮）与三路合并：`Places` 把每处冲突扩大到完整的段落、表格或代码块，YAML Frontmatter 逐个属性合并，两边各加的同名脚注分开编号（不依赖 UI）
 internal/spacegit/    空间的 Git 仓库：状态、提交、分支与时间线、拉取推送和登录、等待决定的合并（`.git/arcmd-merge.json`）、动态记录（`.git/arcmd-activity.json`）；同一个仓库的操作依次执行（不依赖 UI）
 internal/trashbin/    「最近删除」：删除前的副本、恢复（不覆盖、重名编号）、30 天过期（不依赖 UI）
 internal/prefs/       prefs.json：自动保存、打字机滚动、专注淡化、代码块换行、文档小地图、侧边栏宽度、自定义快捷键（不依赖 UI）
@@ -228,9 +228,10 @@ ARCMD_AI_KEY=sk-xxx go run ./cmd/arcmd ask -space 工作 "为什么延期？"   
   - 同步到一半时插件被关闭或更新，同步就此中断。这时不能说已经上传或同步完成，也不显示插件运行时的内部错误。插件关闭或删除以后，上一次同步的结果不再显示。
   - 手机上没有这个面板，也没有解决冲突的页面，同步的结果由插件自己的提示说明。
   - 工具栏按钮的标记：橙色数字是等待决定的文件数，蓝点是正在进行，红点是失败。没有启用云端同步、面板没打开也没有冲突时不显示这个按钮。版本控制按钮的标记相同，另外在有未提交的改动时显示改动的文件数。
-- **在正文里看改动**（`docchanges.go`、`docchangesview.go`、`docstrip.go`、`internal/editor/{compare,comparetext,compareadded,changes,changeplace}.go`）：点面板里的一个文件，卡片里换成新旧两个版本拼成的只读页面，文档自己的编辑器、光标和滚动位置留在后面。
+- **在正文里看改动**（`docchanges.go`、`docchangesview.go`、`docstrip.go`、`internal/editor/{compare,comparetext,compareadded,changes,changeplace,placestops}.go`）：点面板里的一个文件，卡片里换成新旧两个版本拼成的只读页面，文档自己的编辑器、光标和滚动位置留在后面。
   - 增加、删除和只改格式的文字各有标记；表格、代码、图片、公式、图表、页面图标与封面、列表、高亮块和数据库各有自己的画法。缩进、栏数、对齐这类看不出文字变化的改动，在那块内容下面用一行小字写明，例如「增加缩进」「2 栏 → 3 栏」。连续没有改动的段落收成一行「N 段没有改动」，点击展开。
-  - 卡片顶部的提示条写明和哪个版本相比、「第 N 处，共 M 处」和跳转按钮（F7 / ⇧F7）；「返回编辑」或 Esc 回到文档。看某个提交时还有「回到这个版本」。
+  - 卡片顶部的提示条写明和哪个版本相比、「第 N 处，共 M 处」和跳转按钮（F7 / ⇧F7）；「返回编辑」或 Esc 回到文档。看某个提交时还有「回到这个版本」，正文里的图片和白板也是那个版本的。
+  - 一处改动所在的表格、代码块或引用比窗口还高时，「下一处」先依次停在这一处里每个改动的地方，都看过以后再去下一处。
 - **在正文里解决冲突**（`docmerge.go`、`docmergeview.go`）：Git 拉取、云端同步、文件被别的程序改过，三种冲突都在文档自己的页面上处理，没有单独的合并窗口。
   - 两边相同和能自动合并的内容直接显示，自动合并的地方可以「撤销这处」。每处冲突列出两边的写法，可以采用其中一边、「两段都保留」或「自己改」，决定后还能「重新选择」。
   - 没有共同的旧版本时，两边每处不同都要问，不管内容是哪一边有的。这样的情况有三种：冲突副本、两边第一次同步、Git 拉取时两边都新加了同一个文件。只差空行时不问；一边完全是空的，就用另一边。没有内容的那一边写明「没有这一段」，按钮是「不要这段」。
@@ -308,7 +309,7 @@ ARCMD_AI_KEY=sk-xxx go run ./cmd/arcmd ask -space 工作 "为什么延期？"   
 
 ## 数据与文件
 
-- **主格式为原生 `.md` Markdown**，原地实时自动保存，不再在旁生成 `.arcmd` 副本。扩展富文本特性通过标准 Markdown + 语义化 HTML + YAML Frontmatter 无损往返（`internal/editor/markdown.go`）：页面 `icon` / `cover` / `coverY` / `goal` / `arcmd-heading-numbering` 存于 YAML Frontmatter（保留用户自定义字段）；文字颜色、背景高亮与手绘标注用带 CSS 回退及 `data-*` 属性的 `<span>` / `<mark>`；按键用 `<kbd>`；高亮块用 GitHub Alert `> [!NOTE]` 等及可选 emoji 标记；折叠块用 `<details>`；含列宽、合并单元格或单元格底色的表格用语义化 `<table>`；多栏用 `<div class="arcmd-columns">`；未改动的顶层块通过 `ImportSource` 分块比对原样保留作者的 Markdown 格式。同时向下兼容已有 `.arcmd` JSON 文件（`format: "arcmd"`、`version: 13`，含稳定 ID 块树、带列表的结构化引用及 v1–v12 迁移，在 `internal/document/model.go` 定义）原地读写。每篇文档一个文件，图片默认在文档旁 `assets/`（或空间的 `attachmentsDir`）。
+- **主格式为原生 `.md` Markdown**，原地实时自动保存，不再在旁生成 `.arcmd` 副本。扩展富文本特性通过标准 Markdown + 语义化 HTML + YAML Frontmatter 无损往返（`internal/editor/markdown.go`）：页面 `icon` / `cover` / `coverY` / `goal` / `arcmd-heading-numbering` 存于 YAML Frontmatter（保留用户自定义字段）；文字颜色、背景高亮与手绘标注用带 CSS 回退及 `data-*` 属性的 `<span>` / `<mark>`；按键用 `<kbd>`；高亮块用 GitHub Alert `> [!NOTE]` 等及可选 emoji 标记；折叠块用 `<details>`；含列宽、合并单元格或单元格底色的表格用语义化 `<table>`；多栏用 `<div class="arcmd-columns">`；未改动的顶层块通过 `ImportSource` 分块比对原样保留作者的 Markdown 格式；分隔线写成 `---`，在文首会被读成 YAML Frontmatter 时写成 `***`。同时向下兼容已有 `.arcmd` JSON 文件（`format: "arcmd"`、`version: 13`，含稳定 ID 块树、带列表的结构化引用及 v1–v12 迁移，在 `internal/document/model.go` 定义）原地读写。每篇文档一个文件，图片默认在文档旁 `assets/`（或空间的 `attachmentsDir`）。
 - `document.CurrentVersion` 控制旧 `.arcmd` JSON 格式版本。未知版本、字段和块类型显示载入错误，禁止以空文档覆盖原文件。
 - 新建文档默认 `.md`。现有 `.md` / `.markdown` / `.mdx` 打开后修改直接原地自动保存回原文件，原文存于 `ImportSource` 以保留未编辑块的原始排版。打开或浏览本身不触发写盘。
 - 数据库文件（`.db.md`）里由 ArcMD 写的是标题、schema 注释、快照表，以及 YAML 的 `icon` / `cover` / `coverY`。保存时只换掉这几处，其余手写的内容原样保留：由文件建 Store 用 `database.OpenText` 或 `NewStoreOf`，`EncodeMarkdown` 写回同一份文件。改一个单元格时，只把用户改过的属性写进记录的文档（`Store.TakeEdits` / `FlushRecord`），其他属性以文档里的为准。
@@ -322,7 +323,7 @@ ARCMD_AI_KEY=sk-xxx go run ./cmd/arcmd ask -space 工作 "为什么延期？"   
 - 自动重链只由真实的 FileRename 移动事件触发，以文档相对路径精确匹配 OldPath→Path（`renameMoves`）；目录选择、FileCreate、FileWrite、原子发布的点临时名 rename 和 ArcMD 自身附件写入都不触发扫描。根目录兼容路径和按文件名查找仅供读取，不作为自动改盘的依据。打开的文档在内存里重写，由自动保存落盘；关闭文档的枚举、读取和解析在后台 goroutine 完成，字符串预筛包含正文图片和封面，每个空间至多一个扫描任务，连续移动合并后补扫。逐篇提交回到主线程，重新检查空间与目录设置、文档是否已打开和磁盘内容；保存保留历史快照失败则取消写入，写入前再次比对原文。打开/浏览不写盘。失效图片的解析结果按（文档, URL）缓存（`App.imgResolved`），文件事件、重链、换目录时清空，缺失图片不再每帧 WalkDir。侧边栏文件树隐藏附件目录（`readTree` 的 `dropTreeFolder`），选择/重置目录立即刷新树；`Space.Renamed` / `Space.Forget` 跟随重命名，监听确认目录被删时清空附件设置。
 - 写文件走 `vault.Write` / `fsutil.WriteFileAtomic`（检测到已有常规文件存在多个硬链接时自动回退就地覆写并截断，避免临时文件重命名断开硬链接）。新文件走 `vault.CreateFile` / `fsutil.CreateFileAtomic`，通过同目录临时文件与排他发布避免覆盖已有文件。先读出来、改一部分再写回去的代码用 `vault.Rewrite`：它和云端同步、Git 在后台的写入依次进行，不会盖掉它们刚写下的内容。
 - 输入法组合期间保存已提交的模型。保存失败保留脏状态，切文档、切 Space 和关闭窗口前保存成功才继续。关闭自动保存时，一个操作只保存它涉及的文档（`flushIn` / `flushFor` / `flushDocs`），不要用 `a.flush()` 顺便保存别的文档。
-- 外部修改（`watch.go`）：用 `mygo.WatchFiles` 递归监听当前 Space 与打开文档所在 Space 的文件夹（跳过隐藏目录与 `node_modules`），测试用 `App.watchFiles` 注入假监听。新建、删除、重命名刷新文件树；打开的文档被外部改写时，没有未保存修改就原地重载（保留滚动位置），有修改就在卡片顶部显示提示条「文件在别处改过，这里还有没保存的修改」，可选「用磁盘上的版本 / 保留我的修改 / 逐处选择」（逐处选择见「在正文里解决冲突」），选择前暂停自动保存、切文档与关窗口也被拦下（⌘R 等于使用磁盘版本）；选好以后，没有选的那一份存进版本历史，提示里的「查看」打开它。`.mdz` 没有版本历史，手机上没有查看版本的页面，这两种情况放进「最近删除」。留不下副本时（例如磁盘空间不足），提示说明原因，再选一次才不保留它；文件被外部删除时，无修改则关闭文档，有修改则提供「重新保存到原位置 / 放弃修改并关闭」；被外部重命名时文档、收藏、置顶和历史跟随。保存前总会比对磁盘内容与上次读写的内容（`document.write`），监听迟到或缺席也不会覆盖别人的修改。
+- 外部修改（`watch.go`）：用 `mygo.WatchFiles` 递归监听当前 Space 与打开文档所在 Space 的文件夹（跳过隐藏目录与 `node_modules`），测试用 `App.watchFiles` 注入假监听。新建、删除、重命名刷新文件树；打开的文档被外部改写时，没有未保存修改就原地重载（保留滚动位置），有修改就在卡片顶部显示提示条「文件在别处改过，这里还有没保存的修改」，可选「用磁盘上的版本 / 保留我的修改 / 逐处选择」（逐处选择见「在正文里解决冲突」），选择前暂停自动保存、切文档与关窗口也被拦下（⌘R 等于使用磁盘版本）；选好以后，没有选的那一份存进版本历史，提示里的「查看」打开它。`.mdz` 没有版本历史，手机上没有查看版本的页面，这两种情况放进「最近删除」。留不下副本时（例如磁盘空间不足），提示说明原因，再选一次才不保留它；文件被外部删除时，无修改则关闭文档，有修改则提供「重新保存到原位置 / 放弃修改并关闭」，⌘R 不会丢掉这些修改，原位置又有了别的文件时按冲突处理；被外部重命名时文档、收藏、置顶和历史跟随。保存前总会比对磁盘内容与上次读写的内容（`document.write`），监听迟到或缺席也不会覆盖别人的修改。
 - 文档引擎改动必须补充模型往返、撤销、随机操作不变量以及 `ui.Tester` 的真实输入测试。
 - 删除一律走 `mygo.Shell.TrashItem`（进废纸篓，测试用 `App.trashFile` 注入），**不得**永久删除用户文件；删除前由 `trashbin` 留副本供「最近删除」恢复。"从 ArcMD 移除 Space"只删记录，不动文件夹。
 - 路径进入 vault 前必须经过 `vault.Resolve`（拒绝 `..` 与绝对路径）。

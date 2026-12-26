@@ -32,16 +32,32 @@ var (
 )
 
 func lockRepo(root string) func() {
+	mu := repoLock(root)
+	mu.Lock()
+	return mu.Unlock
+}
+
+func repoLock(root string) *sync.Mutex {
 	key := filepath.Clean(root)
 	repoLocksMu.Lock()
+	defer repoLocksMu.Unlock()
 	mu, ok := repoLocks[key]
 	if !ok {
 		mu = &sync.Mutex{}
 		repoLocks[key] = mu
 	}
-	repoLocksMu.Unlock()
-	mu.Lock()
-	return mu.Unlock
+	return mu
+}
+
+// Working reports whether something reads or changes the repository right now.
+// What waits for the network does not count.
+func Working(root string) bool {
+	mu := repoLock(root)
+	if mu.TryLock() {
+		mu.Unlock()
+		return false
+	}
+	return true
 }
 
 // resolveRepoPath returns where the document rel is on the disk. Git's folder

@@ -2,7 +2,9 @@ package app
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"hash/fnv"
 	"maps"
 	"net/url"
 	"os"
@@ -46,6 +48,7 @@ type docReview struct {
 	ed     *editor.Editor // shows cmp; nil shows both files side by side
 	open   map[string]bool
 	at     int        // the place the strip counts
+	stop   int        // how much of it was seen, when it is taller than the page
 	since  time.Time  // when the marks begin to show
 	came   bool       // another page showed before
 	seen   bool       // the first place was brought into view
@@ -71,7 +74,16 @@ type fileVersions struct {
 	unfolded map[string]bool    // the rows of cmp that show what they stood for
 	oldOnly  map[string]bool    // the pictures only the old version shows
 	pictures map[versionPicture]editor.ImageResource
+	boards   map[versionPicture]versionBoard
 	err      error
+}
+
+// versionBoard is a whiteboard in the text, as the old or the new version has
+// it.
+type versionBoard struct {
+	scene *whiteboard.Scene
+	rev   uint64
+	err   error
 }
 
 // versionBase is where the old version of a file is from.
@@ -97,7 +109,7 @@ const maxReviewedText = 2 << 20
 // background, so sp is a copy. unsaved is what an open document has that the
 // folder does not.
 func readVersions(sp space.Space, hash, rel string, unsaved []byte, open map[string]bool) *fileVersions {
-	v := &fileVersions{pictures: map[versionPicture]editor.ImageResource{}}
+	v := &fileVersions{pictures: map[versionPicture]editor.ImageResource{}, boards: map[versionPicture]versionBoard{}}
 	if v.git, v.err = spacegit.OpenVersions(sp.Root, hash); v.err != nil {
 		return v
 	}
@@ -144,7 +156,7 @@ func (v *fileVersions) pair(sp space.Space, rel string, working bool, open map[s
 // version has it, and as it is, and puts the two on one page. It runs in the
 // background.
 func (r *cloudRoot) fileVersions(rel string, open map[string]bool) *fileVersions {
-	v := &fileVersions{base: sinceVersion, pictures: map[versionPicture]editor.ImageResource{}}
+	v := &fileVersions{base: sinceVersion, pictures: map[versionPicture]editor.ImageResource{}, boards: map[versionPicture]versionBoard{}}
 	last, synced := r.baseline()
 	var old string
 	if synced {
@@ -252,6 +264,9 @@ func (v *fileVersions) readPictures(sp space.Space, rel string, working bool) {
 		key := versionPicture{url, old}
 		if _, ok := v.pictures[key]; !ok && !isRemoteImageURL(url) {
 			v.pictures[key] = v.readPicture(sp, rel, url, old)
+			if vault.IsWhiteboard(unescapeImagePath(url)) {
+				v.boards[key] = v.readBoard(sp, rel, url, old)
+			}
 		}
 	}
 	eachPicture(v.cmp.Doc.Blocks, func(url string) {
@@ -287,16 +302,46 @@ func (v *fileVersions) readPicture(sp space.Space, rel, url string, old bool) ed
 	if err != nil {
 		return editor.ImageResource{Problem: editor.ImageInvalid}
 	}
-	if in, err := filepath.Rel(sp.Root, full); v.git != nil && err == nil && filepath.IsLocal(in) {
-		read := v.git.New
-		if old {
-			read = v.git.Old
-		}
-		if data, ok, err := read(in); err == nil && ok {
-			return versionImage(in, data)
-		}
+	if data, ok := v.readEmbedded(sp, full, old); ok {
+		return versionImage(full, data)
 	}
 	return decodeLocalImageSync(full) // not in the repository
+}
+
+// readBoard does the same with a whiteboard.
+func (v *fileVersions) readBoard(sp space.Space, rel, url string, old bool) versionBoard {
+	full, err := resolveDisplayImage(&sp, rel, unescapeImagePath(url))
+	if err != nil {
+		return versionBoard{err: err}
+	}
+	data, ok := v.readEmbedded(sp, full, old)
+	if !ok {
+		if data, err = os.ReadFile(full); errors.Is(err, os.ErrNotExist) {
+			err = errors.New(i18n.T("这个路径下没有文件。"))
+		}
+		if err != nil {
+			return versionBoard{err: err}
+		}
+	}
+	scene, err := whiteboard.Decode(string(data))
+	sum := fnv.New64a()
+	_, _ = sum.Write(data)
+	return versionBoard{scene, sum.Sum64(), err}
+}
+
+// readEmbedded is what the old or the new version has of the file at full. It
+// reports false for a file that is not in the repository.
+func (v *fileVersions) readEmbedded(sp space.Space, full string, old bool) ([]byte, bool) {
+	in, err := filepath.Rel(sp.Root, full)
+	if v.git == nil || err != nil || !filepath.IsLocal(in) {
+		return nil, false
+	}
+	read := v.git.New
+	if old {
+		read = v.git.Old
+	}
+	data, ok, err := read(in)
+	return data, ok && err == nil
 }
 
 // versionImage is the picture in the file rel, a whiteboard's drawing too.
@@ -619,9 +664,18 @@ func (r *docReview) step(by int) {
 		return
 	}
 	n := len(r.cmp.Places)
-	r.at = (r.at + by + n) % n
-	r.ed.GlideToPlace(r.cmp.Places[r.at])
-	r.ed.FlashPlace(r.cmp.Places[r.at])
+	if stop := r.stop + by; stop >= 0 && stop < r.ed.PlaceStops(r.cmp.Places[r.at]) {
+		r.stop = stop
+	} else {
+		r.at, r.stop = (r.at+by+n)%n, 0
+		if by < 0 {
+			r.stop = r.ed.PlaceStops(r.cmp.Places[r.at]) - 1
+		}
+	}
+	to := r.cmp.Places[r.at]
+	to.Stop = r.stop
+	r.ed.GlideToPlace(to)
+	r.ed.FlashPlace(to)
 	r.a.modelChanged()
 }
 
@@ -763,7 +817,7 @@ func (r *docReview) unfoldAll() {
 	r.ed.Engine.ReplaceDocument(r.cmp.Doc)
 	r.ed.SetReadOnly(true)
 	r.since = time.Time{}
-	r.at = min(r.at, max(0, len(r.cmp.Places)-1))
+	r.at, r.stop = min(r.at, max(0, len(r.cmp.Places)-1)), 0
 	r.gen++
 }
 
@@ -794,6 +848,33 @@ func (r *docReview) picture(url string, probe bool) editor.ImageResource {
 		})
 	}()
 	return v.pictures[key]
+}
+
+// board is a whiteboard in the text: the folder's, or one a version has.
+func (r *docReview) board(url string) (*whiteboard.Scene, uint64, error) {
+	old := r.oldOnly[url]
+	if r.hash == "" && !old {
+		return r.a.loadWhiteboardFor(r.files, url)
+	}
+	key := versionPicture{url, old}
+	b, ok := r.boards[key]
+	if !ok {
+		sp, v, post := *r.space, r.fileVersions, r.a.asyncPost()
+		if post == nil {
+			b = v.readBoard(sp, r.rel, url, old)
+		} else {
+			b.err = errors.New(i18n.T("正在读取…"))
+			go func() {
+				b := v.readBoard(sp, r.rel, url, old)
+				post(func() {
+					v.boards[key] = b
+					r.ed.RefreshResources()
+				})
+			}()
+		}
+		v.boards[key] = b
+	}
+	return b.scene, b.rev, b.err
 }
 
 // reviews are the pages of changes there are.

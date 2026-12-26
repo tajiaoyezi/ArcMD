@@ -12,6 +12,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/space"
 	"github.com/Ciao1019/ArcMD/internal/spacegit"
 	"github.com/Ciao1019/ArcMD/internal/vault"
+	"github.com/egoist/mygo"
 )
 
 // Going back to an older version takes documents away that are there again on
@@ -29,14 +30,21 @@ func (a *App) gitWrites(sp *space.Space) bool {
 	return p.running[sp.ID] > 0 && busy != gitPushing
 }
 
+// spaceAway is why the folder of sp can not be read, as when it is on a drive
+// that is not connected.
+func spaceAway(sp *space.Space) error {
+	_, err := os.Stat(sp.Root)
+	return err
+}
+
 // awayFiles returns which of these missing files and folders of sp are only in
 // another version of it. During an operation of the panel that is not known
-// yet, and all of them count.
+// yet, nor is it while the whole folder is away, and all of them count.
 func (a *App) awayFiles(sp *space.Space, rels ...string) map[string]bool {
 	if sp == nil || sp.IsExternal() || len(rels) == 0 {
 		return nil
 	}
-	if !a.gitWrites(sp) {
+	if !a.gitWrites(sp) && spaceAway(sp) == nil {
 		return spacegit.Elsewhere(sp.Root, rels)
 	}
 	all := make(map[string]bool, len(rels))
@@ -44,6 +52,32 @@ func (a *App) awayFiles(sp *space.Space, rels ...string) map[string]bool {
 		all[rel] = true
 	}
 	return all
+}
+
+// notRenamed has the files that Git took away count as gone. The watch knows a
+// file by its number, and some disks give that of one that goes to the next that
+// comes. So with another version open, a file of it may seem to be one of the
+// other version under a new name, and would get what was put on that.
+func (a *App) notRenamed(sp *space.Space, events []mygo.FileEvent) []mygo.FileEvent {
+	var from []string
+	for _, e := range events {
+		if e.Op == mygo.FileRename && e.OldPath != "" && !strings.HasPrefix(path.Base(e.OldPath), ".") {
+			from = append(from, e.OldPath)
+		}
+	}
+	away := a.awayFiles(sp, from...)
+	if len(away) == 0 {
+		return events
+	}
+	out := make([]mygo.FileEvent, 0, len(events)+len(away))
+	for _, e := range events {
+		if e.Op == mygo.FileRename && away[e.OldPath] {
+			out = append(out, mygo.FileEvent{Op: mygo.FileRemove, Path: e.OldPath})
+			e = mygo.FileEvent{Op: mygo.FileCreate, Path: e.Path}
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 // forgetMissing lets go of the locks and the comments of documents of sp that
@@ -76,7 +110,7 @@ func (a *App) forgetMissing(sp *space.Space, rels []string) {
 			sp.SetReadOnly(rel, false)
 			unlocked = true
 		}
-		if err := comments.ArchiveMissing(sp.Root, rel); err != nil {
+		if err := comments.ArchiveMissing(sp.Root, rel, ""); err != nil {
 			a.notify("清理「%s」的评论存储失败：%v", path.Base(rel), err)
 		}
 	}

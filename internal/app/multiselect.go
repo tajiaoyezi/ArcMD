@@ -582,6 +582,9 @@ func (a *App) moveItemsAcross(fromID string, items []acrossItem, toID string) []
 	for i, item := range items {
 		rels[i] = item.rel
 	}
+	if !a.confirmFollow(src, dst, rels, func() { a.moveItemsAcross(fromID, items, toID) }) {
+		return nil
+	}
 	rels, ok := a.flushFor(src, rels...)
 	if !ok {
 		return nil
@@ -618,9 +621,7 @@ func (a *App) moveItemsAcross(fromID string, items []acrossItem, toID string) []
 	if a.doc != nil && a.state.IsFavorite(a.doc.space.ID, a.doc.rel) {
 		follow = false
 	}
-	if session := a.sessions[fromID]; session != nil && session.doc != nil && session.doc.space == dst {
-		session.doc = nil
-	}
+	a.leftBehind(fromID, dst)
 	delete(a.pageTrees, fromID)
 	delete(a.pageTrees, toID)
 	a.refreshTree()

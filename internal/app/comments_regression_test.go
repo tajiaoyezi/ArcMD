@@ -12,6 +12,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/comments"
 	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/vault"
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -610,5 +611,136 @@ func TestInlineCommentFutureSchemaDisablesCreation(t *testing.T) {
 	}
 	if after, err := os.ReadFile(file); err != nil || string(after) != data {
 		t.Fatal("body save changed a future sidecar")
+	}
+}
+
+// Another program writes the file of a document. The comments that are not in a
+// file yet go on with what it wrote.
+func TestInlineCommentsWhenTheFileChanges(t *testing.T) {
+	const before, after = "# Note\n\nThe target word is here.\n", "# Note\n\nAdded above.\n\nThe target word is here.\n"
+	quote := func(d *document, a comments.CommentAnchor) string {
+		leaf, _ := d.ed.Engine.LeafByID(a.BlockID)
+		if leaf.Block == nil {
+			return ""
+		}
+		return comments.SliceUTF16(leaf.Block.Text(), a.Start, a.End)
+	}
+	write := func(t *testing.T, a *App, tt *ui.Tester, text string) {
+		t.Helper()
+		if err := vault.Write(root(a), "Note.md", text); err != nil {
+			t.Fatal(err)
+		}
+		a.checkDisk()
+		settle(tt)
+	}
+
+	t.Run("waiting for the text", func(t *testing.T) {
+		a, tt := inlineTestDoc(t, before)
+		a.prefs.NoAutosave = true
+		a.doc.ed.SetSelection(0, 0)
+		a.doc.ed.ReplaceText(nil, "Unsaved. ")
+		addInlineTestNote(t, a, 1, 4, 10)
+		write(t, a, tt, after)
+		if !a.doc.conflict {
+			t.Fatal("no conflict")
+		}
+		a.useDisk()
+		settle(tt)
+		dc, err := comments.Load(root(a), "Note.md")
+		if err != nil || len(dc.Threads) != 1 || len(a.doc.comments.Threads) != 1 {
+			t.Fatalf("%d comments are left, %d in the file, %v", len(a.doc.comments.Threads), len(dc.Threads), err)
+		}
+		if got := quote(a.doc, a.doc.comments.Threads[0].Anchor); got != "target" {
+			t.Errorf("it is on %q", got)
+		}
+	})
+	t.Run("being written", func(t *testing.T) {
+		a, tt := inlineTestDoc(t, before)
+		a.startCommentDraft(a.doc, editor.CommentSelection{BlockID: a.doc.ed.Doc.Blocks[1].ID, Start: 4, End: 10, AnchorRect: ui.Rect{X: 500, Y: 200, W: 40, H: 20}})
+		settle(tt)
+		tt.Type("first half,")
+		tt.Frame()
+		write(t, a, tt, after)
+		tt.Type(" second half")
+		tt.Frame()
+		tt.Key(0, ui.KeyEnter)
+		settle(tt)
+		dc, err := comments.Load(root(a), "Note.md")
+		if err != nil || len(dc.Threads) != 1 || dc.Threads[0].Replies[0].Body != "first half, second half" {
+			t.Fatalf("the file has %+v, %v; the page has %q", dc.Threads, err, a.doc.commentsDraftText)
+		}
+		if got := quote(a.doc, a.doc.comments.Threads[0].Anchor); got != "target" {
+			t.Errorf("it is on %q", got)
+		}
+	})
+	t.Run("being written on what is gone", func(t *testing.T) {
+		a, tt := inlineTestDoc(t, before)
+		a.startCommentDraft(a.doc, editor.CommentSelection{BlockID: a.doc.ed.Doc.Blocks[1].ID, Start: 4, End: 10, AnchorRect: ui.Rect{X: 500, Y: 200, W: 40, H: 20}})
+		settle(tt)
+		tt.Type("my note")
+		tt.Frame()
+		write(t, a, tt, "# Note\n\nAll new text.\n")
+		if a.doc.commentsComposing || a.doc.commentsDraftText != "my note" || !tt.HasText("原选区已失效，请重新划词评论。") {
+			t.Fatalf("composing %v with %q", a.doc.commentsComposing, a.doc.commentsDraftText)
+		}
+		addAgain := a.doc.ed.Doc.Blocks[1]
+		a.startCommentDraft(a.doc, editor.CommentSelection{BlockID: addAgain.ID, Start: 0, End: 3, AnchorRect: ui.Rect{X: 500, Y: 200, W: 40, H: 20}})
+		settle(tt)
+		tt.Key(0, ui.KeyEnter)
+		settle(tt)
+		if th := a.doc.comments.Threads; len(th) != 1 || th[0].Replies[0].Body != "my note" {
+			t.Fatalf("the comments are %+v", th)
+		}
+	})
+	t.Run("a reply", func(t *testing.T) {
+		a, tt := inlineTestDoc(t, before)
+		addInlineTestNote(t, a, 1, 4, 10)
+		id := a.doc.comments.Threads[0].ID
+		*a.doc.replyBufFor(id) = "my reply"
+		write(t, a, tt, after)
+		if got := *a.doc.replyBufFor(id); got != "my reply" {
+			t.Errorf("the reply is %q", got)
+		}
+	})
+}
+
+// Another program takes a file away and puts it back as it was, as some that
+// sync do. Its comments are there again.
+func TestInlineCommentsOfAFileThatComesBack(t *testing.T) {
+	for _, open := range []bool{true, false} {
+		a, tt, w := watchApp(t)
+		const text = "# Note\n\nThe target word is here.\n"
+		if err := vault.Write(root(a), "Note.md", text); err != nil {
+			t.Fatal(err)
+		}
+		a.open("Note.md")
+		tt.Frame()
+		addInlineTestNote(t, a, 1, 4, 10)
+		if !open {
+			a.open("Welcome.md")
+			tt.Frame()
+		}
+		full := filepath.Join(root(a), "Note.md")
+		for range 2 {
+			if err := os.Remove(full); err != nil {
+				t.Fatal(err)
+			}
+			w.fire(t, a, tt, mygo.FileEvent{Op: mygo.FileRemove, Path: "Note.md"})
+			if dc, err := comments.Load(root(a), "Note.md"); err != nil || len(dc.Threads) != 0 {
+				t.Fatalf("a new file of that name would have %d comments, %v", len(dc.Threads), err)
+			}
+			if err := vault.Write(root(a), "Note.md", text); err != nil {
+				t.Fatal(err)
+			}
+			w.fire(t, a, tt, mygo.FileEvent{Op: mygo.FileCreate, Path: "Note.md"})
+			a.open("Note.md")
+			tt.Frame()
+			if a.doc.rel != "Note.md" || len(a.doc.comments.Threads) != 1 || a.doc.comments.Threads[0].Anchor.Status != comments.AnchorAttached {
+				t.Fatalf("open %v: %s has %+v", open, a.doc.rel, a.doc.comments.Threads)
+			}
+			if dc, err := comments.Load(root(a), "Note.md"); err != nil || len(dc.Threads) != 1 {
+				t.Fatalf("%d are in the file, %v", len(dc.Threads), err)
+			}
+		}
 	}
 }

@@ -2,6 +2,7 @@ package app
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -472,5 +473,58 @@ func TestQAHistoryAndTOCSnapshot(t *testing.T) {
 		tt.Advance(240 * time.Millisecond)
 		tt.Frame()
 		savePNG(t, filepath.Join(dir, "qa-history-delete-modal.png"), tt)
+	})
+}
+
+// The window takes other colors while the list of earlier conversations is
+// open. The keyboard stays where it is.
+func TestQAHistoryLeavesTheKeyboard(t *testing.T) {
+	setup := func(t *testing.T) (*App, *ui.Tester) {
+		a, tt := newTestApp(t)
+		a.toggleQA()
+		settle(tt)
+		if err := tt.Click("历史对话"); err != nil {
+			t.Fatal(err)
+		}
+		settle(tt)
+		return a, tt
+	}
+	dark := func(tt *ui.Tester) {
+		tt.SetDark(true)
+		settle(tt)
+	}
+	t.Run("in the page", func(t *testing.T) {
+		a, tt := setup(t)
+		caretAtEnd(a, tt)
+		tt.Type(" abc")
+		dark(tt)
+		tt.Type("def")
+		settle(tt)
+		if got := a.doc.plainText(); !strings.Contains(got, "abcdef") {
+			t.Fatalf("the page has %q", got)
+		}
+	})
+	t.Run("in the list", func(t *testing.T) {
+		a, tt := setup(t)
+		dark(tt)
+		tt.Key(0, ui.KeyEscape)
+		settle(tt)
+		if a.qa.historyOpen {
+			t.Fatal("Esc does not close it any more")
+		}
+	})
+	t.Run("in its search", func(t *testing.T) {
+		a, tt := setup(t)
+		if err := tt.Click("搜索对话"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		tt.Type("ab")
+		dark(tt)
+		tt.Type("cd")
+		settle(tt)
+		if a.qa.historyQuery != "abcd" {
+			t.Fatalf("the search has %q", a.qa.historyQuery)
+		}
 	})
 }

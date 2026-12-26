@@ -589,3 +589,47 @@ func TestPDFZoomAcrossHomeAndSplitNavigation(t *testing.T) {
 		})
 	}
 }
+
+// The paper turns dark, or the user looks at another space. A PDF is where it
+// was read to then, not at its first page.
+func TestPDFKeepsItsPlaceWhenItIsShownAgain(t *testing.T) {
+	for _, change := range []string{"dark", "another space", "pinned"} {
+		t.Run(change, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			if err := os.WriteFile(filepath.Join(root(a), "Reading.pdf"), buildRichSamplePDF(t), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			a.refreshTree()
+			home := a.state.ActiveSpace()
+			other := a.state.Add("Other", t.TempDir())
+			a.open("Reading.pdf")
+			settle(tt)
+			a.doc.pdf.RestorePosition(1, 0.25)
+			settle(tt)
+			page, frac := a.doc.pdf.Position()
+			if page != 1 || a.doc.pdf.Scroll.Y() == 0 {
+				t.Fatalf("read to page %d, %v", page, frac)
+			}
+			switch change {
+			case "dark":
+				tt.SetDark(true)
+			case "another space":
+				a.switchSpace(other.ID)
+				settle(tt)
+				a.switchSpace(home.ID)
+			case "pinned":
+				a.togglePin(home, "Reading.pdf")
+				settle(tt)
+				a.open("Welcome.md")
+				settle(tt)
+				a.open("Reading.pdf")
+			}
+			settle(tt)
+			tt.Advance(time.Second)
+			settle(tt)
+			if p, f := a.doc.pdf.Position(); a.doc.rel != "Reading.pdf" || p != page || math.Abs(float64(f-frac)) > 0.02 || a.doc.pdf.Scroll.Y() == 0 {
+				t.Fatalf("%s was at page %d, %v, and is at %d, %v", a.doc.rel, page, frac, p, f)
+			}
+		})
+	}
+}

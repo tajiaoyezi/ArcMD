@@ -848,7 +848,8 @@ func comparedFamily(b *document.Block) string {
 	return "text"
 }
 
-// blockKey is the same for two blocks that look the same.
+// blockKey is the same for two blocks that look the same, but for the number of
+// a list item.
 func blockKey(b *document.Block) string {
 	var strip func(*document.Block)
 	strip = func(b *document.Block) {
@@ -863,6 +864,9 @@ func blockKey(b *document.Block) string {
 	}
 	b = b.Clone()
 	strip(b)
+	if b.Kind == "numbered" {
+		b.Start = 0 // see sameNumbers
+	}
 	key, _ := json.Marshal(b)
 	return string(key)
 }
@@ -883,7 +887,37 @@ func matchBlocks(old, new []*document.Block) []comparedUnit {
 		out = append(out, comparedUnit{old: old[p[0]], new: new[p[1]], oi: p[0], ni: p[1]})
 		i, j = p[0]+1, p[1]+1
 	}
-	return append(out, matchChanged(old, new, i, len(old), j, len(new))...)
+	out = append(out, matchChanged(old, new, i, len(old), j, len(new))...)
+	sameNumbers(old, new, out)
+	return out
+}
+
+// sameNumbers looks at the items of lists that begin anew at a number in one
+// version only. That alone is no change: a paragraph above an item makes it
+// say its number, which it had without saying so before.
+func sameNumbers(old, new []*document.Block, units []comparedUnit) {
+	var numbers [2][]int
+	for i := range units {
+		u := &units[i]
+		if u.old == nil || u.new == nil || u.old.Kind != "numbered" || u.new.Kind != "numbered" || u.old.Start == u.new.Start {
+			continue
+		}
+		if numbers[0] == nil {
+			numbers = [2][]int{document.ListNumbers(old), document.ListNumbers(new)}
+		}
+		before, after := numbers[0][u.oi], numbers[1][u.ni]
+		goesOn := func(blocks []*document.Block, i, number int) bool {
+			last, _ := document.PreviousListNumber(blocks, i)
+			return number == last+1
+		}
+		if before == after || goesOn(old, u.oi, before) && goesOn(new, u.ni, after) {
+			same := *u.old
+			same.Start = u.new.Start
+			u.old = &same
+		} else {
+			u.kind = unitChanged
+		}
+	}
 }
 
 // matchChanged finds, among blocks that differ, those that are two versions of
@@ -1204,7 +1238,7 @@ func blockNotes(old, new *document.Block) []string {
 		}
 	}
 	out = append(out, indentNotes(old, new)...)
-	if old.Kind == "numbered" && new.Kind == "numbered" && old.Start != new.Start && max(old.Start, new.Start) > 1 {
+	if old.Kind == "numbered" && new.Kind == "numbered" && old.Start != new.Start {
 		out = append(out, i18n.T("起始编号"))
 	}
 	if old.Kind == "footnote" && new.Kind == "footnote" && old.NoteLabel != new.NoteLabel {

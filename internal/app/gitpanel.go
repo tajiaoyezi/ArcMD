@@ -34,7 +34,7 @@ const (
 	// gitNetworkTimeout is how long the remote may take to answer a question.
 	// A push or a pull takes as long as it goes on.
 	gitNetworkTimeout = 30 * time.Second
-	// gitPatience is how long closing the app waits for an operation.
+	// gitPatience is how long closing the app waits for the network.
 	gitPatience = 10 * time.Second
 	// gitFrame is enough time for what changed to show.
 	gitFrame = 32 * time.Millisecond
@@ -806,7 +806,8 @@ func (a *App) gitEnded(sp *space.Space) {
 
 // waitForGit has then wait for the operations that run, and reports whether
 // any does. The app must not end while one writes files: they would be partly
-// of one version and partly of another. A push or a pull stops where it can.
+// of one version and partly of another. A push or a pull stops where it can,
+// and is left alone when the network keeps it.
 func (a *App) waitForGit(then func()) bool {
 	p := &a.gitPanel
 	if len(p.running) == 0 {
@@ -818,14 +819,36 @@ func (a *App) waitForGit(then func()) bool {
 	}
 	p.rested = then
 	if a.mainCtx != nil {
-		a.mainCtx.After(gitPatience, func() {
-			if then := p.rested; then != nil {
+		var leave func()
+		leave = func() {
+			switch then := p.rested; {
+			case then == nil:
+			case a.gitWritesFiles():
+				a.mainCtx.After(time.Second, leave)
+			default:
 				p.rested, p.running = nil, map[string]int{}
 				then()
 			}
-		})
+		}
+		a.mainCtx.After(gitPatience, leave)
 	}
 	return true
+}
+
+// gitWritesFiles reports whether an operation that runs may be at files, in
+// contrast to one that waits for the network.
+func (a *App) gitWritesFiles() bool {
+	p := &a.gitPanel
+	for id := range p.running {
+		busy, sp := p.busy, a.state.Get(id)
+		if p.spaceID != id {
+			busy = p.away[id].busy
+		}
+		if busy != gitPushing && busy != gitPulling || sp != nil && spacegit.Working(sp.Root) {
+			return true
+		}
+	}
+	return false
 }
 
 // gitFree ends an operation, and reads what changed during it.
