@@ -122,3 +122,31 @@ func TestFolderThatNobodyMayRead(t *testing.T) {
 		t.Errorf("status: %+v", st.Changes)
 	}
 }
+
+// Word and Excel keep such a file beside a document that is open in them.
+func TestOwnerFilesOfOfficeAreNoChanges(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	writeTestFile(t, root, "doc.md", "one\n")
+	must(t, Init(root))
+	for _, rel := range []string{"~$临时.docx", "sub/~$plan.xlsx", "~$note.md", "report.docx"} {
+		writeTestFile(t, root, rel, "x")
+	}
+	st, err := Status(root)
+	must(t, err)
+	var got []string
+	for _, f := range st.Changes {
+		got = append(got, f.Path)
+	}
+	slices.Sort(got)
+	if want := []string{"report.docx", "~$note.md"}; !slices.Equal(got, want) {
+		t.Fatalf("shows %q, not %q", got, want)
+	}
+	_, err = CommitAll(root, "All", "", "", "")
+	must(t, err)
+	for rel := range filesAt(t, root, headOf(t, root)) {
+		if strings.HasSuffix(rel, "临时.docx") || strings.HasSuffix(rel, "plan.xlsx") {
+			t.Errorf("the commit has %q", rel)
+		}
+	}
+}

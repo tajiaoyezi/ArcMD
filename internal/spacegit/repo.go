@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/fsutil"
+	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/go-git/go-billy/v5"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -479,7 +480,8 @@ func isIgnoredPath(rel string) bool {
 			return true
 		}
 	}
-	return false
+	// Office keeps "~$name.docx" beside a document that is open in it.
+	return strings.HasPrefix(path.Base(s), "~$") && !vault.IsDocument(s)
 }
 
 func hasTrackableFiles(root string) bool {
