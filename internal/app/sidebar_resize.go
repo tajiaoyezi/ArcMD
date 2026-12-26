@@ -144,7 +144,10 @@ func (a *App) sidebarResizeHandle(dock func() float32) {
 		style.Cursor(style.CursorResizeEW),
 	).Focusable().Role(ui.RoleSplitter).
 		Label(i18n.T("调整侧边栏宽度")).
-		Tooltip(i18n.T("拖动调整宽度；双击恢复默认"))
+		Tooltip(i18n.T("拖动调整宽度；双击恢复默认")).
+		// The edge is as high as the window, which leaves no room above it.
+		TooltipPlacement(ui.Placement{Side: ui.SideRight, Align: style.Center, Offset: 6}).
+		TooltipFollowsPointer(style.Vertical)
 
 	clamp := func(w float32) float32 {
 		minW, maxW := a.sidebarWidthBounds(c.Size().Get().Width)
