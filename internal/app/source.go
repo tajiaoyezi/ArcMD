@@ -1064,6 +1064,7 @@ func (a *App) sourceEditorBody(d *document, pg editor.Page, metrics *ui.Signal[s
 			draft := ui.NewSignal(d.preview)
 			d.sourceRefreshed = false
 			ta := ui.TextAreaBase(draft)
+			ta.OnFocus(func(focused bool) { d.sourceFocused = focused })
 			if !d.previewCaretPending {
 				maxR := utf8.RuneCountInString(d.preview)
 				selA := min(max(d.sourceSelStart, 0), maxR)

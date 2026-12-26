@@ -72,9 +72,25 @@ func modelView[T comparable](a *App, state func() T, build func()) {
 func (a *App) modalView(open func() bool, render func()) {
 	ui.DynamicOn(func() bool { a.watchModel(); return open() }, func(show bool) {
 		if show {
+			if d := a.doc; d != nil && (d.sourceFocused || d.ed != nil && d.ed.Focused()) {
+				a.underModal, a.underModalNew = d, false
+			}
 			render()
+		} else if !a.modalOwnsKeyboard() {
+			a.returnFromModal()
 		}
 	})
+}
+
+// returnFromModal gives the keys back to the document that had them when a
+// dialog opened, if it was read again since. MyGo gives them back to the element
+// that had them, and that went with the document as it was before.
+func (a *App) returnFromModal() {
+	d, isNew := a.underModal, a.underModalNew
+	a.underModal, a.underModalNew = nil, false
+	if isNew && d != nil && d == a.doc {
+		a.focusActiveDocument(false)
+	}
 }
 
 // Input is observed in capture order. Publish model mutations after the widget

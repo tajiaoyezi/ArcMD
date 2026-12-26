@@ -418,6 +418,11 @@ type App struct {
 	// tour introduces the sidebar on the first run (tour.go).
 	tour tour
 
+	// underModal is the document that had the keys when a dialog opened over
+	// it, and underModalNew says that it was read again since.
+	underModal    *document
+	underModalNew bool
+
 	runAsync             func(func())
 	remoteImages         remoteImageState
 	navDir               int

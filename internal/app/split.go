@@ -596,6 +596,9 @@ func (a *App) replaceReferences(old, replacement *document) {
 		a.doc = replacement
 	}
 	if old != nil {
+		if a.underModal == old {
+			a.underModal, a.underModalNew = replacement, true
+		}
 		if replacement == nil {
 			if a.dbPeek.doc == old || a.dbPeek.dbDoc == old {
 				a.closeRecordPeek()

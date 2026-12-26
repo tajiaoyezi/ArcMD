@@ -144,6 +144,7 @@ type document struct {
 	sourceVersion              uint64
 	sourceComposing            bool
 	sourceFocusPending         bool
+	sourceFocused              bool
 	sourceCaret                int
 	sourceSelStart             int
 	sourceSelEnd               int

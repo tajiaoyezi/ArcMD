@@ -138,6 +138,30 @@ func TestReloadKeepsSelectionAndScroll(t *testing.T) {
 	}
 }
 
+// The same in the source.
+func TestTypingGoesOnInTheSourceAfterADialogOverAReload(t *testing.T) {
+	a, tt := newTestApp(t)
+	d := openSource(t, a, tt, "读书会.md", readingClub)
+	before, _, _ := strings.Cut(readingClub, "这个月")
+	at := utf8.RuneCountInString(before) + 3
+	d.previewCaret, d.previewCaretPending = at, true
+	d.sourceCaret, d.sourceSelStart, d.sourceSelEnd = at, at, at
+	a.modelChanged()
+	settle(tt)
+	tt.Type("读")
+	settle(tt)
+	a.openPalette()
+	settle(tt)
+	writtenElsewhere(t, a, tt, "读书会.md", readingClubLater)
+	tt.Key(0, ui.KeyEscape)
+	settle(tt)
+	tt.Type("XYZ")
+	settle(tt)
+	if got, want := mustRead(t, root(a), "读书会.md"), strings.Replace(readingClubLater, "这个月读", "这个月读XYZ", 1); got != want {
+		t.Errorf("the file is\n%s\nwant\n%s", got, want)
+	}
+}
+
 // The button that syncs leaves the caret in the document.
 func TestTypingGoesOnAfterTheSyncButton(t *testing.T) {
 	const line = "桌面端完成了两轮回归测试，剩下 12 个问题。周四前把安装包发给内测用户，收集启动速度和同步稳定性的反馈。"
@@ -160,6 +184,37 @@ func TestTypingGoesOnAfterTheSyncButton(t *testing.T) {
 			d.tt.Type("接着写")
 			settle(d.tt)
 			if got := d.read(gitDemoMinutes); got != want {
+				t.Errorf("the file is\n%s\nwant\n%s", got, want)
+			}
+		})
+	}
+}
+
+// A dialog has the keys while another place of the document changes. The
+// document has them again once the dialog is closed.
+func TestTypingGoesOnAfterADialogOverAReload(t *testing.T) {
+	want := strings.Replace(readingClubLater, "这个月读", "这个月读XYZ", 1)
+	for name, dialog := range map[string]func(a *App){
+		"command bar": func(a *App) { a.openPalette() },
+		"settings":    func(a *App) { a.settingsOpen = true; a.modelChanged() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			writePage(t, a, "读书会.md", readingClub)
+			a.open("读书会.md")
+			settle(tt)
+			caretBehind(t, a, "这个月")
+			settle(tt)
+			tt.Type("读")
+			settle(tt)
+			dialog(a)
+			settle(tt)
+			writtenElsewhere(t, a, tt, "读书会.md", readingClubLater)
+			tt.Key(0, ui.KeyEscape)
+			settle(tt)
+			tt.Type("XYZ")
+			settle(tt)
+			if got := mustRead(t, root(a), "读书会.md"); got != want {
 				t.Errorf("the file is\n%s\nwant\n%s", got, want)
 			}
 		})
