@@ -384,8 +384,10 @@ func (h *appRelationHost) SyncExternalRelation(spaceRoot, targetDB, syncedPropID
 	}
 	extStore = nil
 	var affected []string
+	was, linked := "", false
 	_, err := vault.Rewrite(spaceRoot, targetRel, func(text string) (string, error) {
 		var err error
+		was = text
 		if extStore, err = database.OpenText(spaceRoot, targetRel, text, h.app.liveDocsForSpace(h.sp)); err != nil {
 			return "", err
 		}
@@ -394,6 +396,7 @@ func (h *appRelationHost) SyncExternalRelation(spaceRoot, targetDB, syncedPropID
 		if affected, err = extStore.ApplySymmetricRelationDelta(syncedPropID, deltas...); err != nil || extStore.Revision() == before {
 			return text, err
 		}
+		linked = true
 		if encoded, err := extStore.EncodeMarkdown(time.Now()); err == nil && !h.sp.IsExternal() {
 			return encoded, nil
 		}
@@ -401,6 +404,14 @@ func (h *appRelationHost) SyncExternalRelation(spaceRoot, targetDB, syncedPropID
 	})
 	if len(affected) > 0 {
 		h.app.flushDatabaseEditsToDocs(h.sp, nil, extStore, affected)
+	}
+	switch {
+	case err == nil || errors.Is(err, fs.ErrNotExist):
+	case linked && h.app.residentDocument(h.sp.ID, targetRel) == nil:
+		h.app.keepUnwritten(h.sp, targetRel, extStore, was, err)
+		err = nil
+	case extStore == nil && !fill: // whoever fills a column tells about it
+		h.app.notify("保存 %s 失败。%v", vault.Title(targetRel), err)
 	}
 	if extStore != nil {
 		h.app.refreshOpenDatabasesExcept(h.sp.ID, h.src)
@@ -644,10 +655,11 @@ func (a *App) flushCachedDatabaseMarkdown(sp *space.Space, store *database.Store
 	}
 }
 
-// keepUnwritten has the database rel of sp, which only pages show, stay open
-// as a document with the changes in store, because its file could not be
-// written. Text is what the file held. So the changes are treated as those of
-// any document: ArcMD does not quit without them, and saves them once it can.
+// keepUnwritten has the database rel of sp, which only pages show or which is
+// on the other side of a relation, stay open as a document with the changes in
+// store, because its file could not be written. Text is what the file held. So
+// the changes are treated as those of any document: ArcMD does not quit without
+// them, and saves them once it can.
 func (a *App) keepUnwritten(sp *space.Space, rel string, store *database.Store, text string, err error) {
 	d := a.openDoc(sp, rel, text, false)
 	if d.loadErr != nil {

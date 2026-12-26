@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/database"
 	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/uitest"
+	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -1293,6 +1295,90 @@ func TestRestoringRecordsOfATwoWayRelationAtOnce(t *testing.T) {
 		settle(tt)
 		clickOn(t, tt, ui.RoleButton, "移到废纸篓")
 		check(t, a, tt, goals, 2, "Tasks/a Tasks/b")
+	})
+}
+
+// When the file of the database on the other side, which is not open, cannot be
+// written, the user is told, ArcMD does not quit without the link back, and it
+// is written once that works, by saving or by the next change.
+func TestOtherSideOfARelationThatCannotBeWritten(t *testing.T) {
+	const notSaved = "保存 Goals 失败"
+	start := func(t *testing.T) (a *App, tt *ui.Tester, writable func()) {
+		a, tt = twoWaySpace(t, goalRows("g", "h"), map[string]string{"Tasks/a.md": "---\ngoals:\n  - \"[[g]]\"\n---\n\n# A\n"})
+		openAt(t, a, tt, "Tasks.db.md")
+		return a, tt, unwritable(t, filepath.Join(a.state.ActiveSpace().Root, "Goals.db.md"))
+	}
+	// link returns what the user is told.
+	link := func(t *testing.T, a *App, tt *ui.Tester, record string, refs ...string) []string {
+		t.Helper()
+		settle(tt)
+		paths, err := a.doc.dbView.Store.SetCell(record, "p_rel", database.ListValue(refs...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.databaseOptionsFor(a.doc).OnChanged(paths)
+		told := slices.Clone(a.notices)
+		settle(tt)
+		return told
+	}
+	check := func(t *testing.T, a *App, g, h string) {
+		t.Helper()
+		if got := linksIn(t, a, "Goals.db.md", "p_back"); got["g"] != g || got["h"] != h {
+			t.Errorf("the goals have the tasks %q", got)
+		}
+	}
+	t.Run("saved later", func(t *testing.T) {
+		a, tt, writable := start(t)
+		if told := link(t, a, tt, "Tasks/b.md", "h"); len(told) != 1 || !strings.Contains(told[0], notSaved) {
+			t.Errorf("told %q", told)
+		}
+		if a.closeMain(nil, "linux") {
+			t.Error("ArcMD quits without the link back")
+		}
+		a.unsaved = unsavedPrompt{}
+		writable()
+		if !a.flush() {
+			t.Fatalf("not saved: %q", a.notices)
+		}
+		check(t, a, "Tasks/a", "Tasks/b")
+	})
+	t.Run("changed again", func(t *testing.T) {
+		a, tt, writable := start(t)
+		link(t, a, tt, "Tasks/b.md", "h")
+		writable()
+		if told := link(t, a, tt, "Tasks/a.md", "h"); len(told) > 0 {
+			t.Errorf("told %q", told)
+		}
+		check(t, a, "", "Tasks/b Tasks/a")
+	})
+	t.Run("changed by another program", func(t *testing.T) {
+		a, tt, writable := start(t)
+		link(t, a, tt, "Tasks/b.md", "h")
+		writable()
+		root := a.state.ActiveSpace().Root
+		text, err := vault.Read(root, "Goals.db.md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		theirs := strings.ReplaceAll(text, `"h"`, `"theirs"`)
+		if theirs == text {
+			t.Fatal("nothing changed")
+		}
+		writeSpaceFiles(t, a.state.ActiveSpace(), map[string]string{"Goals.db.md": theirs})
+		if a.flush() {
+			t.Error("saved over what another program wrote")
+		}
+		if now, _ := vault.Read(root, "Goals.db.md"); now != theirs {
+			t.Errorf("the file is\n%s", now)
+		}
+	})
+	t.Run("cannot be read", func(t *testing.T) {
+		a, tt := twoWaySpace(t, goalRows("g", "h"), nil)
+		openAt(t, a, tt, "Tasks.db.md")
+		writeSpaceFiles(t, a.state.ActiveSpace(), map[string]string{"Goals.db.md": "---\narcmd: database\n---\n\n```arcmd-db\n{\n```\n"})
+		if told := link(t, a, tt, "Tasks/b.md", "h"); len(told) != 1 || !strings.Contains(told[0], notSaved) {
+			t.Errorf("told %q", told)
+		}
 	})
 }
 
