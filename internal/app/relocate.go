@@ -464,16 +464,11 @@ func (a *App) movingDocument(sp *space.Space, rel string) (*movingDocument, erro
 	if vault.IsWhiteboard(rel) || vault.IsDatabase(rel) {
 		return d, nil
 	}
-	collect := func(doc *model.Document) {
-		doc.MapImages(func(url string) string { d.urls[url] = url; return url })
-		doc.MapLinks(func(url string) string { d.collectLink(a, sp, url); return url })
-		d.covers = append(d.covers, doc.Cover)
-	}
 	doc, err := imageDocument(rel, text)
 	if err != nil {
 		return nil, err
 	}
-	collect(doc)
+	d.collect(a, sp, addressesIn(doc))
 	if d.live != nil {
 		for _, url := range d.live.ed.ImageURLs() {
 			d.urls[url] = url
@@ -495,23 +490,62 @@ func (a *App) movingDocument(sp *space.Space, rel string) (*movingDocument, erro
 		}
 		d.versions = append(d.versions, text)
 	}
-	parsed, errs := make([]*model.Document, len(versions)), make([]error, len(versions))
-	inParallel(len(versions), func(i int) { parsed[i], errs[i] = imageDocument(rel, d.versions[i]) })
+	found, errs := make([]addresses, len(versions)), make([]error, len(versions))
+	inParallel(len(versions), func(i int) {
+		doc, err := imageDocument(rel, d.versions[i])
+		if errs[i] = err; err == nil {
+			found[i] = addressesIn(doc)
+		}
+	})
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
-	for _, doc := range parsed {
-		collect(doc)
+	for _, in := range found {
+		d.collect(a, sp, in)
 	}
 	return d, nil
 }
 
-// inParallel calls do for each number below n, on all processors: a document can
-// have a hundred long versions, and the window waits for them.
+// addresses are those in a document, each once. A long document takes fifty
+// times the memory of its text, so not all versions of one can be kept.
+type addresses struct {
+	images, links []string
+	cover         string
+}
+
+func addressesIn(doc *model.Document) addresses {
+	once := func(all *[]string) func(string) string {
+		seen := map[string]bool{}
+		return func(url string) string {
+			if !seen[url] {
+				seen[url] = true
+				*all = append(*all, strings.Clone(url))
+			}
+			return url
+		}
+	}
+	in := addresses{cover: strings.Clone(doc.Cover)}
+	doc.MapImages(once(&in.images))
+	doc.MapLinks(once(&in.links))
+	return in
+}
+
+func (d *movingDocument) collect(a *App, sp *space.Space, in addresses) {
+	for _, url := range in.images {
+		d.urls[url] = url
+	}
+	for _, url := range in.links {
+		d.collectLink(a, sp, url)
+	}
+	d.covers = append(d.covers, in.cover)
+}
+
+// inParallel calls do for each number below n, up to eight at a time: a
+// document can have a hundred long versions, and the window waits for them.
 func inParallel(n int, do func(i int)) {
 	var next atomic.Int64
 	var wg sync.WaitGroup
-	for range min(n, runtime.GOMAXPROCS(0)) {
+	for range min(n, runtime.GOMAXPROCS(0), 8) {
 		wg.Go(func() {
 			for i := int(next.Add(1)) - 1; i < n; i = int(next.Add(1)) - 1 {
 				do(i)
@@ -597,7 +631,7 @@ func relocateText(rel, text string, urls map[string]string) (string, error) {
 }
 
 // publishCopy copies data into the folder destDir of root at the document
-// relative path the URL decoded names, or, when that is taken by other
+// relative path the address original names, or, when that is taken by other
 // content or escapes the space, under a numbered name — inside destDir
 // itself when it is an attachment folder, in its assets folder otherwise.
 // It returns the space-relative file location, the file it created (empty
@@ -752,7 +786,7 @@ func copyDocAssetForRelocate(src, dst *space.Space, srcDocRel, targetDir, target
 				orig = rest
 			}
 		}
-		fileRel, made, _, copyErr := publishCopyIn(dst.Root, dest.writeDir, orig, assetsDir, data, true)
+		fileRel, made, _, copyErr := publishCopyIn(dst.Root, dest.writeDir, escapeImagePath(orig), assetsDir, data, true)
 		if copyErr != nil {
 			return "", "", "", "", copyErr
 		}
@@ -760,7 +794,7 @@ func copyDocAssetForRelocate(src, dst *space.Space, srcDocRel, targetDir, target
 	}
 
 	destAssetsName := dstAssetsName
-	orig, isAddress := oldBase, true // else orig is a path, which has no escapes
+	orig := oldBase
 	rebasedOrig := dstAssetsName != "assets" || srcAssetsName != dstAssetsName || fromSubdirAssets
 	switch {
 	case perDocAssets(dst) || fromDocAssets:
@@ -769,20 +803,20 @@ func copyDocAssetForRelocate(src, dst *space.Space, srcDocRel, targetDir, target
 		if r, stripped := stripLeadingDocAssetsPrefix(cleanRel, srcAssetsName, srcDocRel); stripped {
 			rest = r
 		}
-		orig, isAddress = path.Join(destAssetsName, rest), false
+		orig = escapeImagePath(path.Join(destAssetsName, rest))
 	case besideDocSubdirAssets(dst):
 		destAssetsName = vault.DocSubdirAssetsDirName(targetRel, dstAssetsName)
 		rest := path.Base(cleanRel)
 		if r, stripped := stripLeadingDocAssetsPrefix(cleanRel, srcAssetsName, srcDocRel); stripped {
 			rest = r
 		}
-		orig, isAddress = path.Join(destAssetsName, rest), false
+		orig = escapeImagePath(path.Join(destAssetsName, rest))
 	default:
 		if rebasedOrig || !strings.HasPrefix(cleanRel, dstAssetsName+"/") {
 			if r, stripped := stripLeadingDocAssetsPrefix(cleanRel, srcAssetsName, srcDocRel); stripped {
-				orig, isAddress = path.Join(destAssetsName, r), false
+				orig = escapeImagePath(path.Join(destAssetsName, r))
 			} else if dstAssetsName != "assets" {
-				orig, isAddress = path.Join(destAssetsName, path.Base(cleanRel)), false
+				orig = escapeImagePath(path.Join(destAssetsName, path.Base(cleanRel)))
 			}
 		}
 	}
@@ -791,11 +825,7 @@ func copyDocAssetForRelocate(src, dst *space.Space, srcDocRel, targetDir, target
 		return "", "", "", "", copyErr
 	}
 	if firstUsed {
-		if isAddress {
-			newURL = oldBase
-		} else {
-			newURL = escapeImagePath(orig)
-		}
+		newURL = orig
 	} else {
 		newURL = escapeImagePath(path.Join(destAssetsName, path.Base(fileRel)))
 	}

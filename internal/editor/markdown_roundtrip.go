@@ -611,6 +611,9 @@ func escapeLeadingBlockLine(line string, continuation, preserveAnyLeadingWS bool
 			return prefix + rest
 		}
 	}
+	if continuation && strings.ContainsAny(rest, "|:") && strings.Contains(rest, "-") && strings.Trim(rest, "|:- \t") == "" {
+		return line[:ws] + `\` + rest // or it makes a table of the line above and of those below
+	}
 	switch rest[0] {
 	case '>':
 		return line[:ws] + `\` + rest
