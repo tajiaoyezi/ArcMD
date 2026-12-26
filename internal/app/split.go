@@ -719,7 +719,13 @@ func (a *App) showSaveFailure(d *document) {
 	}
 	if sp := a.state.ActiveSpace(); sp != nil {
 		session := a.session(sp.ID)
+		if draft := a.draftIn(sp); draft != nil {
+			a.stayOpen(draft)
+		}
 		session.doc, session.splitShown = a.doc, a.split != nil
+		if draft := a.draftIn(sp); draft != nil {
+			a.stayOpen(draft)
+		}
 	}
 	a.suspendSplit()
 	for id, session := range a.sessions {

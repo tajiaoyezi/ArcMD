@@ -620,11 +620,13 @@ func (a *App) relinkSpacePairs(pairsBySpace map[string][][2]string, displayTo st
 		}
 		return true
 	})
+	known := map[string]map[string]noteReferences{}
 	for _, sp := range a.state.Spaces {
 		if len(pairsBySpace[sp.ID]) == 0 || sp.IsExternal() {
 			continue
 		}
-		if docs, err := vault.List(sp.Root); err == nil {
+		if docs, err := vault.ListStat(sp.Root); err == nil {
+			known[sp.ID] = a.referencesOf(sp, docs)
 			for _, d := range docs {
 				p := place{sp.ID, d.Path}
 				if !seenFile[p] {
@@ -644,6 +646,11 @@ func (a *App) relinkSpacePairs(pairsBySpace map[string][][2]string, displayTo st
 		}
 		pairs := pairsBySpace[file.space]
 		names := namesBySpace[file.space]
+		if refs, ok := known[file.space][file.rel]; ok && !slices.ContainsFunc(refs.names, func(target string) bool {
+			return slices.ContainsFunc(names, func(name string) bool { return name != "" && wiki.Same(target, name) })
+		}) {
+			continue
+		}
 		text, err := readFile(sp, file.rel)
 		if err != nil || (!vault.IsWhiteboard(file.rel) && !wiki.ReferencesAny(text, names...)) {
 			continue
@@ -814,7 +821,7 @@ func (a *App) rebaseNoteSection(raw string, src *space.Space, hostRel string, ds
 	return noteSectionURL(raw, sp, rel, dst)
 }
 
-func (a *App) noteSectionBeforeMove(source *document, raw string, move noteSectionMove, spaceDocs func(*space.Space) []vault.Doc) (*space.Space, string, bool) {
+func (a *App) noteSectionBeforeMove(source *document, raw string, move noteSectionMove, spaceDocs func(*space.Space) []vault.DocStat) (*space.Space, string, bool) {
 	target, heading, ok := wiki.ParseSectionRef(raw)
 	if !ok {
 		return nil, "", false
@@ -898,36 +905,114 @@ func (a *App) noteSectionBeforeMove(source *document, raw string, move noteSecti
 	return a.state.Get(first.space), first.rel, true
 }
 
+// mayMean reports whether an embed of raw may be of a file that went along with
+// the move. It does not look at the disk.
+func (move noteSectionMove) mayMean(raw string) bool {
+	target, _, ok := wiki.ParseSectionRef(raw)
+	if !ok || !vault.IsDocument(move.from) {
+		return ok
+	}
+	name := path.Base(target)
+	return wiki.Same(name, path.Base(move.from)) || wiki.Same(noteLookupName(name), vault.Title(move.from))
+}
+
+// noteReferences is what a file names that has this size and was written then.
+type noteReferences struct {
+	size     int64
+	modified time.Time
+	embeds   []string // as Engine.ImageURLs has them
+	names    []string // as wiki.ReferencesAny looks for them
+}
+
+// referencesOf returns what these documents of sp name. A file is read again
+// only after it changed: when many files move, this is asked for each of them.
+func (a *App) referencesOf(sp *space.Space, docs []vault.DocStat) map[string]noteReferences {
+	was, now := a.noteRefs[sp.ID], make(map[string]noteReferences, len(docs))
+	for _, info := range docs {
+		isArcmd, isBoard := strings.EqualFold(path.Ext(info.Path), ".arcmd"), vault.IsWhiteboard(info.Path)
+		if !isArcmd && !isBoard && !vault.IsMarkdown(info.Path) || vault.IsDatabase(info.Path) {
+			continue
+		}
+		known, ok := was[info.Path]
+		if !ok || known.size != info.Size || !known.modified.Equal(info.Modified) {
+			text, err := readFile(sp, info.Path)
+			if err != nil {
+				continue
+			}
+			known = noteReferences{size: info.Size, modified: info.Modified}
+			if isBoard || isArcmd && strings.Contains(text, `"image"`) || !isArcmd && strings.Contains(text, "![[") {
+				switch d := a.openDoc(sp, info.Path, text, false); {
+				case d.loadErr != nil:
+					text = ""
+				case isBoard:
+					text = d.plainText()
+				default:
+					known.embeds = d.ed.ImageURLs()
+				}
+			}
+			for _, l := range wiki.Links(text) {
+				known.names = append(known.names, l.Target)
+			}
+			for _, e := range wiki.Embeds(text) {
+				known.names = append(known.names, e.Target)
+			}
+		}
+		now[info.Path] = known
+	}
+	if a.noteRefs == nil {
+		a.noteRefs = map[string]map[string]noteReferences{}
+	}
+	a.noteRefs[sp.ID] = now
+	return now
+}
+
 func (a *App) relinkNoteSectionFiles(move noteSectionMove, skipMoving bool) {
 	if move.src == nil || move.dst == nil || move.src.IsExternal() || move.dst.IsExternal() || vault.IsDocument(move.from) && !vault.IsMarkdown(move.from) {
 		return
 	}
-	cachedDocs := map[string][]vault.Doc{}
-	spaceDocs := func(sp *space.Space) []vault.Doc {
+	cachedDocs := map[string][]vault.DocStat{}
+	spaceDocs := func(sp *space.Space) []vault.DocStat {
 		if docs, ok := cachedDocs[sp.ID]; ok {
 			return docs
 		}
-		var docs []vault.Doc
+		var docs []vault.DocStat
 		if sp.IsExternal() {
 			for rel := range sp.ExternalFiles {
-				docs = append(docs, vault.Doc{Path: rel})
+				docs = append(docs, vault.DocStat{Doc: vault.Doc{Path: rel}})
 			}
-		} else if list, err := vault.List(sp.Root); err == nil {
+		} else if list, err := vault.ListStat(sp.Root); err == nil {
 			docs = list
 		}
 		cachedDocs[sp.ID] = docs
 		return docs
 	}
 	resident := map[place]bool{}
+	// follow returns what embeds in the document at rel of in become.
+	follow := func(in *space.Space, rel string, references []string) map[string]string {
+		before := &document{space: in, rel: rel}
+		if in == move.dst && within(rel, move.to) {
+			before.space, before.rel = move.src, move.from+rel[len(move.to):]
+		}
+		urls := map[string]string{}
+		for _, raw := range references {
+			if !move.mayMean(raw) {
+				continue
+			}
+			sp, rel, ok := a.noteSectionBeforeMove(before, raw, move, spaceDocs)
+			if !ok || sp != move.src || !within(rel, move.from) {
+				continue
+			}
+			next := noteSectionURL(raw, move.dst, move.to+rel[len(move.from):], in)
+			if next != raw {
+				urls[raw] = next
+			}
+		}
+		return urls
+	}
 	rewrite := func(d *document) bool {
 		if d.loadErr != nil || d.isWhiteboard() || d.isPDF() || d.isBook() || d.isMDZ() || d.isDatabase() || d.ed.ReadOnly {
 			return false
 		}
-		before := &document{space: d.space, rel: d.rel}
-		if d.space == move.dst && within(d.rel, move.to) {
-			before.space, before.rel = move.src, move.from+d.rel[len(move.to):]
-		}
-		urls := map[string]string{}
 		references := d.ed.ImageURLs()
 		if d.sourceHasPendingEdits() {
 			doc := editor.ImportMarkdown(d.preview)
@@ -938,16 +1023,7 @@ func (a *App) relinkNoteSectionFiles(move noteSectionMove, skipMoving bool) {
 				return raw
 			})
 		}
-		for _, raw := range references {
-			sp, rel, ok := a.noteSectionBeforeMove(before, raw, move, spaceDocs)
-			if !ok || sp != move.src || !within(rel, move.from) {
-				continue
-			}
-			next := noteSectionURL(raw, move.dst, move.to+rel[len(move.from):], d.space)
-			if next != raw {
-				urls[raw] = next
-			}
-		}
+		urls := follow(d.space, d.rel, references)
 		if len(urls) == 0 {
 			return false
 		}
@@ -971,20 +1047,13 @@ func (a *App) relinkNoteSectionFiles(move noteSectionMove, skipMoving bool) {
 		if sp.IsExternal() {
 			continue
 		}
+		known := a.referencesOf(sp, spaceDocs(sp))
 		for _, info := range spaceDocs(sp) {
-			isArcmd := strings.EqualFold(path.Ext(info.Path), ".arcmd")
-			if resident[place{sp.ID, info.Path}] || skipMoving && sp == move.dst && within(info.Path, move.to) || (!vault.IsMarkdown(info.Path) && !isArcmd) {
+			if resident[place{sp.ID, info.Path}] || skipMoving && sp == move.dst && within(info.Path, move.to) || len(follow(sp, info.Path, known[info.Path].embeds)) == 0 {
 				continue
 			}
 			text, err := readFile(sp, info.Path)
 			if err != nil {
-				continue
-			}
-			if isArcmd {
-				if !strings.Contains(text, `"image"`) {
-					continue
-				}
-			} else if !strings.Contains(text, "![[") {
 				continue
 			}
 			d := a.openDoc(sp, info.Path, text, false)

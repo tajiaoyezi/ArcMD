@@ -861,3 +861,90 @@ func TestTwoQuestionsAboutUnsavedText(t *testing.T) {
 		})
 	}
 }
+
+// Without autosave a save that fails shows the document it is about. The one
+// that showed before stays open with its text.
+func TestDraftBehindAFailedSave(t *testing.T) {
+	a, tt, w := watchApp(t)
+	a.prefs.NoAutosave = true
+	sp := a.state.ActiveSpace()
+	writeSpaceFiles(t, sp, map[string]string{"Other.md": "# Other\n"})
+	a.open("Journal/Ideas.md")
+	a.togglePin(sp, "Journal/Ideas.md")
+	settle(tt)
+	caretAtEnd(a, tt)
+	tt.Type(" pinned text")
+	a.open("Welcome.md")
+	settle(tt)
+	draft := a.doc
+	caretAtEnd(a, tt)
+	tt.Type(" unsaved text")
+	settle(tt)
+	if err := vault.Write(sp.Root, "Journal/Ideas.md", "# Ideas\n\nTheirs.\n"); err != nil {
+		t.Fatal(err)
+	}
+	w.fire(t, a, tt, written("Journal/Ideas.md"))
+
+	a.closeOpen(sp, "Journal/Ideas.md")
+	settle(tt)
+	if err := tt.Click("保存"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if a.doc.rel != "Journal/Ideas.md" || !a.doc.conflict {
+		t.Fatalf("%s shows: %q", a.doc.rel, tt.Texts())
+	}
+	if err := tt.Click("用磁盘上的版本"); err != nil {
+		t.Fatal(err)
+	}
+	a.open("Other.md")
+	settle(tt)
+	a.open("Welcome.md")
+	settle(tt)
+	if a.doc != draft || !strings.Contains(a.doc.text(), "unsaved text") {
+		t.Fatalf("the text is gone: %q", a.doc.text())
+	}
+	a.open("Other.md")
+	settle(tt)
+	if !a.unsaved.open {
+		t.Fatal("nothing is asked about it")
+	}
+	if err := tt.Click("不保存"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if a.doc.rel != "Other.md" || a.residentDocument(sp.ID, "Welcome.md") != nil {
+		t.Fatalf("%s shows, %d are open", a.doc.rel, len(a.residentDocuments()))
+	}
+}
+
+// A document that gets pinned while it is not the active pane stays open when
+// it leaves the split, as other pinned ones do.
+func TestPinningAPaneWithEdits(t *testing.T) {
+	for how, leave := range map[string]func(a *App){
+		"separated": func(a *App) { a.separateSplit() },
+		"closed":    func(a *App) { a.closePane(0) },
+	} {
+		t.Run(how, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			a.prefs.NoAutosave = true
+			sp := a.state.ActiveSpace()
+			a.open("Welcome.md")
+			a.openSplit(sp, "Journal/Ideas.md", false, false)
+			a.focusPane(0, true)
+			settle(tt)
+			draft := a.doc
+			caretAtEnd(a, tt)
+			tt.Type(" unsaved text")
+			a.focusPane(1, true)
+			settle(tt)
+			a.togglePin(sp, "Welcome.md")
+			settle(tt)
+			leave(a)
+			settle(tt)
+			if a.split != nil || a.unsaved.open || a.residentDocument(sp.ID, "Welcome.md") != draft || !draft.hasUnsavedChanges() {
+				t.Fatalf("split %v, asked %v, %d are open", a.split != nil, a.unsaved.open, len(a.residentDocuments()))
+			}
+		})
+	}
+}

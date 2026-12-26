@@ -365,7 +365,8 @@ func SaveMilestone(root, rel, content, label string, now time.Time) (Version, er
 }
 
 // Move takes the versions of the file or folder at from along to to, as
-// the document moves or is renamed.
+// the document moves or is renamed. Those of a document that had the name to
+// before stay with it, beside them.
 func Move(root, from, to string) error {
 	src, err := folder(root, from)
 	if err != nil {
@@ -375,11 +376,18 @@ func Move(root, from, to string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := os.Stat(src); errors.Is(err, os.ErrNotExist) {
+	was, err := os.Stat(src)
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	if _, err := os.Stat(dst); err == nil {
-		return nil // the name's history stays with the name
+	if is, statErr := os.Stat(dst); statErr == nil {
+		if err != nil || os.SameFile(was, is) {
+			return err // only the case of the name is another
+		}
+		if err := CopyTo(root, from, root, to, nil); err != nil {
+			return err
+		}
+		return Forget(root, from)
 	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err

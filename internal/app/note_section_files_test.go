@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/history"
@@ -456,5 +457,57 @@ func TestNoteSectionPaletteExcludesCropImage(t *testing.T) {
 		if act.title == "裁剪图片…" {
 			t.Fatal("command palette offered crop image on a note section embed")
 		}
+	}
+}
+
+// Many notes are moved at once. What other files name is read once, not again
+// for each of them.
+func TestMovedNotesDoNotReadAllFilesAgain(t *testing.T) {
+	a, tt := newTestApp(t)
+	sp := a.state.ActiveSpace()
+	noteSectionFile(t, sp, "Inbox/One.md", "# Details\n\nFirst")
+	noteSectionFile(t, sp, "Inbox/Two.md", "# Details\n\nSecond")
+	noteSectionFile(t, sp, "Host.md", "![[Inbox/One.md#Details|Shown]]\n\n[[Inbox/One]] and [[Inbox/Two]]\n")
+	noteSectionFile(t, sp, "Other.md", "No links here.\n")
+	a.refreshTree()
+	tt.Frame()
+	docs := func() []vault.DocStat {
+		t.Helper()
+		docs, err := vault.ListStat(sp.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return docs
+	}
+	if refs := a.referencesOf(sp, docs()); len(refs["Host.md"].embeds) != 1 || len(refs["Host.md"].names) != 3 || len(refs["Other.md"].names) != 0 {
+		t.Fatalf("%+v", refs)
+	}
+	// This writes what no other program could without a new time.
+	full := filepath.Join(sp.Root, "Other.md")
+	info, err := os.Stat(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte("[[One]] is one."), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(full, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if refs := a.referencesOf(sp, docs()); len(refs["Other.md"].names) != 0 {
+		t.Fatal("a file was read again that did not change")
+	}
+	if err := os.Chtimes(full, info.ModTime(), info.ModTime().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if refs := a.referencesOf(sp, docs()); !slices.Equal(refs["Other.md"].names, []string{"One"}) {
+		t.Fatalf("a file that changed was not read again: %+v", refs["Other.md"])
+	}
+
+	a.placeEntries([]string{"Inbox/One.md", "Inbox/Two.md"}, "Journal", 0)
+	tt.Frame()
+	checkSectionFile(t, a, sp, "Host.md", sp.ID, "Journal/One.md", 1)
+	if text, err := vault.Read(sp.Root, "Host.md"); err != nil || !strings.Contains(text, "[[Journal/One]] and [[Journal/Two]]") {
+		t.Fatalf("%q, %v", text, err)
 	}
 }

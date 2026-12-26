@@ -518,9 +518,47 @@ func BackupTrash(spaceRoot, relPath, archiveID string) error {
 	return fsutil.WriteFileAtomic(archivePath, append(encoded, '\n'), 0o644)
 }
 
+// missingArchive is where the comments on a file go that had this digest and is
+// gone from rel.
+func missingArchive(spaceRoot, rel, digest string) string {
+	sum := sha256.Sum256([]byte(digest))
+	name := strings.TrimSuffix(filepath.Base(SidecarPath(spaceRoot, rel)), ".json") + "-" + hex.EncodeToString(sum[:8]) + ".json"
+	return filepath.Join(spaceRoot, Dir, "trash", name)
+}
+
+// ReviveMissing brings back what ArchiveMissing put away when the file at rel is
+// there again as it was, with the same text.
+func ReviveMissing(spaceRoot, rel, text string) error {
+	p := SidecarPath(spaceRoot, rel)
+	if _, err := os.Lstat(filepath.Join(spaceRoot, Dir, "trash")); err != nil {
+		return nil
+	}
+	src := missingArchive(spaceRoot, rel, DocumentDigest([]byte(text)))
+	if _, err := os.Lstat(src); err != nil {
+		return nil
+	}
+	unlock, err := acquireFileLock(p + ".lock")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	raw, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	if err := fsutil.CreateFileAtomic(p, raw, 0o644); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return nil // it has new ones
+		}
+		return err
+	}
+	return os.Remove(src)
+}
+
 // ArchiveMissing detaches a confirmed external deletion from its reusable
-// path. Keep the original bytes, even for an unsupported schema.
-func ArchiveMissing(spaceRoot, rel string) error {
+// path. Keep the original bytes, even for an unsupported schema. digest is that
+// of the text the file had, or "" for the one the comments were saved with.
+func ArchiveMissing(spaceRoot, rel, digest string) error {
 	p := SidecarPath(spaceRoot, rel)
 	if _, err := os.Lstat(p); os.IsNotExist(err) {
 		return nil
@@ -541,7 +579,15 @@ func ArchiveMissing(spaceRoot, rel string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	dst := filepath.Join(dir, NewID()+".json")
+	if digest == "" {
+		var dc DocumentComments
+		_ = json.Unmarshal(raw, &dc)
+		digest = dc.BaseDocumentDigest
+	}
+	dst := missingArchive(spaceRoot, rel, digest)
+	if _, err := os.Lstat(dst); digest == "" || err == nil {
+		dst = filepath.Join(dir, NewID()+".json")
+	}
 	if err := fsutil.WriteFileAtomic(dst, raw, 0o600); err != nil {
 		return err
 	}

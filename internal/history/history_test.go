@@ -341,3 +341,46 @@ func TestWhiteboardHistoryAndCopyTo(t *testing.T) {
 		t.Fatalf("svg copied List = %+v, %v", svgCopied, err)
 	}
 }
+
+// A document gets the name of one that is gone. Its versions go along, and
+// those of the other one are not lost.
+func TestMoveToANameUsedBefore(t *testing.T) {
+	root := t.TempDir()
+	at := time.Date(2026, 1, 2, 10, 0, 0, 0, time.Local)
+	for rel, text := range map[string]string{"Plan.md": "the deleted one", "Draft.md": "mine"} {
+		if err := Record(root, rel, text, at, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := SaveMilestone(root, "Draft.md", "mine, too", "Ready", at.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := Move(root, "Draft.md", "Plan.md"); err != nil {
+		t.Fatal(err)
+	}
+	vs, err := List(root, "Plan.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var texts []string
+	for _, v := range vs {
+		text, err := Read(root, "Plan.md", v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		texts = append(texts, v.Label+":"+text)
+	}
+	slices.Sort(texts)
+	if want := []string{":mine", ":the deleted one", "Ready:mine, too"}; !slices.Equal(texts, want) {
+		t.Errorf("Plan.md has %q", texts)
+	}
+	if vs, _ := List(root, "Draft.md"); len(vs) != 0 {
+		t.Errorf("%d versions are left at the old name", len(vs))
+	}
+	if err := Move(root, "Plan.md", "Plan.md"); err != nil {
+		t.Fatal(err)
+	}
+	if vs, _ := List(root, "Plan.md"); len(vs) != 3 {
+		t.Errorf("%d versions are left after a rename to the same name", len(vs))
+	}
+}

@@ -148,6 +148,7 @@ type App struct {
 	wbCache         map[string]cachedWhiteboard
 	noteCache       map[string]cachedNoteSource
 	noteResolved    map[noteResolveKey]resolvedNoteTarget
+	noteRefs        map[string]map[string]noteReferences // space → path → what the file there names
 	noteRevision    uint64
 	noteCacheClock  uint64
 	wbOrder         []string
@@ -1547,7 +1548,9 @@ func (a *App) showIn(sp *space.Space, rel string, shown ...func(*document)) bool
 			return false
 		}
 		if errors.Is(err, os.ErrNotExist) && a.awayFiles(sp, rel)[rel] {
-			if !restoring {
+			if gone := spaceAway(sp); gone != nil && !restoring {
+				a.notify("读取空间文件夹失败。%v", gone)
+			} else if !restoring {
 				a.notify("「%s」不在现在这个版本里。", docName(vault.Title(rel)))
 			}
 		} else if errors.Is(err, os.ErrNotExist) {
@@ -1609,6 +1612,7 @@ func (a *App) showIn(sp *space.Space, rel string, shown ...func(*document)) bool
 					replacement.previewScroll.SetY(resident.previewScroll.Y())
 				}
 			}
+			a.carryComments(resident, replacement)
 			a.replaceReferences(resident, replacement)
 			resident = replacement
 		}
@@ -1774,12 +1778,17 @@ func (a *App) reload() {
 	if a.doc == nil {
 		return
 	}
-	if a.doc.conflict || a.doc.missing {
+	if d := a.doc; d.missing {
+		if a.checkDisk(); a.doc != d {
+			return
+		}
+	}
+	if a.doc.conflict {
 		// Reloading is what the user asks for: the file wins.
 		a.useDisk()
 		return
 	}
-	if !a.confirmLeaveDocs([]*document{a.doc}, a.reload) {
+	if !a.doc.missing && !a.confirmLeaveDocs([]*document{a.doc}, a.reload) {
 		return
 	}
 	rel, source := a.doc.rel, a.doc.source
@@ -1811,6 +1820,7 @@ func (a *App) reload() {
 	}
 	a.search.writeSeq++
 	next.savedSeq = a.search.writeSeq
+	a.carryComments(a.doc, next)
 	a.replaceReferences(a.doc, next)
 	a.refreshTree()
 	a.refreshSearch()

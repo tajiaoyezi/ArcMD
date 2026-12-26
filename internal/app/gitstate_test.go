@@ -970,6 +970,31 @@ func TestGitClosingGivesUpWaiting(t *testing.T) {
 	}
 }
 
+// Going to another version of a large space takes longer than that. The files
+// would be partly of one and partly of the other.
+func TestGitClosingWaitsForManyFiles(t *testing.T) {
+	d := newGitDemo(t)
+	d.show()
+	release := d.held()
+	d.a.gitRewind(d.at("初始提交"), ui.Element{})
+	d.tt.Frame()
+	closed := d.closing()
+	if d.a.closeMain(&fakeMainWindow{}, "windows") {
+		t.Fatal("closed at once")
+	}
+	for range 6 {
+		d.tt.Advance(gitPatience)
+		d.tt.Frame()
+	}
+	if closed() {
+		t.Fatal("closed before all files were written")
+	}
+	release()
+	if !closed() {
+		t.Fatal("expected it closed afterwards")
+	}
+}
+
 func TestGitRestartingWaitsForIt(t *testing.T) {
 	d := newGitDemo(t)
 	d.show()
@@ -1359,6 +1384,60 @@ func TestGitBackAndForthKeepsWhatIsOnDocuments(t *testing.T) {
 				t.Fatal("a later document of this name would be locked")
 			}
 		})
+	}
+}
+
+// The watch knows files by their numbers, and a disk may give that of a file
+// that goes to the next one. A document of the other version then seems to have
+// the name of the one that came.
+func TestGitFilesOfAnotherVersionAreNotRenamed(t *testing.T) {
+	const older, newer = "旧方案.md", "新方案.md"
+	d := newGitDemo(t)
+	d.write(older, "# 旧方案\n\n第一版的想法。\n")
+	d.commit("写旧方案", "", "林夏", d.now)
+	d.must(os.Remove(filepath.Join(d.root, older)))
+	d.write(newer, "# 新方案\n\n换一种做法。\n")
+	d.commit("换成新方案", "", "林夏", d.now)
+	d.show()
+	sp := d.a.state.ActiveSpace()
+	sp.Pin(newer, 0)
+	sp.SetReadOnly(newer, true)
+	_, err := comments.Update(sp.Root, newer, 0, func(dc *comments.DocumentComments) error {
+		dc.Threads = append(dc.Threads, comments.Thread{ID: comments.NewID(), Status: comments.StatusOpen, CreatedAt: d.now, UpdatedAt: d.now,
+			Anchor:  comments.CommentAnchor{BlockID: "b", Line: 2, End: 2, Quote: "换一", Status: comments.AnchorAttached},
+			Replies: []comments.Reply{{ID: comments.NewID(), Author: "周远", Body: "为什么？", CreatedAt: d.now, UpdatedAt: d.now}}})
+		return nil
+	})
+	d.must(err)
+	check := func(when string) {
+		t.Helper()
+		of := func(rel string) int {
+			dc, err := comments.Load(sp.Root, rel)
+			d.must(err)
+			return len(dc.Threads)
+		}
+		if of(newer) != 1 || of(older) != 0 || !slices.Equal(sp.Pins, []string{newer}) || !sp.IsReadOnly(newer) || sp.IsReadOnly(older) {
+			t.Fatalf("%s: %d and %d comments, the pins are %q, locked %v and %v", when, of(newer), of(older), sp.Pins, sp.IsReadOnly(newer), sp.IsReadOnly(older))
+		}
+	}
+	check("before")
+	d.a.gitRewind(d.at("写旧方案"), ui.Element{})
+	settleGit(d.tt)
+	d.a.filesChanged(sp.ID, []mygo.FileEvent{{Op: mygo.FileRename, OldPath: newer, Path: older}})
+	d.settle()
+	check("in the older version")
+	d.a.gitSwitchBranch("main")
+	settleGit(d.tt)
+	d.a.filesChanged(sp.ID, []mygo.FileEvent{{Op: mygo.FileRename, OldPath: older, Path: newer}})
+	d.settle()
+	check("back")
+
+	// A document that somebody renames takes them along.
+	d.must(os.Rename(filepath.Join(d.root, newer), filepath.Join(d.root, "方案.md")))
+	d.a.filesChanged(sp.ID, []mygo.FileEvent{{Op: mygo.FileRename, OldPath: newer, Path: "方案.md"}})
+	d.settle()
+	if dc, err := comments.Load(sp.Root, "方案.md"); err != nil || len(dc.Threads) != 1 || !slices.Equal(sp.Pins, []string{"方案.md"}) {
+		t.Fatalf("renamed: the pins are %q, %+v, %v", sp.Pins, dc, err)
 	}
 }
 

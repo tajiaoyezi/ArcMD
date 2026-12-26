@@ -1,13 +1,17 @@
 package app
 
 import (
+	"context"
+	"fmt"
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/history"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -293,4 +297,170 @@ func TestConflictSnapshot(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The file is gone, and then another program writes one at its place, of which
+// no event came. Saving there again shows that one first.
+func TestSavingWhereAnotherProgramWroteAgain(t *testing.T) {
+	a, tt, w := watchApp(t)
+	caretAtEnd(a, tt)
+	tt.Type(" mine")
+	full := filepath.Join(root(a), "Welcome.md")
+	if err := os.Remove(full); err != nil {
+		t.Fatal(err)
+	}
+	w.fire(t, a, tt, mygo.FileEvent{Op: mygo.FileRemove, Path: "Welcome.md"})
+	const theirs = "# Welcome\n\nTheirs.\n"
+	if err := os.WriteFile(full, []byte(theirs), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if err := tt.Click("重新保存到原位置"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if text, _ := os.ReadFile(full); string(text) != theirs || !a.doc.conflict || !tt.HasText(conflictText) {
+		t.Fatalf("the file has %q, conflict %v", text, a.doc.conflict)
+	}
+	if err := tt.Click("保留我的修改"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if text, _ := os.ReadFile(full); !strings.Contains(string(text), "mine") || a.doc.conflict {
+		t.Fatalf("the file has %q", text)
+	}
+}
+
+// ⌘R has nothing to load when the file is gone: what was written stays.
+func TestReloadingWithoutAFile(t *testing.T) {
+	a, tt, w := watchApp(t)
+	d := a.doc
+	caretAtEnd(a, tt)
+	tt.Type(" mine")
+	full := filepath.Join(root(a), "Welcome.md")
+	if err := os.Remove(full); err != nil {
+		t.Fatal(err)
+	}
+	w.fire(t, a, tt, mygo.FileEvent{Op: mygo.FileRemove, Path: "Welcome.md"})
+	settle(tt)
+	tt.Key(ui.Cmd, ui.KeyR)
+	settle(tt)
+	if a.doc != d || !d.missing || !strings.Contains(d.text(), "mine") {
+		t.Fatalf("the text is gone: %q", tt.Texts())
+	}
+
+	if err := os.WriteFile(full, []byte("# Welcome\n\nBack.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(ui.Cmd, ui.KeyR) // now there is one, and the file wins
+	settle(tt)
+	if a.doc == nil || a.doc == d || !strings.Contains(a.doc.text(), "Back.") {
+		t.Fatalf("it does not show the file: %q", tt.Texts())
+	}
+}
+
+// The folder of a space is on a drive that goes away for a moment. What the
+// user put on the documents there stays.
+func TestSpaceFolderAwayForAMoment(t *testing.T) {
+	a, tt := newTestApp(t)
+	sp := a.state.ActiveSpace()
+	a.togglePin(sp, "Welcome.md")
+	a.toggleBookmark(a.doc, a.doc.ed.Doc.Blocks[1].ID)
+	settle(tt)
+	kept := func(when string, a *App) {
+		t.Helper()
+		if sp := a.state.ActiveSpace(); !slices.Contains(sp.Pins, "Welcome.md") || len(a.state.Bookmarks) != 1 || sp.LastOpen != "Welcome.md" {
+			t.Fatalf("%s: the pins are %q, %d bookmarks, %q was open last", when, sp.Pins, len(a.state.Bookmarks), sp.LastOpen)
+		}
+	}
+	kept("before", a)
+	a.saveState()
+	if err := os.Rename(sp.Root, sp.Root+" away"); err != nil {
+		t.Fatal(err)
+	}
+	a.onWindowFocus()
+	settle(tt)
+	kept("away", a)
+	if a.doc != nil {
+		t.Fatalf("%s still shows", a.doc.rel)
+	}
+	again, err := New(a.cfg) // ArcMD starts without the drive
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept("started without it", again)
+	if err := os.Rename(sp.Root+" away", sp.Root); err != nil {
+		t.Fatal(err)
+	}
+	a.lastFocusSync = time.Time{}
+	a.onWindowFocus()
+	settle(tt)
+	kept("back", a)
+	a.open("Welcome.md")
+	settle(tt)
+	if a.doc == nil || a.doc.rel != "Welcome.md" {
+		t.Fatal("it does not open")
+	}
+}
+
+// A file outside the spaces changed while the user wrote in it. The side that
+// went is among its versions, also when it is opened again.
+func TestKeptSideOfAnExternalDocument(t *testing.T) {
+	a, tt, w := watchApp(t)
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := filepath.Join(dir, "Notes.md")
+	if err := os.WriteFile(full, []byte("# Notes\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !a.openSystemFile(full) {
+		t.Fatal("not opened")
+	}
+	settle(tt)
+	caretAtEnd(a, tt)
+	tt.Type(" mine")
+	if err := os.WriteFile(full, []byte("# Notes\n\nTheirs.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w.changed[full]([]mygo.FileEvent{written("Notes.md")})
+	settle(tt)
+	if err := tt.Click("用磁盘上的版本"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	a.openAnywhere(a.state.Spaces[0].ID, "Welcome.md")
+	settle(tt)
+	a.openSystemFile(full)
+	settle(tt)
+	versions, err := history.List(a.historyRoot(a.doc.space), a.doc.rel)
+	if err != nil || a.doc.fullPath() != full {
+		t.Fatalf("%s shows, %v", a.doc.fullPath(), err)
+	}
+	for _, v := range versions {
+		if text, _ := history.Read(a.historyRoot(a.doc.space), a.doc.rel, v); strings.Contains(text, "mine") {
+			return
+		}
+	}
+	t.Fatalf("what was written is in none of the %d versions", len(versions))
+}
+
+// A space with thousands of pictures is watched like any other.
+func TestWatchOfManyFiles(t *testing.T) {
+	dir := t.TempDir()
+	for i := range 8200 {
+		f, err := os.Create(filepath.Join(dir, fmt.Sprintf("%04d.png", i)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = f.Close()
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	w, err := mygo.WatchFiles(ctx, dir, folderWatchOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Close()
 }

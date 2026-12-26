@@ -41,6 +41,34 @@ type folderWatch struct {
 	stop  func()
 }
 
+// folderWatchOptions says what of a space's folder is watched. By default, a
+// watch gives up at 8192 files on Windows and Linux, which a folder with
+// pictures soon has.
+var folderWatchOptions = mygo.FileWatchOptions{
+	MaxEntries: 1 << 18,
+	Recursive:  true,
+	// The same folders vault.List leaves out, so that a busy .git
+	// does not wake the window.
+	Ignore: func(p string, isDir bool) bool {
+		slash := filepath.ToSlash(p)
+		name := path.Base(slash)
+		if name == ".arcmd" || strings.HasSuffix(slash, "/.arcmd") {
+			return false
+		}
+		if strings.Contains(slash, "/.arcmd/history") || strings.HasPrefix(slash, ".arcmd/history") ||
+			strings.Contains(slash, "/.arcmd/templates") || strings.HasPrefix(slash, ".arcmd/templates") {
+			return true
+		}
+		if strings.Contains(slash, "/.arcmd/comments") || strings.HasPrefix(slash, ".arcmd/comments") {
+			if isDir {
+				return name == "trash"
+			}
+			return filepath.Ext(name) != ".json"
+		}
+		return strings.HasPrefix(name, ".") || isDir && name == "node_modules"
+	},
+}
+
 // watchFolder is the watchFunc of the running app. The watch starts on a
 // goroutine, since WatchFiles returns only once the whole tree is enrolled.
 // If the watch ends unexpectedly (e.g. disconnected network share or removed
@@ -57,29 +85,7 @@ func (a *App) watchFolder(root string, changed func([]mygo.FileEvent)) func() {
 				a.win.Update(func() { a.pruneDeadWatches() })
 			}
 		}
-		w, err := mygo.WatchFiles(ctx, root, mygo.FileWatchOptions{
-			Recursive: true,
-			// The same folders vault.List leaves out, so that a busy .git
-			// does not wake the window.
-			Ignore: func(p string, isDir bool) bool {
-				slash := filepath.ToSlash(p)
-				name := path.Base(slash)
-				if name == ".arcmd" || strings.HasSuffix(slash, "/.arcmd") {
-					return false
-				}
-				if strings.Contains(slash, "/.arcmd/history") || strings.HasPrefix(slash, ".arcmd/history") ||
-					strings.Contains(slash, "/.arcmd/templates") || strings.HasPrefix(slash, ".arcmd/templates") {
-					return true
-				}
-				if strings.Contains(slash, "/.arcmd/comments") || strings.HasPrefix(slash, ".arcmd/comments") {
-					if isDir {
-						return name == "trash"
-					}
-					return filepath.Ext(name) != ".json"
-				}
-				return strings.HasPrefix(name, ".") || isDir && name == "node_modules"
-			},
-		})
+		w, err := mygo.WatchFiles(ctx, root, folderWatchOptions)
 		if err != nil {
 			markDead()
 			return
@@ -210,6 +216,7 @@ func (a *App) filesChanged(id string, events []mygo.FileEvent) {
 	if sp == nil {
 		return
 	}
+	events = a.notRenamed(sp, events)
 	a.invalidateResolvedImages()
 	defer a.modelChanged()
 	shown := append(a.visibleDocuments(), nil) // nil is the space's home
@@ -515,6 +522,7 @@ func (a *App) replaceDoc(text string) {
 	}
 	a.search.writeSeq++
 	d.savedSeq = a.search.writeSeq
+	a.carryComments(old, d)
 	a.replaceReferences(old, d)
 	a.refreshSearch()
 }
@@ -525,13 +533,15 @@ func (a *App) closeMissing() {
 	if a.awayFiles(d.space, d.rel)[d.rel] {
 		seen := slices.Contains(a.visibleDocuments(), d) || a.inWindow(d)
 		a.replaceReferences(d, nil)
-		if seen {
+		if err := spaceAway(d.space); err != nil {
+			a.notify("读取空间文件夹失败。%v", err)
+		} else if seen {
 			a.notify("「%s」不在现在这个版本里。", d.title())
 		}
 		return
 	}
 	if d.supportsComments() {
-		if err := comments.ArchiveMissing(d.space.Root, d.rel); err != nil {
+		if err := comments.ArchiveMissing(d.space.Root, d.rel, comments.DocumentDigest([]byte(d.diskText))); err != nil {
 			d.missing = true
 			a.notify("清理「%s」的评论存储失败：%v", d.title(), err)
 			return
@@ -589,6 +599,10 @@ func (a *App) keepSide(d *document, mine bool) (tell func(), ok bool) {
 	case err != nil:
 	case !d.isMDZ() && (!a.cfg.Phone || sp.IsExternal()):
 		err = history.Retain(a.historyRoot(sp), rel, text, time.Now())
+		if err == nil && sp.PromoteExternal(rel) { // else its versions go when it is closed
+			a.saveState()
+			a.refreshExternalTree(sp)
+		}
 		tell = func() { a.tellKept(sp, rel, title, versions, text) }
 	case sp.IsExternal():
 		err = errors.New(i18n.T("MDZ 文件没有版本历史"))
@@ -625,15 +639,22 @@ func (a *App) keepMine() {
 		return
 	}
 	var err error
-	tell, ok := func() {}, true
+	tell, ok, back := func() {}, true, false
 	d.inOneTurn(func() {
-		if d.conflict {
+		if d.missing {
+			text, gone := readDocSource(d.space, d.rel)
+			back = gone == nil && text != d.diskText
+		} else if d.conflict {
 			tell, ok = a.keepSide(d, false)
 		}
-		if ok {
+		if ok && !back {
 			err = d.write(true)
 		}
 	})
+	if back { // another program wrote it: the user hasn't seen that yet
+		a.checkDisk()
+		return
+	}
 	if !ok {
 		return
 	}
