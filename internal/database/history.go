@@ -15,7 +15,7 @@ const (
 type historyStep struct {
 	label   string
 	blocked UndoBlockKind
-	gone    []string // the records that the blocked step deleted
+	gone    []goneRecord // the records that the blocked step deleted
 	undo    func(s *Store) []string
 	redo    func(s *Store) []string
 	rows    []string // the rows that come back when the step is undone
@@ -25,6 +25,12 @@ type historyStep struct {
 	// back.
 	took      []cellDelta
 	tookMoved int
+}
+
+// goneRecord is a record that was deleted and the moves in History before that.
+type goneRecord struct {
+	id    string
+	moved int
 }
 
 // History maintains a bounded undo/redo stack for database cell edits,
@@ -99,7 +105,7 @@ func (h *History) push(step historyStep) {
 func (h *History) cameBack(there func(id string) bool) {
 	for i := len(h.entries) - 1; i >= 0; i-- {
 		step := &h.entries[i]
-		if step.blocked != UndoBlockedDeleteRecord || slices.ContainsFunc(step.gone, func(id string) bool { return !there(id) }) {
+		if step.blocked != UndoBlockedDeleteRecord || slices.ContainsFunc(step.gone, func(rec goneRecord) bool { return !there(rec.id) }) {
 			continue
 		}
 		h.entries = slices.Delete(h.entries, i, i+1)
@@ -107,6 +113,20 @@ func (h *History) cameBack(there func(id string) bool) {
 			h.pos--
 		}
 	}
+}
+
+// goneSince is the number of moves before the record was deleted, which its
+// document knows.
+func (h *History) goneSince(id string) int {
+	since := len(h.moved)
+	for _, step := range h.entries {
+		for _, rec := range step.gone {
+			if rec.id == id {
+				since = rec.moved
+			}
+		}
+	}
+	return since
 }
 
 func (h *History) undo(s *Store) ([]string, bool) {
@@ -203,12 +223,12 @@ func (h *History) now(id string) string {
 	return id
 }
 
-// linksNow are links of the relation prop, which the step being undone or
-// redone has from before the moves but the first since, by their names now.
+// linksNow are links of the relation prop, which are from before the moves but
+// the first since, by their names now.
 func (h *History) linksNow(prop string, links []string, since int) []string {
 	links = slices.Clone(links)
 	for i := range links {
-		for _, m := range h.moved[max(h.since, since):] {
+		for _, m := range h.moved[since:] {
 			links[i] = m.recordOf(prop, links[i])
 		}
 		if h.known != nil {

@@ -554,12 +554,20 @@ type cellDelta struct {
 	fill     bool // undoing it leaves the other side alone, which had its links before
 	auto     bool // see RelationDelta.Auto
 	since    int  // the moves in History that the links know, if more than those before the step
-	isTitle  bool
-	oldTitle string
-	newTitle string
-	hadOld   bool
-	oldVal   Value
-	newVal   Value
+	// done is whether the change is made. It stays so when the record cannot change
+	// as the step is undone, and then doing the step again leaves two-way relations
+	// of that record alone.
+	done bool
+	// undone is whether that of a two-way relation was undone before, when the cell
+	// had some links and was left with others.
+	undone    bool
+	had, left []string
+	isTitle   bool
+	oldTitle  string
+	newTitle  string
+	hadOld    bool
+	oldVal    Value
+	newVal    Value
 }
 
 // SetCell updates a single property cell on recordID, pushes an undo step, and
@@ -773,7 +781,8 @@ func (s *Store) isInlineLocked() bool {
 }
 
 // applyCellDeltasLocked is a step of the history done, undone or done again.
-// Records that are read-only by then stay as they are.
+// Records that are read-only by then stay as they are, and so do their links the
+// next time, when the others go back to what they were.
 func (s *Store) applyCellDeltasLocked(deltas []cellDelta, redo bool) []string {
 	var paths []string
 	seenPath := map[string]bool{}
@@ -793,21 +802,30 @@ func (s *Store) applyCellDeltasLocked(deltas []cellDelta, redo bool) []string {
 		if rec == nil {
 			continue
 		}
+		twoWay := !d.schema && s.propMap[d.propID].goesBothWays()
+		if twoWay && d.done == redo {
+			continue
+		}
 		readOnly := s.readOnlyLocked(rec)
 		if readOnly && !d.schema {
 			s.refuseLocked(rec)
 			continue
 		}
+		d.done = redo
 		if rec.Props == nil {
 			rec.Props = make(map[string]Value)
 		}
-		if !d.schema && s.propMap[d.propID].goesBothWays() {
+		if twoWay {
+			links := slices.Clone(rec.Props[d.propID].List)
 			if !d.fill {
-				s.relinked = append(s.relinked, relinkedCell{rec: rec, propID: d.propID, was: slices.Clone(rec.Props[d.propID].List), auto: d.auto})
+				s.relinked = append(s.relinked, relinkedCell{rec: rec, propID: d.propID, was: links, auto: d.auto})
 			}
-			s.relinkLocked(d, rec.Props[d.propID].List, redo)
-		}
-		if d.isTitle {
+			if val := s.relinkLocked(d, links, redo); val.IsEmpty() {
+				delete(rec.Props, d.propID)
+			} else {
+				rec.Props[d.propID] = val
+			}
+		} else if d.isTitle {
 			if redo {
 				rec.Title = d.newTitle
 				if d.newVal.IsEmpty() {
@@ -858,20 +876,28 @@ func (s *Store) applyCellDeltasLocked(deltas []cellDelta, redo bool) []string {
 	return paths
 }
 
-// relinkLocked makes d, a change of a two-way relation that holds links now,
-// what undoing it or doing it again changes, and what the next time takes back.
-// Links that came or went without a step, as those of a record that is deleted
-// or restored do, stay as they are.
-func (s *Store) relinkLocked(d *cellDelta, links []string, redo bool) {
-	d.oldVal.List = s.history.linksNow(d.propID, d.oldVal.List, d.since)
-	d.newVal.List = s.history.linksNow(d.propID, d.newVal.List, d.since)
+// relinkLocked is what the cell of d, a change of a two-way relation, gets in
+// place of links when d is done, undone or done again. Links that came or went
+// without a step, as those of a record that is deleted or restored do, stay as
+// they are. So undoing d may change less than d did, and then doing it again
+// takes back only that.
+func (s *Store) relinkLocked(d *cellDelta, links []string, redo bool) Value {
+	since := max(s.history.since, d.since)
+	for _, list := range []*[]string{&d.oldVal.List, &d.newVal.List, &d.had, &d.left} {
+		*list = s.history.linksNow(d.propID, *list, since)
+	}
 	d.since = len(s.history.moved)
 	from, to := d.oldVal.List, d.newVal.List
-	if !redo {
+	switch {
+	case !redo:
 		from, to = to, from
+		d.undone, d.had = true, links
+		defer func() { d.left = to }()
+	case d.undone:
+		from, to = d.left, d.had
 	}
 	if slices.Equal(links, from) {
-		return
+		return ListValue(slices.Clone(to)...)
 	}
 	add, remove := diffStringSets(from, to)
 	in := func(list []string) func(string) bool {
@@ -884,11 +910,8 @@ func (s *Store) relinkLocked(d *cellDelta, links []string, redo bool) {
 	if len(add) > 0 && s.propMap[d.propID].Relation.LimitOne {
 		to = nil
 	}
-	d.oldVal, d.newVal = ListValue(links...), ListValue(append(to, add...)...)
-	if !redo {
-		d.oldVal, d.newVal = d.newVal, d.oldVal
-	}
-	d.hadOld = !d.oldVal.IsEmpty()
+	to = append(to, add...)
+	return ListValue(slices.Clone(to)...)
 }
 
 // --- Record Lifecycle ---
@@ -972,10 +995,12 @@ func (s *Store) CreateRecord(title string, initialProps map[string]Value, body s
 		links := s.takeLinksLocked(rec)
 		recSnap := rec.Clone()
 		linked := s.linkBackLocked(links, takers)
+		var later []cellDelta // the links that it got without a step
 		s.history.push(historyStep{
 			label: "create record",
 			undo: func(st *Store) []string {
 				st.applyCellDeltasLocked(linked, false)
+				later = st.unlinkLocked(st.byID[recSnap.ID])
 				if idx < len(st.db.InlineRows) {
 					st.db.InlineRows = slices.Delete(st.db.InlineRows, idx, idx+1)
 				}
@@ -998,6 +1023,7 @@ func (s *Store) CreateRecord(title string, initialProps map[string]Value, body s
 				}
 				st.rebuildPropMap()
 				st.syncInlineIndexLocked()
+				st.applyCellDeltasLocked(later, false)
 				st.applyCellDeltasLocked(linked, true)
 				return nil
 			},
@@ -1147,7 +1173,11 @@ func (s *Store) DeleteRecord(recordID string) (backingPath string, err error) {
 				return nil
 			},
 			redo: func(st *Store) []string {
-				st.applyCellDeltasLocked(unlinked, true)
+				// The row may have links by now that it got without a step.
+				if row := st.byID[recordID]; row != nil {
+					unlinked, removed = st.unlinkLocked(row), row.Clone()
+					st.history.entries[st.history.pos-1].moved = len(st.history.moved)
+				}
 				titles := st.rowTitlesLocked()
 				if idx < len(st.db.InlineRows) && st.db.InlineRows[idx].ID == removed.ID {
 					st.db.InlineRows = slices.Delete(st.db.InlineRows, idx, idx+1)
@@ -1194,7 +1224,7 @@ func (s *Store) DeleteRecord(recordID string) (backingPath string, err error) {
 	s.history.push(historyStep{
 		label:   "delete record",
 		blocked: UndoBlockedDeleteRecord,
-		gone:    []string{recordID},
+		gone:    []goneRecord{{recordID, len(s.history.moved)}},
 	})
 	s.bumpRevisionLocked()
 	return backingPath, nil
