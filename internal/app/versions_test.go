@@ -444,3 +444,122 @@ func TestMergeKeepsWhatItReplaces(t *testing.T) {
 		t.Error("what the user wrote is no version")
 	}
 }
+
+// Another program writes the file while something in the document is not saved,
+// and the user puts both together. Nobody else has what they do not take.
+func TestDiskMergeKeepsBothSides(t *testing.T) {
+	for name, tc := range map[string]struct {
+		choice    string
+		autosaves bool
+	}{
+		"the file":                {"采用磁盘上的文件", false},
+		"the file, with autosave": {"采用磁盘上的文件", true},
+		"what is here":            {"采用这里的修改", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, tt := writtenPage(t, "Work.md")
+			a.prefs.NoAutosave = !tc.autosaves
+			tt.Type(" " + unsavedText)
+			tt.Frame()
+			theirs := strings.Replace(mustRead(t, root(a), "Work.md"), justWritten, "Theirs.", 1)
+			if err := os.WriteFile(a.doc.fullPath(), []byte(theirs), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.autosaves {
+				saveSettle(tt)
+			} else {
+				a.checkDisk()
+				settle(tt)
+			}
+			for _, button := range []string{"逐处选择", tc.choice, "完成合并"} {
+				if err := tt.Click(button); err != nil {
+					t.Fatal(err, tt.Texts())
+				}
+				settleMerge(tt)
+			}
+			settle(tt)
+			if a.openMerge(a.doc) != nil || a.doc.conflict {
+				t.Fatal("the merge is not saved")
+			}
+			for _, want := range []string{justWritten, unsavedText, "Theirs."} {
+				if versionsWith(t, a, a.state.ActiveSpace(), "Work.md", want) == 0 {
+					t.Errorf("no version has %q", want)
+				}
+			}
+		})
+	}
+}
+
+// The user pulls while something is not saved, and takes the other side.
+func TestGitMergeKeepsWhatWasNotSaved(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes)
+	d.a.prefs.NoAutosave = true
+	caretAtEnd(d.a, d.tt)
+	d.tt.Type(unsavedText)
+	settleMerge(d.tt)
+	d.tap("解决冲突")
+	d.merge().chooseRest(1)
+	settleMerge(d.tt)
+	d.tap("完成合并")
+	settleGit(d.tt)
+	if strings.Contains(d.read(gitDemoMinutes), unsavedText) {
+		t.Fatal("the other side is not taken")
+	}
+	if versionsWith(t, d.a, d.a.state.ActiveSpace(), gitDemoMinutes, unsavedText) == 0 {
+		t.Error("what was not saved is no version")
+	}
+}
+
+// The document of a merge need not be open when the merge is saved.
+func TestMergeOfAClosedDocumentKeepsWhatItReplaces(t *testing.T) {
+	const page = "# Work\n\nOurs.\n"
+	a, tt, _ := setupSyncedWebDAVApp(t)
+	if err := vault.Write(root(a), "Work.md", page); err != nil {
+		t.Fatal(err)
+	}
+	a.open("Work.md")
+	tt.Frame()
+	m := cloudConflict(t, a, "Work.md", "# Work\n\nTheirs.\n")
+	a.open("Welcome.md")
+	settleMerge(tt)
+	if a.residentDocument(m.space.ID, "Work.md") != nil {
+		t.Fatal("the document is open")
+	}
+	m.finish()
+	settleMerge(tt)
+	if got := mustRead(t, root(a), "Work.md"); got == page || !strings.Contains(got, "Theirs.") {
+		t.Fatalf("the file has %q", got)
+	}
+	versions, err := history.List(a.historyRoot(m.space), "Work.md")
+	if err != nil || len(versions) != 2 {
+		t.Fatalf("%d versions, %v", len(versions), err)
+	}
+	for i, want := range []string{"Theirs.", "Ours."} {
+		if text, _ := history.Read(a.historyRoot(m.space), "Work.md", versions[i]); !strings.Contains(text, want) {
+			t.Errorf("version %d has %q, want %q", i, text, want)
+		}
+	}
+}
+
+// What is not saved is nowhere else, so a merge waits when no version of it can
+// be kept.
+func TestMergeWaitsWhenNothingCanBeKept(t *testing.T) {
+	a, tt := writtenPage(t, "Work.md")
+	a.prefs.NoAutosave = true
+	tt.Type(" " + unsavedText)
+	tt.Frame()
+	was := mustRead(t, root(a), "Work.md")
+	versions := filepath.Join(a.historyRoot(a.state.ActiveSpace()), filepath.FromSlash(history.Dir))
+	if err := os.RemoveAll(versions); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(versions, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.doc.saveMerged("# Work\n\nTheirs.\n"); err == nil {
+		t.Error("the merge is saved")
+	}
+	if got := mustRead(t, root(a), "Work.md"); got != was || !strings.Contains(a.doc.text(), unsavedText) {
+		t.Errorf("the file has %q, the editor %q", got, a.doc.text())
+	}
+}

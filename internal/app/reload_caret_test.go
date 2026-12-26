@@ -81,6 +81,40 @@ func TestTypingGoesOnWhereItWasAfterAReload(t *testing.T) {
 	})
 }
 
+// An input method composes while another place of the document changes. What it
+// composes is not in the document yet, and goes where it was begun.
+func TestComposingGoesOnWhereItWasAfterAReload(t *testing.T) {
+	const text = "# 日记\n\n今天\n\n明天要做的事情有很多，先列在这里。\n\n| 事情 | 时间 |\n| --- | --- |\n| 开会 | 十点 |\n\n结尾。\n"
+	later := strings.Replace("先看这里。\n\n"+text, "结尾。", "结尾改了。", 1)
+	for _, tc := range []struct{ name, block, selected, typed, becomes string }{
+		{"behind a word", "今天", "", "今天", "今天下雨了"},
+		{"in a cell", "开会", "", "开会", "开会下雨了"},
+		{"instead of words", "明天要做的事情有很多，先列在这里。", "先列在这里。", "先列在这里。", "下雨了"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			writePage(t, a, "日记.md", text)
+			a.open("日记.md")
+			settle(tt)
+			caretBehind(t, a, tc.block)
+			end := a.doc.ed.Caret
+			a.doc.ed.SetSelection(end-utf8.RuneCountInString(tc.selected), end)
+			settle(tt)
+			tt.Compose("xia'yu", 6)
+			tt.Frame()
+			writtenElsewhere(t, a, tt, "日记.md", later)
+			tt.Compose("xia'yu'le", 9)
+			tt.Frame()
+			tt.Type("下雨了")
+			settle(tt)
+			saveSettle(tt)
+			if got, want := mustRead(t, root(a), "日记.md"), strings.Replace(later, tc.typed, tc.becomes, 1); got != want {
+				t.Errorf("the file is\n%s\nwant\n%s", got, want)
+			}
+		})
+	}
+}
+
 // What is selected stays selected, and the page where it was scrolled to.
 func TestReloadKeepsSelectionAndScroll(t *testing.T) {
 	a, tt := newTestApp(t)

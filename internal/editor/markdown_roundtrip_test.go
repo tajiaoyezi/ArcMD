@@ -1318,6 +1318,39 @@ func TestIndentedBlocksStayWhenAnotherIsEdited(t *testing.T) {
 	}
 }
 
+// The parser ends some blocks ahead of the end of their last line. Where such a
+// block is the last one in a quote, a callout, a list or a footnote, the rest of
+// the line stays too, as do the cells of a table that are beyond its header.
+func TestContainersStayWhenAnotherIsEdited(t *testing.T) {
+	const table = "| a | b |\n|---|---|\n"
+	for _, last := range []string{
+		table + "| 1 | 2 | 3 |", table + "| 1 | 2 |", table + "| 1 |  |  ", table + "| 1 |", table + "| 1 | 2 | 3 |\n\nWords.",
+		"a | b\n--|--\n1 | 2 | 3", table + "| 1 | 2 | 3 |\n\nWords.\n\n" + table + "| 4 | 5 | 6 |",
+		"> " + strings.ReplaceAll(table, "\n", "\n> ") + "| 1 | 2 | 3 |",
+		"Head\n---", "Two\nlines\n===", "#tag\n---", "## Head ##", "##", "```go\nx\n```", "$$\nx\n$$", "<div>\nx\n</div>", "    code", "- a\n- b",
+	} {
+		in := func(first, prefix string) string {
+			return first + strings.ReplaceAll(strings.ReplaceAll(last, "\n", "\n"+prefix), "\n"+prefix+"\n", "\n"+strings.TrimRight(prefix, " ")+"\n")
+		}
+		for name, container := range map[string]string{
+			"none": last, "quote": in("> ", "> "), "callout": in("> [!NOTE]\n> ", "> "), "quote goes on": in("> ", "> ") + "\n>\n> After.",
+			"item": in("- item\n\n  ", "  "), "items": in("1. item\n\n   ", "   ") + "\n2. more", "inner item": in("- a\n  - b\n\n    ", "    "),
+			"items apart": in("- a\n\n  ", "  ") + "\n\n\n\n- b", "quote in item": in("- a\n\n  > ", "  > "), "footnote": in("[^1]: note\n\n    ", "    "),
+		} {
+			for _, ending := range []string{"\n", "\r\n"} {
+				source := strings.ReplaceAll("Top[^1].\n\n"+container+"\n\nEnd.\n", "\n", ending)
+				e := document.NewEngine(ImportMarkdown(source))
+				typeAt(t, e, "Top", "The ")
+				typeAt(t, e, "End.", "The ")
+				want := strings.Replace(strings.Replace(source, "Top", "The Top", 1), "End.", "The End.", 1)
+				if got := ExportMarkdown(e.Doc); got != want {
+					t.Errorf("%s:\ngot  %q\nwant %q", name, got, want)
+				}
+			}
+		}
+	}
+}
+
 // What is indented can come to be below a list or a footnote. It stays a block
 // of its own, and does not become a part of that.
 func TestIndentedBlockBelowAList(t *testing.T) {

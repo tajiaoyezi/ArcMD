@@ -71,6 +71,15 @@ func (d *document) recordVersion(before string) {
 	_ = history.Record(root, d.rel, d.diskText, time.Now(), false)
 }
 
+// keepVersion keeps text, which is about to be replaced, as a version from just
+// before that.
+func (d *document) keepVersion(text string) error {
+	if d.historyOff || text == "" {
+		return nil
+	}
+	return history.Retain(d.historyBase(), d.rel, text, time.Now().Add(-time.Second))
+}
+
 // retain keeps what the document is by now as a version, as something else is
 // about to take its place.
 func (d *document) retain() error {

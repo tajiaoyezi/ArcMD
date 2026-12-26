@@ -65,6 +65,18 @@ func (b *Buffer) Text() string {
 	return b.displayText()
 }
 
+// TextSelection is the anchor and the caret in Text. While an input method
+// composes, that is where they were before, for Text has nothing of it yet.
+func (b *Buffer) TextSelection() (anchor, caret int) {
+	switch {
+	case b.composition != nil:
+		return b.composition.Anchor, b.composition.Caret
+	case b.leafComp != nil:
+		return b.leafComp.state.Anchor, b.leafComp.state.Caret
+	}
+	return b.Anchor, b.Caret
+}
+
 // displayText materializes only when a consumer needs the complete value.
 // Native input ranges and navigation read the engine's leaves directly.
 func (b *Buffer) displayText() string {

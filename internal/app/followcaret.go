@@ -23,7 +23,8 @@ func followCaret(from, to *document) {
 		to.sourceSelStart, to.sourceSelEnd, to.sourceCaret, to.previewCaret = at[0], at[1], at[2], at[2]
 	case !from.source && !to.source && from.ed != nil && to.ed != nil:
 		was, now := from.ed.Text(), to.ed.Text()
-		at := followPlaces(was, now, model.ByteOffset(was, from.ed.Anchor), model.ByteOffset(was, from.ed.Caret))
+		anchor, caret := from.ed.TextSelection()
+		at := followPlaces(was, now, model.ByteOffset(was, anchor), model.ByteOffset(was, caret))
 		to.ed.SetSelection(ui.UTF16Len(now[:at[0]]), ui.UTF16Len(now[:at[1]]))
 	}
 }

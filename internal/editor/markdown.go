@@ -550,8 +550,10 @@ func parseMarkdownSourceMode(source string, forSearch, captureSpans bool) parsed
 				includeSpan := true
 				switch node.Kind {
 				case parser.Heading:
-					if node.Start < len(parseText) && parseText[node.Start] != '#' {
+					if node.Start < len(parseText) && !atxHeadingStart.MatchString(parseText[node.Start:]) {
 						endOff = extendSetextUnderline(parseText, endOff)
+					} else {
+						endOff = lineEnd(parseText, endOff)
 					}
 				case parser.MathBlock:
 					includeSpan = !node.Open
@@ -560,11 +562,10 @@ func parseMarkdownSourceMode(source string, forSearch, captureSpans bool) parsed
 						includeSpan = false
 					}
 				case parser.Table:
-					// mygo's parser.Table End can stop before the trailing " |" on the last row.
-					if endOff > node.Start && endOff <= len(parseText) && parseText[endOff-1] != '\n' {
-						for endOff < len(parseText) && parseText[endOff] != '\n' && parseText[endOff] != '\r' {
-							endOff++
-						}
+					endOff = lineEnd(parseText, endOff)
+				case parser.FootnoteDefinition:
+					if end, ok := resolveContainerSpanEnd(parsed, index, endOff); ok {
+						endOff = end
 					}
 				}
 				if blockSpans != nil {
@@ -6165,6 +6166,22 @@ func extendSetextUnderline(text string, end int) int {
 	return end
 }
 
+// atxHeadingStart is how a heading begins that no line below makes one, unlike
+// #tag.
+var atxHeadingStart = regexp.MustCompile(`^#{1,6}(?:\s|$)`)
+
+// lineEnd is where the line of text that at is in ends, without its line
+// ending. The parser ends some blocks ahead of that: a table before the last |
+// and before cells that are beyond the header, a heading before closing #.
+func lineEnd(text string, at int) int {
+	if n := strings.IndexAny(text[at:], "\r\n"); n >= 0 {
+		return at + n
+	}
+	return len(text)
+}
+
+// resolveContainerSpanEnd is where the last line in the container ends, unless
+// something in it is not closed.
 func resolveContainerSpanEnd(parsed *parser.Document, index int, endOff int) (int, bool) {
 	node := parsed.Block(index)
 	for dIdx := index + 1; dIdx < node.Next; dIdx++ {
@@ -6172,7 +6189,18 @@ func resolveContainerSpanEnd(parsed *parser.Document, index int, endOff int) (in
 		if desc.Open && (desc.Kind == parser.MathBlock || (desc.Kind == parser.CodeBlock && desc.Fenced)) {
 			return 0, false
 		}
-		endOff = max(endOff, desc.End)
+		end := desc.End
+		switch text := parsed.Source(); desc.Kind {
+		case parser.Table:
+			end = lineEnd(text, end)
+		case parser.Heading:
+			end = lineEnd(text, end)
+			if !atxHeadingStart.MatchString(text[desc.Start:]) { // the line below makes it one
+				end += len(text[end:]) - len(strings.TrimLeft(text[end:], "\r\n"))
+				end = lineEnd(text, end)
+			}
+		}
+		endOff = max(endOff, end)
 	}
 	return endOff, true
 }

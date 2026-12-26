@@ -187,8 +187,9 @@ func TestKeepLimitOfShortSessions(t *testing.T) {
 		session(fmt.Sprint("visit ", i), time.Minute)
 	}
 	vs, _ := List(root, rel)
-	if len(vs) != Keep {
-		t.Fatalf("%d versions, want %d", len(vs), Keep)
+	// Nothing comes after the last visit yet, so it is one more.
+	if len(vs) != days+Keep+1 {
+		t.Fatalf("%d versions, want %d", len(vs), days+Keep+1)
 	}
 	has := map[string]bool{}
 	for _, v := range vs {
@@ -202,6 +203,91 @@ func TestKeepLimitOfShortSessions(t *testing.T) {
 	for i := visits - Keep/2; i < visits; i++ {
 		if visit := fmt.Sprint("visit ", i); !has[visit] {
 			t.Errorf("%s is gone", visit)
+		}
+	}
+}
+
+// Versions that stay have no limit where they are apart, as the one each
+// session leaves. An earlier ArcMD never removed any of them, and a user who
+// gets a newer one must not lose hundreds with the first save.
+func TestVersionsThatStayHaveNoLimit(t *testing.T) {
+	root, rel := t.TempDir(), "a.md"
+	record := func(content string, at time.Time, keep bool) {
+		t.Helper()
+		if err := Record(root, rel, content, at, keep); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := time.Date(2025, 1, 1, 9, 0, 0, 0, time.Local)
+	const sessions = 3 * Keep
+	dir := filepath.Join(root, filepath.FromSlash(Dir), rel)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := range sessions {
+		at = at.Add(Gap)
+		if err := os.WriteFile(filepath.Join(dir, at.Format(stamp)+"~.md"), fmt.Append(nil, "session ", i), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := func() (stay, others int) {
+		vs, _ := List(root, rel)
+		for _, v := range vs {
+			if v.Kept {
+				stay++
+			} else {
+				others++
+			}
+		}
+		return stay, others
+	}
+	record("the first save", at.Add(Gap), false)
+	if stay, others := count(); stay != sessions || others != 1 {
+		t.Fatalf("%d versions of %d that stay, and %d", stay, sessions, others)
+	}
+	for i := range Keep + 2 {
+		at = at.Add(2 * Gap)
+		record(fmt.Sprint("save ", i), at, false)
+	}
+	if stay, others := count(); stay != sessions || others != Keep {
+		t.Fatalf("%d versions of %d that stay, and %d, want %d", stay, sessions, others, Keep)
+	}
+}
+
+// An agent that replaces the document again and again leaves a version each
+// time. Only those go, not what the user wrote shortly before.
+func TestManyReplacedVersionsLeaveTheOthers(t *testing.T) {
+	root, rel := t.TempDir(), "a.md"
+	at := time.Date(2026, 1, 1, 9, 0, 0, 0, time.Local)
+	retain := func(content string, later time.Duration) {
+		t.Helper()
+		at = at.Add(later)
+		if err := Retain(root, rel, content, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range Keep {
+		at = at.Add(24 * time.Hour)
+		if err := Record(root, rel, fmt.Sprint("day ", i), at, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	retain("opened", 24*time.Hour)
+	retain("the user's", 2*time.Minute)
+	for i := range 2 * Keep {
+		retain(fmt.Sprint("agent ", i), time.Second)
+	}
+	has := map[string]bool{}
+	vs, _ := List(root, rel)
+	for _, v := range vs {
+		has[ReadOrEmpty(t, root, rel, v)] = true
+	}
+	if len(vs) != Keep+1+Keep+1 { // the days, what was opened, and the last one
+		t.Errorf("%d versions", len(vs))
+	}
+	for _, want := range []string{"day 0", "opened", "the user's", fmt.Sprint("agent ", 2*Keep-1), fmt.Sprint("agent ", 2*Keep-Keep/2)} {
+		if !has[want] {
+			t.Errorf("%q is gone", want)
 		}
 	}
 }
