@@ -699,9 +699,9 @@ func (d *gitDemo) keeps(content string) bool {
 	})
 }
 
-// apartDatabases are three versions of a database. On both devices a column
-// with a Chinese name was added since. The two got the same key, and there is
-// no database with both of them.
+// apartDatabases are three versions of a database. On both devices it was made
+// anew since, with another column, as an import makes one. Each has a column of
+// titles of its own, and there is no database with both of them.
 func apartDatabases(t *testing.T) (out [3]string) {
 	t.Helper()
 	for i, column := range []string{"", "负责人", "截止日期"} {
@@ -719,6 +719,9 @@ func apartDatabases(t *testing.T) (out [3]string) {
 		text, err := database.EncodeDatabaseMarkdown(db, nil)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if column != "" {
+			text = strings.ReplaceAll(text, `"prop_title"`, `"title-`+column+`"`)
 		}
 		out[i] = text
 	}

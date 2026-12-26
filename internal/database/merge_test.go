@@ -206,9 +206,9 @@ func TestMergeTextsOfAColumn(t *testing.T) {
 		}
 	}
 
-	// A value there can be chosen though the column was deleted here.
+	// So does a value that was written there though the column was deleted here.
 	_, _, remote, _ := MergeTexts(version(true, "Todo"), version(false, "Todo"), strings.Replace(version(true, "Todo"), `"text": "Ann"`, `"text": "Bob"`, 1))
-	if !strings.Contains(remote, "Bob") || strings.Contains(MergedText(remote, version(true, "Todo"), remote), "Bob") {
+	if !strings.Contains(remote, "Bob") || strings.Contains(MergedText(withoutItem(remote, "    ", "prop_owner"), version(true, "Todo"), remote), "Bob") {
 		t.Errorf("the value stays without its column:\n%s", remote)
 	}
 
@@ -577,14 +577,130 @@ func TestMergeTextsThatDoNotGoTogether(t *testing.T) {
 	version := func(ids ...string) string {
 		db := NewDefault("Tasks", SourceConfig{Type: SourceFolder})
 		db.ID = "db"
-		for _, id := range ids {
-			db.Properties = append(db.Properties, Property{ID: id, Key: "owner", Name: "Owner", Type: PropText})
+		for _, id := range ids { // the column of the titles
+			db.Properties[0].ID = id
 		}
 		return encoded(t, db)
 	}
 	for _, base := range []string{version(), ""} {
 		if _, local, remote, ok := mergeTexts(base, version("a"), version("b")); ok || local != version("a") || remote != version("b") {
 			t.Fatalf("got %v\n%s\n---\n%s", ok, local, remote)
+		}
+	}
+}
+
+// Two sides may add a column of the same name, which makes the same key.
+func TestMergeTextsOfColumnsWithOneKey(t *testing.T) {
+	version := func(row string, ids ...string) string {
+		db := NewDefault("Tasks", SourceConfig{Type: SourceInline})
+		db.ID = "db"
+		for _, id := range ids {
+			db.Properties = append(db.Properties, Property{ID: id, Key: "优先级", Name: "优先级", Type: PropText})
+		}
+		if row != "" {
+			db.InlineRows = []*Record{{ID: row, Title: row, Props: map[string]Value{ids[len(ids)-1]: TextValue("高")}}}
+		}
+		return encoded(t, db)
+	}
+	keys := func(db *Database) (out []string) {
+		for _, p := range db.Properties[len(NewDefault("", SourceConfig{}).Properties):] {
+			out = append(out, p.ID+" "+p.Key)
+		}
+		slices.Sort(out)
+		return out
+	}
+	for _, sides := range [][2]string{{version("mine", "prop_a"), version("theirs", "prop_b")}, {version("theirs", "prop_b"), version("mine", "prop_a")}} {
+		_, db, asked := decided(t, version(""), sides[0], sides[1], mine)
+		if got := keys(db); asked > 0 || !slices.Equal(got, []string{"prop_a 优先级", "prop_b 优先级_2"}) {
+			t.Errorf("asked %d times, the columns are %q", asked, got)
+		}
+		for _, r := range db.InlineRows {
+			if id := map[string]string{"mine": "prop_a", "theirs": "prop_b"}[r.ID]; r.Props[id].Text != "高" {
+				t.Errorf("the row %s has %v", r.ID, r.Props)
+			}
+		}
+		if len(db.InlineRows) != 2 {
+			t.Errorf("there are %d rows", len(db.InlineRows))
+		}
+	}
+	// Without a version in common, each column is a question.
+	for pick, want := range map[bool]string{false: "prop_a 优先级", true: "prop_b 优先级_2"} {
+		if _, db, _ := decided(t, "", version("mine", "prop_a"), version("theirs", "prop_b"), func() bool { return pick }); !slices.Equal(keys(db), []string{want}) {
+			t.Errorf("the columns are %q, want %q", keys(db), want)
+		}
+	}
+}
+
+// A column that one side deleted is a question when the other one wrote in it,
+// and it comes with all its values.
+func TestMergeTextsOfADeletedColumnWithNewValues(t *testing.T) {
+	store := func(edit func(s *Store) error) string {
+		t.Helper()
+		db := NewDefault("Tasks", SourceConfig{Type: SourceInline})
+		db.ID = "db"
+		db.Properties = append(db.Properties, Property{ID: "prop_owner", Key: "owner", Name: "Owner", Type: PropText})
+		db.Views[0].Properties = append(db.Views[0].Properties, ViewProperty{PropertyID: "prop_owner", Visible: true})
+		db.InlineRows = []*Record{{ID: "1", Title: "Ship"}, {ID: "2", Title: "Hire", Props: map[string]Value{"prop_owner": TextValue("Ann")}}, {ID: "3", Title: "Wash"}}
+		s := NewStore(t.TempDir(), "Tasks.db.md", db)
+		if _, err := s.Refresh(nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := edit(s); err != nil {
+			t.Fatal(err)
+		}
+		return encoded(t, s.Database())
+	}
+	owners := func(db *Database) string {
+		if p, _ := db.PropertyByID("prop_owner"); p == nil {
+			for _, r := range db.InlineRows {
+				if v, ok := r.Props["prop_owner"]; ok {
+					return "without a column " + v.Text
+				}
+			}
+			return "no column"
+		} else if p.Width != 0 {
+			return "another width"
+		}
+		if !slices.ContainsFunc(db.Views[0].Properties, func(p ViewProperty) bool { return p.PropertyID == "prop_owner" }) {
+			return "not in the view"
+		}
+		var out []string
+		for _, r := range db.InlineRows {
+			out = append(out, r.Title+" "+r.Props["prop_owner"].Text)
+		}
+		return strings.Join(out, ", ")
+	}
+	set := func(id string, value Value) func(s *Store) error {
+		return func(s *Store) error { _, err := s.SetCell(id, "prop_owner", value); return err }
+	}
+	base := store(func(*Store) error { return nil })
+	without := store(func(s *Store) error { _, err := s.DeleteProperty("prop_owner"); return err })
+	for name, c := range map[string]struct {
+		edit func(s *Store) error
+		kept string // "" if it is not a question
+	}{
+		"an empty one is filled in": {set("1", TextValue("Bob")), "Ship Bob, Hire Ann, Wash "},
+		"another value":             {set("2", TextValue("Bob")), "Ship , Hire Bob, Wash "},
+		"another name": {func(s *Store) error {
+			_, err := s.UpdateProperty(Property{ID: "prop_owner", Key: "owner", Name: "Who", Type: PropText})
+			return err
+		}, "Ship , Hire Ann, Wash "},
+		"nothing":              {func(*Store) error { return nil }, ""},
+		"a value is taken out": {set("2", EmptyValue()), ""},
+		"another column":       {func(s *Store) error { _, err := s.SetCell("1", "prop_status", TextValue("Done")); return err }, ""},
+	} {
+		with := store(c.edit)
+		for _, sides := range [][2]string{{without, with}, {with, without}} {
+			for _, pick := range []func() bool{mine, theirs} {
+				_, db, asked := decided(t, base, sides[0], sides[1], pick)
+				want := "no column"
+				if c.kept != "" && (sides[0] == with) != pick() {
+					want = c.kept
+				}
+				if got := owners(db); got != want || (asked == 1) != (c.kept != "") {
+					t.Errorf("%s: asked %d times, got %q, want %q", name, asked, got, want)
+				}
+			}
 		}
 	}
 }
