@@ -732,14 +732,33 @@ func renderViewToolbar(st *State, trackRev func(), opts Options, pal Palette) {
 						}
 					}
 				})
+			})
 
-				cBtn := compactIcon(toolbarIconBtnLive("tb-colors", iconPalette, i18n.T("条件着色"), false, func() bool { return st.ColorRulesOpen.Get() || len(view.Colors) > 0 }, pal))
-				cBtn.OnClick(func() {
-					open := !st.ColorRulesOpen.Peek()
-					st.CloseToolbarPopovers()
-					st.ColorRulesOpen.Set(open)
-				})
-				colorRulesPopover(cBtn, st, view, db, opts, pal)
+			// Keep the color rules anchor and popover mounted across store revisions so
+			// typing or IME composition inside condition value inputs never drops focus.
+			hasColorRules := func() bool {
+				trackRev()
+				v := st.ActiveView()
+				return v != nil && len(v.Colors) > 0
+			}
+			cBtn := compactIcon(toolbarIconBtnLive("tb-colors", iconPalette, i18n.T("条件着色"), false, func() bool { return st.ColorRulesOpen.Get() || hasColorRules() }, pal))
+			cBtn.OnClick(func() {
+				open := !st.ColorRulesOpen.Peek()
+				st.CloseToolbarPopovers()
+				st.ColorRulesOpen.Set(open)
+			})
+			colorRulesPopover(cBtn, st, trackRev, opts, pal)
+
+			ui.DynamicOn(tbRev, func(rk toolbarRevKey) {
+				db := st.Store.SchemaSnapshot()
+				if db == nil {
+					return
+				}
+				viewPtr := st.activeViewFrom(db)
+				if viewPtr == nil {
+					return
+				}
+				view := *viewPtr
 
 				lBtn := compactPill(toolbarPillBtnLive("tb-layout", iconLayout, i18n.T("布局"), st.LayoutOpen.Get, pal))
 				lBtn.OnClick(func() {
