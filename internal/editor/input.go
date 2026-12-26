@@ -22,6 +22,15 @@ func (e *Editor) cancelPreedit() {
 	}
 }
 
+// leavePreedit keeps what an input method composes as it is, and has the input
+// method end there too, or it puts the text in again at the next caret.
+func (e *Editor) leavePreedit() {
+	if e.Composing() {
+		e.UnmarkText()
+		dismissCanceledIME()
+	}
+}
+
 func (e *Editor) handleZoomInput(ev canvasinput.Event) bool {
 	if e.onZoom == nil || e.printing || e.HasZoomModal() {
 		return false
@@ -79,10 +88,7 @@ func (e *Editor) handleZoomInput(ev canvasinput.Event) bool {
 func (e *Editor) handleContextMenuPress(x, y float32) {
 	e.tableHint = tableSelection{}
 	e.pointer = ui.Point{X: x, Y: y}
-	if _, composing := e.MarkedRange(); composing {
-		DismissNativeIME()
-		e.UnmarkText()
-	}
+	e.leavePreedit()
 	if e.inInlineMathPopover(x, y) {
 		return
 	}
@@ -124,6 +130,9 @@ func (e *Editor) input(ev canvasinput.Event, read func() string, write func(stri
 		return true
 	}
 	e.sync()
+	if ev.Kind == canvasinput.PointerDown {
+		e.leavePreedit()
+	}
 	if ev.Button == 0 {
 		switch ev.Kind {
 		case canvasinput.PointerDown:

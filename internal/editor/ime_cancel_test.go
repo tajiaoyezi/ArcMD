@@ -125,3 +125,48 @@ func TestCancelPreedit(t *testing.T) {
 		})
 	}
 }
+
+// A press while an input method composes keeps the letters where they are, and
+// ends the composition there too: it would put them in again at the new place.
+func TestPressEndsPreedit(t *testing.T) {
+	for _, button := range []string{"left", "right"} {
+		t.Run(button, func(t *testing.T) {
+			e, tt := newTester("one\n\ntwo")
+			focus(e, tt)
+			e.SetSelection(7, 7)
+			tt.Frame()
+			calls := 0
+			old := dismissCanceledIME
+			t.Cleanup(func() { dismissCanceledIME = old })
+			dismissCanceledIME = func() {
+				calls++
+				if _, active := e.MarkedRange(); active || e.Doc.PlainText() != "one\ntwoce'shi" {
+					t.Errorf("told before the text was left: %q", e.Doc.PlainText())
+				}
+			}
+			tt.Compose("ce'shi", 6)
+			b, _ := tt.Find("文档")
+			r, _, ok := e.BoundsForRange(ui.TextInputRange{Start: 0, End: 0})
+			if !ok {
+				t.Fatal("no paragraph")
+			}
+			at := ui.Point{X: b.X + r.X + 1, Y: b.Y + r.Y + r.H/2}
+			press := func() {
+				if button == "left" {
+					tt.ClickAt(at)
+				} else {
+					e.handleContextMenuPress(at.X-b.X, at.Y-b.Y)
+				}
+				tt.Frame()
+			}
+			press()
+			if calls != 1 || e.Doc.PlainText() != "one\ntwoce'shi" || e.Caret != 0 {
+				t.Fatalf("told %d times, text %q, caret %d", calls, e.Doc.PlainText(), e.Caret)
+			}
+			press()
+			if calls != 1 {
+				t.Fatal("told again with nothing composed")
+			}
+		})
+	}
+}
