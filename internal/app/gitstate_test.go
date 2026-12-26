@@ -1122,6 +1122,7 @@ func TestGitBranchNames(t *testing.T) {
 		"a~b":          "分支名里不能有",
 		"a..b":         "连续的点",
 		"":             "先填写分支名",
+		"HEAD":         "不能用「HEAD」作为分支名",
 	} {
 		d := newGitDemo(t)
 		d.show()

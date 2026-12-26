@@ -2131,6 +2131,11 @@ func (a *App) gitCreateBranch() {
 		switch {
 		case err == nil:
 		case strings.Contains(err.Error(), "invalid branch name"):
+			// Git keeps some names to itself, and Windows others, such as con.
+			if !strings.ContainsAny(name, "~^:?*[\\") && !strings.Contains(name, "..") && strings.Trim(name, "./") == name {
+				a.notify("不能用「%s」作为分支名，请换一个名字。", name)
+				return
+			}
 			a.notify("分支名里不能有 ~ ^ : ? * [ \\ 和连续的点，也不能以点或斜杠开头或结尾。")
 		default:
 			a.notify("新建分支失败。%v", gitWhy(err))

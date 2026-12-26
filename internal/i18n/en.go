@@ -3715,6 +3715,7 @@ var en = map[string]string{
 	"「%s」不在现在这个版本里。":                                      "“%s” is not in the current version.",
 	"那个版本里有一个文件叫「%s」，这台电脑不能用这样的名字。请先在别的电脑上给它改名。":          "That version has a file named “%s”, a name this computer can't use. Rename it on another computer first.",
 	"Git 不能保存叫「%s」的文件，请先给它改名。":                            "Git can't keep a file named “%s”. Rename it first.",
+	"不能用「%s」作为分支名，请换一个名字。":                                "“%s” can't be the name of a branch. Use another name.",
 	"已经有分支「%s」，不能再用这个名字。":                                 "There is already a branch “%s”, so this name can't be used.",
 	"另一个 Git 程序刚刚在这个分支上提交过。请再试一次。":                        "Another Git program has just committed to this branch. Please try again.",
 	"文件夹里的内容刚刚又变了，还没有提交。请再试一次。":                           "The files in the folder have just changed again and are not committed. Please try again.",
