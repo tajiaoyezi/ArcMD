@@ -545,6 +545,7 @@ type cellDelta struct {
 	propID   string
 	path     string
 	schema   bool // the property changed: the record shows it, its document may stay
+	fill     bool // undoing it leaves the other side alone, which had its links before
 	isTitle  bool
 	oldTitle string
 	newTitle string
@@ -561,10 +562,10 @@ func (s *Store) SetCell(recordID, propID string, val Value) ([]string, error) {
 
 // SetCellsBatch updates multiple property cells atomically as one undo step.
 func (s *Store) SetCellsBatch(edits []CellEdit) ([]string, error) {
-	return s.setCellsBatchInternal(edits, true)
+	return s.setCellsBatchInternal(edits, true, false)
 }
 
-func (s *Store) setCellsBatchInternal(edits []CellEdit, syncRelations bool) ([]string, error) {
+func (s *Store) setCellsBatchInternal(edits []CellEdit, syncRelations, fill bool) ([]string, error) {
 	if len(edits) == 0 {
 		return nil, nil
 	}
@@ -632,6 +633,7 @@ func (s *Store) setCellsBatchInternal(edits []CellEdit, syncRelations bool) ([]s
 			recordID: rec.ID,
 			propID:   prop.ID,
 			path:     rec.Path,
+			fill:     fill,
 			hadOld:   hadOld,
 			oldVal:   oldVal.Clone(),
 			newVal:   coerced.Clone(),
@@ -756,7 +758,7 @@ func (s *Store) applyCellDeltasLocked(deltas []cellDelta, redo bool) []string {
 		if rec.Props == nil {
 			rec.Props = make(map[string]Value)
 		}
-		if prop := s.propMap[d.propID]; !d.schema && prop.Relation != nil && prop.Relation.SyncedPropID != "" {
+		if prop := s.propMap[d.propID]; !d.schema && !d.fill && prop.Relation != nil && prop.Relation.SyncedPropID != "" {
 			s.relinked = append(s.relinked, relinkedCell{rec, d.propID, slices.Clone(rec.Props[d.propID].List)})
 		}
 		if d.isTitle {

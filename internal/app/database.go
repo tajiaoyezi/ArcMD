@@ -336,31 +336,40 @@ func (h *appRelationHost) ResolveDatabase(spaceRoot, targetDB string) (*database
 	return extStore.Database(), extStore.Records(), nil
 }
 
-// storeWith returns the open store of targetDB, which has the column propID. A
-// column that is new in the file is read first. When it cannot be, as there are
-// edits which wait for the user, the file is the one that has the column.
-func (h *appRelationHost) storeWith(targetDB, propID string) (*database.Store, *document) {
-	for range 2 {
-		st, d, _ := h.findOpenStore(targetDB)
-		if st == nil {
-			return nil, nil
-		}
-		if _, at := st.Database().PropertyByID(propID); at >= 0 {
-			return st, d
-		}
-		if d != nil {
-			h.app.withDocument(d, h.app.checkDisk)
-		} else {
-			h.app.invalidatePageDBCache(h.sp.ID)
+// readAgain has the open views of targetDB, whose file ArcMD just changed, read
+// it, and nothing else: another store may have edits that are not written yet.
+func (h *appRelationHost) readAgain(targetDB string) {
+	_, d, rel := h.findOpenStore(targetDB)
+	if d != nil {
+		h.app.withDocument(d, h.app.checkDisk)
+	}
+	for k, entry := range h.app.pageDBCache {
+		if entry != nil && entry.dbRel == rel && strings.HasPrefix(k, h.sp.ID+"\x00") {
+			delete(h.app.pageDBCache, k)
 		}
 	}
-	return nil, nil
+	if entry := h.app.embedDBs[h.sp.ID+"\x00"+rel]; entry != nil {
+		entry.stale = true
+	}
 }
 
 func (h *appRelationHost) SyncExternalRelation(spaceRoot, targetDB, syncedPropID string, deltas ...database.RelationDelta) ([]string, error) {
-	if extStore, extDoc := h.storeWith(targetDB, syncedPropID); extStore != nil {
+	fill := slices.ContainsFunc(deltas, func(d database.RelationDelta) bool { return d.Fill })
+	if fill {
+		h.readAgain(targetDB) // the column may be new
+	}
+	extStore, extDoc, _ := h.findOpenStore(targetDB)
+	if extStore != nil && fill {
+		// With edits that wait for the user, only the file has the column.
+		if _, at := extStore.Database().PropertyByID(syncedPropID); at < 0 {
+			extStore = nil
+		}
+	}
+	if extStore != nil {
+		before := extStore.Revision()
 		affected, err := extStore.ApplySymmetricRelationDelta(syncedPropID, deltas...)
-		if err == nil && len(affected) > 0 {
+		// Records that are rows of the file have no path to be among the affected.
+		if err == nil && (len(affected) > 0 || extStore.Revision() != before) {
 			h.app.flushDatabaseEditsToDocs(h.sp, extDoc, extStore, affected)
 			h.app.refreshOpenDatabasesExcept(h.sp.ID, h.src, extStore)
 		}
@@ -370,7 +379,7 @@ func (h *appRelationHost) SyncExternalRelation(spaceRoot, targetDB, syncedPropID
 	if targetRel == "" || spaceRoot == "" {
 		return nil, nil
 	}
-	var extStore *database.Store
+	extStore = nil
 	var affected []string
 	_, err := vault.Rewrite(spaceRoot, targetRel, func(text string) (string, error) {
 		var err error
