@@ -3,9 +3,12 @@ package app
 import (
 	"errors"
 	"fmt"
+	"html"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -14,6 +17,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/space"
 	"github.com/Ciao1019/ArcMD/internal/trashbin"
 	"github.com/Ciao1019/ArcMD/internal/vault"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Recently deleted (package trashbin): what goes to the system's trash
@@ -48,13 +52,61 @@ func (a *App) hasOtherDocRefsUnderDir(sp *space.Space, excludeDocRel, dirFull st
 	}
 	dirCanon := canonicalPath(dirFull)
 	prefix := dirCanon + string(filepath.Separator)
-	refs := a.collectSpaceAttachmentRefsExcept(sp, false, excludeDocRel)
-	for refCanon, n := range refs {
+	refs := scanAttachmentRefs(sp, a.liveImageRefs(sp, false, excludeDocRel), excludeDocRel, false, nil, namesFilesIn(sp, dirFull))
+	for refCanon, n := range refs.counts {
 		if n > 0 && (refCanon == dirCanon || strings.HasPrefix(refCanon, prefix)) {
 			return true
 		}
 	}
 	return false
+}
+
+// namesFilesIn returns whether a text of sp may have the address of a file in
+// the folder dir. Most documents of a space have none, and to read each of them
+// as a document takes seconds.
+func namesFilesIn(sp *space.Space, dir string) func(text string) bool {
+	fold := func(s string) string { return strings.ToLower(norm.NFC.String(s)) }
+	folder, files := fold(filepath.Base(dir)), map[string]bool{}
+	_ = filepath.WalkDir(dir, func(p string, entry fs.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() {
+			files[fold(entry.Name())] = true
+		}
+		return nil
+	})
+	byName := attachmentFolder(sp) != ""
+	return func(text string) bool {
+		for _, text := range []string{fold(text), fold(decodedAddresses(text))} {
+			if strings.Contains(text, folder) {
+				return true
+			}
+			// An address can be only the name of the file. With a folder for all
+			// attachments, it can also have another folder, where the file was.
+			for name := range files {
+				for rest := text; ; {
+					before, after, found := strings.Cut(rest, name)
+					if !found {
+						break
+					}
+					if byName || !strings.HasSuffix(before, "/") || strings.HasSuffix(before, "./") {
+						return true
+					}
+					rest = after
+				}
+			}
+		}
+		return false
+	}
+}
+
+var (
+	jsonEscapes    = strings.NewReplacer(`\u0026`, "&", `\u003c`, "<", `\u003e`, ">", `\`, "")
+	percentEscapes = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+)
+
+// decodedAddresses is text with the addresses in it as the names of the files,
+// however a document may write them.
+func decodedAddresses(text string) string {
+	return percentEscapes.ReplaceAllStringFunc(html.UnescapeString(jsonEscapes.Replace(text)), unescapeImagePath)
 }
 
 func (a *App) exclusiveDocAssetsForTrash(sp *space.Space, rel string) (assetsRel, assetsFull string, ok bool) {

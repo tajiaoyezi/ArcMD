@@ -4,7 +4,9 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"maps"
+	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -149,7 +151,7 @@ func (a *App) checkImageRefs(sp *space.Space, full string, cur imageRefCurrentTa
 		}
 		done(info, nil)
 	}
-	scan := func() attachmentRefs { return scanAttachmentRefs(&snapshot, live, "", true, prior) }
+	scan := func() attachmentRefs { return scanAttachmentRefs(&snapshot, live, "", true, prior, nil) }
 	if post := a.asyncPost(); post != nil {
 		go func() { refs := scan(); post(func() { finish(refs) }) }()
 	} else {
@@ -158,7 +160,7 @@ func (a *App) checkImageRefs(sp *space.Space, full string, cur imageRefCurrentTa
 }
 
 func (a *App) freshImageRefs(sp *space.Space) attachmentRefs {
-	refs := scanAttachmentRefs(sp, a.liveImageRefs(sp, false, ""), "", true, a.imgRefCache)
+	refs := scanAttachmentRefs(sp, a.liveImageRefs(sp, false, ""), "", true, a.imgRefCache, nil)
 	if refs.err == nil {
 		a.imgRefCache = refs.index
 	}
@@ -371,10 +373,12 @@ func (a *App) collectSpaceAttachmentRefs(sp *space.Space, includeUndo bool) map[
 }
 
 func (a *App) collectSpaceAttachmentRefsExcept(sp *space.Space, includeUndo bool, excludeRel string) map[string]int {
-	return scanAttachmentRefs(sp, a.liveImageRefs(sp, includeUndo, excludeRel), excludeRel, false, nil).counts
+	return scanAttachmentRefs(sp, a.liveImageRefs(sp, includeUndo, excludeRel), excludeRel, false, nil, nil).counts
 }
 
-func scanAttachmentRefs(sp *space.Space, live []liveImageRefs, excludeRel string, details bool, prior imageRefIndex) attachmentRefs {
+// scanAttachmentRefs reads the files whose text may have what is looked for; all
+// of them when may is nil.
+func scanAttachmentRefs(sp *space.Space, live []liveImageRefs, excludeRel string, details bool, prior imageRefIndex, may func(text string) bool) attachmentRefs {
 	counts := map[string]int{}
 	occsByKey := map[string][]imageRefOccurrence{}
 	ordByKeyRel := map[string]int{}
@@ -701,15 +705,28 @@ func scanAttachmentRefs(sp *space.Space, live []liveImageRefs, excludeRel string
 	if err != nil {
 		result.err = err
 	}
+	var paths []string
 	for _, entry := range docs {
-		read(entry.Path)
+		paths = append(paths, entry.Path)
 	}
 	tpls, err := templates.List(sp.Root)
 	if err != nil {
 		result.err = err
 	}
 	for _, tpl := range tpls {
-		read(tpl.Path)
+		paths = append(paths, tpl.Path)
+	}
+	without := make([]bool, len(paths))
+	if may != nil {
+		inParallel(len(paths), func(i int) {
+			text, err := os.ReadFile(filepath.Join(sp.Root, filepath.FromSlash(paths[i])))
+			without[i] = err == nil && !may(string(text))
+		})
+	}
+	for i, rel := range paths {
+		if !without[i] {
+			read(rel)
+		}
 	}
 	return result
 }

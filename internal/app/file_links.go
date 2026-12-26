@@ -81,6 +81,15 @@ func attachedDocument(sp *space.Space, raw string) bool {
 
 // collectLink adds what the link raw of the document at d.rel of sp is of.
 func (d *movingDocument) collectLink(a *App, sp *space.Space, raw string) {
+	// Every version has the same links again, and to look for the file takes a
+	// while.
+	if d.looked[raw] {
+		return
+	}
+	if d.looked == nil {
+		d.looked = map[string]bool{}
+	}
+	d.looked[raw] = true
 	if a.isAttachmentLink(sp, d.rel, raw) || !sp.IsExternal() && attachedDocument(sp, raw) {
 		d.urls[raw] = raw
 	} else if target, ok := linkedDocument(sp, d.rel, raw); ok {
