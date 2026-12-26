@@ -279,32 +279,24 @@ func TestSyncOfAFolderMadeAgain(t *testing.T) {
 	})
 }
 
-// FAT disks and those of other computers may give a folder another ID the next
-// day, and one that is away leaves a folder of this computer in its place.
+// FAT disks and those of other computers do not tell their folders apart. One
+// that is away leaves a folder of this computer in its place.
 func TestSyncOfAFolderOnAnotherDisk(t *testing.T) {
+	const other, computer = "", "5" // what the disks tell
 	demo := func(t *testing.T) (d *mirrorDemo, root string, files []string, disk func(id string)) {
-		id := "~1"
-		folderID = func(path string) string {
-			if fsutil.FolderID(path) == "" {
-				return ""
-			}
-			return id
-		}
-		t.Cleanup(func() { folderID = fsutil.FolderID })
+		id := other
+		diskFolderID = func(string) string { return id }
+		t.Cleanup(func() { diskFolderID = fsutil.FolderID })
 		d = newMirrorDemo(t)
 		root, files = d.synced()
 		return d, root, files, func(next string) { id = next }
 	}
-	without := func(files []string, rel string) []string {
-		return slices.DeleteFunc(slices.Clone(files), func(f string) bool { return f == rel })
-	}
 	t.Run("the next day", func(t *testing.T) {
-		d, root, files, disk := demo(t)
-		disk("~2")
+		d, root, files, _ := demo(t)
 		d.must(os.Remove(filepath.Join(root, "计划.md")))
 		writeTestFile(t, filepath.Join(root, "Notes", "记录.md"), "# 记录\n\n第二版。\n")
 		d.sync()
-		d.has(without(files, "计划.md"))
+		d.has(slices.DeleteFunc(files, func(rel string) bool { return rel == "计划.md" }))
 		if len(d.asked) > 0 || !strings.Contains(d.cloud["Notes/记录.md"], "第二版") {
 			t.Errorf("asked about %q, the cloud has %q", d.asked, d.cloud["Notes/记录.md"])
 		}
@@ -320,8 +312,8 @@ func TestSyncOfAFolderOnAnotherDisk(t *testing.T) {
 		slices.Sort(names)
 		d.has(names)
 	})
-	for _, then := range []string{"5", "~2"} { // a folder of this computer, and one made anew on the disk
-		t.Run("away, and there is "+then, func(t *testing.T) {
+	for name, then := range map[string]string{"away": computer, "deleted on another computer": other} {
+		t.Run(name+", and a new document", func(t *testing.T) {
 			d, root, files, disk := demo(t)
 			d.must(os.Rename(root, filepath.Join(t.TempDir(), "disk")))
 			writeTestFile(t, filepath.Join(root, "未命名.md"), "# 新文档\n")
@@ -332,16 +324,61 @@ func TestSyncOfAFolderOnAnotherDisk(t *testing.T) {
 				t.Error("it does not tell that the files are missing")
 			}
 		})
+		t.Run(name+", and the open document is saved", func(t *testing.T) {
+			d, root, files, disk := demo(t)
+			d.must(os.Rename(root, filepath.Join(t.TempDir(), "disk")))
+			writeTestFile(t, filepath.Join(root, "计划.md"), "# 计划\n\n第二版。\n")
+			disk(then)
+			d.sync()
+			d.has(files)
+			if got := filesUnder(t, root); !slices.Equal(got, files) {
+				t.Errorf("the folder has %q, want %q", got, files)
+			}
+		})
 	}
-	t.Run("away, and the open document is saved", func(t *testing.T) {
-		d, root, files, disk := demo(t)
+	t.Run("away, and it could not be marked", func(t *testing.T) {
+		diskFolderID = func(string) string { return other }
+		t.Cleanup(func() { diskFolderID = fsutil.FolderID })
+		d := newMirrorDemo(t)
+		writeTestFile(t, filepath.Join(d.a.state.ActiveSpace().Root, ".arcmd"), "")
+		root, files := d.synced()
 		d.must(os.Rename(root, filepath.Join(t.TempDir(), "disk")))
-		writeTestFile(t, filepath.Join(root, "计划.md"), "# 计划\n\n第二版。\n")
-		disk("5")
+		writeTestFile(t, filepath.Join(root, "未命名.md"), "# 新文档\n")
+		diskFolderID = func(string) string { return computer }
 		d.sync()
 		d.has(files)
-		if got := filesUnder(t, root); !slices.Equal(got, files) {
-			t.Errorf("the folder has %q, want %q", got, files)
+	})
+	t.Run("away, and no version before noted the folder", func(t *testing.T) {
+		d, root, files, disk := demo(t)
+		d.must(os.Remove(syncedFolderFile(d.a.cloudSyncStateDir(), d.a.state.ActiveSpace().ID)))
+		d.must(os.Rename(root, filepath.Join(t.TempDir(), "disk")))
+		writeTestFile(t, filepath.Join(root, "未命名.md"), "# 新文档\n")
+		disk(computer)
+		d.sync()
+		d.has(files)
+	})
+	t.Run("the space gets an older copy", func(t *testing.T) {
+		d, root, _, _ := demo(t)
+		backup := filepath.Join(t.TempDir(), "backup")
+		d.must(os.CopyFS(backup, os.DirFS(root)))
+		writeTestFile(t, filepath.Join(root, "计划.md"), "# 计划\n\n第二版。\n")
+		writeTestFile(t, filepath.Join(root, "新的.md"), "# 新的\n")
+		d.sync()
+		files := slices.Sorted(maps.Keys(d.cloud))
+		if !d.a.applySpaceFolderRelocation(d.a.state.ActiveSpace().ID, backup) {
+			t.Fatalf("setup: %q", d.a.notices)
+		}
+		d.sync()
+		d.has(files)
+		if !strings.Contains(d.cloud["计划.md"], "第二版") || !slices.Equal(d.asked, []string{"计划.md"}) {
+			t.Errorf("the cloud has %q, asked about %q", d.cloud["计划.md"], d.asked)
+		}
+	})
+	t.Run("no mark where the disk tells", func(t *testing.T) {
+		d := newMirrorDemo(t)
+		root, _ := d.synced()
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(folderMark))); !os.IsNotExist(err) {
+			t.Errorf("the folder has a mark: %v", err)
 		}
 	})
 }

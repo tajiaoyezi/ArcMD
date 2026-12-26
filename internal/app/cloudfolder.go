@@ -1,6 +1,7 @@
 package app
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -20,7 +21,7 @@ import (
 // syncedFolder is the folder a space was last synced in.
 type syncedFolder struct {
 	Root string `json:"root"`
-	ID   string `json:"id,omitempty"` // empty when the system does not tell
+	ID   string `json:"id,omitempty"` // as folderID tells it
 }
 
 func syncedFolderFile(stateDir, spaceID string) string {
@@ -34,12 +35,35 @@ func readSyncedFolder(stateDir, spaceID string) (f syncedFolder) {
 	return f
 }
 
-// folderID is fsutil.FolderID, or the disks of a test.
-var folderID = fsutil.FolderID
+// folderMark is a file that tells a folder from others where its disk does not:
+// a FAT disk, or one of another computer. It is made where one is synced.
+const folderMark = ".arcmd/folder-id"
+
+// diskFolderID is fsutil.FolderID, or the disks of a test.
+var diskFolderID = fsutil.FolderID
+
+// folderID returns the identity of the folder root, which is empty when neither
+// its disk nor a mark in it tells one. That of a mark begins with a ~.
+func folderID(root string) string {
+	if id := diskFolderID(root); id != "" {
+		return id
+	}
+	b, _ := os.ReadFile(filepath.Join(root, filepath.FromSlash(folderMark)))
+	if mark := strings.TrimSpace(string(b)); mark != "" {
+		return "~" + mark
+	}
+	return ""
+}
 
 // syncsFolder notes that the space is synced in the folder root.
 func syncsFolder(stateDir, spaceID, root string) {
 	now := syncedFolder{root, folderID(root)}
+	if now.ID == "" {
+		file := filepath.Join(root, filepath.FromSlash(folderMark))
+		_ = os.Mkdir(filepath.Dir(file), 0o755)
+		_ = fsutil.CreateFileAtomic(file, []byte(rand.Text()+"\n"), 0o644)
+		now.ID = folderID(root)
+	}
 	if now == readSyncedFolder(stateDir, spaceID) || os.MkdirAll(stateDir, 0o700) != nil {
 		return
 	}
@@ -49,25 +73,27 @@ func syncsFolder(stateDir, spaceID, root string) {
 }
 
 // folderReplaced reports whether root is not the folder in which the space was
-// last synced. That one may have moved to root.
+// last synced. That one may have moved to root. A mark does not tell that: a
+// copy of the folder has it too.
 func folderReplaced(stateDir, spaceID, root string) bool {
 	last := readSyncedFolder(stateDir, spaceID)
-	if same, known := fsutil.SameFolder(last.ID, folderID(root)); known {
-		return !same
+	if last.Root == "" {
+		return false
 	}
-	return last.Root != "" && last.Root != root
+	id := folderID(root)
+	return id != last.ID || last.Root != root && (id == "" || strings.HasPrefix(id, "~"))
 }
 
 // filesLastSynced returns the files the space had when it was last synced, or
 // none when it has another folder since: what is missing there was not deleted.
-// It fails when none of them is there, though nobody chose another folder.
+// It fails when none of them is there, though nobody chose another folder and
+// nothing tells that it is the same one.
 func filesLastSynced(stateDir, spaceID, root string) (map[string]bool, error) {
 	last, ok := readCloudBaseline(stateDir, spaceID)
 	if !ok {
 		return nil, nil
 	}
-	was, is := readSyncedFolder(stateDir, spaceID), folderID(root)
-	replaced := folderReplaced(stateDir, spaceID, root)
+	was, replaced := readSyncedFolder(stateDir, spaceID), folderReplaced(stateDir, spaceID, root)
 	if replaced && was.Root != root { // the user chose it
 		return nil, nil
 	}
@@ -75,11 +101,10 @@ func filesLastSynced(stateDir, spaceID, root string) (map[string]bool, error) {
 	for rel := range last.Files {
 		files[rel] = true
 	}
-	if same, _ := fsutil.SameFolder(was.ID, is); same || len(files) == 0 {
+	if len(files) == 0 || was.ID != "" && !replaced {
 		return files, nil
 	}
-	entries, err := os.ReadDir(root)
-	if err != nil {
+	if _, err := os.ReadDir(root); err != nil {
 		return files, nil // the reader of the folder tells
 	}
 	for rel := range files {
@@ -90,13 +115,6 @@ func filesLastSynced(stateDir, spaceID, root string) (map[string]bool, error) {
 			return nil, nil
 		}
 		return files, nil
-	}
-	if was.ID == "" || is == "" { // it may be the same: the user may have renamed or deleted them all
-		for _, e := range entries {
-			if !strings.HasPrefix(e.Name(), ".") {
-				return files, nil
-			}
-		}
 	}
 	return nil, errOtherFolder{}
 }

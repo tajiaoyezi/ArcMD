@@ -59,29 +59,14 @@ func TestFolderID(t *testing.T) {
 	}
 }
 
-// Not every disk keeps what tells its folders apart. That a folder has another
-// ID there does not say that it is another one.
+// Not every disk keeps what tells its folders apart. A folder that seems to be
+// another one each day would lose what is known of it.
 func TestFolderIDOfOtherDisks(t *testing.T) {
 	path := map[string]string{"linux": "/proc", "darwin": "/dev", "windows": `\\localhost\C$`}[runtime.GOOS]
 	if _, err := os.ReadDir(path); err != nil {
 		t.Skip(err)
 	}
-	here, there := FolderID(t.TempDir()), FolderID(path)
-	if same, known := SameFolder(there, there); !same || !known {
-		t.Errorf("%s with the ID %q is not the same", path, there)
-	}
-	if _, known := SameFolder(there, there+"0"); known {
-		t.Errorf("%s is known to be another folder when its ID %q changes", path, there)
-	}
-	if same, known := SameFolder(here, there); same || !known {
-		t.Errorf("%s with the ID %q is not told from the folder %q", path, there, here)
-	}
-	if same, known := SameFolder(here, here+"0"); same || !known {
-		t.Errorf("two folders are not told apart by the ID %q", here)
-	}
-	for _, id := range []string{"", here, there} {
-		if same, known := SameFolder("", id); same || known {
-			t.Errorf("no ID and %q: %v, %v", id, same, known)
-		}
+	if got := FolderID(path); got != "" {
+		t.Errorf("%s is %q", path, got)
 	}
 }
