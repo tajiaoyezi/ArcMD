@@ -6,9 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/fsutil"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
+	"github.com/Ciao1019/ArcMD/internal/plugin"
 	"github.com/Ciao1019/ArcMD/internal/space"
 )
 
@@ -57,18 +59,29 @@ func folderID(root string) string {
 
 // syncsFolder notes that the space is synced in the folder root.
 func syncsFolder(stateDir, spaceID, root string) {
-	now := syncedFolder{root, folderID(root)}
-	if now.ID == "" {
-		file := filepath.Join(root, filepath.FromSlash(folderMark))
-		_ = os.Mkdir(filepath.Dir(file), 0o755)
-		_ = fsutil.CreateFileAtomic(file, []byte(rand.Text()+"\n"), 0o644)
-		now.ID = folderID(root)
-	}
+	noteSyncedFolder(stateDir, spaceID, syncedFolder{root, folderID(root)})
+}
+
+func noteSyncedFolder(stateDir, spaceID string, now syncedFolder) {
 	if now == readSyncedFolder(stateDir, spaceID) || os.MkdirAll(stateDir, 0o700) != nil {
 		return
 	}
 	if b, err := json.Marshal(now); err == nil {
 		_ = fsutil.WriteFileAtomic(syncedFolderFile(stateDir, spaceID), b, 0o600)
+	}
+}
+
+// markSyncedFolder makes a mark in the folder root, in which the space was just
+// synced, when nothing tells it from others.
+func markSyncedFolder(stateDir, spaceID, root string) {
+	if readSyncedFolder(stateDir, spaceID) != (syncedFolder{Root: root}) || !isDir(root) || diskFolderID(root) != "" {
+		return
+	}
+	file := filepath.Join(root, filepath.FromSlash(folderMark))
+	_ = os.Mkdir(filepath.Dir(file), 0o755)
+	_ = fsutil.CreateFileAtomic(file, []byte(rand.Text()+"\n"), 0o644)
+	if id := folderID(root); strings.HasPrefix(id, "~") {
+		noteSyncedFolder(stateDir, spaceID, syncedFolder{root, id})
 	}
 }
 
@@ -129,18 +142,39 @@ func (errOtherFolder) Error() string {
 
 // settleSyncedFolder forgets the last sync of a space that has another folder
 // since. The next one compares the files there with the cloud: it brings what
-// is missing and asks about what differs.
-func settleSyncedFolder(stateDir, spaceID, root string) {
+// is missing and asks about what differs. It reports whether the space can be
+// synced in root.
+func settleSyncedFolder(stateDir, spaceID, root string) bool {
 	if stateDir == "" || !isDir(root) {
-		return
+		return false
 	}
 	if _, err := filesLastSynced(stateDir, spaceID, root); err != nil {
-		return
+		return false
 	}
 	if folderReplaced(stateDir, spaceID, root) {
 		forgetLastSync(stateDir, spaceID)
 	}
 	syncsFolder(stateDir, spaceID, root)
+	return true
+}
+
+// settleSyncedFolders settles the spaces a sync may take. What it returns is
+// for after the sync, and marks the folders of those it took: other folders of
+// the user, and one that is removed when a first sync fails, stay as they are.
+func settleSyncedFolders(stateDir string, spaces []plugin.SpaceSnapshot) (after func()) {
+	last := map[string]time.Time{}
+	for _, sp := range spaces {
+		if settleSyncedFolder(stateDir, sp.ID, sp.Root) {
+			last[sp.ID] = lastCloudSync(stateDir, sp.ID)
+		}
+	}
+	return func() {
+		for _, sp := range spaces {
+			if at, ok := last[sp.ID]; ok && !lastCloudSync(stateDir, sp.ID).Equal(at) {
+				markSyncedFolder(stateDir, sp.ID, sp.Root)
+			}
+		}
+	}
 }
 
 func forgetLastSync(stateDir, spaceID string) {

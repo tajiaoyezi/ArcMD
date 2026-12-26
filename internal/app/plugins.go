@@ -2433,22 +2433,18 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 	}
 	a.pluginsUI.stops[p.Manifest.ID] = cancel
 	post := a.asyncPost()
-	settle := func() {
-		for _, sp := range snapshots {
-			settleSyncedFolder(stateDir, sp.ID, sp.Root)
-		}
+	invoke := func() (*plugin.Response, error) {
+		defer cancel()
+		defer settleSyncedFolders(stateDir, snapshots)()
+		return inst.Invoke(ctx, req)
 	}
 	if a.pluginsUI.sync || post == nil {
-		settle()
-		resp, err := inst.Invoke(ctx, req)
-		cancel()
+		resp, err := invoke()
 		finish(resp, err)
 		return
 	}
 	go func() {
-		defer cancel()
-		settle()
-		resp, err := inst.Invoke(ctx, req)
+		resp, err := invoke()
 		post(func() { finish(resp, err) })
 	}()
 }

@@ -374,6 +374,48 @@ func TestSyncOfAFolderOnAnotherDisk(t *testing.T) {
 			t.Errorf("the cloud has %q, asked about %q", d.cloud["计划.md"], d.asked)
 		}
 	})
+	t.Run("no mark in a space that is not synced", func(t *testing.T) {
+		d, root, _, _ := demo(t)
+		shared := t.TempDir()
+		d.a.state.Add("Shared", shared)
+		d.a.runPluginCommand(d.p, "test-connection", nil, true)
+		d.tt.Frame()
+		d.sync()
+		if entries, err := os.ReadDir(shared); err != nil || len(entries) > 0 {
+			t.Errorf("the other folder has %v, %v", entries, err)
+		}
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(folderMark))); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Run("no mark before the first sync is done", func(t *testing.T) {
+		diskFolderID = func(string) string { return other }
+		t.Cleanup(func() { diskFolderID = fsutil.FolderID })
+		d := newMirrorDemo(t)
+		root := d.a.state.ActiveSpace().Root
+		d.p = registerTestPlugin(d.a, d.p.Manifest, func(context.Context, plugin.Request) (*plugin.Response, error) {
+			return &plugin.Response{Status: "同步失败"}, nil
+		})
+		d.sync()
+		if _, err := os.Stat(filepath.Join(root, ".arcmd")); !os.IsNotExist(err) {
+			t.Errorf("a sync that failed wrote into the folder: %v", err)
+		}
+	})
+	t.Run("the folder is moved before a version noted it", func(t *testing.T) {
+		d, root, files, _ := demo(t)
+		id := d.a.state.ActiveSpace().ID
+		d.must(os.Remove(syncedFolderFile(d.a.cloudSyncStateDir(), id)))
+		to := filepath.Join(t.TempDir(), "moved")
+		d.must(os.Rename(root, to))
+		if !d.a.applySpaceFolderRelocation(id, to) {
+			t.Fatalf("setup: %q", d.a.notices)
+		}
+		d.sync()
+		d.has(files)
+		if isDir(root) {
+			t.Error("the folder that was moved away is there again")
+		}
+	})
 	t.Run("no mark where the disk tells", func(t *testing.T) {
 		d := newMirrorDemo(t)
 		root, _ := d.synced()
