@@ -2,6 +2,7 @@ package editor
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"strings"
 	"testing"
 
@@ -1271,5 +1272,87 @@ func TestFootnoteWithoutText(t *testing.T) {
 		if got := ExportMarkdown(ImportMarkdown(source)); strings.TrimSpace(got) != strings.TrimSpace(source) {
 			t.Errorf("%q is written as %q", source, got)
 		}
+	}
+}
+
+// typeAt types text ahead of the first mark in the document.
+func typeAt(t *testing.T, e *document.Engine, mark, text string) {
+	t.Helper()
+	for _, l := range e.Doc.Leaves() {
+		if at := strings.Index(l.Block.Text(), mark); at >= 0 {
+			at = l.Start + document.Len(l.Block.Text()[:at])
+			e.Replace(at, at, text)
+			return
+		}
+	}
+	t.Fatalf("no %q in the document", mark)
+}
+
+// Typing in one paragraph leaves every other character of the file alone, also
+// the spaces that a list or a code block begins with.
+func TestIndentedBlocksStayWhenAnotherIsEdited(t *testing.T) {
+	parts := []string{
+		"  - one\n  - two\n    - three", "  1. one\n  2. two", " * one\n\n   more\n * two", "    go build ./...\n\n      go test ./...",
+		"\tgo build\n\tgo test", "  ```go\n  a\n    b\n  ```", "   words", "  > one\n  > two", "  | a | b |\n  |---|---|\n  | 1 | 2 |",
+		"  ## Head", "  <div>\n    raw\n  </div>", "- one\n- two", "10. one\n11. two", "> one", "Words.", "```\ncode\n```", "***",
+	}
+	r := rand.New(rand.NewPCG(7, 13))
+	for range 3000 {
+		var page []string
+		for range r.IntN(3) {
+			page = append(page, parts[r.IntN(len(parts))], "And.")
+		}
+		page = append(page, "The text.")
+		for range r.IntN(3) {
+			page = append(page, parts[r.IntN(len(parts))], "Then.")
+		}
+		source := strings.Join(page, "\n\n") + "\n"
+		if r.IntN(4) == 0 {
+			source = "---\ntitle: x\n---\n\n" + source
+		}
+		e := document.NewEngine(ImportMarkdown(source))
+		typeAt(t, e, "The text.", "Typed. ")
+		if got, want := ExportMarkdown(e.Doc), strings.Replace(source, "The text.", "Typed. The text.", 1); got != want {
+			t.Fatalf("got  %q\nwant %q", got, want)
+		}
+	}
+}
+
+// What is indented can come to be below a list or a footnote. It stays a block
+// of its own, and does not become a part of that.
+func TestIndentedBlockBelowAList(t *testing.T) {
+	for _, tc := range []struct{ source, want string }{
+		{"- a\n\nGone.\n\n  1. b\n  2. c\n     - d\n", "- a\n1. b\n2. c\n   - d\n"},
+		{"- a\n  - b\n\nGone.\n\n  para\n  more\n", "- a\n  - b\n\npara\n  more\n"},
+		{"10. a\n\nGone.\n\n  * b\n  * c\n", "10. a\n  * b\n  * c\n"},
+		{"- a\n\nGone.\n\n    code\n      more\n", "- a\n\n```\ncode\n  more\n```\n"},
+		{"- a\n\nGone.\n\n  ```\n  code\n    more\n  ```\n", "- a\n\n```\ncode\n  more\n```\n"},
+		{"[^n]: note\n\nGone.\n\n    code\n\nSee[^n]\n", "[^n]: note\n\n```\ncode\n```\n\nSee[^n]\n"},
+		{"Words.\n\nGone.\n\n    code\n", "Words.\n\n    code\n"},
+		{"Gone.\n\n  - a\n  - b\n", "  - a\n  - b\n"},
+		{"Gone.\n\n\n\n  - a\n\n\n\n  - b\n    - c\n", "\n\n  - a\n\n\n\n  - b\n    - c\n"},
+	} {
+		e := document.NewEngine(ImportMarkdown(tc.source))
+		for _, b := range e.Doc.Blocks {
+			if b.Text() == "Gone." {
+				e.DeleteBlock(b.ID)
+				break
+			}
+		}
+		got := ExportMarkdown(e.Doc)
+		if got != tc.want {
+			t.Errorf("%q\ngot  %q\nwant %q", tc.source, got, tc.want)
+		}
+		if !sameDocumentSemantics(ImportMarkdown(got), e.Doc) {
+			t.Errorf("%q is read as something else", got)
+		}
+	}
+	// The same where the block is moved there.
+	e := document.NewEngine(ImportMarkdown("  1. b\n  2. c\n\nWords.\n\n- a\n"))
+	for range 2 {
+		e.MoveBlock(e.Doc.Blocks[0].ID, len(e.Doc.Blocks))
+	}
+	if got := ExportMarkdown(e.Doc); !sameDocumentSemantics(ImportMarkdown(got), e.Doc) {
+		t.Errorf("%q is read as something else", got)
 	}
 }

@@ -23,9 +23,10 @@ import (
 
 type importedChunk struct {
 	from, to    int
-	start       int // in the body, where raw begins
+	start       int    // in the body, where raw begins
+	indent      string // ahead of raw on its first line
 	raw         string
-	sepBefore   string
+	sepBefore   string // without indent
 	isEmptyPara bool
 }
 
@@ -817,6 +818,10 @@ func buildStructuredBlocks(blocks []*document.Block, spans []rawSpan, text strin
 			raw := strings.TrimRight(text[s:e], "\r\n")
 			if raw != "" {
 				var sepBefore string
+				indent := text[len(strings.TrimRight(text[:s], " \t")):s]
+				if before := text[:s-len(indent)]; before != "" && !strings.HasSuffix(before, "\n") {
+					indent = ""
+				}
 				if !sawFirstChunk {
 					sawFirstChunk = true
 					if len(outBlocks) == 0 && s > 0 {
@@ -856,7 +861,7 @@ func buildStructuredBlocks(blocks []*document.Block, spans []rawSpan, text strin
 								chunks = append(chunks, importedChunk{from: idx, to: idx + 1, isEmptyPara: true})
 							}
 						} else {
-							sepBefore = NormalizeLineEndings(gap, LineEndingLF)
+							sepBefore = NormalizeLineEndings(strings.TrimSuffix(gap, indent), LineEndingLF)
 						}
 					}
 				}
@@ -866,7 +871,7 @@ func buildStructuredBlocks(blocks []*document.Block, spans []rawSpan, text strin
 				if toIdx-fromIdx == 1 && isPlainEmptyParagraph(outBlocks[fromIdx]) {
 					outBlocks[fromIdx].RawSpacer = true
 				}
-				chunks = append(chunks, importedChunk{from: fromIdx, to: toIdx, start: s, raw: raw, sepBefore: sepBefore})
+				chunks = append(chunks, importedChunk{from: fromIdx, to: toIdx, start: s, indent: indent, raw: raw, sepBefore: sepBefore})
 				prevEnd = s + len(raw)
 				prevChunkEndOut = toIdx
 				i = j + 1
@@ -3540,10 +3545,11 @@ func exportWithSourceChunks(doc *document.Document, orig parsedMarkdown, buckets
 	numberedDelim := map[int]byte{}
 	listCols := map[int]int{}
 	lastMatchedChunk := -1
+	hang := 0 // see hangingIndent
 
 	for i := 0; i < len(blocks); {
 		plainEmpty := isPlainEmptyParagraph(blocks[i])
-		matched := -1
+		matched, matchedText := -1, ""
 		h := blockSemanticHash(blocks[i])
 		bucket := buckets[h]
 		start := cursors[h]
@@ -3619,7 +3625,15 @@ func exportWithSourceChunks(doc *document.Document, orig parsedMarkdown, buckets
 						break
 					}
 				}
-				matched = ci
+				text, ok := ch.indent+ch.raw, true
+				if hang > 0 { // unless it is below the same text as in the source
+					if above := items[len(items)-1]; above.chunkIdx < 0 || above.chunkIdx != ci-1 || above.text != orig.chunks[ci-1].indent+orig.chunks[ci-1].raw {
+						text, ok = ch.below(hang, blocks[i:i+spanLen])
+					}
+				}
+				if ok {
+					matched, matchedText = ci, text
+				}
 				break
 			}
 		}
@@ -3658,7 +3672,8 @@ func exportWithSourceChunks(doc *document.Document, orig parsedMarkdown, buckets
 					advanceListState(blocks[bi], numberedSeq, listCols, numberedDelim)
 				}
 			}
-			items = append(items, emittedItem{text: ch.raw, isList: isList, chunkIdx: matched})
+			items = append(items, emittedItem{text: matchedText, isList: isList, chunkIdx: matched})
+			hang = hangingIndent(hang, blocks[i], matchedText)
 			i += spanLen
 			continue
 		}
@@ -3672,6 +3687,7 @@ func exportWithSourceChunks(doc *document.Document, orig parsedMarkdown, buckets
 		}
 		text, consumed, isList := renderSingleMarkdownItem(blocks, i, numberedSeq, listCols, numberedDelim)
 		items = append(items, emittedItem{text: text, isList: isList, chunkIdx: -1})
+		hang = hangingIndent(hang, blocks[i], text)
 		i += consumed
 	}
 
@@ -3730,6 +3746,49 @@ func exportWithSourceChunks(doc *document.Document, orig parsedMarkdown, buckets
 	}
 	body.WriteString(last)
 	return formatExportedMarkdown(fm, body.String(), trailingBlank, trailingEmpty, 0)
+}
+
+// below is the Markdown of the chunk, which stands for blocks, below what hang
+// is of. When its own indentation would make it a part of that, it goes
+// without, unless it is something else then, as code is.
+func (ch *importedChunk) below(hang int, blocks []*document.Block) (string, bool) {
+	if len(strings.ReplaceAll(ch.indent, "\t", "    ")) < hang {
+		return ch.indent + ch.raw, true
+	}
+	if b := blocks[0]; !isMarkdownListKind(b.Kind) && b.MapList == nil && b.Kind != "code" {
+		return ch.raw, true
+	}
+	text := strings.ReplaceAll(ch.raw, "\n"+ch.indent, "\n")
+	return text, sameBlockSliceSemantics(ImportMarkdown(text).Blocks, blocks)
+}
+
+// hangingIndent is how far a line below text, which is the Markdown of b, has
+// to be indented to belong to the list or the footnote that is there, and 0
+// where none is. above is the same for what is above text.
+func hangingIndent(above int, b *document.Block, text string) int {
+	if b.Kind == "footnote" {
+		return 4
+	}
+	if !isMarkdownListKind(b.Kind) && b.ListNesting() == 0 && b.MapList == nil || strings.HasPrefix(text, "<") {
+		return 0
+	}
+	for line := range strings.SplitSeq(text, "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		item := listItemStart.FindStringSubmatchIndex(line)
+		if item == nil || above > 0 && item[3] >= above {
+			continue
+		}
+		above = len(line)
+		if n := strings.IndexAny(line[item[3]:], " \t"); n >= 0 {
+			above = item[3] + n
+		}
+		if text := item[6]; text > above && text <= above+4 {
+			above = text
+		} else {
+			above++
+		}
+	}
+	return above
 }
 
 // MarkdownPart is the Markdown of one top-level block, a toggle's with the
