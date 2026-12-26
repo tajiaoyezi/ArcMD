@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -335,6 +336,136 @@ func TestKeepIDs(t *testing.T) {
 		if n := len(got); len(slices.Compact(got)) != n {
 			t.Fatalf("%q has an ID twice", parts)
 		}
+	}
+}
+
+// Blocks move, change, go and come in any number. Every ID is there once, or
+// the document could not be saved, and what did not change has the ID that it
+// had, also where it is a cell, or in a column or a quote.
+func TestKeepIDsOfBlocksThatMove(t *testing.T) {
+	r := rand.New(rand.NewPCG(5, 11))
+	long := strings.Repeat("The start of these paragraphs is the same. ", 3)
+	kinds := []string{
+		"%s", "%s", long + "%s", "## %s", "- %s", "1. %s", "- %s\n  - in %[1]s", "```\n%s\n```",
+		"| %s | b %[1]s |\n| --- | --- |\n| c %[1]s | d %[1]s |\n| e %[1]s | f %[1]s |",
+		"> %s\n>\n> - q %[1]s\n> - r %[1]s",
+		"<div class=\"arcmd-columns\" data-widths=\"50,50\">\n\n<div class=\"arcmd-column\">\n\n%s\n\n- g %[1]s\n\n</div>\n\n<div class=\"arcmd-column\">\n\nh %[1]s\n\n</div>\n\n</div>",
+	}
+	made := 0
+	part := func() string {
+		made++
+		if r.IntN(8) == 0 {
+			return "---"
+		}
+		return fmt.Sprintf(kinds[r.IntN(len(kinds))], fmt.Sprint("No", made))
+	}
+	page := func(parts []string) *model.Document {
+		return editor.ImportMarkdown("# Page\n\n" + strings.Join(parts, "\n\n") + "\n")
+	}
+	// ids has those of every block with a text, by its kind and that.
+	ids := func(doc *model.Document) map[string]string {
+		out := map[string]string{}
+		var walk func([]*model.Block)
+		walk = func(blocks []*model.Block) {
+			for _, b := range blocks {
+				if text := b.Text(); text != "" {
+					if out[b.Kind+" "+text] != "" {
+						t.Fatalf("%q is there twice", text)
+					}
+					out[b.Kind+" "+text] = b.ID
+				}
+				walk(b.Children)
+			}
+		}
+		walk(doc.Blocks)
+		return out
+	}
+	for range 3000 {
+		parts := []string{part()}
+		for range 2 + r.IntN(10) {
+			parts = append(parts, part())
+		}
+		was := page(parts)
+		stay := slices.Clone(parts)
+		for range 1 + r.IntN(6) {
+			switch at := r.IntN(len(parts)); r.IntN(4) {
+			case 0: // move
+				p := parts[at]
+				parts = slices.Delete(parts, at, at+1)
+				parts = slices.Insert(parts, r.IntN(len(parts)+1), p)
+			case 1:
+				parts[at] = part()
+			case 2:
+				if len(parts) > 1 {
+					parts = slices.Delete(parts, at, at+1)
+				}
+			case 3:
+				parts = slices.Insert(parts, at, part())
+			}
+		}
+		next := page(parts)
+		keepIDs(next.Blocks, was.Blocks)
+		if err := next.Validate(); err != nil {
+			t.Fatalf("%q\nafter %q: %v", parts, stay, err)
+		}
+		stay = slices.DeleteFunc(stay, func(p string) bool { return p == "---" || !slices.Contains(parts, p) })
+		if len(stay) == 0 {
+			continue
+		}
+		had, has := ids(was), ids(next)
+		for key := range ids(page(stay)) {
+			if had[key] == "" || has[key] != had[key] {
+				t.Fatalf("%q\nafter %q: %q has another ID", parts, stay, key)
+			}
+		}
+	}
+}
+
+// Where two blocks had the same ID, what the user wrote next was not saved.
+func TestSavedAfterParagraphsMove(t *testing.T) {
+	const (
+		was  = "P0\n\nP1\n\nP2\n\nP3\n\nP4\n"
+		next = "P0\n\nN1\n\nN2\n\nP3\n\nP1\n\nN3\n\nN4\n\nP4\n"
+	)
+	for _, way := range []string{"source", "version", "program", "merge"} {
+		t.Run(way, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			sp := a.state.ActiveSpace()
+			writePage(t, a, "Move.md", was)
+			if way == "version" {
+				if err := history.Record(a.historyRoot(sp), "Move.md", next, time.Now().Add(-time.Hour), true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a.open("Move.md")
+			tt.Frame()
+			switch way {
+			case "source":
+				a.toggleSource()
+				tt.Frame()
+				a.doc.preview = next
+				a.toggleSource()
+			case "version":
+				a.openVersions()
+				a.selectVersion(0)
+				a.restoreVersion()
+			case "program":
+				if err := a.commitMarkdownForControl(sp, "Move.md", next); err != nil {
+					t.Error(err)
+				}
+			case "merge":
+				if err := a.doc.saveMerged(next); err != nil {
+					t.Error(err)
+				}
+			}
+			saveSettle(tt)
+			a.doc.ed.SetSelection(0, 0)
+			a.doc.ed.ReplaceText(nil, "New ")
+			saveSettle(tt)
+			if text, _ := vault.Read(sp.Root, "Move.md"); text != "New "+next || a.doc.saveErr != nil {
+				t.Errorf("the file has %q, %v", text, a.doc.saveErr)
+			}
+		})
 	}
 }
 
