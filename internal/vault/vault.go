@@ -256,6 +256,22 @@ func RecordsDir(rel string) string {
 	return rel[:len(rel)-len(ExtDatabase)]
 }
 
+// recordsWait reports whether a new database at rel would begin with records:
+// a deleted one leaves the folder with its records behind, for when it is
+// restored.
+func recordsWait(root, rel string) bool {
+	dir := RecordsDir(rel)
+	if dir == "" {
+		return false
+	}
+	full, err := Resolve(root, dir)
+	if err != nil {
+		return false
+	}
+	entries, _ := os.ReadDir(full)
+	return len(entries) > 0
+}
+
 // IsPDF reports whether name is a PDF document.
 func IsPDF(name string) bool {
 	base := path.Base(filepath.ToSlash(name))
@@ -516,6 +532,7 @@ func listDocs(root string, wantStat bool) ([]DocStat, error) {
 }
 
 // CreateFile atomically chooses an unused document name and writes its content.
+// The name of a database is unused when there are no records under it either.
 func CreateFile(root, dir, title, extension, text string) (string, error) {
 	if extension != ".arcmd" && extension != ".md" && extension != ExtWhiteboardRaw && extension != ExtWhiteboard && extension != ExtDatabase {
 		return "", errors.New("vault: unsupported document extension")
@@ -533,6 +550,9 @@ func CreateFile(root, dir, title, extension, text string) (string, error) {
 		full, err := Resolve(root, rel)
 		if err != nil {
 			return "", err
+		}
+		if recordsWait(root, rel) {
+			continue
 		}
 		err = fsutil.CreateFileAtomic(full, []byte(text), 0o644)
 		if errors.Is(err, fs.ErrExist) {

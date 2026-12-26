@@ -54,6 +54,17 @@ func (a *App) copyEntries(sp *space.Space, rels []string) {
 	a.notify("已复制 %d 个项目", len(items))
 }
 
+// databaseFirst orders files so that databases are copied before folders.
+func databaseFirst(a, b string) int {
+	switch {
+	case vault.IsDatabase(a) == vault.IsDatabase(b):
+		return 0
+	case vault.IsDatabase(a):
+		return -1
+	}
+	return 1
+}
+
 // entryDisplayName formats a document or folder path for toast notices.
 func entryDisplayName(rel string) string {
 	if vault.IsDocument(rel) {
@@ -105,6 +116,8 @@ func (a *App) pasteInto(dst *space.Space, dir, afterRel string) {
 	if len(items) == 0 {
 		return
 	}
+	// The folder of its records gets the number that the database gets.
+	slices.SortStableFunc(items, func(a, b place) int { return databaseFirst(a.rel, b.rel) })
 
 	var beforeNames []string
 	insertAfter := -1

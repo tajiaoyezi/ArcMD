@@ -156,6 +156,11 @@ func copyFileUnique(src, root, dir, base string) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		// Under its own name a database may find its records there, under a
+		// number only those of another one.
+		if i > 1 && recordsWait(root, dest) {
+			continue
+		}
 		err = copyFileExclusive(src, dst)
 		if errors.Is(err, fs.ErrExist) {
 			continue
