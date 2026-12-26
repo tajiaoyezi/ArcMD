@@ -113,16 +113,20 @@ func TestPortableStyleSecuritySymlinkReadOnlyAndPathSwitchReload(t *testing.T) {
 	}
 	targetFile := filepath.Join(t.TempDir(), "evil-style.json")
 	writeWithFixedMtime(targetFile, `{"light":{"paper":"#FFE4E6"}}`, 0o644)
-	if err := os.Symlink(targetFile, portablePath); err == nil {
-		if got := a.styleConfigPath(); got != userPath {
-			t.Fatalf("symlink portable style.json was accepted: %q; want %q", got, userPath)
+	// Without the privilege to create symlinks the portable file is only gone, which must fall back the same way.
+	symlinkErr := os.Symlink(targetFile, portablePath)
+	if got := a.styleConfigPath(); got != userPath {
+		t.Fatalf("symlink portable style.json was accepted: %q; want %q", got, userPath)
+	}
+	tt.Advance(styleConfigPollInterval + 50*time.Millisecond)
+	tt.Frame()
+	if got := a.documentTheme(false).Background; got != style.Hex("#FAF8F5") {
+		t.Fatalf("after portable file was replaced, paper = %+v; want #FAF8F5", got)
+	}
+	if symlinkErr == nil {
+		if err := os.Remove(portablePath); err != nil {
+			t.Fatal(err)
 		}
-		tt.Advance(styleConfigPollInterval + 50*time.Millisecond)
-		tt.Frame()
-		if got := a.documentTheme(false).Background; got != style.Hex("#FAF8F5") {
-			t.Fatalf("after symlink rejection, paper = %+v; want #FAF8F5", got)
-		}
-		_ = os.Remove(portablePath)
 	}
 
 	// 3. Switching to a malformed portable file clears cross-file stale active config.

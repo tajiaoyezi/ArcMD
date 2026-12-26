@@ -1,10 +1,13 @@
 package app
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/Ciao1019/ArcMD/internal/vault"
@@ -279,22 +282,37 @@ func TestAttachmentsFolderResolvesSymbolicLinks(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(sp.Root, "真实目录"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(sp.Root, "真实目录"), filepath.Join(sp.Root, "链接")); err != nil {
-		t.Fatal(err)
-	}
-	a.setAttachmentsFolder(sp, filepath.Join(sp.Root, "链接"))
-	if sp.AttachmentsDir != "真实目录" {
-		t.Fatalf("the symlink was not resolved: %q", sp.AttachmentsDir)
-	}
-	if saved, err := a.store.Load(); err != nil || saved.Get(sp.ID).AttachmentsDir != "真实目录" {
-		t.Fatalf("the resolved folder was not saved: %+v, %v", saved, err)
-	}
+	t.Run("symlink", func(t *testing.T) {
+		symlinkOrSkip(t, filepath.Join(sp.Root, "真实目录"), filepath.Join(sp.Root, "链接"))
+		a.setAttachmentsFolder(sp, filepath.Join(sp.Root, "链接"))
+		if sp.AttachmentsDir != "真实目录" {
+			t.Fatalf("the symlink was not resolved: %q", sp.AttachmentsDir)
+		}
+		if saved, err := a.store.Load(); err != nil || saved.Get(sp.ID).AttachmentsDir != "真实目录" {
+			t.Fatalf("the resolved folder was not saved: %+v, %v", saved, err)
+		}
+	})
 	nm := filepath.Join(sp.Root, "node_modules", "pkg")
 	if err := os.MkdirAll(nm, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	before := sp.AttachmentsDir
 	a.setAttachmentsFolder(sp, nm)
-	if sp.AttachmentsDir != "真实目录" {
+	if sp.AttachmentsDir != before {
 		t.Fatalf("node_modules was accepted: %q", sp.AttachmentsDir)
+	}
+}
+
+// symlinkOrSkip creates link pointing at target. It skips the test when Windows
+// denies this user the privilege to create symlinks; any other error fails it.
+func symlinkOrSkip(t *testing.T, target, link string) {
+	t.Helper()
+	const errorPrivilegeNotHeld = syscall.Errno(1314)
+	err := os.Symlink(target, link)
+	if runtime.GOOS == "windows" && errors.Is(err, errorPrivilegeNotHeld) {
+		t.Skipf("symlinks need a privilege this user does not hold: %v", err)
+	}
+	if err != nil {
+		t.Fatal(err)
 	}
 }

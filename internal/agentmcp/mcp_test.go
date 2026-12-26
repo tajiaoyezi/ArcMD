@@ -5,11 +5,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -195,19 +198,19 @@ func TestResolveBinaryCommandPrefersPATHWhenMatching(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(linkBin), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(realBin, linkBin); err != nil {
-		t.Fatal(err)
-	}
+	t.Run("symlink on PATH", func(t *testing.T) {
+		symlinkOrSkip(t, realBin, linkBin)
 
-	got := resolveBinaryCommand(realBin, func(name string) (string, error) {
-		if name != "arcmd" {
-			t.Fatalf("unexpected LookPath arg %q", name)
+		got := resolveBinaryCommand(realBin, func(name string) (string, error) {
+			if name != "arcmd" {
+				t.Fatalf("unexpected LookPath arg %q", name)
+			}
+			return linkBin, nil
+		}, filepath.EvalSymlinks)
+		if got != "arcmd" {
+			t.Fatalf("expected PATH symlink match to return %q, got %q", "arcmd", got)
 		}
-		return linkBin, nil
-	}, filepath.EvalSymlinks)
-	if got != "arcmd" {
-		t.Fatalf("expected PATH symlink match to return %q, got %q", "arcmd", got)
-	}
+	})
 
 	gotDiff := resolveBinaryCommand(realBin, func(string) (string, error) {
 		return otherBin, nil
@@ -455,5 +458,19 @@ func TestAggregatedMCPToolsDispatchAllOps(t *testing.T) {
 		if !strings.Contains(line, `"isError":true`) {
 			t.Fatalf("expected isError:true for invalid op, got: %s", line)
 		}
+	}
+}
+
+// symlinkOrSkip creates link pointing at target. It skips the test when Windows
+// denies this user the privilege to create symlinks; any other error fails it.
+func symlinkOrSkip(t *testing.T, target, link string) {
+	t.Helper()
+	const errorPrivilegeNotHeld = syscall.Errno(1314)
+	err := os.Symlink(target, link)
+	if runtime.GOOS == "windows" && errors.Is(err, errorPrivilegeNotHeld) {
+		t.Skipf("symlinks need a privilege this user does not hold: %v", err)
+	}
+	if err != nil {
+		t.Fatal(err)
 	}
 }

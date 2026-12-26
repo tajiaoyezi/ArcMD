@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"syscall"
 	"testing"
 
 	"github.com/Ciao1019/ArcMD/internal/i18n"
@@ -124,9 +126,7 @@ func TestDetectLinuxDisableReason(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(exe, bin); err != nil {
-			t.Fatal(err)
-		}
+		symlinkOrSkip(t, exe, bin)
 		writeFile(t, filepath.Join(share, "applications", "arcmd.desktop"), "[Desktop Entry]\nExec="+bin+" %U\n", 0o644)
 
 		got := detectLinuxDisableReason(bin, []string{share}, nil)
@@ -145,9 +145,7 @@ func TestDetectLinuxDisableReason(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(exe, bin); err != nil {
-			t.Fatal(err)
-		}
+		symlinkOrSkip(t, exe, bin)
 		writeFile(t, filepath.Join(share, "applications", "arcmd.desktop"), "[Desktop Entry]\nExec=arcmd %U\n", 0o644)
 
 		lookPath := func(cmd string) (string, error) {
@@ -269,5 +267,19 @@ func TestDisableReasonMessages(t *testing.T) {
 	}
 	if got := DisableLayoutMismatch.SettingsSummary(); got == "" || got == laySumZH {
 		t.Fatalf("missing English translation for layout-mismatch settings summary: %q", got)
+	}
+}
+
+// symlinkOrSkip creates link pointing at target. It skips the test when Windows
+// denies this user the privilege to create symlinks; any other error fails it.
+func symlinkOrSkip(t *testing.T, target, link string) {
+	t.Helper()
+	const errorPrivilegeNotHeld = syscall.Errno(1314)
+	err := os.Symlink(target, link)
+	if runtime.GOOS == "windows" && errors.Is(err, errorPrivilegeNotHeld) {
+		t.Skipf("symlinks need a privilege this user does not hold: %v", err)
+	}
+	if err != nil {
+		t.Fatal(err)
 	}
 }

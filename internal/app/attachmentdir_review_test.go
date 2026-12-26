@@ -172,9 +172,7 @@ func TestAttachmentReviewSymlinkRootAcceptsCanonicalFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	alias := filepath.Join(t.TempDir(), "space-link")
-	if err := os.Symlink(canonical, alias); err != nil {
-		t.Fatal(err)
-	}
+	symlinkOrSkip(t, canonical, alias)
 	sp.Root = alias
 	folder := filepath.Join(canonical, "附件")
 	if err := os.Mkdir(folder, 0o755); err != nil {
