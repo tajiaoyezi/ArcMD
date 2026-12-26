@@ -279,6 +279,73 @@ func TestSyncOfAFolderMadeAgain(t *testing.T) {
 	})
 }
 
+// FAT disks and those of other computers may give a folder another ID the next
+// day, and one that is away leaves a folder of this computer in its place.
+func TestSyncOfAFolderOnAnotherDisk(t *testing.T) {
+	demo := func(t *testing.T) (d *mirrorDemo, root string, files []string, disk func(id string)) {
+		id := "~1"
+		folderID = func(path string) string {
+			if fsutil.FolderID(path) == "" {
+				return ""
+			}
+			return id
+		}
+		t.Cleanup(func() { folderID = fsutil.FolderID })
+		d = newMirrorDemo(t)
+		root, files = d.synced()
+		return d, root, files, func(next string) { id = next }
+	}
+	without := func(files []string, rel string) []string {
+		return slices.DeleteFunc(slices.Clone(files), func(f string) bool { return f == rel })
+	}
+	t.Run("the next day", func(t *testing.T) {
+		d, root, files, disk := demo(t)
+		disk("~2")
+		d.must(os.Remove(filepath.Join(root, "计划.md")))
+		writeTestFile(t, filepath.Join(root, "Notes", "记录.md"), "# 记录\n\n第二版。\n")
+		d.sync()
+		d.has(without(files, "计划.md"))
+		if len(d.asked) > 0 || !strings.Contains(d.cloud["Notes/记录.md"], "第二版") {
+			t.Errorf("asked about %q, the cloud has %q", d.asked, d.cloud["Notes/记录.md"])
+		}
+	})
+	t.Run("every file has another name", func(t *testing.T) {
+		d, root, files, _ := demo(t)
+		var names []string
+		for _, rel := range files {
+			names = append(names, strings.TrimSuffix(rel, ".md")+" 2.md")
+			d.must(os.Rename(filepath.Join(root, filepath.FromSlash(rel)), filepath.Join(root, filepath.FromSlash(names[len(names)-1]))))
+		}
+		d.sync()
+		slices.Sort(names)
+		d.has(names)
+	})
+	for _, then := range []string{"5", "~2"} { // a folder of this computer, and one made anew on the disk
+		t.Run("away, and there is "+then, func(t *testing.T) {
+			d, root, files, disk := demo(t)
+			d.must(os.Rename(root, filepath.Join(t.TempDir(), "disk")))
+			writeTestFile(t, filepath.Join(root, "未命名.md"), "# 新文档\n")
+			disk(then)
+			d.sync()
+			d.has(files)
+			if d.failed == nil {
+				t.Error("it does not tell that the files are missing")
+			}
+		})
+	}
+	t.Run("away, and the open document is saved", func(t *testing.T) {
+		d, root, files, disk := demo(t)
+		d.must(os.Rename(root, filepath.Join(t.TempDir(), "disk")))
+		writeTestFile(t, filepath.Join(root, "计划.md"), "# 计划\n\n第二版。\n")
+		disk("5")
+		d.sync()
+		d.has(files)
+		if got := filesUnder(t, root); !slices.Equal(got, files) {
+			t.Errorf("the folder has %q, want %q", got, files)
+		}
+	})
+}
+
 // Whoever deletes all files of a space deletes them in the cloud too.
 func TestSyncOfAnEmptiedFolder(t *testing.T) {
 	d := newMirrorDemo(t)

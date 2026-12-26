@@ -34,9 +34,12 @@ func readSyncedFolder(stateDir, spaceID string) (f syncedFolder) {
 	return f
 }
 
+// folderID is fsutil.FolderID, or the disks of a test.
+var folderID = fsutil.FolderID
+
 // syncsFolder notes that the space is synced in the folder root.
 func syncsFolder(stateDir, spaceID, root string) {
-	now := syncedFolder{root, fsutil.FolderID(root)}
+	now := syncedFolder{root, folderID(root)}
 	if now == readSyncedFolder(stateDir, spaceID) || os.MkdirAll(stateDir, 0o700) != nil {
 		return
 	}
@@ -49,8 +52,8 @@ func syncsFolder(stateDir, spaceID, root string) {
 // last synced. That one may have moved to root.
 func folderReplaced(stateDir, spaceID, root string) bool {
 	last := readSyncedFolder(stateDir, spaceID)
-	if id := fsutil.FolderID(root); id != "" && last.ID != "" {
-		return id != last.ID
+	if same, known := fsutil.SameFolder(last.ID, folderID(root)); known {
+		return !same
 	}
 	return last.Root != "" && last.Root != root
 }
@@ -63,7 +66,7 @@ func filesLastSynced(stateDir, spaceID, root string) (map[string]bool, error) {
 	if !ok {
 		return nil, nil
 	}
-	was, is := readSyncedFolder(stateDir, spaceID), fsutil.FolderID(root)
+	was, is := readSyncedFolder(stateDir, spaceID), folderID(root)
 	replaced := folderReplaced(stateDir, spaceID, root)
 	if replaced && was.Root != root { // the user chose it
 		return nil, nil
@@ -72,7 +75,7 @@ func filesLastSynced(stateDir, spaceID, root string) (map[string]bool, error) {
 	for rel := range last.Files {
 		files[rel] = true
 	}
-	if len(files) == 0 || is == was.ID && is != "" {
+	if same, _ := fsutil.SameFolder(was.ID, is); same || len(files) == 0 {
 		return files, nil
 	}
 	entries, err := os.ReadDir(root)
@@ -88,7 +91,7 @@ func filesLastSynced(stateDir, spaceID, root string) (map[string]bool, error) {
 		}
 		return files, nil
 	}
-	if !replaced { // it may be the same: the user may have renamed or deleted them all
+	if was.ID == "" || is == "" { // it may be the same: the user may have renamed or deleted them all
 		for _, e := range entries {
 			if !strings.HasPrefix(e.Name(), ".") {
 				return files, nil
