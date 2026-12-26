@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -870,4 +871,227 @@ func TestAgentChangesATwoWayRelation(t *testing.T) {
 	}
 	run(`{"path":"Tasks.db.md","op":"add","title":"c","fields":{"Goals":["Goals/g"]}}`, "Tasks/a Tasks/c", "")
 	run(`{"path":"Tasks.db.md","op":"delete","record":"Tasks/a.md"}`, "Tasks/c", "")
+}
+
+// goalRows keeps the goals of twoWaySpace in the file of their database, where
+// they have the titles. The first has the task a.
+func goalRows(titles ...string) func(tasks, goals *database.Database) {
+	return func(_, goals *database.Database) {
+		goals.Source.Type = database.SourceInline
+		for i, title := range titles {
+			goals.InlineRows = append(goals.InlineRows, &database.Record{ID: goalID(i + 1), Title: title})
+		}
+		goals.InlineRows[0].Props = map[string]database.Value{"p_back": database.ListValue("Tasks/a")}
+	}
+}
+
+func goalID(n int) string { return strings.Repeat("0", 23) + strconv.Itoa(n) }
+
+// retitle gives a row of the database shown another title, as its view does.
+func retitle(t *testing.T, a *App, tt *ui.Tester, id, title string) {
+	t.Helper()
+	st := a.doc.dbView.Store
+	affected, err := st.SetCell(id, st.Database().TitleProperty().ID, database.TextValue(title))
+	changed(t, a, tt, affected, err)
+}
+
+// Links to a row follow when it gets another title, in records and views of
+// other databases, open or not, and back when that is undone. Those that are
+// locked stay as they are, as does what is called like the row.
+func TestLinksFollowARenamedRow(t *testing.T) {
+	for _, name := range []string{"closed", "open", "rows", "record open", "locked record", "locked database"} {
+		t.Run(name, func(t *testing.T) {
+			goal := database.ListValue("g")
+			a, tt := twoWaySpace(t, func(tasks, goals *database.Database) {
+				goalRows("g", "h")(tasks, goals)
+				tasks.Properties = append(tasks.Properties, database.Property{ID: "p_team", Key: "team", Name: "Team", Type: database.PropRelation, Relation: &database.RelationConfig{TargetDB: "Teams.db.md"}})
+				view := &tasks.Views[0]
+				view.Filter = &database.FilterGroup{Conjunction: "or", Rules: []database.FilterRule{
+					{PropertyID: "p_rel", Op: database.OpContains, Value: goal.Clone()}, {PropertyID: "p_team", Op: database.OpContains, Value: goal.Clone()}}}
+				if name == "rows" {
+					tasks.Source.Type = database.SourceInline
+					tasks.InlineRows = []*database.Record{{ID: "r1", Title: "A", Props: map[string]database.Value{"p_rel": goal.Clone(), "p_team": goal.Clone()}}}
+					goals.InlineRows[0].Props["p_back"] = database.ListValue("A")
+				}
+			}, map[string]string{
+				"Tasks/a.md":  "---\ngoals: # of the year\n  - \"[[g]]\"\nteam: \"[[g]]\"\n---\n\n# A\n\n[[g]]\n",
+				"Teams.db.md": encodedDatabase(t, "", relationDatabase("Teams", database.SourceConfig{Type: database.SourceFolder}, "")),
+			})
+			sp := a.state.ActiveSpace()
+			openAt(t, a, tt, "Goals.db.md")
+			goals := a.doc
+			if rel := map[string]string{"open": "Tasks.db.md", "record open": "Tasks/a.md"}[name]; rel != "" {
+				a.openSplit(sp, rel, false, false)
+				settle(tt)
+				a.activateDocument(goals)
+				settle(tt)
+			}
+			switch name {
+			case "locked record":
+				sp.SetReadOnly("Tasks/a.md", true)
+			case "locked database":
+				sp.SetReadOnly("Tasks.db.md", true)
+			}
+			before := spaceFiles(t, sp)
+			check := func(when, title string) {
+				t.Helper()
+				inRecord, inView := title, title
+				switch name {
+				case "locked record":
+					inRecord = "g"
+				case "locked database":
+					inView = "g"
+				}
+				if got := linksIn(t, a, "Tasks.db.md", "p_rel")["a"]; got != inRecord {
+					t.Errorf("%s: the task has the goal %q, not %q", when, got, inRecord)
+				}
+				if got := linksIn(t, a, "Tasks.db.md", "p_team")["a"]; got != "g" {
+					t.Errorf("%s: the task has the team %q", when, got)
+				}
+				rules := readDatabase(t, sp, "Tasks.db.md").Views[0].Filter.Rules
+				if got := rules[0].Value.List[0]; got != inView {
+					t.Errorf("%s: the filter has the goal %q, not %q", when, got, inView)
+				}
+				if got := rules[1].Value.List[0]; got != "g" {
+					t.Errorf("%s: the filter has the team %q", when, got)
+				}
+				if d := a.residentDocument(sp.ID, "Tasks.db.md"); name == "open" {
+					if got := d.dbView.Store.Records()[0].Props["p_rel"].List; d.conflict || len(got) != 1 || got[0] != title {
+						t.Errorf("%s: the open database has %q, conflict %v", when, got, d.conflict)
+					}
+				}
+			}
+			retitle(t, a, tt, goalID(1), "Read more")
+			check("renamed", "Read more")
+			if name == "closed" {
+				if text := spaceFiles(t, sp)["Tasks/a.md"]; text != strings.Replace(before["Tasks/a.md"], "[[g]]", "[[Read more]]", 1) {
+					t.Errorf("the task is\n%s", text)
+				}
+			}
+			undo(t, a, tt)
+			check("undone", "g")
+			redo(t, a, tt)
+			check("done again", "Read more")
+			if len(a.notices) > 0 {
+				t.Errorf("told %q", a.notices)
+			}
+		})
+	}
+}
+
+// What a step of the other database brings back has the title of now.
+func TestUndoOfALinkToARenamedRow(t *testing.T) {
+	a, tt := twoWaySpace(t, goalRows("g", "h"), map[string]string{"Tasks/a.md": "---\ngoals:\n  - \"[[g]]\"\n---\n\n# A\n"})
+	sp := a.state.ActiveSpace()
+	openAt(t, a, tt, "Goals.db.md")
+	goals := a.doc
+	a.openSplit(sp, "Tasks.db.md", false, false)
+	settle(tt)
+	tasks := a.doc
+	relate(t, a, tt, "Tasks/a.md", "p_rel", "h")
+	a.activateDocument(goals)
+	settle(tt)
+	retitle(t, a, tt, goalID(1), "Read more")
+	a.activateDocument(tasks)
+	settle(tt)
+	undo(t, a, tt)
+	if got := linksIn(t, a, "Tasks.db.md", "p_rel")["a"]; got != "Read more" {
+		t.Errorf("the task has the goal %q", got)
+	}
+	if got := linksIn(t, a, "Goals.db.md", "p_back"); got["read more"] != "Tasks/a" || got["h"] != "" {
+		t.Errorf("the goals have %q", got)
+	}
+}
+
+// A database that a page shows is renamed in as one in an editor.
+func TestLinksFollowARenamedRowOnAPage(t *testing.T) {
+	a, tt := twoWaySpace(t, goalRows("g"), map[string]string{
+		"Tasks/a.md": "---\ngoals:\n  - \"[[g]]\"\n---\n\n# A\n",
+		"Page.md":    "# Page\n" + databaseEmbed("Goals.db.md") + databaseEmbed("Tasks.db.md"),
+	})
+	openAt(t, a, tt, "Page.md")
+	st, opts, _, err := a.loadDatabaseFor(a.doc, "Goals.db.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		change func() ([]string, error)
+		want   string
+	}{
+		{func() ([]string, error) {
+			return st.SetCell(goalID(1), st.Database().TitleProperty().ID, database.TextValue("Read more"))
+		}, "Read more"},
+		{func() ([]string, error) { paths, _ := st.Undo(); return paths, nil }, "g"},
+	} {
+		affected, err := step.change()
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts.OnChanged(affected)
+		settle(tt)
+		if !a.flush() {
+			t.Fatal(a.notices)
+		}
+		if got := linksIn(t, a, "Goals.db.md", "p_back"); got[strings.ToLower(step.want)] != "Tasks/a" {
+			t.Errorf("the goals have %q", got)
+		}
+		if got := linksIn(t, a, "Tasks.db.md", "p_rel")["a"]; got != step.want {
+			t.Errorf("the task has the goal %q, not %q", got, step.want)
+		}
+		if now, _, _, err := a.loadDatabaseFor(a.doc, "Goals.db.md"); err != nil || now != st {
+			t.Errorf("the page shows another store, %v", err)
+		}
+	}
+	if len(a.notices) > 0 {
+		t.Errorf("told %q", a.notices)
+	}
+}
+
+// Of several rows with one title, as new ones have, a link leads to the one
+// that was picked, in both databases, and shows the title.
+func TestLinksToRowsOfOneTitle(t *testing.T) {
+	a, tt := twoWaySpace(t, func(tasks, goals *database.Database) {
+		goalRows("未命名记录", "未命名记录")(tasks, goals)
+		tasks.Views[0].Group = &database.GroupConfig{PropertyID: "p_rel"}
+	}, map[string]string{"Tasks/a.md": "---\ngoals:\n  - \"[[未命名记录]]\"\n---\n\n# A\n"})
+	sp := a.state.ActiveSpace()
+	check := func(when, first, second string, tasks map[string]string) {
+		t.Helper()
+		rows := readDatabase(t, sp, "Goals.db.md").InlineRows
+		for i, want := range []string{first, second} {
+			if got := strings.Join(rows[i].Props["p_back"].List, " "); got != want {
+				t.Errorf("%s: goal %d has the tasks %q, not %q", when, i+1, got, want)
+			}
+		}
+		got := linksIn(t, a, "Tasks.db.md", "p_rel")
+		for task, want := range tasks {
+			if got[task] != want {
+				t.Errorf("%s: the task %s has the goal %q, not %q", when, task, got[task], want)
+			}
+		}
+	}
+	openAt(t, a, tt, "Goals.db.md")
+	relate(t, a, tt, goalID(2), "p_back", "Tasks/b")
+	check("linked", "Tasks/a", "Tasks/b", map[string]string{"a": "未命名记录", "b": goalID(2)})
+
+	openAt(t, a, tt, "Tasks.db.md")
+	relate(t, a, tt, "Tasks/b.md", "p_rel")
+	check("unlinked", "Tasks/a", "", map[string]string{"a": "未命名记录", "b": ""})
+	relate(t, a, tt, "Tasks/b.md", "p_rel", goalID(2))
+	check("picked", "Tasks/a", "Tasks/b", nil)
+	if tt.HasText(goalID(2)) || !tt.HasText("未命名记录") {
+		t.Errorf("shown are %q", tt.Texts())
+	}
+
+	openAt(t, a, tt, "Goals.db.md")
+	retitle(t, a, tt, goalID(1), "Read")
+	check("first renamed", "Tasks/a", "Tasks/b", map[string]string{"a": "Read", "b": "未命名记录"})
+	undo(t, a, tt)
+	check("undone", "Tasks/a", "Tasks/b", map[string]string{"a": "未命名记录", "b": goalID(2)})
+	remove(t, a, tt, goalID(1))
+	if got := linksIn(t, a, "Tasks.db.md", "p_rel"); got["a"] != "" || got["b"] != "未命名记录" {
+		t.Errorf("first deleted: the tasks have the goals %q", got)
+	}
+	undo(t, a, tt)
+	check("back", "Tasks/a", "Tasks/b", map[string]string{"a": "未命名记录", "b": goalID(2)})
 }

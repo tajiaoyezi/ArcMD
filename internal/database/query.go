@@ -147,6 +147,14 @@ func (s *Store) Query(viewID string, opts QueryOptions) *QueryResult {
 	}
 
 	res := executeQuery(db, propMap, allRecords, view, rev, now, normSearch, opts)
+	if view != nil && view.Group != nil {
+		s.titleGroups(res.Groups, propMap[view.Group.PropertyID])
+		if view.Board != nil && view.Board.SubGroup != nil {
+			for _, g := range res.Groups {
+				s.titleGroups(g.SubGroups, propMap[view.Board.SubGroup.PropertyID])
+			}
+		}
+	}
 
 	if cacheable {
 		s.cacheMu.Lock()
@@ -161,6 +169,16 @@ func (s *Store) Query(viewID string, opts QueryOptions) *QueryResult {
 		s.cacheMu.Unlock()
 	}
 	return res
+}
+
+// titleGroups has the groups of the relation prop show the titles of rows that
+// they know by their IDs.
+func (s *Store) titleGroups(groups []RecordGroup, prop Property) {
+	for i := range groups {
+		if title := s.LinkTitle(prop, groups[i].Key); title != "" {
+			groups[i].Label = title
+		}
+	}
 }
 
 func executeQuery(

@@ -59,6 +59,7 @@ type Store struct {
 	settled           *Record                     // whose document the running operation does not change, so that it may be locked
 	entered           map[*Record]map[string]bool // the properties whose values are not in the documents yet
 	relinked          []relinkedCell              // the two-way relations that the running operation changed
+	renamed           []map[string]string         // what followRowsLocked found in the running operation
 	held              map[string][]*Record        // while several operations tell other databases together: what takers found
 	revision          uint64
 	revisionListeners map[uint64]func(uint64)
@@ -68,6 +69,7 @@ type Store struct {
 	history           *History
 	cacheMu           sync.RWMutex
 	queryCache        map[queryCacheKey]*QueryResult
+	rowTitles         map[string]map[string]string // of other databases, see LinkTitle
 }
 
 // Open reads the .db.md database file at dbRel under spaceRoot, parses its
@@ -286,6 +288,7 @@ func (s *Store) bumpRevisionLocked() {
 	s.revision++
 	s.cacheMu.Lock()
 	clear(s.queryCache)
+	clear(s.rowTitles)
 	s.cacheMu.Unlock()
 	for _, enqueue := range s.revisionListeners {
 		enqueue(s.revision)
@@ -683,7 +686,7 @@ func (s *Store) planCellsLocked(edits []CellEdit, syncRelations, fill bool) ([]c
 		if syncRelations && prop.Type == PropRelation && prop.Relation != nil && prop.Relation.SyncedPropID != "" {
 			addTargets, removeTargets := diffStringSets(oldVal.List, coerced.List)
 			if len(addTargets) > 0 || len(removeTargets) > 0 {
-				sourceRef := RecordLinkRef(rec)
+				sourceRef := LinkRef(s.records, rec)
 				if s.isSelfTargetLocked(prop.Relation.TargetDB) {
 					if syncedProp, hasSP := s.propMap[prop.Relation.SyncedPropID]; hasSP && isOtherSide(s.spaceRoot, s.dbRel, syncedProp, s.dbRel, prop.ID) && sourceRef != "" {
 						queueSelfDelta := func(targetRef string, add bool) {
@@ -747,6 +750,16 @@ func (s *Store) planCellsLocked(edits []CellEdit, syncRelations, fill bool) ([]c
 		}
 	}
 
+	// The links among the edits, new and former, are by the titles from before.
+	slices.SortStableFunc(deltas, func(a, b cellDelta) int {
+		switch {
+		case a.isTitle == b.isTitle:
+			return 0
+		case a.isTitle:
+			return 1
+		}
+		return -1
+	})
 	return deltas, nil
 }
 
@@ -769,7 +782,14 @@ func (s *Store) applyCellDeltasLocked(deltas []cellDelta, redo bool) []string {
 		}
 	}
 
+	var titles []rowTitle
 	for _, d := range iter {
+		if !d.isTitle {
+			s.followRowsLocked(titles)
+			titles = nil
+		} else if titles == nil {
+			titles = s.rowTitlesLocked()
+		}
 		rec := s.byID[s.history.now(d.recordID)]
 		if rec == nil {
 			continue
@@ -827,9 +847,10 @@ func (s *Store) applyCellDeltasLocked(deltas []cellDelta, redo bool) []string {
 			}
 		}
 	}
+	s.followRowsLocked(titles)
 	for i := range s.relinked {
 		if c := &s.relinked[i]; c.ref == "" {
-			c.ref = RecordLinkRef(c.rec)
+			c.ref = LinkRef(s.records, c.rec)
 		}
 	}
 	return paths
@@ -1066,19 +1087,27 @@ func (s *Store) DeleteRecord(recordID string) (backingPath string, err error) {
 		}
 		unlinked := s.unlinkLocked(rec)
 		removed := s.db.InlineRows[idx].Clone()
+		titles := s.rowTitlesLocked()
 		s.db.InlineRows = slices.Delete(s.db.InlineRows, idx, idx+1)
 		s.syncInlineIndexLocked()
+		s.followRowsLocked(titles)
 		s.history.push(historyStep{
 			label: "delete record",
 			undo: func(st *Store) []string {
 				pos := min(idx, len(st.db.InlineRows))
-				st.db.InlineRows = slices.Insert(st.db.InlineRows, pos, removed.Clone())
+				titles, back := st.rowTitlesLocked(), removed.Clone()
+				props := back.Props
+				back.Props = nil // its own links are right as they were
+				st.db.InlineRows = slices.Insert(st.db.InlineRows, pos, back)
 				st.syncInlineIndexLocked()
+				st.followRowsLocked(titles)
+				back.Props = props
 				st.applyCellDeltasLocked(unlinked, false)
 				return nil
 			},
 			redo: func(st *Store) []string {
 				st.applyCellDeltasLocked(unlinked, true)
+				titles := st.rowTitlesLocked()
 				if idx < len(st.db.InlineRows) && st.db.InlineRows[idx].ID == removed.ID {
 					st.db.InlineRows = slices.Delete(st.db.InlineRows, idx, idx+1)
 				} else {
@@ -1090,6 +1119,7 @@ func (s *Store) DeleteRecord(recordID string) (backingPath string, err error) {
 					}
 				}
 				st.syncInlineIndexLocked()
+				st.followRowsLocked(titles)
 				return nil
 			},
 		})
@@ -1219,6 +1249,7 @@ func (s *Store) InvalidateComputed() {
 	s.computedRev = 0
 	s.cacheMu.Lock()
 	clear(s.queryCache)
+	clear(s.rowTitles)
 	s.cacheMu.Unlock()
 }
 

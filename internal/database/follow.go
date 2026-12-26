@@ -11,7 +11,8 @@ import (
 // Moved is where files and folders of a space went. Titles holds the former
 // titles of databases among them that others may be related to by title, with
 // the paths of those databases now. Records holds what Store.Retitled says of
-// each database, by all that relations call it before the move.
+// each database, by all that relations call it before the move, or what leads
+// to its rows now by what did before.
 type Moved struct {
 	Moves   vault.Moves
 	Titles  map[string]string
@@ -67,7 +68,21 @@ func (m Moved) link(ref string, titles map[string]string) string {
 	if strings.LastIndex(ref, "[[") == 0 && strings.HasSuffix(ref, "]]") {
 		inner, link = ref[2:len(ref)-2], true
 	}
+	titled := func(title string) (string, bool) {
+		title = strings.TrimSpace(title)
+		to, ok := titles[title]
+		if !ok {
+			to, ok = titles[strings.ToLower(title)]
+		}
+		return to, ok
+	}
 	rest := ""
+	if to, ok := titled(inner); ok { // it may have any of the characters below
+		if link {
+			return "[[" + to + "]]"
+		}
+		return to
+	}
 	if link {
 		if i := strings.IndexAny(inner, "#|"); i >= 0 {
 			inner, rest = inner[:i], inner[i:]
@@ -77,7 +92,7 @@ func (m Moved) link(ref string, titles map[string]string) string {
 	to, ok := "", false
 	switch {
 	case !strings.Contains(clean, "/"):
-		to, ok = titles[strings.ToLower(clean)]
+		to, ok = titled(clean)
 	case vault.IsMarkdown(clean):
 		to, ok = m.Moves.Path(clean)
 	default:
@@ -411,4 +426,168 @@ func FollowLinks(source string, m Moved, relations map[string]map[string]string)
 			}
 		}
 	})
+}
+
+// rowTitle is the title of a row at some time.
+type rowTitle struct{ id, title string }
+
+// rowTitlesLocked are the titles of the rows for followRowsLocked, or nil where
+// the records are files, which links know by their paths.
+func (s *Store) rowTitlesLocked() []rowTitle {
+	if !s.isInlineLocked() {
+		return nil
+	}
+	return titlesOf(s.records)
+}
+
+func titlesOf(records []*Record) []rowTitle {
+	titles := make([]rowTitle, 0, len(records))
+	for _, r := range records {
+		if r != nil && r.Path == "" {
+			titles = append(titles, rowTitle{r.ID, r.Title})
+		}
+	}
+	return titles
+}
+
+// linkRefs are the LinkRefs of all records, by their IDs.
+func linkRefs(records []*Record) map[string]string {
+	refs := make(map[string]string, len(records))
+	for _, r := range records {
+		if r != nil && r.Path != "" {
+			refs[r.ID] = RecordLinkRef(r)
+		}
+	}
+	for id, ref := range rowRefs(titlesOf(records)) {
+		refs[id] = ref
+	}
+	return refs
+}
+
+func rowRefs(rows []rowTitle) map[string]string {
+	refs, taken := make(map[string]string, len(rows)), make(map[string]bool, len(rows))
+	for _, r := range rows {
+		key := strings.ToLower(r.title)
+		if refs[r.id] = r.title; key == "" || taken[key] {
+			refs[r.id] = r.id
+		}
+		taken[key] = true
+	}
+	return refs
+}
+
+// followRowsLocked has the links to the rows of s lead to the same ones after
+// rows got other titles, went or came back. Was are the titles before that. The
+// relations of s with itself follow now, and those of other databases when the
+// operation ends.
+func (s *Store) followRowsLocked(was []rowTitle) {
+	if was == nil {
+		return
+	}
+	refs := movedRefs(was, titlesOf(s.records))
+	if refs == nil {
+		return
+	}
+	stays := func(name string) string { return name }
+	s.renameLocked(names{stays, stays, func(prop, ref string) string {
+		if r := s.propMap[prop].Relation; r != nil && !s.isSelfTargetLocked(r.TargetDB) {
+			return ref
+		}
+		return Moved{}.link(ref, refs)
+	}})
+	for i := range s.relinked {
+		s.relinked[i].ref = Moved{}.link(s.relinked[i].ref, refs)
+	}
+	s.renamed = append(s.renamed, refs)
+}
+
+// movedRefs is what leads to rows now by what did before, or nil where all
+// links stay. It has titles as they are and in lower case.
+func movedRefs(was, now []rowTitle) map[string]string {
+	type rows struct{ was, now []rowTitle }
+	named := map[string]*rows{} // by their titles in lower case
+	group := func(title string) *rows {
+		key := strings.ToLower(title)
+		if named[key] == nil {
+			named[key] = &rows{}
+		}
+		return named[key]
+	}
+	for _, r := range was {
+		g := group(r.title)
+		g.was = append(g.was, r)
+	}
+	for _, r := range now {
+		g := group(r.title)
+		g.now = append(g.now, r)
+	}
+	before, after, refs, moved := rowRefs(was), rowRefs(now), map[string]string{}, false
+	note := func(ref, to string) {
+		refs[ref] = to
+		moved = moved || ref != to
+	}
+	for key, g := range named {
+		if key == "" || slices.Equal(g.was, g.now) {
+			continue
+		}
+		for i, r := range g.was {
+			if at := slices.IndexFunc(g.was, func(o rowTitle) bool { return o.title == r.title }); at < i {
+				continue // which has the title
+			}
+			to, there := after[r.id]
+			switch {
+			case there:
+			case len(g.now) > 0:
+				to = r.id // the title would lead to another row
+			default:
+				to = r.title // for the row to come back, or one with the title
+			}
+			note(r.title, to)
+			if i == 0 && !slices.ContainsFunc(g.was, func(o rowTitle) bool { return o.title == key }) {
+				refs[key] = to
+			}
+		}
+	}
+	for _, r := range now {
+		ref, there := before[r.id]
+		if to := after[r.id]; to != r.id && (there && ref == r.id || !there && len(group(r.title).was) > 0) {
+			note(r.id, to)
+		}
+	}
+	if !moved {
+		return nil
+	}
+	return refs
+}
+
+// LinkTitle is the title of the row that ref, a value of the relation prop,
+// leads to by an ID of NewID, or "" if it does not.
+func (s *Store) LinkTitle(prop Property, ref string) string {
+	if prop.Type != PropRelation || len(ref) != 24 || strings.Trim(ref, "0123456789abcdef") != "" {
+		return ""
+	}
+	target := ""
+	if prop.Relation != nil {
+		target = prop.Relation.TargetDB
+	}
+	s.cacheMu.RLock()
+	titles, known := s.rowTitles[target]
+	title := titles[ref]
+	s.cacheMu.RUnlock()
+	if known {
+		return title
+	}
+	titles = map[string]string{}
+	if _, records, err := s.ResolveTargetDatabase(target); err == nil {
+		for _, r := range titlesOf(records) {
+			titles[r.id] = r.title
+		}
+	}
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	if s.rowTitles == nil {
+		s.rowTitles = map[string]map[string]string{}
+	}
+	s.rowTitles[target] = titles
+	return titles[ref]
 }

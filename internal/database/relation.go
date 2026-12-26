@@ -51,6 +51,10 @@ type RelationResolver interface {
 // RelationSyncer propagates symmetric link edits to another open or disk-backed database.
 type RelationSyncer interface {
 	SyncExternalRelation(spaceRoot, targetDB, syncedPropID string, deltas ...RelationDelta) ([]string, error)
+	// FollowRows has the relations of other databases to the rows of the one at
+	// dbRel say what leads to these now, where they say what did before: refs has
+	// the one by the other, as Moved.Records.
+	FollowRows(dbRel string, refs map[string]string)
 }
 
 // RelationDelta is what one record, Source, links to or no longer links to.
@@ -169,6 +173,25 @@ func RecordLinkRef(rec *Record) string {
 		return rec.Title
 	}
 	return rec.ID
+}
+
+// LinkRef is what a relation holds to lead to rec, one of records. Of several
+// rows with one title only the first goes by it, the others go by their IDs.
+func LinkRef(records []*Record, rec *Record) string {
+	ref := RecordLinkRef(rec)
+	if rec == nil || rec.Path != "" {
+		return ref
+	}
+	for _, r := range records {
+		switch {
+		case r == nil || r.Path != "":
+		case r.ID == rec.ID:
+			return ref
+		case strings.EqualFold(r.Title, ref):
+			return rec.ID
+		}
+	}
+	return ref
 }
 
 // MatchRelationRecord resolves ref against records using path, link target,
@@ -328,11 +351,12 @@ func (s *Store) RelationCandidates(prop Property) []RelationCandidate {
 		return nil
 	}
 	out := make([]RelationCandidate, 0, len(recs))
+	refs := linkRefs(recs)
 	for _, r := range recs {
 		if r == nil {
 			continue
 		}
-		ref := RecordLinkRef(r)
+		ref := refs[r.ID]
 		if ref == "" {
 			continue
 		}
@@ -515,7 +539,7 @@ func (s *Store) FillSyncedRelation(propID string, only ...string) ([]string, err
 			continue
 		}
 		if links := rec.Props[propID].List; len(links) > 0 {
-			deltas = append(deltas, RelationDelta{Source: RecordLinkRef(rec), Add: slices.Clone(links), Fill: true, From: s.dbRel, Prop: propID})
+			deltas = append(deltas, RelationDelta{Source: LinkRef(s.records, rec), Add: slices.Clone(links), Fill: true, From: s.dbRel, Prop: propID})
 		}
 	}
 	self := s.isSelfTargetLocked(rel.TargetDB)
@@ -735,7 +759,7 @@ func (s *Store) DropFormerLinks(recordID string) {
 			if other != nil && slices.ContainsFunc(other.Props[back.ID].List, func(link string) bool { return strings.EqualFold(link, ref) }) &&
 				!slices.ContainsFunc(rec.Props[prop.ID].List, func(link string) bool { return MatchRelationRecord(records, link) == other }) &&
 				!s.RecordReadOnly(other.ID) {
-				former.Remove = append(former.Remove, RecordLinkRef(other))
+				former.Remove = append(former.Remove, LinkRef(records, other))
 			}
 		}
 		if len(former.Remove) == 0 {
@@ -797,11 +821,19 @@ func (s *Store) unlinkLocked(rec *Record) []cellDelta {
 	return s.linkBackLocked(links, nil)
 }
 
-// unlockAndSync ends an operation that may have changed two-way relations and
-// tells the databases on their other side.
+// unlockAndSync ends an operation that may have changed the titles of rows and
+// two-way relations, and tells the databases that link to the rows and those on
+// the other side.
 func (s *Store) unlockAndSync() {
 	syncs := s.takeRelationSyncsLocked()
+	renamed, syncer, own := s.renamed, s.relationSyncer, s.dbRel
+	s.renamed = nil
 	s.unlock()
+	if syncer != nil {
+		for _, refs := range renamed {
+			syncer.FollowRows(own, refs)
+		}
+	}
 	s.runExternalRelationSync(syncs)
 }
 

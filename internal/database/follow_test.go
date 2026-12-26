@@ -495,3 +495,144 @@ func TestRetitled(t *testing.T) {
 		}
 	}
 }
+
+func TestMovedRefs(t *testing.T) {
+	rows := func(names ...string) (out []rowTitle) {
+		for _, name := range names {
+			title, id, _ := strings.Cut(name, "=")
+			out = append(out, rowTitle{id, title})
+		}
+		return out
+	}
+	for name, tc := range map[string]struct {
+		was, now []rowTitle
+		links    map[string]string
+	}{
+		"another title":         {rows("A=1", "B=2"), rows("C=1", "B=2"), map[string]string{"A": "C", "a": "C", "[[A]]": "[[C]]", "B": "B", "1": "1"}},
+		"the same":              {rows("A=1", "B=2"), rows("A=1", "B=2"), map[string]string{"A": "A"}},
+		"two change places":     {rows("A=1", "B=2"), rows("B=1", "A=2"), map[string]string{"A": "B", "B": "A"}},
+		"title of a later row":  {rows("A=1", "B=2"), rows("B=1", "B=2"), map[string]string{"A": "B", "B": "2", "b": "2"}},
+		"title of a former row": {rows("A=1", "B=2"), rows("A=1", "A=2"), map[string]string{"A": "A", "B": "2"}},
+		"one title no more":     {rows("A=1", "A=2"), rows("A=1", "B=2"), map[string]string{"A": "A", "2": "B"}},
+		"first of one title":    {rows("A=1", "A=2"), rows("B=1", "A=2"), map[string]string{"A": "B", "2": "A"}},
+		"other case":            {rows("a=1", "A=2"), rows("a=1", "B=2"), map[string]string{"a": "a", "A": "B", "2": "B"}},
+		"case changed":          {rows("a=1"), rows("A=1"), map[string]string{"a": "A"}},
+		"no title yet":          {rows("=1"), rows("A=1"), map[string]string{"1": "A"}},
+		"signs":                 {rows("A/b#1|c=1"), rows("D=1"), map[string]string{"A/b#1|c": "D", "[[A/b#1|c]]": "[[D]]", "A": "A"}},
+		"gone":                  {rows("A=1"), nil, map[string]string{"A": "A"}},
+		"first gone":            {rows("A=1", "A=2"), rows("A=2"), map[string]string{"A": "1", "2": "A"}},
+		"first back":            {rows("A=2"), rows("A=1", "A=2"), map[string]string{"A": "2", "1": "A"}},
+		"new":                   {rows("A=1"), rows("A=1", "A=2"), map[string]string{"A": "A", "2": "2"}},
+	} {
+		refs := movedRefs(tc.was, tc.now)
+		changed := false
+		for ref, want := range tc.links {
+			changed = changed || ref != want
+			if got := (Moved{}).link(ref, refs); got != want {
+				t.Errorf("%s: %q leads to %q, not %q", name, ref, got, want)
+			}
+		}
+		if (refs != nil) != changed {
+			t.Errorf("%s: %q", name, refs)
+		}
+	}
+}
+
+// Rows that link to each other still do after one of them got another title,
+// also in one edit with the links, and when that is undone and done again.
+func TestLinksToARenamedRow(t *testing.T) {
+	s := rowsStore("Rows.db.md", []Property{linked("next", "", "prev"), linked("prev", "Rows.db.md", "next"), linked("else", "Else.db.md", "")}, "a", "b", "c")
+	title := s.Database().TitleProperty().ID
+	for _, ed := range []CellEdit{{"id-a", "next", ListValue("b")}, {"id-c", "else", ListValue("b")}} {
+		if _, err := s.SetCell(ed.RecordID, ed.PropID, ed.Value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.UpdateView(func() ViewConfig {
+		v := s.Database().Views[0]
+		v.Filter = &FilterGroup{Rules: []FilterRule{{PropertyID: "next", Op: OpContains, Value: ListValue("b")}}}
+		return v
+	}()); err != nil {
+		t.Fatal(err)
+	}
+	check := func(when, b string, next, prev [][]string) {
+		t.Helper()
+		wantLinks(t, when, s, "next", next...)
+		wantLinks(t, when, s, "prev", prev...)
+		wantLinks(t, when, s, "else", nil, nil, []string{"b"})
+		if got := s.Database().Views[0].Filter.Rules[0].Value.List; !slices.Equal(got, []string{b}) {
+			t.Errorf("%s: the filter has %q", when, got)
+		}
+	}
+	before := func(when string) { check(when, "b", [][]string{{"b"}, nil, nil}, [][]string{nil, {"a"}, nil}) }
+	after := func(when string) { check(when, "B 2", [][]string{{"B 2"}, nil, nil}, [][]string{nil, {"a"}, nil}) }
+	before("linked")
+	if _, err := s.SetCell("id-b", title, TextValue("B 2")); err != nil {
+		t.Fatal(err)
+	}
+	after("renamed")
+	s.Undo()
+	before("undone")
+	s.Redo()
+	after("done again")
+	s.Undo()
+
+	// The edit has the links as they are before it.
+	if _, err := s.SetCellsBatch([]CellEdit{{"id-b", title, TextValue("d")}, {"id-c", "next", ListValue("b", "a")}}); err != nil {
+		t.Fatal(err)
+	}
+	check("both", "d", [][]string{{"d"}, nil, {"d", "a"}}, [][]string{{"c"}, {"a", "c"}, nil})
+	s.Undo()
+	before("both undone")
+	s.Redo()
+	check("both done again", "d", [][]string{{"d"}, nil, {"d", "a"}}, [][]string{{"c"}, {"a", "c"}, nil})
+}
+
+// Links to one of several rows with the same title lead to that one, whatever
+// happens to the others.
+func TestLinksToRowsOfOneTitle(t *testing.T) {
+	s := rowsStore("Rows.db.md", []Property{linked("next", "", "prev"), linked("prev", "", "next"), linked("one", "", "")}, "a", "b", "c")
+	title := s.Database().TitleProperty().ID
+	if _, err := s.SetCellsBatch([]CellEdit{{"id-a", title, TextValue("x")}, {"id-b", title, TextValue("x")}}); err != nil {
+		t.Fatal(err)
+	}
+	var refs []string
+	for _, c := range s.RelationCandidates(linked("next", "", "prev")) {
+		refs = append(refs, c.Ref)
+	}
+	if !slices.Equal(refs, []string{"x", "id-b", "c"}) {
+		t.Errorf("to pick from are %q", refs)
+	}
+	for _, ed := range []CellEdit{{"id-b", "next", ListValue("c")}, {"id-c", "next", ListValue("x")}, {"id-c", "one", ListValue("x", "id-b")}} {
+		if _, err := s.SetCell(ed.RecordID, ed.PropID, ed.Value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	linked := func(when string) {
+		t.Helper()
+		wantLinks(t, when, s, "next", nil, []string{"c"}, []string{"x"})
+		wantLinks(t, when, s, "prev", []string{"c"}, nil, []string{"id-b"})
+		wantLinks(t, when, s, "one", nil, nil, []string{"x", "id-b"})
+	}
+	linked("linked")
+	if _, err := s.DeleteRecord("id-a"); err != nil {
+		t.Fatal(err)
+	}
+	wantLinks(t, "first deleted", s, "next", []string{"c"}, nil)
+	wantLinks(t, "first deleted", s, "prev", nil, []string{"x"})
+	wantLinks(t, "first deleted", s, "one", nil, []string{"id-a", "x"})
+	s.Undo()
+	linked("undone")
+	if _, err := s.SetCell("id-a", title, TextValue("y")); err != nil {
+		t.Fatal(err)
+	}
+	wantLinks(t, "first renamed", s, "next", nil, []string{"c"}, []string{"y"})
+	wantLinks(t, "first renamed", s, "prev", []string{"c"}, nil, []string{"x"})
+	wantLinks(t, "first renamed", s, "one", nil, nil, []string{"y", "x"})
+	s.Undo()
+	linked("undone")
+	if _, err := s.SetCell("id-b", "next", EmptyValue()); err != nil {
+		t.Fatal(err)
+	}
+	wantLinks(t, "second unlinked", s, "prev", []string{"c"}, nil, nil)
+}
