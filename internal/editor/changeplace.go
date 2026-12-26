@@ -18,6 +18,7 @@ import (
 type Place struct {
 	Blocks []string // block IDs
 	Slots  []string // slot keys
+	Stop   int      // which of its PlaceStops to go to; past them is the last
 }
 
 func (p Place) empty() bool { return len(p.Blocks) == 0 && len(p.Slots) == 0 }
@@ -249,14 +250,19 @@ func (e *Editor) PlaceView(p Place) (top, height, viewport float32, ok bool) {
 }
 
 // PlaceScroll is the scroll position GlideToPlace goes to: it shows p about a
-// quarter down the page, higher when p is tall.
+// quarter down the page, higher when p is tall, and a change in it when p is
+// taller than the view.
 func (e *Editor) PlaceScroll(p Place) (float32, bool) {
-	y0, y1, ok := e.placeBand(p)
-	if !ok {
-		return 0, false
+	stop, ok := e.stopOf(p)
+	return stop.scroll, ok
+}
+
+func (e *Editor) stopOf(p Place) (placeStop, bool) {
+	stops := e.placeStops(p)
+	if len(stops) == 0 {
+		return placeStop{}, false
 	}
-	above := max(12, min(.24*e.viewport, e.viewport-(y1-y0)-16))
-	return min(max(0, y0-above), e.outlineState.scrollMax), true
+	return stops[min(max(0, p.Stop), len(stops)-1)], true
 }
 
 // GlideToPlace scrolls smoothly until p shows, and unfolds what hides it.
@@ -281,11 +287,15 @@ func (e *Editor) GlideToPlace(p Place) {
 }
 
 func (e *Editor) jumpToPlace(p Place) {
-	to, ok := e.PlaceScroll(p)
+	stop, ok := e.stopOf(p)
 	if !ok {
 		return
 	}
-	c := ui.Current()
+	if i, found := e.rowIDs[stop.code]; found {
+		_, _, view, all, _, _ := e.codeVScrollFor(*e.indexedRow(i))
+		setScrollY(&e.codeScrollY, stop.code, stop.inner, all-view)
+	}
+	c, to := ui.Current(), stop.scroll
 	e.scrollGlide.active = false
 	if c.Preferences().ReduceMotion {
 		e.Scroll.SetY(to)

@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"cmp"
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
@@ -17,8 +18,10 @@ import (
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/database"
+	model "github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
+	"github.com/Ciao1019/ArcMD/internal/whiteboard"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
@@ -1210,4 +1213,110 @@ func TestReviewShowsTheIconOfACard(t *testing.T) {
 	if d.a.coverOptions(r, r.files, r.over, 800, false).CachedLinkIcon(page) == nil {
 		t.Fatal("the card has no icon")
 	}
+}
+
+// A change far down a table that is longer than the window shows, and so does
+// the next one in the same table.
+func TestReviewGoesToAChangeInATallBlock(t *testing.T) {
+	table := func(states map[int]string) string {
+		var b strings.Builder
+		b.WriteString("# 设备清单\n\n每个月更新一次。\n\n| 编号 | 名称 | 状态 |\n| --- | --- | --- |\n")
+		for i := range 90 {
+			fmt.Fprintf(&b, "| %d | 第 %d 台打印机 | %s |\n", i+1, i+1, cmp.Or(states[i], "正常"))
+		}
+		return b.String() + "\n负责人：林夏。\n"
+	}
+	d := newDocDemo(t)
+	d.write("设备清单.md", table(nil))
+	d.commit("设备清单", "", "林夏", d.now)
+	d.write("设备清单.md", strings.Replace(table(map[int]string{40: "停用", 80: "送修"}), "负责人：林夏", "负责人：周宁", 1))
+	d.a.refreshTree()
+	d.a.gitReview("设备清单.md", "")
+	r := d.review()
+	settled := func() {
+		d.settle()
+		d.tt.Advance(time.Second)
+		d.settle()
+	}
+	seen := func(text string) bool {
+		found := false
+		var walk func(blocks []*model.Block)
+		walk = func(blocks []*model.Block) {
+			for _, b := range blocks {
+				if len(b.Children) == 0 && strings.Contains(b.Text(), text) {
+					y, h, view, ok := r.ed.PlaceView(editor.Place{Blocks: []string{b.ID}})
+					found = found || ok && placeSeen(y, h, view)
+				}
+				walk(b.Children)
+			}
+		}
+		walk(r.ed.Doc.Blocks)
+		return found
+	}
+	settled()
+	if !seen("停用") {
+		t.Fatalf("the page opens at %.0f, where nothing changed", r.ed.Scroll.Y())
+	}
+	for _, step := range []struct {
+		key         ui.Modifiers
+		text, place string
+	}{
+		{0, "送修", "第 1 处，共 2 处"},
+		{0, "周宁", "第 2 处，共 2 处"},
+		{0, "停用", "第 1 处，共 2 处"},
+		{ui.Shift, "周宁", "第 2 处，共 2 处"},
+		{ui.Shift, "送修", "第 1 处，共 2 处"},
+		{ui.Shift, "停用", "第 1 处，共 2 处"},
+	} {
+		d.tt.Key(step.key, ui.KeyF7)
+		settled()
+		d.has(step.place)
+		if !seen(step.text) {
+			t.Fatalf("a step to %q leaves the page at %.0f", step.text, r.ed.Scroll.Y())
+		}
+	}
+}
+
+// A whiteboard in the text is the one the version has, and not today's.
+func TestReviewShowsTheWhiteboardOfAVersion(t *testing.T) {
+	drawing := func(shapes int) string {
+		scene := whiteboard.NewScene()
+		for i := range shapes {
+			scene.Elements = append(scene.Elements, whiteboard.NewElement(whiteboard.KindRectangle, float32(i*120), 0, 90, 60))
+		}
+		data, err := encodeWhiteboardFile("画.excalidraw.svg", scene)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	const text = "# 方案\n\n![画](画.excalidraw.svg)\n\n正文。\n"
+	d := newDocDemo(t)
+	d.write("画.excalidraw.svg", drawing(1))
+	d.write("画图.md", text)
+	d.commit("第一版的画", "", "林夏", d.now)
+	d.write("画.excalidraw.svg", drawing(5))
+	d.commit("第二版的画", "", "林夏", d.now)
+	shows := func(shapes int) {
+		t.Helper()
+		d.settle()
+		r := d.review()
+		scene, _, err := r.options(800, false).LoadWhiteboard("画.excalidraw.svg")
+		if err != nil || scene == nil || len(scene.Elements) != shapes {
+			t.Fatalf("the drawing is %+v, %v, and not the one with %d shapes", scene, err, shapes)
+		}
+	}
+	d.a.refreshTree()
+	d.a.refreshGitState(true)
+	d.settle()
+	d.a.gitReview("画图.md", d.at("第一版的画"))
+	shows(1)
+	d.write("画图.md", text+"\n又一段。\n")
+	d.a.gitReview("画图.md", "")
+	shows(5)
+	d.must(os.Remove(filepath.Join(d.root, "画图.md")))
+	d.must(os.Remove(filepath.Join(d.root, "画.excalidraw.svg")))
+	d.a.refreshTree()
+	d.a.gitReview("画图.md", "")
+	shows(5)
 }
