@@ -1,6 +1,7 @@
 package database
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 )
 
@@ -48,7 +50,16 @@ type RelationResolver interface {
 
 // RelationSyncer propagates symmetric link edits to another open or disk-backed database.
 type RelationSyncer interface {
-	SyncExternalRelation(spaceRoot, targetDB, syncedPropID, sourceRef string, addTargets, removeTargets []string) ([]string, error)
+	SyncExternalRelation(spaceRoot, targetDB, syncedPropID string, deltas ...RelationDelta) ([]string, error)
+}
+
+// RelationDelta is what one record, Source, links to or no longer links to.
+type RelationDelta struct {
+	Source      string
+	Add, Remove []string
+	// Fill adds links that were there before the other side was. They do not
+	// take the place of one in a column that has room for one only.
+	Fill bool
 }
 
 type extDBCacheEntry struct {
@@ -60,11 +71,9 @@ type extDBCacheEntry struct {
 }
 
 type pendingExternalRelationSync struct {
-	targetDB      string
-	syncedPropID  string
-	sourceRef     string
-	addTargets    []string
-	removeTargets []string
+	targetDB     string
+	syncedPropID string
+	deltas       []RelationDelta
 }
 
 // ListSpaceDatabases discovers all *.db.md database files inside spaceRoot.
@@ -341,7 +350,8 @@ func (s *Store) RelationCandidates(prop Property) []RelationCandidate {
 }
 
 // SetupTwoWayRelation configures propID to point at targetDBRel and ensures a
-// paired reciprocal PropRelation property exists on the target database.
+// paired reciprocal PropRelation property exists on the target database. The
+// links that propID has already are for FillSyncedRelation to add there.
 func (s *Store) SetupTwoWayRelation(propID, targetDBRel, backPropName string) (string, error) {
 	s.mu.Lock()
 	if s.db == nil {
@@ -411,12 +421,16 @@ func (s *Store) SetupTwoWayRelation(propID, targetDBRel, backPropName string) (s
 		return existingID, nil
 	}
 
-	spaceRoot := s.spaceRoot
+	spaceRoot, guard := s.spaceRoot, s.guard
 	srcRelCfg := RelationConfig{}
 	if srcPropPtr.Relation != nil {
 		srcRelCfg = *srcPropPtr.Relation
 	}
 	s.mu.Unlock()
+
+	if guard != nil && guard.RecordReadOnly(targetClean) {
+		return "", fmt.Errorf(i18n.T("「%s」已锁定，解锁后才能修改。"), vault.Title(targetClean))
+	}
 
 	if spaceRoot == "" {
 		return "", fmt.Errorf("database: empty space root for cross-database relation")
@@ -493,6 +507,38 @@ func (s *Store) SetupTwoWayRelation(propID, targetDBRel, backPropName string) (s
 	return syncedID, nil
 }
 
+// FillSyncedRelation has the other side of the two-way relation propID link back
+// to every record that links there. It returns the changed records of s, which a
+// relation of a database with itself has.
+func (s *Store) FillSyncedRelation(propID string) ([]string, error) {
+	s.mu.Lock()
+	prop := s.propMap[propID]
+	if prop.Type != PropRelation || prop.Relation == nil || prop.Relation.SyncedPropID == "" {
+		s.mu.Unlock()
+		return nil, nil
+	}
+	rel := *prop.Relation
+	var deltas []RelationDelta
+	for _, rec := range s.records {
+		if rec == nil {
+			continue
+		}
+		if links := rec.Props[propID].List; len(links) > 0 {
+			deltas = append(deltas, RelationDelta{Source: RecordLinkRef(rec), Add: slices.Clone(links), Fill: true})
+		}
+	}
+	self := s.isSelfTargetLocked(rel.TargetDB)
+	s.mu.Unlock()
+
+	if len(deltas) == 0 {
+		return nil, nil
+	}
+	if self {
+		return s.ApplySymmetricRelationDelta(rel.SyncedPropID, deltas...)
+	}
+	return nil, s.runExternalRelationSync([]pendingExternalRelationSync{{rel.TargetDB, rel.SyncedPropID, deltas}})
+}
+
 // UniquePropertyKey is the key for a new column with this name, which no column
 // of db has. It keeps the letters of every language: two devices that each add
 // a column could not merge them if both got the same key.
@@ -551,10 +597,11 @@ func diffStringSets(before, after []string) (added, removed []string) {
 }
 
 // ApplySymmetricRelationDelta updates syncedPropID links on matching target records
-// to add or remove sourceRef without triggering reciprocal relation sync back.
-func (s *Store) ApplySymmetricRelationDelta(syncedPropID, sourceRef string, addTargets, removeTargets []string) ([]string, error) {
+// to add or remove the source of each delta without triggering reciprocal
+// relation sync back.
+func (s *Store) ApplySymmetricRelationDelta(syncedPropID string, deltas ...RelationDelta) ([]string, error) {
 	s.mu.Lock()
-	if s.db == nil || strings.TrimSpace(sourceRef) == "" {
+	if s.db == nil {
 		s.mu.Unlock()
 		return nil, nil
 	}
@@ -563,47 +610,51 @@ func (s *Store) ApplySymmetricRelationDelta(syncedPropID, sourceRef string, addT
 		s.mu.Unlock()
 		return nil, fmt.Errorf("database: synced relation property %q not found", syncedPropID)
 	}
-	var edits []CellEdit
-	editedRec := map[string]bool{}
-	plan := func(ref string, add bool) {
-		tr := MatchRelationRecord(s.records, ref)
-		if tr == nil || editedRec[tr.ID] {
-			return
+	limitOne := prop.Relation != nil && prop.Relation.LimitOne
+	links := map[string][]string{} // of the records that change, by ID
+	var changed []string
+	for _, d := range deltas {
+		if strings.TrimSpace(d.Source) == "" {
+			continue
 		}
-		cur := slices.Clone(tr.ValueFor(prop).List)
-		hasIdx := slices.IndexFunc(cur, func(x string) bool { return strings.EqualFold(x, sourceRef) })
-		if add {
-			if hasIdx >= 0 {
+		seen := map[string]bool{}
+		plan := func(ref string, add bool) {
+			tr := MatchRelationRecord(s.records, ref)
+			if tr == nil || seen[tr.ID] {
 				return
 			}
-			if prop.Relation != nil && prop.Relation.LimitOne {
-				cur = []string{sourceRef}
-			} else {
-				cur = append(cur, sourceRef)
+			cur, known := links[tr.ID]
+			if !known {
+				cur = slices.Clone(tr.ValueFor(prop).List)
 			}
-		} else {
-			if hasIdx < 0 {
+			at := slices.IndexFunc(cur, func(x string) bool { return strings.EqualFold(x, d.Source) })
+			switch {
+			case add == (at >= 0), add && d.Fill && limitOne && len(cur) > 0:
 				return
+			case !add:
+				cur = slices.Delete(cur, at, at+1)
+			case limitOne:
+				cur = []string{d.Source}
+			default:
+				cur = append(cur, d.Source)
 			}
-			cur = slices.Delete(cur, hasIdx, hasIdx+1)
+			seen[tr.ID] = true
+			if links[tr.ID] = cur; !known {
+				changed = append(changed, tr.ID)
+			}
 		}
-		editedRec[tr.ID] = true
-		edits = append(edits, CellEdit{
-			RecordID: tr.ID,
-			PropID:   syncedPropID,
-			Value:    ListValue(cur...),
-		})
-	}
-	for _, t := range addTargets {
-		plan(t, true)
-	}
-	for _, t := range removeTargets {
-		plan(t, false)
+		for _, t := range d.Add {
+			plan(t, true)
+		}
+		for _, t := range d.Remove {
+			plan(t, false)
+		}
 	}
 	s.mu.Unlock()
 
-	if len(edits) == 0 {
-		return nil, nil
+	var edits []CellEdit
+	for _, id := range changed {
+		edits = append(edits, CellEdit{RecordID: id, PropID: syncedPropID, Value: ListValue(links[id]...)})
 	}
 	return s.setCellsBatchInternal(edits, false)
 }
@@ -625,22 +676,16 @@ func (s *Store) takeRelationSyncsLocked() []pendingExternalRelationSync {
 		rel := s.propMap[c.propID].Relation
 		add, remove := diffStringSets(c.was, c.rec.Props[c.propID].List)
 		if ref := RecordLinkRef(c.rec); ref != "" && len(add)+len(remove) > 0 && !s.isSelfTargetLocked(rel.TargetDB) {
-			syncs = append(syncs, pendingExternalRelationSync{
-				targetDB:      rel.TargetDB,
-				syncedPropID:  rel.SyncedPropID,
-				sourceRef:     ref,
-				addTargets:    add,
-				removeTargets: remove,
-			})
+			syncs = append(syncs, pendingExternalRelationSync{rel.TargetDB, rel.SyncedPropID, []RelationDelta{{Source: ref, Add: add, Remove: remove}}})
 		}
 	}
 	s.relinked = nil
 	return syncs
 }
 
-func (s *Store) runExternalRelationSync(syncs []pendingExternalRelationSync) {
+func (s *Store) runExternalRelationSync(syncs []pendingExternalRelationSync) (failed error) {
 	if len(syncs) == 0 {
-		return
+		return nil
 	}
 	s.mu.RLock()
 	spaceRoot := s.spaceRoot
@@ -648,11 +693,12 @@ func (s *Store) runExternalRelationSync(syncs []pendingExternalRelationSync) {
 	s.mu.RUnlock()
 
 	for _, ps := range syncs {
-		if ps.targetDB == "" || ps.syncedPropID == "" || ps.sourceRef == "" {
+		if ps.targetDB == "" || ps.syncedPropID == "" {
 			continue
 		}
 		if syncer != nil {
-			_, _ = syncer.SyncExternalRelation(spaceRoot, ps.targetDB, ps.syncedPropID, ps.sourceRef, ps.addTargets, ps.removeTargets)
+			_, err := syncer.SyncExternalRelation(spaceRoot, ps.targetDB, ps.syncedPropID, ps.deltas...)
+			failed = errors.Join(failed, err)
 			s.mu.Lock()
 			delete(s.extCache, ps.targetDB)
 			s.computedRev = 0
@@ -675,10 +721,12 @@ func (s *Store) runExternalRelationSync(syncs []pendingExternalRelationSync) {
 		}
 		extStore, err := Open(spaceRoot, targetRel, nil)
 		if err != nil {
+			failed = errors.Join(failed, err)
 			continue
 		}
 		extStore.guard = guard
-		affected, err := extStore.ApplySymmetricRelationDelta(ps.syncedPropID, ps.sourceRef, ps.addTargets, ps.removeTargets)
+		affected, err := extStore.ApplySymmetricRelationDelta(ps.syncedPropID, ps.deltas...)
+		failed = errors.Join(failed, err)
 		if err == nil {
 			for _, p := range affected {
 				if rec := extStore.RecordByPath(p); rec != nil {
@@ -692,4 +740,5 @@ func (s *Store) runExternalRelationSync(syncs []pendingExternalRelationSync) {
 		s.computedRev = 0
 		s.mu.Unlock()
 	}
+	return failed
 }

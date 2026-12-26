@@ -2908,7 +2908,7 @@ func TestLinkBackTakesTurns(t *testing.T) {
 		turn := fsutil.Exclusive()
 		linked := make(chan error, 1)
 		go func() {
-			_, err := host.SyncExternalRelation(sp.Root, "Tasks.db.md", "p_plan", "Plan/a.md", []string{"One"}, nil)
+			_, err := host.SyncExternalRelation(sp.Root, "Tasks.db.md", "p_plan", database.RelationDelta{Source: "Plan/a.md", Add: []string{"One"}})
 			linked <- err
 		}()
 		err = vault.Write(sp.Root, "Tasks.db.md", synced)
@@ -3295,7 +3295,7 @@ func TestDatabaseFileKeepsWhatOthersWrote(t *testing.T) {
 		},
 		"relation": func(t *testing.T, a *App, tt *ui.Tester) (string, string) {
 			host := &appRelationHost{app: a, sp: a.state.ActiveSpace()}
-			if _, err := host.SyncExternalRelation(a.state.ActiveSpace().Root, rel, "p_plan", "Plan/a", []string{"Record a"}, nil); err != nil {
+			if _, err := host.SyncExternalRelation(a.state.ActiveSpace().Root, rel, "p_plan", database.RelationDelta{Source: "Plan/a", Add: []string{"Record a"}}); err != nil {
 				t.Fatal(err)
 			}
 			return rel, "Mia"

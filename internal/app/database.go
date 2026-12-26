@@ -336,9 +336,30 @@ func (h *appRelationHost) ResolveDatabase(spaceRoot, targetDB string) (*database
 	return extStore.Database(), extStore.Records(), nil
 }
 
-func (h *appRelationHost) SyncExternalRelation(spaceRoot, targetDB, syncedPropID, sourceRef string, addTargets, removeTargets []string) ([]string, error) {
-	if extStore, extDoc, _ := h.findOpenStore(targetDB); extStore != nil {
-		affected, err := extStore.ApplySymmetricRelationDelta(syncedPropID, sourceRef, addTargets, removeTargets)
+// storeWith returns the open store of targetDB, which has the column propID. A
+// column that is new in the file is read first. When it cannot be, as there are
+// edits which wait for the user, the file is the one that has the column.
+func (h *appRelationHost) storeWith(targetDB, propID string) (*database.Store, *document) {
+	for range 2 {
+		st, d, _ := h.findOpenStore(targetDB)
+		if st == nil {
+			return nil, nil
+		}
+		if _, at := st.Database().PropertyByID(propID); at >= 0 {
+			return st, d
+		}
+		if d != nil {
+			h.app.withDocument(d, h.app.checkDisk)
+		} else {
+			h.app.invalidatePageDBCache(h.sp.ID)
+		}
+	}
+	return nil, nil
+}
+
+func (h *appRelationHost) SyncExternalRelation(spaceRoot, targetDB, syncedPropID string, deltas ...database.RelationDelta) ([]string, error) {
+	if extStore, extDoc := h.storeWith(targetDB, syncedPropID); extStore != nil {
+		affected, err := extStore.ApplySymmetricRelationDelta(syncedPropID, deltas...)
 		if err == nil && len(affected) > 0 {
 			h.app.flushDatabaseEditsToDocs(h.sp, extDoc, extStore, affected)
 			h.app.refreshOpenDatabasesExcept(h.sp.ID, h.src, extStore)
@@ -357,7 +378,7 @@ func (h *appRelationHost) SyncExternalRelation(spaceRoot, targetDB, syncedPropID
 			return "", err
 		}
 		extStore.SetRecordGuard(h)
-		if affected, err = extStore.ApplySymmetricRelationDelta(syncedPropID, sourceRef, addTargets, removeTargets); err != nil {
+		if affected, err = extStore.ApplySymmetricRelationDelta(syncedPropID, deltas...); err != nil {
 			return "", err
 		}
 		if encoded, err := extStore.EncodeMarkdown(time.Now()); err == nil && !h.sp.IsExternal() {
