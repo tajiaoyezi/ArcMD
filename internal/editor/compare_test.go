@@ -2,6 +2,7 @@ package editor
 
 import (
 	"fmt"
+	"maps"
 	"math/rand"
 	"reflect"
 	"slices"
@@ -1137,5 +1138,31 @@ func TestOutlineOfAComparedPageWithYAML(t *testing.T) {
 		if e := FromDocument(c.Doc); e.hasHeadings() != (more != "") {
 			t.Errorf("with %q more, there are headings to list: %v", more, e.hasHeadings())
 		}
+	}
+}
+
+// Only a number that a reader sees change is a change of a list.
+func TestCompareNumbersOfAList(t *testing.T) {
+	const list = "1. One\n2. Two\n3. Three\n"
+	for _, c := range []struct {
+		name, old, new string
+		places         int
+		notes          []string
+	}{
+		{"a paragraph between", list, "1. One\n\nBetween.\n\n2. Two\n3. Three\n", 1, nil},
+		{"no paragraph between any more", "1. One\n\nBetween.\n\n2. Two\n3. Three\n", list, 1, nil},
+		{"an item and a paragraph more", list, "1. One\n2. More\n\nBetween.\n\n3. Two\n4. Three\n", 1, nil},
+		{"the list above is gone", "1. One\n\nBetween.\n\n2. Two\n", "Between.\n\n1. Two\n", 1, nil},
+		{"begins at another number", "3. One\n4. Two\n", "5. One\n6. Two\n", 1, []string{"起始编号"}},
+		{"begins anew", "1. One\n\nBetween.\n\n2. Two\n", "1. One\n\nBetween.\n\n1. Two\n", 1, []string{"起始编号"}},
+		{"in a quote", "> 1. One\n> 2. Two\n", "> 1. One\n>\n> Between.\n>\n> 2. Two\n", 1, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := Compare(ImportMarkdown(c.old), ImportMarkdown(c.new), CompareOptions{})
+			notes := slices.Collect(maps.Values(got.Changes.Notes))
+			if len(got.Places) != c.places || !slices.Equal(notes, c.notes) {
+				t.Fatalf("%d places with the notes %q", len(got.Places), notes)
+			}
+		})
 	}
 }
