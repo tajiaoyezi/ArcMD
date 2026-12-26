@@ -723,12 +723,15 @@ func (s *Store) ApplySymmetricRelationDelta(syncedPropID string, deltas ...Relat
 	return s.setCellsBatchInternal(edits, false, fill)
 }
 
-// LinkBack has the other sides of all two-way relations of a record that was
-// deleted and came back link to it again. The changed records of s are among
+// LinkBack has the other sides of all two-way relations of records that were
+// deleted and came back link to them again. The changed records of s are among
 // the Unwritten.
-func (s *Store) LinkBack(recordID string) {
+func (s *Store) LinkBack(recordIDs ...string) {
+	if len(recordIDs) == 0 {
+		return
+	}
 	for _, prop := range s.SchemaSnapshot().Properties {
-		_, _ = s.FillSyncedRelation(prop.ID, recordID)
+		_, _ = s.FillSyncedRelation(prop.ID, recordIDs...)
 	}
 }
 
@@ -827,20 +830,22 @@ func (s *Store) unlinkLocked(rec *Record) []cellDelta {
 // two-way relations, and tells the databases that link to the rows and those on
 // the other side.
 func (s *Store) unlockAndSync() {
+	if s.held != nil {
+		s.unlock()
+		return
+	}
 	syncs := s.takeRelationSyncsLocked()
-	renamed, syncer, own := s.renamed, s.relationSyncer, s.dbRel
+	refs, syncer, own := joinRefs(s.renamed), s.relationSyncer, s.dbRel
 	s.renamed = nil
 	s.unlock()
-	if syncer != nil {
-		for _, refs := range renamed {
-			syncer.FollowRows(own, refs)
-		}
+	if syncer != nil && len(refs) > 0 {
+		syncer.FollowRows(own, refs)
 	}
 	s.runExternalRelationSync(syncs)
 }
 
-// holdRelationSyncs has other databases hear of the two-way relations that
-// change from now on only when release is called, all at once.
+// holdRelationSyncs has other databases hear of the rows and two-way relations
+// that change from now on only when release is called, all at once.
 func (s *Store) holdRelationSyncs() (release func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -955,9 +960,6 @@ type relinkedCell struct {
 // databases about the two-way relations it changed. An edit, its undoing and
 // doing it again all change both sides, and each is one step there too.
 func (s *Store) takeRelationSyncsLocked() []pendingExternalRelationSync {
-	if s.held != nil {
-		return nil
-	}
 	var syncs []pendingExternalRelationSync
 	for _, c := range s.relinked {
 		rel := s.propMap[c.propID].Relation

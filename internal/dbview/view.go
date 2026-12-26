@@ -752,12 +752,11 @@ func renderBulkActionBar(st *State, db *database.Database, res *database.QueryRe
 		ui.Spacer()
 
 		ui.Button(i18n.T("移到废纸篓")).Key("bulk-trash").Style(s.Height(24), s.Padding(0, 10), s.TextColor(pal.Danger)).OnClick(func() {
-			var trashPaths []string
+			ids := make([]string, 0, len(selected))
 			for _, r := range selected {
-				if bp, err := st.Store.DeleteRecord(r.ID); err == nil && bp != "" {
-					trashPaths = append(trashPaths, bp)
-				}
+				ids = append(ids, r.ID)
 			}
+			trashPaths := st.Store.DeleteRecords(ids)
 			st.ClearSelection()
 			if len(trashPaths) > 0 && opts.OnTrashRecords != nil {
 				opts.OnTrashRecords(trashPaths)

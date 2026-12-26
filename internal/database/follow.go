@@ -560,6 +560,25 @@ func movedRefs(was, now []rowTitle) map[string]string {
 	return refs
 }
 
+// joinRefs is what leads to rows after several changes of their titles, each of
+// which is what movedRefs says.
+func joinRefs(changes []map[string]string) map[string]string {
+	if len(changes) == 0 {
+		return nil
+	}
+	refs := changes[0]
+	for _, next := range changes[1:] {
+		joined := make(map[string]string, len(refs)+len(next))
+		for _, known := range []map[string]string{refs, next} {
+			for ref := range known {
+				joined[ref] = Moved{}.link(Moved{}.link(ref, refs), next)
+			}
+		}
+		refs = joined
+	}
+	return refs
+}
+
 // LinkTitle is the title of the row that ref, a value of the relation prop,
 // leads to by an ID of NewID, or "" if it does not.
 func (s *Store) LinkTitle(prop Property, ref string) string {

@@ -183,6 +183,86 @@ func TestLinksOfARowThatComesOrGoes(t *testing.T) {
 	wantLinks(t, "all undone", s, "owner", nil, nil, nil)
 }
 
+// telling is the other databases, which count what they are told.
+type telling struct {
+	links int
+	refs  []map[string]string
+}
+
+func (c *telling) SyncExternalRelation(string, string, string, ...RelationDelta) ([]string, error) {
+	c.links++
+	return nil, nil
+}
+
+func (c *telling) FollowRows(_ string, refs map[string]string) { c.refs = append(c.refs, refs) }
+
+// Rows that are deleted at once are told of at once, and what is told of the
+// titles is the same as when they go one by one: a link by the ID of a row
+// becomes one by its title when it is the only one left with that.
+func TestDeletingRecordsAtOnce(t *testing.T) {
+	const n = 6
+	ids := make([]string, n)
+	open := func() (*Store, *telling) {
+		s := rowsStore("Rows.db.md", []Property{linked("rel", "Other.db.md", "back")})
+		for i := range ids {
+			ids[i] = NewID()
+			s.db.InlineRows = append(s.db.InlineRows, &Record{ID: ids[i], Title: []string{"same", "own"}[i/4], Props: map[string]Value{"rel": ListValue("x")}})
+		}
+		s = NewStore("", "Rows.db.md", s.db)
+		told := &telling{}
+		s.SetRelationSyncer(told)
+		return s, told
+	}
+	s, told := open()
+	if paths := s.DeleteRecords(ids[:n-1]); len(paths) > 0 {
+		t.Errorf("rows have the files %q", paths)
+	}
+	if len(s.Records()) != 1 || told.links != 1 || len(told.refs) != 1 {
+		t.Errorf("%d rows are left, told %d times of links and %d times of titles", len(s.Records()), told.links, len(told.refs))
+	}
+	var together string
+	if len(told.refs) == 1 {
+		together = Moved{}.link(ids[n-1], told.refs[0])
+	}
+	s, told = open()
+	oneByOne := ids[n-1]
+	for _, id := range ids[:n-1] {
+		if _, err := s.DeleteRecord(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, refs := range told.refs {
+		oneByOne = Moved{}.link(oneByOne, refs)
+	}
+	if told.links != n-1 || oneByOne != "own" || together != "own" {
+		t.Errorf("the links lead to %q, and to %q after %d deletions", together, oneByOne, told.links)
+	}
+	for range n - 1 {
+		s.Undo()
+	}
+	if got := len(s.Records()); got != n {
+		t.Errorf("%d rows are back", got)
+	}
+}
+
+// Changes of titles one after another are the same as all of them together.
+func TestJoinRefs(t *testing.T) {
+	changes := []map[string]string{{"a": "b", "id": "c"}, {"b": "d", "x": "y"}, {"y": "z", "c": "id"}}
+	joined := joinRefs(changes)
+	for _, ref := range []string{"a", "A", "b", "c", "d", "id", "x", "y", "z", "[[a]]"} {
+		want := ref
+		for _, refs := range changes {
+			want = Moved{}.link(want, refs)
+		}
+		if got := (Moved{}).link(ref, joined); got != want {
+			t.Errorf("%s leads to %q, not %q", ref, got, want)
+		}
+	}
+	if joinRefs(nil) != nil {
+		t.Error("no change is one")
+	}
+}
+
 // The links to a row stay with it when another one comes that has its title in
 // other letters.
 func TestDropFormerLinksOfOtherLetters(t *testing.T) {

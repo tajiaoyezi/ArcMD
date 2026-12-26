@@ -19,6 +19,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/fsutil"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/space"
+	"github.com/Ciao1019/ArcMD/internal/trashbin"
 	"github.com/Ciao1019/ArcMD/internal/uimenu"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/egoist/mygo"
@@ -486,22 +487,43 @@ func (a *App) flushDatabaseEditsToDocs(sp *space.Space, dbDoc *document, store *
 }
 
 // linkBack has the records on the other side of two-way relations link to those
-// at rel again, a file or a folder, which are back or could not be deleted.
-func (a *App) linkBack(sp *space.Space, dbDoc *document, store *database.Store, rel string) {
+// at rels again, files or folders, which are back or could not be deleted.
+func (a *App) linkBack(sp *space.Space, dbDoc *document, store *database.Store, rels ...string) {
 	_, _ = store.Refresh(a.liveDocsForSpace(sp))
+	var back []string
 	for _, rec := range store.Records() {
-		if rec.Path != "" && within(rec.Path, rel) {
-			store.LinkBack(rec.ID)
+		if rec.Path != "" && slices.ContainsFunc(rels, func(rel string) bool { return within(rec.Path, rel) }) {
+			back = append(back, rec.ID)
 		}
 	}
+	store.LinkBack(back...)
 	if len(store.Unwritten()) > 0 {
 		a.flushDatabaseEditsToDocs(sp, dbDoc, store, nil)
 	}
 }
 
-// linkRestored is linkBack in all databases of sp that have records at rel.
-func (a *App) linkRestored(sp *space.Space, rel string) {
-	if sp.IsExternal() || vault.IsDocument(rel) && !strings.HasSuffix(rel, ".md") {
+// restoreAll brings back what was deleted together. Databases read their
+// records again for linkRestored, which is slow for one item at a time.
+func (a *App) restoreAll(items []trashbin.Item) {
+	a.restored = map[*space.Space][]string{}
+	for _, it := range items {
+		a.restoreDeleted(it)
+	}
+	restored := a.restored
+	a.restored = nil
+	for sp, rels := range restored {
+		a.linkRestored(sp, rels...)
+	}
+}
+
+// linkRestored is linkBack in all databases of sp that have records at rels.
+func (a *App) linkRestored(sp *space.Space, rels ...string) {
+	rels = slices.DeleteFunc(rels, func(rel string) bool { return vault.IsDocument(rel) && !strings.HasSuffix(rel, ".md") })
+	if sp.IsExternal() || len(rels) == 0 {
+		return
+	}
+	if a.restored != nil {
+		a.restored[sp] = append(a.restored[sp], rels...)
 		return
 	}
 	infos, _ := database.ListSpaceDatabases(sp.Root)
@@ -517,7 +539,7 @@ func (a *App) linkRestored(sp *space.Space, rel string) {
 			}
 			a.attachRelationHost(sp, store)
 		}
-		a.linkBack(sp, doc, store, rel)
+		a.linkBack(sp, doc, store, rels...)
 	}
 }
 
@@ -974,12 +996,16 @@ func (a *App) databaseOptionsForStore(sp *space.Space, store *database.Store, db
 			}
 			a.flushDatabaseEditsToDocs(sp, dbDoc, store, nil) // the records that linked to them
 			anyDeleted := false
+			var stayed []string
 			for _, rel := range backingPaths {
 				if a.trashDatabaseBackingPath(sp, rel) {
 					anyDeleted = true
 				} else {
-					defer a.linkBack(sp, dbDoc, store, rel)
+					stayed = append(stayed, rel)
 				}
+			}
+			if len(stayed) > 0 {
+				defer a.linkBack(sp, dbDoc, store, stayed...)
 			}
 			if a.dbPeek.open && a.dbPeek.dbDoc == dbDoc && dbDoc != nil {
 				if store.Record(a.dbPeek.recordID) == nil {

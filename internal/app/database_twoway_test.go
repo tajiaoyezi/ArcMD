@@ -1169,3 +1169,129 @@ func TestNewRowNamedLikeAnotherInOtherLetters(t *testing.T) {
 		})
 	}
 }
+
+// syncCounter counts what a database tells the others.
+type syncCounter struct {
+	*appRelationHost
+	links, titles int
+}
+
+func (c *syncCounter) SyncExternalRelation(root, target, prop string, deltas ...database.RelationDelta) ([]string, error) {
+	c.links++
+	return c.appRelationHost.SyncExternalRelation(root, target, prop, deltas...)
+}
+
+func (c *syncCounter) FollowRows(rel string, refs map[string]string) {
+	c.titles++
+	c.appRelationHost.FollowRows(rel, refs)
+}
+
+// Several records that are deleted at once tell the other database once, which
+// may have to read all its records for that. The links to a row that stays
+// lead to it still.
+func TestDeletingRecordsOfATwoWayRelationAtOnce(t *testing.T) {
+	for _, rows := range []bool{false, true} {
+		t.Run(map[bool]string{false: "files", true: "rows"}[rows], func(t *testing.T) {
+			more := map[string]string{
+				"Goals/g.md": "---\nback:\n  - \"[[Tasks/a]]\"\n  - \"[[Tasks/c]]\"\n---\n\n# G\n",
+				"Goals/h.md": "---\nback:\n  - \"[[Tasks/b]]\"\n---\n\n# H\n",
+				"Tasks/b.md": "---\ngoals:\n  - \"[[Goals/h]]\"\n---\n\n# B\n",
+				"Tasks/c.md": "---\ngoals:\n  - \"[[Goals/g]]\"\n---\n\n# C\n",
+			}
+			left, stays := "Tasks/c", "C"
+			a, tt := twoWaySpace(t, func(tasks, _ *database.Database) {
+				if !rows {
+					return
+				}
+				left, stays = "y", "y"
+				tasks.Source.Type = database.SourceInline
+				tasks.InlineRows = nil
+				for i, title := range []string{"x", "x", "y"} {
+					goal := database.ListValue([]string{"Goals/g", "Goals/h", "Goals/g"}[i])
+					tasks.InlineRows = append(tasks.InlineRows, &database.Record{ID: goalID(i + 1), Title: title, Props: map[string]database.Value{"p_rel": goal}})
+				}
+				more["Goals/g.md"] = "---\nback:\n  - \"[[x]]\"\n  - \"[[y]]\"\n---\n\n# G\n"
+				more["Goals/h.md"] = "---\nback:\n  - \"[[" + goalID(2) + "]]\"\n---\n\n# H\n"
+			}, more)
+			a.trashFile = os.Remove
+			openAt(t, a, tt, "Tasks.db.md")
+			st := a.doc.dbView.Store
+			count := &syncCounter{appRelationHost: &appRelationHost{app: a, sp: a.state.ActiveSpace(), src: st}}
+			st.SetRelationSyncer(count)
+			clickOn(t, tt, ui.RoleCheckBox, "全选")
+			settle(tt)
+			clickOn(t, tt, ui.RoleCheckBox, stays)
+			settle(tt)
+			clickOn(t, tt, ui.RoleButton, "移到废纸篓")
+			settle(tt)
+			if !a.flush() {
+				t.Fatalf("not saved: %q", a.notices)
+			}
+			if n := len(st.Records()); n != 1 {
+				t.Fatalf("%d records are left", n)
+			}
+			if count.links != 1 || count.titles > 1 {
+				t.Errorf("told %d times of links and %d times of titles", count.links, count.titles)
+			}
+			if got := linksIn(t, a, "Goals.db.md", "p_back"); got["g"] != left || got["h"] != "" {
+				t.Errorf("the goals have the tasks %q", got)
+			}
+			if !rows {
+				return
+			}
+			undo(t, a, tt)
+			undo(t, a, tt)
+			if got := linksIn(t, a, "Goals.db.md", "p_back"); got["g"] != "y x" || got["h"] != goalID(2) {
+				t.Errorf("undone: the goals have the tasks %q", got)
+			}
+		})
+	}
+}
+
+// Records that are back together, or could not be deleted together, are linked
+// to again in one step.
+func TestRestoringRecordsOfATwoWayRelationAtOnce(t *testing.T) {
+	both := map[string]string{
+		"Goals/g.md": "---\nback:\n  - \"[[Tasks/a]]\"\n  - \"[[Tasks/b]]\"\n---\n\n# G\n",
+		"Tasks/b.md": "---\ngoals:\n  - \"[[Goals/g]]\"\n---\n\n# B\n",
+	}
+	open := func(t *testing.T) (*App, *ui.Tester, *database.History) {
+		a, tt := twoWaySpace(t, nil, both)
+		openAt(t, a, tt, "Tasks.db.md")
+		tasks := a.doc
+		a.openSplit(a.state.ActiveSpace(), "Goals.db.md", false, false)
+		settle(tt)
+		goals := a.doc.dbView.Store.History()
+		a.activateDocument(tasks)
+		settle(tt)
+		return a, tt, goals
+	}
+	check := func(t *testing.T, a *App, tt *ui.Tester, goals *database.History, steps int, back string) {
+		t.Helper()
+		settle(tt)
+		if !a.flush() {
+			t.Fatalf("not saved: %q", a.notices)
+		}
+		if got := linksIn(t, a, "Goals.db.md", "p_back"); got["g"] != back || goals.Len() != steps {
+			t.Errorf("the goal has the tasks %q after %d steps", got["g"], goals.Len())
+		}
+	}
+	t.Run("restored", func(t *testing.T) {
+		a, tt, goals := open(t)
+		a.trashFile = os.Remove
+		a.trashGroup([]string{"Tasks/a.md", "Tasks/b.md"})
+		restore := a.undos[len(a.undos)-1].OnAction
+		settle(tt)
+		writeSpaceFiles(t, a.state.ActiveSpace(), map[string]string{"Tasks/a.md": "# A\n", "Tasks/b.md": "# B\n"})
+		restore()
+		check(t, a, tt, goals, 1, "Tasks/a Tasks/b Tasks/a 2 Tasks/b 2")
+	})
+	t.Run("could not be deleted", func(t *testing.T) {
+		a, tt, goals := open(t)
+		a.trashFile = func(string) error { return errors.New("no trash") }
+		clickOn(t, tt, ui.RoleCheckBox, "全选")
+		settle(tt)
+		clickOn(t, tt, ui.RoleButton, "移到废纸篓")
+		check(t, a, tt, goals, 2, "Tasks/a Tasks/b")
+	})
+}

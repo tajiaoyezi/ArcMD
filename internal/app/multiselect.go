@@ -813,11 +813,7 @@ func (a *App) trashGroup(group []string) {
 	a.saveState()
 	a.refreshTree()
 	if len(keptItems) > 0 {
-		a.offerUndo(i18n.T("已移到废纸篓"), countLabel(trashed), func() {
-			for _, it := range keptItems {
-				a.restoreDeleted(it)
-			}
-		})
+		a.offerUndo(i18n.T("已移到废纸篓"), countLabel(trashed), func() { a.restoreAll(keptItems) })
 	}
 }
 

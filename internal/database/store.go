@@ -1154,6 +1154,19 @@ func (s *Store) DeleteRecord(recordID string) (backingPath string, err error) {
 	return backingPath, nil
 }
 
+// DeleteRecords is DeleteRecord for each of recordIDs, except that other
+// databases hear of it once: the file of one that is not open is read and
+// written each time. It returns the backing paths of the records that are gone.
+func (s *Store) DeleteRecords(recordIDs []string) (backingPaths []string) {
+	defer s.holdRelationSyncs()()
+	for _, id := range recordIDs {
+		if rel, err := s.DeleteRecord(id); err == nil && rel != "" {
+			backingPaths = append(backingPaths, rel)
+		}
+	}
+	return backingPaths
+}
+
 // Edits are the values that were entered into a record and are not in its
 // document yet.
 type Edits struct {
