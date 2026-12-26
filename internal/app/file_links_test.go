@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/history"
 	"github.com/Ciao1019/ArcMD/internal/vault"
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -47,7 +49,7 @@ func TestLinksFollowARenamedDocument(t *testing.T) {
 	settle(tt)
 
 	renameTo(a, tt, "工作/计划.md", "明年 计划")
-	inFile(t, a, "索引.md", "[计划](工作/明年%20计划.md", "[目标](工作/明年%20计划.md#目标)", "[根](/工作/明年%20计划.md)",
+	inFile(t, a, "索引.md", "* [计划](工作/明年%20计划.md \"标题\") 和 [目标](工作/明年%20计划.md#目标)", "[根](/工作/明年%20计划.md)",
 		"[别的](工作/计划.pdf.md)", "`[计划](工作/计划.md)`", "| [计划](工作/明年%20计划.md) | 表格 |")
 	inFile(t, a, "工作/明年 计划.md", "[下文](明年%20计划.md#目标)")
 	if !a.flush() {
@@ -67,6 +69,94 @@ func TestLinksFollowARenamedDocument(t *testing.T) {
 	if a.doc.rel != "工作/明年 计划.md" {
 		t.Errorf("the link opens %s", a.doc.rel)
 	}
+}
+
+// besideLinks has text around its links that ArcMD has no place for when it
+// opens the page. It is all there after the file they lead to got another name.
+const besideLinks = "\ufeff# 索引\r\n\r\n" +
+	"[计划](计划.md \"2026 年的计划\")，见 <a id=\"目录\"></a><abbr title=\"World Wide Web\">WWW</abbr> 和 <ruby>漢<rt>かん</rt></ruby>。\r\n\r\n" +
+	"* [[计划]] 和 [网站](https://example.com \"网站\")\r\n+ [ ] [计划][1]\r\n\r\n" +
+	"<table>\r\n<caption>各部门的计划</caption>\r\n<tr><td><a href=\"计划.md\">计划</a></td><td><ul><li>一</li><li>二</li></ul></td></tr>\r\n</table>\r\n\r\n" +
+	"[1]: 计划.md '定义'\r\n\r\n最后一段。\r\n"
+
+func TestRenameKeepsWhatStandsBesideLinks(t *testing.T) {
+	a, tt := newTestApp(t)
+	writePage(t, a, "计划.md", "# 计划\n")
+	writePage(t, a, "索引.md", besideLinks)
+	settle(tt)
+	renameTo(a, tt, "计划.md", "目标")
+	want := strings.NewReplacer("](计划.md", "](目标.md", "\"计划.md\"", "\"目标.md\"", "]: 计划.md", "]: 目标.md", "[[计划]]", "[[目标]]").Replace(besideLinks)
+	if got := mustRead(t, root(a), "索引.md"); got != want {
+		t.Errorf("索引.md is\n%q\nwant\n%q", got, want)
+	}
+}
+
+func TestMoveAndBackKeepsWhatStandsBesideLinks(t *testing.T) {
+	a, tt := newTestApp(t)
+	writePage(t, a, "计划.md", "# 计划\n")
+	writePage(t, a, "存档/旧.md", "# 旧\n")
+	settle(tt)
+	page := strings.ReplaceAll(strings.ReplaceAll(strings.TrimPrefix(besideLinks, "\ufeff"), "\r\n", "\n"), "[[计划]]", "计划")
+	openSource(t, a, tt, "索引.md", "# 索引\n")
+	writeInSource(a, tt, page)
+	if !a.flush() {
+		t.Fatal("not saved")
+	}
+	a.open("计划.md")
+	settle(tt)
+	a.placeEntry("索引.md", "存档", 0)
+	settle(tt)
+	inFile(t, a, "存档/索引.md", "[计划](../计划.md \"2026 年的计划\")", "<caption>各部门的计划</caption>", "<a id=\"目录\">")
+	if err := tt.Click("撤销"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if got := mustRead(t, root(a), "索引.md"); got != page {
+		t.Errorf("after the move was undone 索引.md is\n%s\nwant\n%s", got, page)
+	}
+	hist := a.historyRoot(a.state.ActiveSpace())
+	versions, err := history.List(hist, "索引.md")
+	if err != nil || len(versions) == 0 {
+		t.Fatalf("%d versions, %v", len(versions), err)
+	}
+	if was, err := history.Read(hist, "索引.md", versions[0]); was != page {
+		t.Errorf("its last version is\n%s, %v", was, err)
+	}
+}
+
+// The files are written many at a time, and each is told of that was not.
+func TestManyDocumentsFollowARename(t *testing.T) {
+	a, tt := newTestApp(t)
+	writePage(t, a, "资料/首页.md", "# 首页\n")
+	page := func(i int, name string) string {
+		return fmt.Sprintf("# 文档 %d\n\n[首页](../资料/%s.md \"%d\") [[%s]]\n", i, name, i, name)
+	}
+	for i := range 300 {
+		writePage(t, a, fmt.Sprintf("d%d/文档%d.md", i%7, i), page(i, "首页"))
+	}
+	settle(tt)
+	renameTo(a, tt, "资料/首页.md", "主页")
+	for i := range 300 {
+		if got := mustRead(t, root(a), fmt.Sprintf("d%d/文档%d.md", i%7, i)); got != page(i, "主页") {
+			t.Fatalf("文档%d.md is %q", i, got)
+		}
+	}
+}
+
+// Another program moves a database, and ArcMD its records after it.
+func TestLinksOfRecordsFollowOnce(t *testing.T) {
+	a, tt := newTestApp(t)
+	writePage(t, a, "说明.md", "# 根的说明\n")
+	writePage(t, a, "项目/说明.md", "# 项目的说明\n")
+	writePage(t, a, "项目/任务.db.md", "---\narcmd_type: database\n---\n\n# 任务\n")
+	writePage(t, a, "项目/任务/记录.md", "# 记录\n\n[根](../../说明.md) [项目](../说明.md)\n")
+	settle(tt)
+	if err := os.Rename(filepath.Join(root(a), "项目", "任务.db.md"), filepath.Join(root(a), "任务.db.md")); err != nil {
+		t.Fatal(err)
+	}
+	a.filesChanged(a.state.ActiveSpace().ID, []mygo.FileEvent{{Op: mygo.FileRename, OldPath: "项目/任务.db.md", Path: "任务.db.md"}})
+	settle(tt)
+	inFile(t, a, "任务/记录.md", "[根](../说明.md) [项目](../项目/说明.md)")
 }
 
 func TestLinksFollowRenamedFilesOfOtherKinds(t *testing.T) {

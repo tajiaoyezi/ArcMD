@@ -2217,8 +2217,11 @@ func (a *App) movedImpl(sp *space.Space, from, to string, refreshTree, relinkSec
 		delete(sp.TemporaryExternal, from)
 	}
 	a.followRenamed(sp, from, to)
+	linked := false
 	if len(moves) > 0 {
-		if records, went := a.movedRecords(sp, root, moves[0]); went {
+		var records vault.Moved
+		var went bool
+		if records, went, linked = a.movedRecords(sp, root, moves[0]); went {
 			moves = append(moves, records)
 			if !sp.IsExternal() {
 				a.followRenamed(sp, records.From, records.To)
@@ -2239,7 +2242,7 @@ func (a *App) movedImpl(sp *space.Space, from, to string, refreshTree, relinkSec
 	if !vault.IsDocument(from) {
 		a.relinkDoc(sp, from, to, nil, !relinkSections)
 	} else if len(moves) > 1 && !sp.IsExternal() {
-		a.relinkDoc(sp, moves[1].From, moves[1].To, nil, !relinkSections)
+		a.relinkDoc(sp, moves[1].From, moves[1].To, nil, linked || !relinkSections)
 	}
 	if relinkSections {
 		a.relinkNoteSectionFiles(noteSectionMove{sp, sp, from, to}, false)

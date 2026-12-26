@@ -50,6 +50,8 @@ type parsedMarkdown struct {
 	blockSpans     map[*document.Block][2]int
 }
 
+var emptyFootnotes = regexp.MustCompile(`(?m)^[ \t]*\[\^[^\]\n]+\]:[ \t]*$`)
+
 // ImportMarkdown adapts Markdown (with GFM, TeX math, YAML frontmatter and
 // semantic HTML extensions) to the native document tree. The original text is
 // retained in ImportSource so unedited blocks preserve their author formatting.
@@ -635,11 +637,13 @@ func findLinkDefinitions(parsed *parser.Document, text string, bracketEdits []in
 		end := 0
 		for i := range gap.Children(0) {
 			end = gap.Block(i).End
-			if n := strings.IndexByte(own[end:], '\n'); n >= 0 && own[end-1] != '\n' {
+			if n := strings.IndexByte(own[end:], '\n'); n >= 0 && end > 0 && own[end-1] != '\n' {
 				end += n + 1
 			}
 		}
-		if own = strings.Trim(own[end:], " \t\n"); strings.HasPrefix(own, "[") {
+		// A footnote without text yet is a block that ends where it begins.
+		own = emptyFootnotes.ReplaceAllString(own[end:], "")
+		if own = strings.Trim(own, " \t\n"); strings.HasPrefix(own, "[") {
 			found = append(found, linkDefinitions{at: from + strings.LastIndex(text[from:to], "]:"), text: own})
 		}
 	}
