@@ -244,8 +244,13 @@ func (a *App) refreshOpenDatabasesExcept(spaceID string, skip ...*database.Store
 			refreshStore(entry.store)
 		}
 	}
+	a.dropHiddenPages()
 	for k, entry := range a.embedDBs {
-		if entry != nil && entry.store != nil && strings.HasPrefix(k, spaceID+"\x00") {
+		switch {
+		case !strings.HasPrefix(k, spaceID+"\x00"):
+		case len(entry.pages) == 0 && !slices.Contains(skip, entry.store):
+			entry.stale = true
+		default:
 			refreshStore(entry.store)
 		}
 	}
@@ -306,7 +311,9 @@ func (h *appRelationHost) findOpenStore(targetDB string) (*database.Store, *docu
 			if filepath.ToSlash(entry.dbRel) == targetClean ||
 				(db != nil && (db.ID == targetDB || db.Title == targetDB)) ||
 				strings.TrimSuffix(filepath.ToSlash(entry.dbRel), vault.ExtDatabase) == targetClean {
-				return entry.store, nil, entry.dbRel
+				if st := h.app.embeddedStore(h.sp, entry.dbRel); st != nil {
+					return st, nil, entry.dbRel
+				}
 			}
 		}
 	}
@@ -634,10 +641,10 @@ func (a *App) invalidatePageDBCache(spaceID string) {
 }
 
 // refreshEmbeddedDatabases has the databases that pages show, in the space with
-// the ID or in all, read their records again. A store stays as long as the file
-// of its database is as the store knows it, for it has the steps that undo
-// takes back. The others go, and the page reads the database anew.
+// the ID or in all, read their records again, those of pages that are not on
+// the screen once they are needed.
 func (a *App) refreshEmbeddedDatabases(spaceID string) {
+	a.dropHiddenPages()
 	for key, entry := range a.embedDBs {
 		id, _, _ := strings.Cut(key, "\x00")
 		if spaceID != "" && id != spaceID {
@@ -648,13 +655,47 @@ func (a *App) refreshEmbeddedDatabases(spaceID string) {
 			delete(a.embedDBs, key)
 			continue
 		}
+		entry.stale = true
+		if len(entry.pages) > 0 {
+			a.embeddedStore(sp, entry.dbRel)
+		}
+	}
+}
+
+// dropHiddenPages keeps in the embedDBs only the pages on the screen.
+func (a *App) dropHiddenPages() {
+	if len(a.embedDBs) == 0 {
+		return
+	}
+	shown := a.visibleDocuments()
+	for _, w := range a.windows {
+		shown = append(shown, w.doc)
+	}
+	for _, entry := range a.embedDBs {
+		entry.pages = slices.DeleteFunc(entry.pages, func(d *document) bool { return !slices.Contains(shown, d) })
+	}
+}
+
+// embeddedStore is the database rel of sp that a page showed, with its records
+// as they are now, or nil. A store stays as long as the file of its database is
+// as the store knows it, for it has the steps that undo takes back. The others
+// go, and the page reads the database anew.
+func (a *App) embeddedStore(sp *space.Space, rel string) *database.Store {
+	key := sp.ID + "\x00" + rel
+	entry := a.embedDBs[key]
+	if entry == nil {
+		return nil
+	}
+	if entry.stale {
 		if text, err := vault.Read(sp.Root, entry.dbRel); err != nil || text != entry.text {
 			delete(a.embedDBs, key)
-			continue
+			return nil
 		}
+		entry.stale = false
 		_, _ = entry.store.Refresh(a.liveDocsForSpace(sp))
 		entry.store.InvalidateComputed()
 	}
+	return entry.store
 }
 
 func (a *App) trashDatabaseBackingPath(sp *space.Space, rel string) bool {
@@ -980,19 +1021,21 @@ func (a *App) openRecordPeek(dbDoc *document, store *database.Store, sp *space.S
 	if mode == "" {
 		mode = dbview.OpenSidePeek
 	}
+	asPage := rec.Path != "" && (dbDoc == nil || mode == dbview.OpenFullPage)
 	// Switching records: detach previous peek doc cleanly without leaking bitmaps.
 	if prev := a.dbPeek.doc; prev != nil && (prev.space != sp || prev.rel != rec.Path) {
 		if !a.leavePeekDoc(func() { a.openRecordPeek(dbDoc, store, sp, rec, mode) }) {
 			return
 		}
-		a.detachPeekDoc()
+		if !asPage { // else the panel stays until the page is there
+			a.detachPeekDoc()
+		}
+	} else if prev != nil && asPage && prev.missing && !a.flushDocs([]*document{prev}) {
+		return
 	}
-	if rec.Path != "" && (dbDoc == nil || mode == dbview.OpenFullPage) {
+	if asPage {
 		// The page takes over the document of the panel, with what was written
 		// there, unless there is no file any more.
-		if d := a.dbPeek.doc; d != nil && d.missing && !a.flushDocs([]*document{d}) {
-			return
-		}
 		a.openIn(sp, rec.Path, func(*document) { a.closeRecordPeek() })
 		return
 	}
@@ -2138,7 +2181,9 @@ type embedDBEntry struct {
 	root  string // of the space the store reads
 	dbRel string
 	store *database.Store
-	text  string // as in pageDBEntry
+	text  string      // as in pageDBEntry
+	pages []*document // that show it, or did when a file last changed
+	stale bool        // the records may have changed since the store read them
 }
 
 func (a *App) resolveDatabaseRef(d *document, target string) (*space.Space, string, bool) {
@@ -2165,10 +2210,7 @@ func (a *App) openStore(sp *space.Space, rel string) *database.Store {
 	if res := a.residentDocument(sp.ID, rel); res != nil && res.loadErr == nil && res.isDatabase() {
 		return res.dbView.Store
 	}
-	if entry := a.embedDBs[sp.ID+"\x00"+rel]; entry != nil {
-		return entry.store
-	}
-	return nil
+	return a.embeddedStore(sp, rel)
 }
 
 func (a *App) loadDatabaseFor(d *document, target string) (*database.Store, dbview.Options, uint64, error) {
@@ -2182,12 +2224,13 @@ func (a *App) loadDatabaseFor(d *document, target string) (*database.Store, dbvi
 		return res.dbView.Store, opts, res.dbView.Store.Revision(), nil
 	}
 	key := sp.ID + "\x00" + dbRel
-	if a.embedDBs != nil {
-		if entry, exists := a.embedDBs[key]; exists && entry != nil && entry.store != nil {
-			opts := a.databaseOptionsForStore(sp, entry.store, nil, d)
-			opts.Embedded = true
-			return entry.store, opts, entry.store.Revision(), nil
+	if store := a.embeddedStore(sp, dbRel); store != nil {
+		if entry := a.embedDBs[key]; !slices.Contains(entry.pages, d) {
+			entry.pages = append(entry.pages, d)
 		}
+		opts := a.databaseOptionsForStore(sp, store, nil, d)
+		opts.Embedded = true
+		return store, opts, store.Revision(), nil
 	}
 	text, err := vault.Read(sp.Root, dbRel)
 	if err != nil {
@@ -2200,7 +2243,7 @@ func (a *App) loadDatabaseFor(d *document, target string) (*database.Store, dbvi
 	if a.embedDBs == nil {
 		a.embedDBs = make(map[string]*embedDBEntry)
 	}
-	a.embedDBs[key] = &embedDBEntry{root: sp.Root, dbRel: dbRel, store: store, text: text}
+	a.embedDBs[key] = &embedDBEntry{root: sp.Root, dbRel: dbRel, store: store, text: text, pages: []*document{d}}
 	opts := a.databaseOptionsForStore(sp, store, nil, d)
 	opts.Embedded = true
 	return store, opts, store.Revision(), nil

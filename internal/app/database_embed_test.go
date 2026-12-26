@@ -196,3 +196,36 @@ func TestEmbeddedTableReadsTheFolderItsSpaceHasNow(t *testing.T) {
 		t.Errorf("the table has %v from the folder the space had", v)
 	}
 }
+
+// The database of a page that is not on the screen is not read each time that a
+// file changes or a key is pressed. It is up to date once the page shows again,
+// where undo goes on.
+func TestEmbeddedTableOfAHiddenPage(t *testing.T) {
+	b := embedTable(t)
+	b.edit("95", "123")
+	b.enter()
+	b.wantScore(123)
+	b.a.open("Other.md")
+	settle(b.tt)
+	b.write("Tasks/beta.md", "---\nscore: 7\n---\n\n# Beta\n")
+	b.w.fire(t, b.a, b.tt, mygo.FileEvent{Op: mygo.FileCreate, Path: "Tasks/beta.md"})
+	settle(b.tt)
+	b.a.refreshOpenDatabases(b.a.state.ActiveSpace().ID)
+	entry := b.a.embedDBs[b.a.state.ActiveSpace().ID+"\x00"+b.dbRel]
+	if entry == nil {
+		t.Fatal("the database is gone, with the steps to undo")
+	}
+	if n := len(entry.store.Records()); n != 1 {
+		t.Errorf("a database that is not shown was read, and has %d records", n)
+	}
+	b.a.open("Page.md")
+	settle(b.tt)
+	if !b.tt.HasText("Beta") {
+		t.Errorf("the table does not show the new record: %q", b.tt.Texts())
+	}
+	if err := b.tt.Click("撤销"); err != nil {
+		t.Fatal(err)
+	}
+	settle(b.tt)
+	b.wantScore(95)
+}

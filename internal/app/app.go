@@ -1463,8 +1463,12 @@ func (a *App) openFavorite(f space.Favorite) {
 // at once, once the user has answered a prompt to leave the one open now,
 // or in the window that already has it.
 func (a *App) openIn(sp *space.Space, rel string, shown ...func(*document)) {
-	if sp != nil && a.showIn(sp, rel, shown...) {
-		a.recordVisit(place{sp.ID, rel})
+	if sp == nil {
+		return
+	}
+	now := a.following(sp, []string{rel})
+	if a.showIn(sp, rel, shown...) {
+		a.recordVisit(place{sp.ID, now()[0]})
 	}
 }
 
@@ -1566,8 +1570,18 @@ func (a *App) showIn(sp *space.Space, rel string, shown ...func(*document)) bool
 		}
 		return false
 	}
-	if !a.confirmNavigation(func() { a.openIn(sp, rel, shown...) }, place{sp.ID, rel}) {
+	was := a.residentDocument(sp.ID, rel)
+	if !a.confirmNavigation(func() { a.openIn(sp, was.relOr(rel), shown...) }, place{sp.ID, rel}) {
 		return false
+	}
+	if was != nil && (was.rel != rel || was.diskText != text) {
+		// It was open in the panel of a record, say, and is saved now. That may have
+		// given it the name of its title.
+		rel = was.rel
+		if text, err = readDocSource(sp, rel); err != nil {
+			a.notify("打开 %s 失败。%v", vault.Title(rel), err)
+			return false
+		}
 	}
 	prev := a.doc
 	if a.split != nil && a.doc != nil && !a.paneNavigation {

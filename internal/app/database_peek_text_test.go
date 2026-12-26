@@ -3,6 +3,7 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -393,5 +394,105 @@ func TestTheRecordPanelOfAPageShownAsSource(t *testing.T) {
 	settle(tt)
 	if a.dbPeek.open || !page.source || !strings.Contains(page.preview, "In the panel.") {
 		t.Fatalf("panel: %v, source: %v, %q", a.dbPeek.open, page.source, page.preview)
+	}
+}
+
+// A record without a name gets its title in the panel, and its file the name of
+// it once that is saved, which opening the page does.
+func TestThePageOfARecordNamedInThePanel(t *testing.T) {
+	for _, how := range []string{"button", "sidebar"} {
+		for _, answer := range []string{"", "保存"} {
+			t.Run(how+" "+answer, func(t *testing.T) {
+				a, tt := newTestApp(t)
+				a.prefs.NoAutosave = answer != ""
+				tt.Resize(1240, 800)
+				sp := a.state.ActiveSpace()
+				_, dbRel := seedAppDatabase(t, a, "Tasks")
+				writeSpaceFiles(t, sp, map[string]string{"Tasks/未命名.md": "# 未命名\n"})
+				a.refreshTree()
+				a.open(dbRel)
+				settle(tt)
+				peekAt(a, "Tasks/未命名.md", dbview.OpenSidePeek)
+				settle(tt)
+				d := a.dbPeek.doc
+				d.ed.SetSelection(0, d.ed.Len())
+				d.ed.Focus()
+				tt.Frame()
+				tt.Type("Plan")
+				tt.Frame()
+				if how == "sidebar" {
+					a.open(d.rel)
+				} else if err := tt.Click("打开为整页"); err != nil {
+					t.Fatal(err)
+				}
+				settle(tt)
+				if answer != "" { // nothing is asked, for the text goes along
+					a.saveNow()
+				}
+				settle(tt)
+				if a.doc != d || a.doc.rel != "Tasks/Plan.md" || a.dbPeek.open {
+					t.Fatalf("shown is %s, the document of the panel: %v; the panel is open: %v", a.doc.rel, a.doc == d, a.dbPeek.open)
+				}
+				if at := a.history[a.at]; at != (place{sp.ID, "Tasks/Plan.md"}) {
+					t.Fatalf("the history is at %v", at)
+				}
+				d.ed.SetSelection(d.ed.Len(), d.ed.Len())
+				d.ed.Focus()
+				tt.Frame()
+				tt.Type(" more") // the name follows the title again
+				a.flush()
+				var records []string
+				for rel, text := range spaceFiles(t, sp) {
+					if strings.HasPrefix(rel, "Tasks/") {
+						records = append(records, rel+": "+text)
+					}
+				}
+				if want := []string{"Tasks/Plan more.md: # Plan more\n"}; !slices.Equal(records, want) {
+					t.Fatalf("the records are %q, want %q", records, want)
+				}
+			})
+		}
+	}
+}
+
+// The panel stays with its record as long as the page of another one does not
+// open.
+func TestTheRecordPanelWhenAPageDoesNotOpen(t *testing.T) {
+	for _, why := range []string{"the user cancels", "its file is gone"} {
+		t.Run(why, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			d := peekWithText(t, a, tt, dbview.OpenSidePeek)
+			a.flush()
+			if why == "its file is gone" {
+				if err := os.Remove(filepath.Join(root(a), "Tasks", "second.md")); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				a.prefs.NoAutosave = true
+				if err := a.doc.dbView.Store.AddProperty(database.Property{ID: "p_new", Key: "new", Name: "New", Type: database.PropText}); err != nil {
+					t.Fatal(err)
+				}
+				a.syncDatabaseEditsToDocs(a.doc.space, a.doc, a.doc.dbView.Store, nil)
+				settle(tt)
+			}
+			peekAt(a, "Tasks/second.md", dbview.OpenFullPage)
+			settle(tt)
+			if why == "the user cancels" {
+				if err := tt.Click("取消"); err != nil {
+					t.Fatal(err)
+				}
+				settle(tt)
+			}
+			if !a.doc.isDatabase() || !a.dbPeek.open || a.dbPeek.doc != d || a.dbPeek.recordID != "Tasks/first.md" {
+				t.Fatalf("shown is %s, the panel is open: %v, with its document: %v", a.doc.rel, a.dbPeek.open, a.dbPeek.doc == d)
+			}
+			d.ed.Focus()
+			tt.Frame()
+			tt.Type(" and more")
+			a.flush()
+			if text := spaceFiles(t, a.state.ActiveSpace())["Tasks/first.md"]; !strings.Contains(text, "in the panel and more") {
+				t.Fatalf("the record has %q", text)
+			}
+		})
 	}
 }
