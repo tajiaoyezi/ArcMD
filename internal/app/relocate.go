@@ -486,6 +486,7 @@ func relocateText(rel, text string, urls map[string]string) (string, error) {
 			}
 			return url
 		})
+		doc.ImportSource = editor.RelocateSource(doc.ImportSource, urls, urls)
 	}
 	if vault.IsMarkdown(rel) {
 		if strings.HasPrefix(strings.TrimSpace(text), "{") {

@@ -1248,3 +1248,28 @@ func TestFirstItemBelowAnother(t *testing.T) {
 		}
 	}
 }
+
+// InsertFootnote leaves one without text until the user writes it.
+func TestFootnoteWithoutText(t *testing.T) {
+	for source, want := range map[string]string{
+		"a[^1]\n\n[^1]:\n":                      "a[^1]\n\n[^1]:\n\nnew\n",
+		"a[^1]\n\n[^1]: \n\nb\n":                "a[^1]\n\n[^1]:\n\nb\n\nnew\n",
+		"a[^1] [b]\n\n[^1]:\n\n[b]: c.md\n":     "a[^1] [b]\n\n[^1]:\n\nnew\n\n[b]: c.md\n",
+		"- a[^1]\n\n[^1]:\n[^2]: x\n":           "- a[^1]\n\n[^1]:\n\n[^2]: x\n\nnew\n",
+		"a\n\n[^1]:\n[^2]:\n\n[b]: c.md\n\nb\n": "a\n\n[^1]:\n\n[^2]:\n\n[b]: c.md\n\nb\n\nnew\n",
+	} {
+		doc := ImportMarkdown(source)
+		if got := ExportMarkdown(doc); got != source {
+			t.Errorf("%q is written as %q", source, got)
+		}
+		doc.Blocks = append(doc.Blocks, document.NewBlock("paragraph", "new"))
+		if got := strings.ReplaceAll(ExportMarkdown(doc), ": \n", ":\n"); got != want {
+			t.Errorf("%q with another paragraph is written as %q, want %q", source, got, want)
+		}
+	}
+	for _, source := range []string{"[^1]:", "> [^1]:\n", "- a\n\n  [^1]:\n"} {
+		if got := ExportMarkdown(ImportMarkdown(source)); strings.TrimSpace(got) != strings.TrimSpace(source) {
+			t.Errorf("%q is written as %q", source, got)
+		}
+	}
+}

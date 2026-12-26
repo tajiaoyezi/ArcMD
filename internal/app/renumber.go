@@ -15,9 +15,10 @@ func renumberedNotice(n int) string {
 	return gitPlural("有 %d 条记录的编号重复，已换成新编号", n)
 }
 
-// numberApart gives records that the cloud did not have before a sync new
-// numbers where it brought others with the same. So only the device that made
-// a record changes it, and the one that was in the cloud first keeps its number.
+// numberApart gives records that the cloud did not have before a sync, or had
+// with another number, new ones where it brought others with the same. So only
+// the device that gave a record its number changes it, and the record that was
+// in the cloud with it first keeps it.
 func (a *App) numberApart(files *plugin.FolderSpaces) {
 	brought := map[string][]string{} // by the space
 	for _, f := range files.Touched() {
@@ -32,7 +33,10 @@ func (a *App) numberApart(files *plugin.FolderSpaces) {
 		}
 		root := sp.Root
 		a.inBackground(func() func() {
-			records := sharedNumbers(root, rels, func(rel string) bool { return files.WasSynced(id, rel) })
+			records := sharedNumbers(root, rels, func(n database.Numbering, rel, text string) bool {
+				was, changed := files.SyncedText(id, rel)
+				return !files.WasSynced(id, rel) || changed && n.Changed(was, text)
+			})
 			return func() {
 				if sp := a.state.Get(id); sp != nil && sp.Root == root && len(records) > 0 {
 					a.renumber(sp, records)
@@ -43,9 +47,9 @@ func (a *App) numberApart(files *plugin.FolderSpaces) {
 }
 
 // sharedNumbers finds new numbers for records under root that are not among
-// those a sync brought, nor in what was synced before, and have the number of
-// one it brought.
-func sharedNumbers(root string, brought []string, wasSynced func(rel string) bool) (records []database.Renumbered) {
+// those a sync brought and have the number of one it brought. isNew reports
+// whether the cloud did not know the number of a record.
+func sharedNumbers(root string, brought []string, isNew func(n database.Numbering, rel, text string) bool) (records []database.Renumbered) {
 	texts := map[string]string{}
 	text := func(rel string) string {
 		known, ok := texts[rel]
@@ -73,7 +77,7 @@ func sharedNumbers(root string, brought []string, wasSynced func(rel string) boo
 		var all, own []string
 		for _, r := range store.Records() {
 			all = append(all, r.Path)
-			if !slices.Contains(came, r.Path) && !wasSynced(r.Path) {
+			if !slices.Contains(came, r.Path) && isNew(numbering, r.Path, text(r.Path)) {
 				own = append(own, r.Path)
 			}
 		}

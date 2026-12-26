@@ -6,11 +6,13 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/cards"
 	model "github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/Ciao1019/ArcMD/internal/editor"
+	"github.com/Ciao1019/ArcMD/internal/fsutil"
 	"github.com/Ciao1019/ArcMD/internal/fuzzy"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/search"
@@ -675,7 +677,7 @@ func (a *App) relinkReferences(pairsFor func(file place, targets []string) [][2]
 					out, _ := wiki.RenameMany(s, pairs)
 					return out
 				}
-				renamed := len(pairs) > 0 && d.ed.Engine.MapProse(rename)
+				renamed := len(pairs) > 0 && d.ed.RenameInProse(rename)
 				d.ed.RelocateLinks(urls)
 				if renamed || len(urls) > 0 {
 					if d.source {
@@ -709,6 +711,17 @@ func (a *App) relinkReferences(pairsFor func(file place, targets []string) [][2]
 				}
 			}
 		}
+	}
+	var unsaved []*document
+	save := func() {
+		for i, err := range saveTogether(unsaved) {
+			if err != nil {
+				a.notify("更新 %s 的双链失败。%v", unsaved[i].rel, err)
+				continue
+			}
+			changed++
+		}
+		unsaved = unsaved[:0]
 	}
 	for _, file := range files {
 		if resident[file] || !vault.IsDocument(file.rel) || vault.IsPDF(file.rel) || vault.IsBook(file.rel) || vault.IsMDZ(file.rel) || vault.IsDatabase(file.rel) {
@@ -751,23 +764,44 @@ func (a *App) relinkReferences(pairsFor func(file place, targets []string) [][2]
 				return out
 			}
 			urls := urlsFor(file, d.ed.LinkURLs())
-			ok = len(pairs) > 0 && d.ed.Engine.MapProse(rename) || len(urls) > 0
+			ok = len(pairs) > 0 && d.ed.RenameInProse(rename) || len(urls) > 0
 			d.ed.RelocateLinks(urls)
 		}
 		if !ok {
 			continue
 		}
-		if err := d.save(); err != nil {
-			a.notify("更新 %s 的双链失败。%v", file.rel, err)
-			continue
+		if unsaved = append(unsaved, d); len(unsaved) == 128 {
+			save()
 		}
-		changed++
 	}
+	save()
 
 	if changed > 0 {
 		a.refreshSearch()
 		a.notify("已更新 %d 篇文档中指向「%s」的链接。", changed, displayTo)
 	}
+}
+
+// saveTogether saves documents that are not open anywhere, and returns an error
+// for each that could not be saved. Nearly all the time goes into waiting for
+// the disk, which takes many files at once: a thousand documents may link to
+// one that gets another name, and the window waits.
+func saveTogether(docs []*document) []error {
+	errs := make([]error, len(docs))
+	defer fsutil.Exclusive()()
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 16)
+	for i, d := range docs {
+		slots <- struct{}{}
+		wg.Go(func() {
+			d.hasTurn = true
+			errs[i] = d.save()
+			d.hasTurn = false
+			<-slots
+		})
+	}
+	wg.Wait()
+	return errs
 }
 
 // relinkWhiteboardEmbed updates ![[old.excalidraw]] / ![](...) references in

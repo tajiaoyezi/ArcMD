@@ -55,6 +55,29 @@ func (e *Engine) LinkURLs() []string {
 	return urls
 }
 
+// RelocateSource changes the Markdown that all retained states keep of their
+// file, as the host does the file itself. Undo goes on from the new one.
+func (e *Engine) RelocateSource(change func(string) string) {
+	known := map[string]string{}
+	relocate := func(d *Document) {
+		if d == nil || d.ImportSource == "" {
+			return
+		}
+		next, ok := known[d.ImportSource]
+		if !ok {
+			next = change(d.ImportSource)
+			known[d.ImportSource] = next
+		}
+		d.ImportSource = next
+	}
+	relocate(e.Doc)
+	for _, entries := range [][]historyEntry{e.undo, e.redo} {
+		for i := range entries {
+			relocate(entries[i].state.Doc)
+		}
+	}
+}
+
 // RelocateLinks rebases all retained states as a file-system operation, not
 // an editing step, for the attachment links the host moved with the document.
 // Undo must never restore links relative to the old folder.

@@ -1,10 +1,14 @@
 package editor
 
-import "github.com/egoist/mygo/ui"
+import (
+	"github.com/Ciao1019/ArcMD/internal/document"
+	"github.com/egoist/mygo/ui"
+)
 
 // RelocateImages keeps compositions and undo history attached to the same
 // pictures after the host moves a document. No user edit is introduced.
 func (e *Editor) RelocateImages(urls map[string]string) {
+	e.relocateSource(nil, urls)
 	e.Engine.RelocateImages(urls)
 	if e.composition != nil {
 		e.composition.Doc.MapImages(func(url string) string {
@@ -36,6 +40,7 @@ func (e *Editor) RelocateLinks(urls map[string]string) {
 	if len(urls) == 0 {
 		return
 	}
+	e.relocateSource(urls, nil)
 	e.Engine.RelocateLinks(urls)
 	if e.composition != nil {
 		e.composition.Doc.MapLinks(func(url string) string {
@@ -56,6 +61,27 @@ func (e *Editor) RelocateLinks(urls map[string]string) {
 		e.leafComp.committedDoc = nil
 	}
 	e.sync()
+}
+
+// relocateSource has the blocks that links and images name others in keep the
+// text of the author.
+func (e *Editor) relocateSource(links, images map[string]string) {
+	change := func(source string) string { return RelocateSource(source, links, images) }
+	e.Engine.RelocateSource(change)
+	if e.composition != nil {
+		e.composition.Doc.ImportSource = change(e.composition.Doc.ImportSource)
+	}
+}
+
+// RenameInProse is Engine.MapProse for names that others gave something new,
+// so the blocks with them keep the text of the author otherwise.
+func (e *Editor) RenameInProse(rename func(string) string) bool {
+	if !e.Engine.MapProse(rename) {
+		return false
+	}
+	e.Doc.ImportSource = changeSource(e.Doc.ImportSource, func(doc *document.Document) { doc.MapProse(rename) },
+		func(text string) string { return changeProse(text, rename) })
+	return true
 }
 
 // RelocateRaw keeps compositions and undo history attached to the same files

@@ -168,19 +168,24 @@ func (e *Engine) SetGoal(words int) {
 func (e *Engine) MapProse(change func(string) string) bool {
 	before := e.version
 	e.Edit(func() {
-		prose := func(r Run) bool { return !r.Style.Code && !r.Style.Kbd }
-		var walk func([]*Block)
-		walk = func(blocks []*Block) {
-			for _, b := range blocks {
-				if !isVerbatim(b) {
-					MapBlockRunText(b, prose, change)
-				}
-				walk(b.Children)
-			}
-		}
-		walk(e.Doc.Blocks)
+		e.Doc.MapProse(change)
 		a, z := e.Anchor, e.Caret
 		e.SetSelection(a, z)
 	})
 	return e.version != before
+}
+
+// MapProse is Engine.MapProse for a document that nobody edits.
+func (d *Document) MapProse(change func(string) string) {
+	prose := func(r Run) bool { return !r.Style.Code && !r.Style.Kbd }
+	var walk func([]*Block)
+	walk = func(blocks []*Block) {
+		for _, b := range blocks {
+			if !isVerbatim(b) {
+				MapBlockRunText(b, prose, change)
+			}
+			walk(b.Children)
+		}
+	}
+	walk(d.Blocks)
 }

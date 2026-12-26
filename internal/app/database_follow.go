@@ -526,22 +526,23 @@ func (a *App) embedInMove(m *databaseMove, d *document, was string) func(raw str
 
 // movedRecords is how the folder with the records of a database moved that
 // went as db says, all below root, and whether it did. When another program
-// moved only the database, the folder follows it now.
-func (a *App) movedRecords(sp *space.Space, root string, db vault.Moved) (records vault.Moved, went bool) {
+// moved only the database, the folder follows it now. linked reports whether
+// the links in the records are as their new place needs them already.
+func (a *App) movedRecords(sp *space.Space, root string, db vault.Moved) (records vault.Moved, went, linked bool) {
 	records = vault.Moved{From: vault.RecordsDir(db.From), To: vault.RecordsDir(db.To)}
 	if records.From == "" || records.To == "" || records.From == records.To {
-		return records, false
+		return records, false, false
 	}
 	was, is := statBelow(root, records.From), statBelow(root, records.To)
 	switch {
 	case was == nil || !was.IsDir():
-		return records, is != nil && is.IsDir()
+		return records, is != nil && is.IsDir(), false
 	case is != nil:
 		// Only the case of the name is another, and the folder may still have
 		// the old one.
-		return records, os.SameFile(was, is) && vault.Spelling(root, records.To) == records.To
+		return records, os.SameFile(was, is) && vault.Spelling(root, records.To) == records.To, false
 	case sp.IsExternal() || !allWent(root, vault.Moves{db}):
-		return records, false
+		return records, false, false
 	}
 	take := func(root, rel string) (string, bool, error) {
 		return records.To, false, vault.MoveAll(root, vault.Moves{records})
@@ -550,16 +551,16 @@ func (a *App) movedRecords(sp *space.Space, root string, db vault.Moved) (record
 	// all is saved.
 	if a.autosaveEnabled() && parentDir(records.From) != parentDir(records.To) {
 		if _, err := a.relocate(sp, records.From, sp, take); err == nil {
-			return records, true
+			return records, true, true
 		}
 	}
 	a.releasePDFHandles(sp, records.From)
 	if _, _, err := take(root, records.From); err != nil {
 		a.reopenResidentPDFs(sp, records.From)
 		a.notify("移动 %s 失败。%v", path.Base(records.From), err)
-		return records, false
+		return records, false, false
 	}
-	return records, true
+	return records, true, false
 }
 
 // movedAcross has all that is kept by path follow what relocate took from src
