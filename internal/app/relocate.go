@@ -9,8 +9,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/Ciao1019/ArcMD/internal/comments"
 	model "github.com/Ciao1019/ArcMD/internal/document"
@@ -29,7 +32,9 @@ type movingDocument struct {
 	disk, to      string // its path below the folder it leaves, and in the space it comes to
 	urls          map[string]string
 	links         map[string]string // the documents that its links are of
+	looked        map[string]bool   // the links that collectLink had
 	covers        []string
+	versions      []string // the texts in its history
 	live          *document
 }
 
@@ -328,8 +333,17 @@ func (a *App) relocate(src *space.Space, rel string, dst *space.Space, move func
 			}
 		}
 	}
+	versions := map[string]map[string]string{}
+	for _, d := range docs {
+		if versions[d.rel], err = d.relocatedVersions(); err != nil {
+			return went, err
+		}
+	}
 	for _, m := range went.named {
 		err = history.CopyTo(a.historyRoot(src), m.From, a.historyRoot(dst), m.To, func(name, text string) (string, error) {
+			if now, ok := versions[name][text]; ok {
+				return now, nil
+			}
 			for _, d := range docs {
 				if d.rel == name {
 					return relocateText(name, text, d.urls)
@@ -450,19 +464,16 @@ func (a *App) movingDocument(sp *space.Space, rel string) (*movingDocument, erro
 	if vault.IsWhiteboard(rel) || vault.IsDatabase(rel) {
 		return d, nil
 	}
-	collect := func(text string) error {
-		doc, err := imageDocument(rel, text)
-		if err != nil {
-			return err
-		}
+	collect := func(doc *model.Document) {
 		doc.MapImages(func(url string) string { d.urls[url] = url; return url })
 		doc.MapLinks(func(url string) string { d.collectLink(a, sp, url); return url })
 		d.covers = append(d.covers, doc.Cover)
-		return nil
 	}
-	if err := collect(text); err != nil {
+	doc, err := imageDocument(rel, text)
+	if err != nil {
 		return nil, err
 	}
+	collect(doc)
 	if d.live != nil {
 		for _, url := range d.live.ed.ImageURLs() {
 			d.urls[url] = url
@@ -482,11 +493,44 @@ func (a *App) movingDocument(sp *space.Space, rel string) (*movingDocument, erro
 		if err != nil {
 			return nil, err
 		}
-		if err := collect(text); err != nil {
-			return nil, err
-		}
+		d.versions = append(d.versions, text)
+	}
+	parsed, errs := make([]*model.Document, len(versions)), make([]error, len(versions))
+	inParallel(len(versions), func(i int) { parsed[i], errs[i] = imageDocument(rel, d.versions[i]) })
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	for _, doc := range parsed {
+		collect(doc)
 	}
 	return d, nil
+}
+
+// inParallel calls do for each number below n, on all processors: a document can
+// have a hundred long versions, and the window waits for them.
+func inParallel(n int, do func(i int)) {
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(n, runtime.GOMAXPROCS(0)) {
+		wg.Go(func() {
+			for i := int(next.Add(1)) - 1; i < n; i = int(next.Add(1)) - 1 {
+				do(i)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// relocatedVersions gives the texts in the history of d with the addresses that
+// they have after the move.
+func (d *movingDocument) relocatedVersions() (map[string]string, error) {
+	texts, errs := make([]string, len(d.versions)), make([]error, len(d.versions))
+	inParallel(len(texts), func(i int) { texts[i], errs[i] = relocateText(d.rel, d.versions[i], d.urls) })
+	are := map[string]string{}
+	for i, text := range texts {
+		are[d.versions[i]] = text
+	}
+	return are, errors.Join(errs...)
 }
 
 func imageDocument(rel, text string) (*model.Document, error) {
@@ -716,7 +760,7 @@ func copyDocAssetForRelocate(src, dst *space.Space, srcDocRel, targetDir, target
 	}
 
 	destAssetsName := dstAssetsName
-	orig := oldBase
+	orig, isAddress := oldBase, true // else orig is a path, which has no escapes
 	rebasedOrig := dstAssetsName != "assets" || srcAssetsName != dstAssetsName || fromSubdirAssets
 	switch {
 	case perDocAssets(dst) || fromDocAssets:
@@ -725,24 +769,20 @@ func copyDocAssetForRelocate(src, dst *space.Space, srcDocRel, targetDir, target
 		if r, stripped := stripLeadingDocAssetsPrefix(cleanRel, srcAssetsName, srcDocRel); stripped {
 			rest = r
 		}
-		orig = path.Join(destAssetsName, rest)
-		rebasedOrig = true
+		orig, isAddress = path.Join(destAssetsName, rest), false
 	case besideDocSubdirAssets(dst):
 		destAssetsName = vault.DocSubdirAssetsDirName(targetRel, dstAssetsName)
 		rest := path.Base(cleanRel)
 		if r, stripped := stripLeadingDocAssetsPrefix(cleanRel, srcAssetsName, srcDocRel); stripped {
 			rest = r
 		}
-		orig = path.Join(destAssetsName, rest)
-		rebasedOrig = true
+		orig, isAddress = path.Join(destAssetsName, rest), false
 	default:
 		if rebasedOrig || !strings.HasPrefix(cleanRel, dstAssetsName+"/") {
 			if r, stripped := stripLeadingDocAssetsPrefix(cleanRel, srcAssetsName, srcDocRel); stripped {
-				orig = path.Join(destAssetsName, r)
-				rebasedOrig = true
+				orig, isAddress = path.Join(destAssetsName, r), false
 			} else if dstAssetsName != "assets" {
-				orig = path.Join(destAssetsName, path.Base(cleanRel))
-				rebasedOrig = true
+				orig, isAddress = path.Join(destAssetsName, path.Base(cleanRel)), false
 			}
 		}
 	}
@@ -751,7 +791,7 @@ func copyDocAssetForRelocate(src, dst *space.Space, srcDocRel, targetDir, target
 		return "", "", "", "", copyErr
 	}
 	if firstUsed {
-		if !rebasedOrig {
+		if isAddress {
 			newURL = oldBase
 		} else {
 			newURL = escapeImagePath(orig)

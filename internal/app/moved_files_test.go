@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -345,6 +346,146 @@ func TestAttachmentsThatOthersUseStayInTheSpace(t *testing.T) {
 	settle(tt)
 	leadTo(t, a, other, "计划.md", "picture", "pdf")
 	leadTo(t, a, sp, "别的.md", "pdf")
+}
+
+// The attachments of the space are in media, and the picture is elsewhere.
+func TestPictureOfAFolderWithASpaceGoesToAnotherSpace(t *testing.T) {
+	a, tt := newTestApp(t)
+	sp, other := a.state.ActiveSpace(), a.state.Add("Other", t.TempDir())
+	if !sp.SetAssetsDirName("media") {
+		t.Fatal("no such name")
+	}
+	writePage(t, a, "我的 图片/图.png", "picture")
+	writePage(t, a, "我的 图片/100%25 手册.pdf", "pdf")
+	writePage(t, a, "周报.md", "# 周报\n\n![](我的%20图片/图.png)\n\n![](我的%20图片/100%2525%20手册.pdf#page=2)\n")
+	settle(tt)
+	leadTo(t, a, sp, "周报.md", "picture", "pdf")
+	a.moveGroupAcross(sp.ID, []string{"周报.md"}, other.ID, "")
+	settle(tt)
+	leadTo(t, a, other, "周报.md", "picture", "pdf")
+}
+
+func TestWhoUsesTheAttachmentsOfADocument(t *testing.T) {
+	const folder = "甲 & 乙.assets"
+	for what, c := range map[string]struct {
+		rel, text string
+		uses      bool
+	}{
+		"path":               {"别的.md", "# 别的\n\n![](<甲 & 乙.assets/图.png>)\n", true},
+		"escaped path":       {"别的.md", "# 别的\n\n![](%E7%94%B2%20%26%20%E4%B9%99.assets/%E5%9B%BE.png)\n", true},
+		"markdown escapes":   {"别的.md", "# 别的\n\n![](%E7%94%B2%20\\&%20%E4%B9%99.assets/图.png)\n", true},
+		"HTML":               {"别的.md", "# 别的\n\n<img src=\"甲%20&amp;%20乙.assets/图.png\" width=\"30\">\n", true},
+		"link":               {"别的.md", "# 别的\n\n[图](甲%20%26%20乙.assets/图.png)\n", true},
+		"cover":              {"别的.md", "---\ncover: 甲 & 乙.assets/图.png\n---\n\n# 别的\n", true},
+		"JSON":               {"别的.arcmd", `{"format":"arcmd","version":13,"blocks":[{"id":"a","kind":"image","url":"甲%20\u0026%20乙.assets/图.png"}]}`, true},
+		"from below":         {"夹/别的.md", "# 别的\n\n![](../甲%20%26%20乙.assets/图.png)\n", true},
+		"template":           {".arcmd/templates/别的.md", "# 别的\n\n![](甲%20%26%20乙.assets/图.png)\n", true},
+		"another folder":     {"别的.md", "# 别的\n\n![](别的.assets/图.png)\n", false},
+		"nothing but a name": {"别的.md", "# 别的\n\n图.png\n", false},
+	} {
+		t.Run(what, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			sp := a.state.ActiveSpace()
+			writePage(t, a, folder+"/图.png", "picture")
+			writePage(t, a, "别的.assets/图.png", "another")
+			writePage(t, a, "甲 & 乙.md", "# 甲\n\n![](甲%20%26%20乙.assets/图.png)\n")
+			writePage(t, a, c.rel, c.text)
+			settle(tt)
+			if got := a.hasOtherDocRefsUnderDir(sp, "甲 & 乙.md", filepath.Join(sp.Root, folder)); got != c.uses {
+				t.Errorf("used by another document: %v, want %v", got, c.uses)
+			}
+		})
+	}
+}
+
+// With a folder for all attachments, the name is enough wherever the file was.
+func TestWhoUsesAFolderAmongAllAttachments(t *testing.T) {
+	a, tt := newTestApp(t)
+	sp := a.state.ActiveSpace()
+	if !sp.SetAttachmentsDir("附件") {
+		t.Fatal("no such folder")
+	}
+	writePage(t, a, "附件/计划/图.png", "picture")
+	writePage(t, a, "计划.md", "# 计划\n\n![](附件/计划/图.png)\n")
+	writePage(t, a, "别的.md", "# 别的\n\n![](以前/图.png)\n")
+	settle(tt)
+	leadTo(t, a, sp, "别的.md", "picture")
+	if !a.hasOtherDocRefsUnderDir(sp, "计划.md", filepath.Join(sp.Root, "附件", "计划")) {
+		t.Error("nobody uses the picture")
+	}
+}
+
+// Each document of a selection asks for this, in spaces of thousands.
+func TestWhoUsesAttachmentsReadsNoOtherDocuments(t *testing.T) {
+	a, tt := newTestApp(t)
+	sp := a.state.ActiveSpace()
+	writePage(t, a, "计划.assets/图.png", "picture")
+	long := strings.Repeat("一段**普通**的文字，见 [那里](https://example.com)。\n\n", 200)
+	const documents = 20
+	for i := range documents {
+		of := fmt.Sprintf("别的 %d", i)
+		writePage(t, a, of+".assets/图.png", "picture")
+		writePage(t, a, of+".md", "# 别的\n\n![](<"+of+".assets/图.png>)\n\n"+long)
+	}
+	settle(tt)
+	allocations := testing.AllocsPerRun(1, func() {
+		if a.hasOtherDocRefsUnderDir(sp, "计划.md", filepath.Join(sp.Root, "计划.assets")) {
+			t.Error("another document uses the picture")
+		}
+	})
+	if each := allocations / documents; each > 500 {
+		t.Errorf("%.0f allocations for each document", each)
+	}
+}
+
+// The link is the same in all versions of a document, each of them many times.
+func TestMovedDocumentLooksForALinkOnce(t *testing.T) {
+	a, tt := newTestApp(t)
+	sp := a.state.ActiveSpace()
+	writePage(t, a, "计划.md", "# 计划\n")
+	allocations := func(rel, url string) float64 {
+		text := "# 长\n\n" + strings.Repeat("见 [那里]("+url+")。\n\n", 100)
+		writePage(t, a, rel, text)
+		for i := range 10 {
+			writePage(t, a, fmt.Sprintf(".arcmd/history/%s/20260101-00%02d00.000.md", rel, i), text)
+		}
+		settle(tt)
+		return testing.AllocsPerRun(1, func() {
+			if d, err := a.movingDocument(sp, rel); err != nil || len(d.versions) != 10 {
+				t.Fatal(d, err)
+			}
+		})
+	}
+	of, without := allocations("甲.md", "计划.md"), allocations("乙.md", "https://example.com")
+	if of > without*1.1 {
+		t.Errorf("%.0f allocations with links to a document, %.0f without", of, without)
+	}
+}
+
+func TestVersionsFollowAMovedDocument(t *testing.T) {
+	a, tt := newTestApp(t)
+	sp := a.state.ActiveSpace()
+	writePage(t, a, "计划.md", "# 计划\n")
+	writePage(t, a, "存档/旧.md", "# 旧\n")
+	version := func(i int, link string) string {
+		return fmt.Sprintf("# 长\n\n第 %d 版，见 [那里](%s)。\n", i, link)
+	}
+	writePage(t, a, "长.md", version(100, "计划.md"))
+	const versions = 40
+	name := func(rel string, i int) string {
+		return fmt.Sprintf(".arcmd/history/%s/20260101-00%02d00.000.md", rel, i)
+	}
+	for i := range versions {
+		writePage(t, a, name("长.md", i), version(i, "计划.md"))
+	}
+	settle(tt)
+	a.placeEntry("长.md", "存档", 0)
+	settle(tt)
+	isText(t, a, "存档/长.md", version(100, "../计划.md"))
+	for i := range versions {
+		isText(t, a, name("存档/长.md", i), version(i, "../计划.md"))
+	}
+	leadTo(t, a, sp, "存档/长.md", "# 计划\n")
 }
 
 // Whatever form a picture has, the quick look for the documents that show a
