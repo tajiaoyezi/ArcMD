@@ -559,7 +559,8 @@ func indexChanges(repo *git.Repository, changes []fileChange) error {
 			continue
 		}
 		e := &index.Entry{Name: ch.rel, Hash: ch.to.Hash, Mode: ch.to.Mode}
-		if ch.written != nil {
+		// The index has no times before 1970, and would be left empty.
+		if ch.written != nil && ch.written.ModTime().Unix() >= 0 {
 			e.ModifiedAt, e.Size = ch.written.ModTime(), uint32(ch.written.Size())
 		}
 		idx.Entries = append(idx.Entries, e)
@@ -684,6 +685,7 @@ func moveTo(root string, repo *git.Repository, wt *git.Worktree, branch plumbing
 	if err := stillAt(repo, branch, was); err != nil {
 		return "", err
 	}
+	stays := staysIgnored(root, repo, at, commit, to)
 	var changes []fileChange
 	for _, rel := range allPaths(from, to) {
 		if from[rel] == to[rel] {
@@ -693,6 +695,7 @@ func moveTo(root string, repo *git.Repository, wt *git.Worktree, branch plumbing
 		if err != nil {
 			return "", err
 		}
+		ch.gone = ch.to.Hash.IsZero() && stays(rel)
 		changes = append(changes, ch)
 	}
 	undo, err := applyChanges(root, repo, wt, changes)
@@ -728,6 +731,36 @@ func moveTo(root string, repo *git.Repository, wt *git.Worktree, branch plumbing
 	_ = repo.Storer.SetIndex(listed)
 	undo()
 	return "", err
+}
+
+// staysIgnored tells which files that the version at has, and commit with the
+// files to has not, stay in the folder all the same: those that are ignored
+// there and were not when both began. They are the user's own, and were
+// committed only as an older version, without the rule, was the current one.
+func staysIgnored(root string, repo *git.Repository, at *plumbing.Reference, commit plumbing.Hash, to map[string]object.TreeEntry) func(rel string) bool {
+	var began map[string]object.TreeEntry
+	apart := at != nil
+	rules := rulesOf(root, repo, func(rel string) []byte {
+		data, _ := readBlob(repo, to[rel].Hash)
+		return data
+	})
+	return func(rel string) bool {
+		if !apart || !rules.ignored(rel, false) {
+			return false
+		}
+		if began == nil {
+			began = map[string]object.TreeEntry{}
+			base := mergeBase(repo, at.Hash(), reachable(repo, root+"\x00to", []plumbing.Hash{commit}))
+			if base != nil {
+				if files, err := commitFiles(repo, base.Hash); err == nil {
+					began = files
+				}
+				apart = base.Hash != commit
+			}
+		}
+		_, had := began[rel]
+		return apart && !had
+	}
 }
 
 // ErrBranchMoved is returned when another Git program has committed while

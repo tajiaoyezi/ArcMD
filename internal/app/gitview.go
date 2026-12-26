@@ -66,6 +66,13 @@ func (a *App) gitView(l *sideLayout, pal gitPalette) {
 // repo reports whether the space has a repository.
 func (v *gitView) repo() bool { v.a.watchModel(); return v.p.snap.IsRepo }
 
+// slim reports whether the panel below the document is too narrow for the
+// files and the message side by side, or too low for that while the last line
+// tells what went wrong.
+func (v *gitView) slim() bool {
+	return v.sideView.slim() || v.f.geometry().h < 270 && v.a.gitFoot().tone == gitFootFailed
+}
+
 // ---- the title row
 
 func (v *gitView) titleRow() {

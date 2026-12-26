@@ -214,6 +214,16 @@ func TestAnEarlierFetchTakesNothingBack(t *testing.T) {
 	}
 }
 
+// testKey makes a private key for SSH.
+func testKey(t *testing.T) string {
+	t.Helper()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	must(t, err)
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	must(t, err)
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+}
+
 // A connection over SSH ends when it is canceled or silent, as others do.
 func TestSilentRemoteOverSSH(t *testing.T) {
 	defer func(was time.Duration) { linkSilence = was }(linkSilence)
@@ -223,11 +233,7 @@ func TestSilentRemoteOverSSH(t *testing.T) {
 	hosts := filepath.Join(t.TempDir(), "known_hosts")
 	must(t, os.WriteFile(hosts, nil, 0o600))
 	t.Setenv("SSH_KNOWN_HOSTS", hosts)
-	_, key, err := ed25519.GenerateKey(rand.Reader)
-	must(t, err)
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	must(t, err)
-	cfg := RemoteConfig{AuthType: AuthSSHKey, SSHKeyPEM: string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))}
+	cfg := RemoteConfig{AuthType: AuthSSHKey, SSHKeyPEM: testKey(t)}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	must(t, err)

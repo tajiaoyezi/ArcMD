@@ -3988,7 +3988,8 @@ var en = map[string]string{
 	"正在同步":                 "Syncing",
 	"%d 篇文档有冲突":            "%d documents in conflict",
 
-	"「%s」刚刚在别处改过，现在显示最新的内容。刚才的改动如果没有了，请再改一次。": "“%s” was just changed elsewhere, and its latest version is shown now. If your change is gone, please make it again.",
+	"上次同步的文件都不在空间文件夹里，它可能被移走或重建过。云端的文件没有动。要从云端拿回来，请在空间菜单点「更换文件夹…」，再选一次这个文件夹。": "None of the files from the last sync are in the space's folder. It may have been moved or made again. The files in the cloud are untouched. To get them back, click Change Folder… in the space menu and pick this folder again.",
+	"「%s」刚刚在别处改过，现在显示最新的内容。刚才的改动如果没有了，请再改一次。":                                 "“%s” was just changed elsewhere, and its latest version is shown now. If your change is gone, please make it again.",
 
 	// A locked document is a record of a database
 	"「%s」已锁定，解锁后才能修改。": "“%s” is locked. Unlock it to change it.",

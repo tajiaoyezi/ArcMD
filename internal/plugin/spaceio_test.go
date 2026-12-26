@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -324,5 +326,105 @@ func TestDeleteFileTakesTurns(t *testing.T) {
 	}
 	if err := save("again"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestFolderSpacesOfALink(t *testing.T) {
+	dir := t.TempDir()
+	at, link := filepath.Join(dir, "real"), filepath.Join(dir, "link")
+	if err := os.MkdirAll(filepath.Join(at, "Notes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(at, "Notes", "a.md"), []byte("# A\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(at, link); err != nil {
+		if runtime.GOOS != "windows" {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, at).CombinedOutput(); err != nil {
+			t.Skipf("no links here: %s", out)
+		}
+	}
+	files, err := NewFolderSpaces([]SpaceSnapshot{{ID: "sp1", Root: link}}, nil, nil).ListFiles("sp1")
+	if err != nil || len(files) != 1 || files[0].Path != "Notes/a.md" {
+		t.Errorf("a space whose folder is a link has %+v, %v", files, err)
+	}
+	if _, err := NewFolderSpaces([]SpaceSnapshot{{ID: "sp1", Root: filepath.Join(at, "Notes", "a.md")}}, nil, nil).ListFiles("sp1"); err == nil {
+		t.Error("a file is taken for a folder without files")
+	}
+}
+
+// What was synced stays so when the space keeps its attachments elsewhere now,
+// for the sync would delete it.
+func TestFolderSpacesKeepWhatWasSynced(t *testing.T) {
+	root := t.TempDir()
+	for _, rel := range []string{"a.md", "files/report.docx", "files/other.docx", ".git/config"} {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(rel), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	was := map[string]bool{"a.md": true, "files/report.docx": true, ".git/config": true, "../outside.docx": true}
+	fs := NewFolderSpaces([]SpaceSnapshot{{ID: "sp1", Root: root, AttachmentsDir: "media", LastSynced: func() (map[string]bool, error) { return was, nil }}}, nil, nil)
+	files, err := fs.ListFiles("sp1")
+	if err != nil || len(files) != 2 || files[0].Path != "a.md" || files[1].Path != "files/report.docx" {
+		t.Errorf("lists %+v, %v", files, err)
+	}
+	if b, _, err := fs.ReadFile("sp1", "files/report.docx"); err != nil || string(b) != "files/report.docx" {
+		t.Errorf("reads %q, %v", b, err)
+	}
+	for _, rel := range []string{"files/other.docx", ".git/config", "../outside.docx"} {
+		if _, _, err := fs.ReadFile("sp1", rel); err == nil {
+			t.Errorf("reads %q", rel)
+		}
+	}
+
+	gone := errors.New("another folder")
+	fs = NewFolderSpaces([]SpaceSnapshot{{ID: "sp1", Root: root, LastSynced: func() (map[string]bool, error) { return nil, gone }}}, nil, nil)
+	if files, err := fs.ListFiles("sp1"); !errors.Is(err, gone) {
+		t.Errorf("lists %+v, %v", files, err)
+	}
+}
+
+// Files in a folder that cannot be read are not deleted.
+func TestFolderSpacesOfAFolderNobodyMayRead(t *testing.T) {
+	root := t.TempDir()
+	shut := filepath.Join(root, "shut")
+	if err := os.MkdirAll(shut, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "a.md"), []byte("# A\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(shut, "b.md"), []byte("# B\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		deny := func(args ...string) error { return exec.Command("icacls", append([]string{shut}, args...)...).Run() }
+		if err := deny("/deny", "*S-1-1-0:(RD)"); err != nil {
+			t.Skip(err)
+		}
+		defer deny("/remove:d", "*S-1-1-0")
+	} else {
+		if err := os.Chmod(shut, 0); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(shut, 0o755)
+	}
+	if _, err := os.ReadDir(shut); err == nil {
+		t.Skip("everything can be read here")
+	}
+	for _, c := range []struct {
+		was  map[string]bool
+		fail bool
+	}{{map[string]bool{"a.md": true}, false}, {map[string]bool{"a.md": true, "shut/b.md": true}, true}} {
+		fs := NewFolderSpaces([]SpaceSnapshot{{ID: "sp1", Root: root, LastSynced: func() (map[string]bool, error) { return c.was, nil }}}, nil, nil)
+		if files, err := fs.ListFiles("sp1"); (err != nil) != c.fail {
+			t.Errorf("after %v it lists %+v, %v", c.was, files, err)
+		}
 	}
 }

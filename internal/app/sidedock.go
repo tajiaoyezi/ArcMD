@@ -742,7 +742,12 @@ func (l *sideLayout) gitUnder(r ui.Rect) (at [sideParts]ui.Rect) {
 	// is left out lies below the window.
 	out := end + 3*sideMargin
 	if least := l.f.a.sideFilesRoom(); at[sideChanges].H < least {
-		if rest >= least {
+		if l.f.a.gitFoot().tone == gitFootFailed && foot <= rest {
+			// What went wrong and what to do about it always show.
+			if at[sideChanges].H < 42 {
+				at[sideChanges].Y = out
+			}
+		} else if rest >= least {
 			at[sideChanges].H, at[sideFoot].Y = rest, out
 		} else {
 			at[sideChanges].Y = out

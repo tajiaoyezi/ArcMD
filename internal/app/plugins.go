@@ -2189,6 +2189,10 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 	}
 
 	var snapshots []plugin.SpaceSnapshot
+	stateDir := ""
+	if isCloudSync {
+		stateDir = a.cloudSyncStateDir()
+	}
 	for _, sp := range a.state.Spaces {
 		if sp.IsExternal() || sp.Root == "" {
 			continue
@@ -2216,6 +2220,10 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 			DocSubdirAssets: sp.DocSubdirAssets,
 			AssetsDirName:   sp.AssetsDirName,
 		})
+		if stateDir != "" {
+			id, root := sp.ID, sp.Root
+			snapshots[len(snapshots)-1].LastSynced = func() (map[string]bool, error) { return filesLastSynced(stateDir, id, root) }
+		}
 	}
 	dirty := map[plugin.SpaceFileKey]bool{}
 	for _, d := range a.residentDocuments() {
@@ -2425,7 +2433,13 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 	}
 	a.pluginsUI.stops[p.Manifest.ID] = cancel
 	post := a.asyncPost()
+	settle := func() {
+		for _, sp := range snapshots {
+			settleSyncedFolder(stateDir, sp.ID, sp.Root)
+		}
+	}
 	if a.pluginsUI.sync || post == nil {
+		settle()
 		resp, err := inst.Invoke(ctx, req)
 		cancel()
 		finish(resp, err)
@@ -2433,6 +2447,7 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 	}
 	go func() {
 		defer cancel()
+		settle()
 		resp, err := inst.Invoke(ctx, req)
 		post(func() { finish(resp, err) })
 	}()

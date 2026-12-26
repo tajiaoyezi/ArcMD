@@ -145,9 +145,16 @@ func loadPendingMergeUnlocked(root string) (*PendingMerge, error) {
 		return nil, fmt.Errorf("%s: %w", pendingMergePath(root), err)
 	}
 	// Another program may have brought what was pulled into the branch.
-	if repo, err := openRepo(root); err != nil {
+	repo, err := openRepo(root)
+	if err != nil {
 		return nil, err
-	} else if head, err := repo.Head(); err == nil && reachable(repo, root+"\x00head", []plumbing.Hash{head.Hash()})[plumbing.NewHash(pm.RemoteHash)] {
+	}
+	if head, err := repo.Head(); err == nil && reachable(repo, root+"\x00head", []plumbing.Hash{head.Hash()})[plumbing.NewHash(pm.RemoteHash)] {
+		return nil, savePendingMerge(root, nil)
+	}
+	if undone, err := pm.undone(root, repo); err != nil {
+		return nil, err
+	} else if undone {
 		return nil, savePendingMerge(root, nil)
 	}
 	// The user may have given a file that waits a name that differs in case. On
@@ -159,6 +166,43 @@ func loadPendingMergeUnlocked(root string) (*PendingMerge, error) {
 		}
 	}
 	return &pm, nil
+}
+
+// undone reports whether another program took back all that the merge wrote, as
+// git reset and git stash do, which know nothing of it. A commit would still be
+// one of both sides, and undo what the other one changed.
+func (pm *PendingMerge) undone(root string, repo *git.Repository) (bool, error) {
+	local, err := repo.CommitObject(plumbing.NewHash(pm.LocalHash))
+	if err != nil {
+		return false, err
+	}
+	before, err := local.Tree()
+	if err != nil {
+		return false, err
+	}
+	idx, err := repo.Storer.Index()
+	if err != nil {
+		return false, err
+	}
+	listed := map[string]plumbing.Hash{}
+	for _, e := range idx.Entries {
+		listed[e.Name] = e.Hash
+	}
+	undone := false
+	for _, rel := range pm.WrittenPaths {
+		was := entryOf(before, rel).Hash
+		if was == plumbing.NewHash(pm.Written[rel]) {
+			continue // the user took their own version
+		}
+		if listed[rel] != was {
+			return false, nil
+		}
+		if f, err := readDisk(filepath.Join(root, rel)); err != nil || !f.holds(was) {
+			return false, nil
+		}
+		undone = true
+	}
+	return undone, nil
 }
 
 func savePendingMerge(root string, pm *PendingMerge) error {

@@ -204,6 +204,88 @@ func TestMergeGoesOnAfterACommitMadeElsewhere(t *testing.T) {
 	}
 }
 
+// git reset and git stash take back what a merge wrote while it waits for the
+// user, and do not tell. The merge is over then, or its commit would undo what
+// the other side changed.
+func TestMergeThatAnotherProgramTookBack(t *testing.T) {
+	t.Parallel()
+	waiting := func() string {
+		t.Helper()
+		a, b := remotePair(t)
+		writeTestFile(t, a, "logo.png", "\x00a")
+		commitFile(t, a, "plan.md", "plan\n", "Plan")
+		push(t, a)
+		pull(t, b)
+		writeTestFile(t, a, "logo.png", "\x00theirs")
+		writeTestFile(t, a, "plan.md", "plan\nfrom a\n")
+		writeTestFile(t, a, "new.md", "from a\n")
+		commitFile(t, a, "doc.md", "one\nTWO\n", "Two by a")
+		push(t, a)
+		writeTestFile(t, b, "logo.png", "\x00mine")
+		commitFile(t, b, "doc.md", "one\nzwei\n", "Two by b")
+		if res := pull(t, b); len(res.Conflicts) != 2 {
+			t.Fatalf("pull: %+v", res)
+		}
+		_, err := ResolveBinaryConflict(b, "logo.png", false, nil)
+		must(t, err)
+		return b
+	}
+	pending := func(root string) *PendingMerge {
+		t.Helper()
+		st, err := Status(root)
+		must(t, err)
+		return st.PendingMerge
+	}
+
+	b := waiting()
+	repo, err := openRepo(b)
+	must(t, err)
+	wt, err := repo.Worktree()
+	must(t, err)
+	must(t, wt.Reset(&git.ResetOptions{Mode: git.HardReset}))
+	if pm := pending(b); pm != nil {
+		t.Errorf("the merge still waits: %+v", pm)
+	}
+	if res := pull(t, b); len(res.Conflicts) != 2 || readTestFile(t, b, "new.md") != "from a\n" {
+		t.Errorf("the next pull: %+v", res)
+	}
+
+	// Some of it is still there.
+	b = waiting()
+	_, err = DiscardFile(b, "plan.md", []byte("plan\nfrom a\n"))
+	must(t, err)
+	if pending(b) == nil {
+		t.Error("the merge is given up for one file")
+	}
+}
+
+// A camera without a clock and some archives leave files that are older than
+// the first time the index can hold.
+func TestFilesFromBefore1970(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	old := time.Date(1969, 12, 31, 12, 0, 0, 0, time.UTC)
+	write := func(rel, text string) {
+		t.Helper()
+		writeTestFile(t, root, rel, text)
+		must(t, os.Chtimes(filepath.Join(root, rel), old, old))
+	}
+	write("a.md", "a\n")
+	must(t, Init(root))
+	write("b.md", "b\n")
+	for _, text := range []string{"one\n", "two\n"} {
+		write("a.md", text)
+		c, err := CommitAll(root, "Change", "", "", "")
+		must(t, err)
+		if got := filesAt(t, root, c.Hash); got["a.md"] != text || got["b.md"] != "b\n" {
+			t.Fatalf("committed %q", got)
+		}
+		if st, err := Status(root); err != nil || len(st.Changes) != 0 {
+			t.Fatalf("status: %+v, %v", st.Changes, err)
+		}
+	}
+}
+
 // Once the branch has what was pulled, there is nothing left to merge.
 func TestMergeFinishedElsewhere(t *testing.T) {
 	t.Parallel()
