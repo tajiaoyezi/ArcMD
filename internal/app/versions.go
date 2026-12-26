@@ -65,7 +65,7 @@ func (d *document) recordVersion(before string) {
 		if info, err := os.Stat(d.fullPath()); err == nil && info.ModTime().Before(at) {
 			at = info.ModTime()
 		}
-		_ = history.Record(root, d.rel, before, at, true)
+		_ = history.Begin(root, d.rel, before, at, time.Now())
 	}
 	d.historyStarted = true
 	_ = history.Record(root, d.rel, d.diskText, time.Now(), false)

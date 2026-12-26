@@ -1878,7 +1878,7 @@ func (d *document) startAsyncAutosave(post func(func())) {
 				res.baselineSkeleton = snapshot.SkeletonDigest()
 				if !historyOff {
 					if needInitialHistory {
-						_ = history.Record(histRoot, rel, expectedDisk, initialAt, true)
+						_ = history.Begin(histRoot, rel, expectedDisk, initialAt, time.Now())
 					}
 					_ = history.Record(histRoot, rel, outText, time.Now(), false)
 					res.historyRecorded = true
@@ -1979,7 +1979,7 @@ func (d *document) startAsyncSourceAutosave(post func(func())) {
 				res.missing, res.err = isMissingDocFile(&spClone, rel, wErr), wErr
 			} else if !historyOff {
 				if needInitialHistory {
-					_ = history.Record(histRoot, rel, expectedDisk, initialAt, true)
+					_ = history.Begin(histRoot, rel, expectedDisk, initialAt, time.Now())
 				}
 				_ = history.Record(histRoot, rel, outText, time.Now(), false)
 				res.historyRecorded = true
@@ -2062,7 +2062,7 @@ func (d *document) startAsyncWhiteboardAutosave(post func(func())) {
 				res.missing, res.err = isMissingDocFile(&spClone, rel, wErr), wErr
 			} else if !historyOff {
 				if needInitialHistory {
-					_ = history.Record(histRoot, rel, expectedDisk, initialAt, true)
+					_ = history.Begin(histRoot, rel, expectedDisk, initialAt, time.Now())
 				}
 				_ = history.Record(histRoot, rel, outText, time.Now(), false)
 				res.historyRecorded = true
@@ -2147,7 +2147,7 @@ func (d *document) startAsyncDatabaseAutosave(post func(func())) {
 				res.missing, res.err = isMissingDocFile(&spClone, rel, wErr), wErr
 			} else if !historyOff {
 				if needInitialHistory {
-					_ = history.Record(histRoot, rel, expectedDisk, initialAt, true)
+					_ = history.Begin(histRoot, rel, expectedDisk, initialAt, time.Now())
 				}
 				_ = history.Record(histRoot, rel, outText, time.Now(), false)
 				res.historyRecorded = true

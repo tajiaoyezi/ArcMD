@@ -108,3 +108,44 @@ func TestQuotedListExitAndUndo(t *testing.T) {
 		t.Fatal("undo did not restore the empty line inside the quote")
 	}
 }
+
+// HTML in a quote or a list goes without their markers and indentation, which
+// each write would have added once more.
+func TestHTMLInAQuoteKeepsItsLines(t *testing.T) {
+	for _, tc := range []struct{ source, html string }{
+		{"> said\n> \n> <div>\n> inside\n> </div>\n", "<div>\ninside\n</div>"},
+		{"> said\n> \n> <!-- one\n>   two -->\n", "<!-- one\n  two -->"},
+		{"> > said\n> > \n> > <div>\n> > inside\n> > </div>\n", "<div>\ninside\n</div>"},
+		{"> [!NOTE]\n> said\n>\n> <div>\n> inside\n> </div>\n", "<div>\ninside\n</div>"},
+		{"- said\n\n  <div>\n    inside\n  </div>\n", "<div>\n  inside\n</div>"},
+		{"> said\r\n> \r\n> <div>\r\n> inside\r\n> </div>\r\n", "<div>\ninside\n</div>"},
+	} {
+		text := tc.source
+		doc, m := ImportMarkdown(text), BuildMarkdownSourceMap(text)
+		leaves := doc.Leaves()
+		html := leaves[len(leaves)-1].Block
+		at := utf8.RuneCountInString(html.Text()[:strings.LastIndex(html.Text(), "\n")+1])
+		if got, want := m.SourceOffset(doc, SourceAnchor{BlockID: doc.Blocks[len(doc.Blocks)-1].ID, LeafID: html.ID, UTF16Off: at, FromCaret: true}), utf8.RuneCountInString(text[:strings.LastIndex(text, html.Text()[at:])]); got != want {
+			t.Errorf("the last line of the HTML in %q is at %d, want %d", text, got, want)
+		}
+		for _, more := range []string{" and", " more", " again"} {
+			e, _ := newTester(text)
+			said, html := false, ""
+			for _, l := range e.Doc.Leaves() {
+				if l.Block.Kind == "raw" {
+					html = l.Block.Text()
+				} else if !said {
+					e.Engine.Replace(l.End, l.End, more)
+					said = true
+				}
+			}
+			if html != tc.html {
+				t.Fatalf("%q in %q, want %q", html, text, tc.html)
+			}
+			text = ExportMarkdown(e.Doc)
+		}
+		if want := strings.Replace(tc.source, "said", "said and more again", 1); strings.HasPrefix(tc.source, ">") && !strings.Contains(tc.source, "[!") && text != want {
+			t.Errorf("%q became %q", tc.source, text)
+		}
+	}
+}
