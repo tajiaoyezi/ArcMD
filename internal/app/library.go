@@ -78,6 +78,9 @@ const (
 type library struct {
 	open bool
 	page libraryPage // the page shown, kept while it is closed
+	// searching tells whether the page's search field has the keyboard, or
+	// takes it as the page opens.
+	searching bool
 	// frames counts the frames since it opened or closed, for the slide.
 	frames int
 	// trees and errs are each space's folder by ID, read as it opened.
@@ -186,11 +189,25 @@ func (a *App) openLibrary(page libraryPage) {
 	if !l.open {
 		l.frames = 0
 	}
+	if !l.open || l.page != page {
+		l.searching = true
+	}
 	l.open, l.page = true, page
 	a.spaceForm = spaceForm{knob: -1}
 	a.renaming = ""
 	a.palette.open = false
 	a.loadLibrary()
+}
+
+// librarySearchKeys gives field, the search of the library's page, the keyboard
+// as the page opens. The page is made anew when the window takes other colors
+// or a card changes. What is written in the document or in a card then stays
+// there.
+func (a *App) librarySearchKeys(field ui.Element) {
+	if a.library.searching {
+		field.AutoFocus()
+	}
+	ui.Effect(func() { a.library.searching = field.Focused() })
 }
 
 // loadLibrary reads what the page shows.
@@ -1002,7 +1019,7 @@ func (a *App) libraryTrash() {
 		ui.Icon(iconSearch).Style(style.FontSize(iconFS), style.TextColor(ink.Alpha(0.5)))
 		field := a.textInput(&l.query).Placeholder(i18n.T("搜索最近删除…")).Style(style.Grow(1), style.MinWidth(0), style.Height(inputH), style.Padding(0), style.TextColor(ink.Alpha(0.82)), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent), style.FontSize(inputFS)).Label(i18n.T("搜索最近删除"))
 		if !a.cfg.Phone {
-			field.AutoFocus()
+			a.librarySearchKeys(field)
 		}
 	})
 	type listing struct {

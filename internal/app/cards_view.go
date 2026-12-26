@@ -315,7 +315,7 @@ func (a *App) libraryCardFilters() {
 					Key("lib-card-search").
 					Style(style.Grow(1), style.MinWidth(0), style.FontSize(13), style.Background(style.Transparent), style.BorderWidth(0), style.Padding(0, 0))
 				a.glassInput(inp)
-				inp.AutoFocus()
+				a.librarySearchKeys(inp)
 				modelView(a, func() bool { return a.cardUI.query != "" }, func() {
 					if a.cardUI.query != "" {
 						clr := ui.ButtonBase().Key("lib-card-search-clear").Style(style.Width(20), style.Height(20), style.Radius(10), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).

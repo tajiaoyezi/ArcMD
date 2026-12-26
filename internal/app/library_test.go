@@ -7,9 +7,11 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/cards"
 	"github.com/Ciao1019/ArcMD/internal/space"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/egoist/mygo/ui"
@@ -321,6 +323,85 @@ func TestLibraryEscapeFromSearch(t *testing.T) {
 	tt.Frame()
 	if a.library.open {
 		t.Fatal("Escape kept the library open")
+	}
+}
+
+// A page of the library is made anew when a card is saved elsewhere, or when
+// the window takes other colors. Its search has the keyboard as it opens, and
+// takes it from nobody later.
+func TestLibrarySearchLeavesTheKeyboard(t *testing.T) {
+	setup := func(t *testing.T) (*App, *ui.Tester) {
+		a, tt := newTestApp(t)
+		tt.Resize(1400, 800)
+		return a, tt
+	}
+	save := func(t *testing.T, a *App, title string) string {
+		t.Helper()
+		sp := a.state.ActiveSpace()
+		c, _, err := cards.Save(sp.Root, cards.Card{Title: title, SpaceID: sp.ID, Body: "Body"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.ID
+	}
+	for _, change := range []struct {
+		name string
+		do   func(t *testing.T, a *App, tt *ui.Tester)
+	}{
+		{"another card", func(t *testing.T, a *App, tt *ui.Tester) { save(t, a, "Other"); a.refreshCards() }},
+		{"dark", func(t *testing.T, a *App, tt *ui.Tester) { tt.SetDark(true) }},
+	} {
+		// write types a word, half of it after the change.
+		write := func(t *testing.T, a *App, tt *ui.Tester) {
+			tt.Type("abc")
+			settle(tt)
+			change.do(t, a, tt)
+			settle(tt)
+			tt.Type("def")
+			settle(tt)
+		}
+		for name, page := range map[string]libraryPage{"cards": libCards, "trash": libTrash} {
+			t.Run(change.name+", the document beside the "+name, func(t *testing.T) {
+				a, tt := setup(t)
+				a.openLibrary(page)
+				settle(tt)
+				caretAtEnd(a, tt)
+				write(t, a, tt)
+				if got := a.doc.plainText(); !strings.Contains(got, "abcdef") {
+					t.Errorf("the document has %q", got)
+				}
+			})
+			t.Run(change.name+", the search of the "+name, func(t *testing.T) {
+				a, tt := setup(t)
+				query := map[libraryPage]*string{libCards: &a.cardUI.query, libTrash: &a.library.query}[page]
+				for range 2 { // the second time as it is opened again
+					*query = ""
+					a.openLibrary(page)
+					settle(tt)
+					write(t, a, tt)
+					if *query != "abcdef" {
+						t.Errorf("the search has %q", *query)
+					}
+					a.closeLibrary()
+					settle(tt)
+				}
+			})
+		}
+		t.Run(change.name+", a card", func(t *testing.T) {
+			a, tt := setup(t)
+			a.openCardInLibrary(save(t, a, "Card"), a.state.Active)
+			settle(tt)
+			if err := tt.Click("快速编辑"); err != nil {
+				t.Fatal(err)
+			}
+			settle(tt)
+			a.cardUI.detailEd.Focus()
+			settle(tt)
+			write(t, a, tt)
+			if got := a.cardUI.detailEd.Text(); !strings.Contains(got, "abcdef") {
+				t.Errorf("the card has %q, the search %q", got, a.cardUI.query)
+			}
+		})
 	}
 }
 
