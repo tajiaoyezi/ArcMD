@@ -3,6 +3,7 @@ package fsutil
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -55,5 +56,17 @@ func TestFolderID(t *testing.T) {
 	must(os.WriteFile(filepath.Join(at, "a.md"), []byte("text"), 0o644))
 	if got := FolderID(filepath.Join(at, "a.md")); got != "" {
 		t.Errorf("a file is the folder %q", got)
+	}
+}
+
+// Not every disk keeps what tells its folders apart. A folder that seems to be
+// another one each day would lose what is known of it.
+func TestFolderIDOfOtherDisks(t *testing.T) {
+	path := map[string]string{"linux": "/proc", "darwin": "/dev", "windows": `\\localhost\C$`}[runtime.GOOS]
+	if _, err := os.ReadDir(path); err != nil {
+		t.Skip(err)
+	}
+	if got := FolderID(path); got != "" {
+		t.Errorf("%s is %q", path, got)
 	}
 }
