@@ -961,6 +961,10 @@ func mapRawCaretToSource(src string, start, end int, plain string, utf16Off int)
 	lines := splitSourceLines(src, start, end)
 	lineIdx, colRunes := lineAndColRunes(plain, utf16Off)
 	lr := lines[min(lineIdx, len(lines)-1)]
+	// In a quote or a list, its markers and indentation come first.
+	if text := strings.Split(plain, "\n"); lineIdx < len(text) && strings.HasSuffix(src[lr.start:lr.end], text[lineIdx]) {
+		lr.start = lr.end - len(text[lineIdx])
+	}
 	return advanceRunesClamped(src, lr.start, lr.end, colRunes)
 }
 

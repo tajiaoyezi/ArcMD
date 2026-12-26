@@ -174,10 +174,10 @@ func Read(root, rel string, v Version) (string, error) {
 
 // Record takes a version of the document at rel holding content, at now.
 // A content the last version already holds is not taken again; one within
-// Gap of the last version replaces it. With keep it stays instead, also when
-// the last version holds it already: content is about to be replaced, as by
-// an older version, or by the first change of a session. Versions beyond
-// Keep go, see thin.
+// Gap of the last version replaces it. With keep it stays instead: content is
+// about to be replaced, as by an older version. If the last version holds it
+// already, that one stays when what follows would take its place. Versions
+// beyond Keep go, see thin.
 func Record(root, rel, content string, now time.Time, keep bool) error {
 	dir, err := folder(root, rel)
 	if err != nil {
@@ -190,7 +190,7 @@ func Record(root, rel, content string, now time.Time, keep bool) error {
 	if len(versions) > 0 {
 		last := versions[0]
 		if old, err := Read(root, rel, last); err == nil && old == content {
-			if keep && !last.Kept {
+			if keep && !last.Kept && now.Sub(last.Time) < Gap {
 				base, _ := snapshotStem(last.File)
 				return os.Rename(filepath.Join(dir, last.File), filepath.Join(dir, base+"~"+strings.TrimPrefix(last.File, base)))
 			}
@@ -250,8 +250,8 @@ func Record(root, rel, content string, now time.Time, keep bool) error {
 }
 
 // thin removes the oldest versions beyond Keep. Milestones do not count, nor do
-// those that stay: every session leaves one, and a document may have hundreds
-// from an ArcMD that never removed any, which are not to go all at once. But
+// those that stay: a document may have hundreds, as when another program or
+// device changes it between the sessions, which are not to go all at once. But
 // what is replaced again and again, as an agent does, leaves one each time. So
 // those that stay and are within Gap of both their neighbours have a limit of
 // Keep of their own. Of these the newest half is left alone, and of the others
@@ -289,8 +289,23 @@ func thin(root, rel, dir string) error {
 	}
 }
 
+// Begin keeps content, which a document has held since at, when the first change
+// of a session is about to replace it at now.
+func Begin(root, rel, content string, at, now time.Time) error {
+	versions, err := List(root, rel)
+	if err != nil {
+		return err
+	}
+	if len(versions) > 0 {
+		if last, err := Read(root, rel, versions[0]); err == nil && last == content {
+			at = now
+		}
+	}
+	return Record(root, rel, content, at, true)
+}
+
 // Retain records content, which is about to be replaced, as a version that
-// stays. When the last version holds it already, that one stays, also when
+// stays. When the last version holds it already, that one is there still when
 // another follows within Gap.
 func Retain(root, rel, content string, now time.Time) error {
 	return Record(root, rel, content, now, true)

@@ -520,7 +520,19 @@ func parseMarkdownSourceMode(source string, forSearch, captureSpans bool) parsed
 			default:
 				rawStart := mapBracketGuardOrigOffset(node.Start, bracketEdits)
 				rawEnd := mapBracketGuardOrigOffset(node.End, bracketEdits)
-				raw := NormalizeLineEndings(text[rawStart:rawEnd], LineEndingLF)
+				raw := text[rawStart:rawEnd]
+				if n := parsed.LineCount(index); parent != 0 && n > 1 {
+					// Without the markers and the indentation of the quotes and
+					// lists around it, which are written anew with those.
+					lines := make([]string, n)
+					for k := range lines {
+						line, at := parsed.Line(index, k)
+						lines[k] = text[mapBracketGuardOrigOffset(at, bracketEdits):mapBracketGuardOrigOffset(at+len(line), bracketEdits)]
+					}
+					lines[0] = strings.TrimLeft(lines[0], " ")
+					raw = strings.Join(lines, "\n")
+				}
+				raw = NormalizeLineEndings(raw, LineEndingLF)
 				if hbs, ok := tryImportHTMLBlocks(raw, indent, explicitLeft); ok && len(hbs) > 0 {
 					if context != "" && len(hbs) == 1 && hbs[0].Kind == "paragraph" && strings.HasPrefix(strings.TrimSpace(raw), "<!--") {
 						hbs[0].Kind = context

@@ -133,6 +133,34 @@ func TestRecordKeepsWhatTheLastVersionHolds(t *testing.T) {
 	}
 }
 
+// A session a day, which starts from what the last one left, leaves a version,
+// not one more that stays for good.
+func TestBeginWithTheLastVersion(t *testing.T) {
+	root, rel := t.TempDir(), "a.md"
+	was, at := "", time.Date(2026, 1, 1, 9, 0, 0, 0, time.Local)
+	session := func(text string, now time.Time) {
+		t.Helper()
+		if err := Begin(root, rel, was, at, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := Record(root, rel, text, now, false); err != nil {
+			t.Fatal(err)
+		}
+		was, at = text, now
+	}
+	for i := range Keep + 30 {
+		session(fmt.Sprint("day ", i), at.Add(24*time.Hour))
+	}
+	vs, _ := List(root, rel)
+	if len(vs) != Keep+1 || vs[0].Kept || !vs[Keep].Kept || ReadOrEmpty(t, root, rel, vs[Keep]) != "" {
+		t.Fatalf("%d versions, the first %+v, want %d and what was there before", len(vs), vs[len(vs)-1], Keep)
+	}
+	session("soon after", at.Add(time.Minute))
+	if vs, _ = List(root, rel); !vs[1].Kept || ReadOrEmpty(t, root, rel, vs[1]) != fmt.Sprint("day ", Keep+29) {
+		t.Fatalf("what a session replaced soon after the last is gone: %+v", vs[1])
+	}
+}
+
 // What replaced the last version comes after it, whatever time its file has.
 func TestRecordKeepsTheOrder(t *testing.T) {
 	root, rel := t.TempDir(), "a.md"
