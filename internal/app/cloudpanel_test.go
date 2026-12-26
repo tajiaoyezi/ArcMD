@@ -2810,3 +2810,41 @@ func TestCloudBandIsForReading(t *testing.T) {
 		samePicture(t, "card", now, late)
 	})
 }
+
+// Another folder of the space is not taken for one whose files are deleted.
+func TestCloudPanelOfASpaceWithAnotherFolder(t *testing.T) {
+	d := newCloudDemo(t)
+	d.show()
+	sp := d.a.state.ActiveSpace()
+	root := sp.Root
+	deleted := func() (n int) {
+		d.settle()
+		for _, f := range d.a.cloudRows(sp.ID) {
+			if f.status == merge.StatusDeleted {
+				n++
+			}
+		}
+		return n
+	}
+	was := deleted()
+	if !d.a.applySpaceFolderRelocation(sp.ID, t.TempDir()) {
+		t.Fatalf("setup: %q", d.a.notices)
+	}
+	if n := deleted(); n != 0 || !d.a.cloudHere().synced.IsZero() {
+		t.Errorf("%d files are deleted, and the space was synced at %v", n, d.a.cloudHere().synced)
+	}
+	if !d.a.applySpaceFolderRelocation(sp.ID, root) {
+		t.Fatalf("setup: %q", d.a.notices)
+	}
+	if n := deleted(); n != was || d.a.cloudHere().synced.IsZero() {
+		t.Errorf("back in its folder %d files are deleted, before %d; synced at %v", n, was, d.a.cloudHere().synced)
+	}
+
+	// An empty folder in the place of the one that was synced.
+	d.must(os.Rename(root, filepath.Join(t.TempDir(), "away")))
+	d.must(os.Mkdir(root, 0o755))
+	d.a.cloudReadAgain()
+	if n := deleted(); n != 0 || !strings.Contains(d.a.cloudHere().failed, "更换文件夹…") {
+		t.Errorf("%d files are deleted, and the panel says %q", n, d.a.cloudHere().failed)
+	}
+}

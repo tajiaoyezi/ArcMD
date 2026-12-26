@@ -418,6 +418,7 @@ func (a *App) applySpaceFolderRelocation(spaceID, dir string) bool {
 	}
 	a.saveState()
 	a.syncWatches()
+	a.onCloudFilesChanged(sp.ID)
 	if a.state.ActiveSpace() == sp {
 		a.refreshTree()
 		if a.treeErr == nil && sp.LastOpen != "" {

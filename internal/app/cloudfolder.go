@@ -2,7 +2,6 @@ package app
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -85,7 +84,15 @@ func filesLastSynced(stateDir, spaceID, root string) (map[string]bool, error) {
 			}
 		}
 	}
-	return nil, errors.New(i18n.T("上次同步的文件都不在空间文件夹里，它可能被移走或重建过。云端的文件没有动。要从云端拿回来，请在空间菜单点「更换文件夹…」，再选一次这个文件夹。"))
+	return nil, errOtherFolder{}
+}
+
+// errOtherFolder is why a space is not synced whose folder is not the one that
+// was, and has none of its files.
+type errOtherFolder struct{}
+
+func (errOtherFolder) Error() string {
+	return i18n.T("上次同步的文件都不在空间文件夹里，它可能被移走或重建过。云端的文件没有动。要从云端拿回来，请在空间菜单点「更换文件夹…」，再选一次这个文件夹。")
 }
 
 // settleSyncedFolder forgets the last sync of a space that has another folder

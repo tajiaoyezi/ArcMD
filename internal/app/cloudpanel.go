@@ -725,6 +725,8 @@ func (r *cloudRoot) read(ctx context.Context) cloudSpace {
 	files, err := r.files()
 	if err != nil {
 		switch {
+		case errors.Is(err, errOtherFolder{}):
+			out.failed = err.Error()
 		case errors.Is(err, fs.ErrNotExist):
 			out.failed = i18n.T("找不到这个空间的文件夹，它可能被移走了。")
 		case errors.Is(err, fs.ErrPermission):
@@ -782,7 +784,7 @@ func (r *cloudRoot) read(ctx context.Context) cloudSpace {
 			}
 		}
 		for rel := range last.Files {
-			if !listed[rel] && !waits[rel] && plugin.IsSyncPathInWith(rel, r.AttachmentsDir, r.AssetsDirName) {
+			if !listed[rel] && !waits[rel] {
 				add(cloudFile{path: rel, status: merge.StatusDeleted})
 			}
 		}
@@ -811,7 +813,7 @@ func (r *cloudRoot) read(ctx context.Context) cloudSpace {
 // baseline is how the files of the space were when it was last synced. ok is
 // false when it never was, or not to where it is synced now.
 func (r *cloudRoot) baseline() (last persistedBaseline, ok bool) {
-	if !r.syncs || r.elsewhere {
+	if !r.syncs || r.elsewhere || folderChosen(r.stateDir, r.ID, r.Root) {
 		return persistedBaseline{}, false
 	}
 	return readCloudBaseline(r.stateDir, r.ID)
@@ -845,7 +847,12 @@ func (r *cloudRoot) files() ([]plugin.SpaceFileEntry, error) {
 	if r.Root == "" {
 		return nil, nil
 	}
-	folder := plugin.NewFolderSpaces([]plugin.SpaceSnapshot{{ID: r.ID, Root: r.Root, AttachmentsDir: r.AttachmentsDir, AssetsDirName: r.AssetsDirName}}, nil, nil)
+	folder := plugin.NewFolderSpaces([]plugin.SpaceSnapshot{{ID: r.ID, Root: r.Root, AttachmentsDir: r.AttachmentsDir, AssetsDirName: r.AssetsDirName, LastSynced: func() (map[string]bool, error) {
+		if !r.syncs || r.elsewhere {
+			return nil, nil
+		}
+		return filesLastSynced(r.stateDir, r.ID, r.Root)
+	}}}, nil, nil)
 	return folder.ListFiles(r.ID)
 }
 
