@@ -80,7 +80,7 @@ func TestTypedWithoutEnterIsKept(t *testing.T) {
 						settle(tt)
 					}
 					tt.Frame()
-					tt.Key(ui.Ctrl, ui.KeyA)
+					tt.Key(ui.Cmd, ui.KeyA)
 					tt.Type("Plan")
 					tt.Frame()
 					if files := spaceFiles(t, sp); kept[what](files) {
@@ -123,7 +123,7 @@ func TestTypedInAWindowThatCloses(t *testing.T) {
 	a.windows[0].doc.dbView.TitleFocusPending = true
 	a.windows[0].doc.dbView.EditingTitle.Set(true)
 	settle(wt)
-	wt.Key(ui.Ctrl, ui.KeyA)
+	wt.Key(ui.Cmd, ui.KeyA)
 	wt.Type("Plan")
 	wt.Frame()
 	if !win.close() {
