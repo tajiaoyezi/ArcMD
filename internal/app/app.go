@@ -1937,6 +1937,9 @@ func (a *App) followTitle() {
 	if title == "" || title == name || title == d.namedFor && name == d.named {
 		return // nothing to do, or done for this title already
 	}
+	if _, waits := a.conflictOf(d); waits {
+		return // the conflict is about the file with this name
+	}
 	sp := d.space
 	untitled := isUntitled(name)
 	var sources map[string]bool

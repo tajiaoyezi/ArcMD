@@ -201,6 +201,34 @@ func newMergeDemo(t *testing.T, files ...string) *gitDemo {
 	return d
 }
 
+// newPullDemo is a space that pulled the file rel, which both sides changed.
+// sides are what both had, what is here, and what came. No document is open.
+func newPullDemo(t *testing.T, rel string, sides [3]string) *gitDemo {
+	t.Helper()
+	d := newGitSpace(t)
+	d.now = time.Date(2026, 10, 15, 14, 35, 0, 0, time.Local)
+	d.bare = t.TempDir()
+	d.makeHistory()
+	d.write(rel, sides[0])
+	d.commit("base", "", "林夏", d.now.Add(-20*time.Hour))
+	d.push()
+	other := t.TempDir()
+	d.must(cloneInto(d.bare, other))
+	writeGitTestDoc(t, other, rel, sides[2])
+	gitCommitAt(t, other, "theirs", "", "周远", d.now.Add(-time.Hour))
+	d.must(pushFrom(other))
+	d.write(rel, sides[1])
+	d.commit("mine", "", "林夏", d.now.Add(-10*time.Minute))
+	d.show()
+	d.a.gitPull()
+	settleGit(d.tt)
+	settleMerge(d.tt)
+	if d.a.gitPanelConflictCount() != 1 {
+		t.Fatalf("setup: %d conflicts", d.a.gitPanelConflictCount())
+	}
+	return d
+}
+
 // newDiskDemo is a document that another program changed while it was written.
 func newDiskDemo(t *testing.T) *gitDemo {
 	t.Helper()

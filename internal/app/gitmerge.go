@@ -312,9 +312,11 @@ func isDiffableDocPath(rel string) bool {
 	return false
 }
 
+// currentDocumentText is the text of a file, as it is being edited where it is
+// open. What is only read has no other than that of the file.
 func (a *App) currentDocumentText(sp *space.Space, rel string) (string, bool) {
 	for _, d := range a.residentDocuments() {
-		if d.space != nil && d.space.ID == sp.ID && d.rel == rel && d.loadErr == nil && !d.isWhiteboard() {
+		if d.space != nil && d.space.ID == sp.ID && d.rel == rel && d.loadErr == nil && !d.isWhiteboard() && !d.isPDF() && !d.isBook() && !d.isMDZ() {
 			return d.text(), true
 		}
 	}

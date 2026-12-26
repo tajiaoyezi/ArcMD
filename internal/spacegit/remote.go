@@ -616,8 +616,9 @@ func mergeFile(repo *git.Repository, rel string, b, l, r object.TreeEntry) (obje
 	}
 
 	// Both sides changed: handle binary conflict without destroying binary bytes, or 3-way text merge.
-	// A drawing is text, but lines of both sides put together are no drawing.
-	cf := &MergeConflict{Path: rel, Binary: vault.IsWhiteboard(rel), LocalExists: !l.Hash.IsZero(), RemoteExists: !r.Hash.IsZero()}
+	// A drawing is text, and a PDF may be, but lines of both sides put together
+	// are neither.
+	cf := &MergeConflict{Path: rel, Binary: vault.IsWhiteboard(rel) || vault.IsPDF(rel), LocalExists: !l.Hash.IsZero(), RemoteExists: !r.Hash.IsZero()}
 	var texts [3]string
 	inUTF8 := true
 	for i, e := range []object.TreeEntry{b, l, r} {
