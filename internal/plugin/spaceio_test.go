@@ -334,6 +334,19 @@ func TestDeleteFileTakesTurns(t *testing.T) {
 	}
 }
 
+// linkFolder makes a link at that leads to the folder to.
+func linkFolder(t *testing.T, at, to string) {
+	t.Helper()
+	if err := os.Symlink(to, at); err == nil {
+		return
+	} else if runtime.GOOS != "windows" {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", at, to).CombinedOutput(); err != nil {
+		t.Skipf("no links here: %s", out)
+	}
+}
+
 func TestFolderSpacesOfALink(t *testing.T) {
 	dir := t.TempDir()
 	at, link := filepath.Join(dir, "real"), filepath.Join(dir, "link")
@@ -343,14 +356,7 @@ func TestFolderSpacesOfALink(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(at, "Notes", "a.md"), []byte("# A\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(at, link); err != nil {
-		if runtime.GOOS != "windows" {
-			t.Fatal(err)
-		}
-		if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, at).CombinedOutput(); err != nil {
-			t.Skipf("no links here: %s", out)
-		}
-	}
+	linkFolder(t, link, at)
 	files, err := NewFolderSpaces([]SpaceSnapshot{{ID: "sp1", Root: link}}, nil, nil).ListFiles("sp1")
 	if err != nil || len(files) != 1 || files[0].Path != "Notes/a.md" {
 		t.Errorf("a space whose folder is a link has %+v, %v", files, err)
@@ -431,5 +437,45 @@ func TestFolderSpacesOfAFolderNobodyMayRead(t *testing.T) {
 		if files, err := fs.ListFiles("sp1"); (err != nil) != c.fail {
 			t.Errorf("after %v it lists %+v, %v", c.was, files, err)
 		}
+	}
+}
+
+// A link is not followed. What was synced and is a link now, or is behind one,
+// was not deleted.
+func TestFolderSpacesOfALinkInASpace(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.md"), []byte("# A\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	linkFolder(t, filepath.Join(root, "shared"), t.TempDir())
+	linkFolder(t, filepath.Join(root, "b.md"), t.TempDir())
+	for _, c := range []struct {
+		was  []string
+		link string // what the user is told about
+	}{{[]string{"a.md"}, ""}, {[]string{"a.md", "shared2/c.md"}, ""}, {[]string{"a.md", "shared/c.md"}, "shared"}, {[]string{"b.md"}, "b.md"}} {
+		was := map[string]bool{}
+		for _, rel := range c.was {
+			was[rel] = true
+		}
+		fs := NewFolderSpaces([]SpaceSnapshot{{ID: "sp1", Root: root, LastSynced: func() (map[string]bool, error) { return was, nil }}}, nil, nil)
+		files, err := fs.ListFiles("sp1")
+		if c.link == "" && (err != nil || len(files) != 1) || c.link != "" && (err == nil || !strings.Contains(err.Error(), "「"+c.link+"」")) {
+			t.Errorf("after %q it lists %+v, %v", c.was, files, err)
+		}
+	}
+}
+
+// Windows does not let everything open a folder with the name of a device.
+func TestFolderSpacesOfAFolderNamedLikeADevice(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "aux", "con"), 0o755); err != nil {
+		t.Skip(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "aux", "con", "a.md"), []byte("# A\n"), 0o644); err != nil {
+		t.Skip(err)
+	}
+	files, err := NewFolderSpaces([]SpaceSnapshot{{ID: "sp1", Root: root}}, nil, nil).ListFiles("sp1")
+	if err != nil || len(files) != 1 || files[0].Path != "aux/con/a.md" {
+		t.Errorf("lists %+v, %v", files, err)
 	}
 }

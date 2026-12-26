@@ -3990,6 +3990,7 @@ var en = map[string]string{
 	"%d 篇文档有冲突":            "%d documents in conflict",
 
 	"上次同步的文件都不在空间文件夹里，它可能被移走或重建过。云端的文件没有动。要从云端拿回来，请在空间菜单点「更换文件夹…」，再选一次这个文件夹。": "None of the files from the last sync are in the space's folder. It may have been moved or made again. The files in the cloud are untouched. To get them back, click Change Folder… in the space menu and pick this folder again.",
+	"「%s」换成了链接，同步读不到它指向的文件，所以停了下来，云端的文件没有动。请把原来的文件或文件夹放回来，再同步一次。":             "“%s” is a link now. A sync cannot read the files it points to, so it stopped. The files in the cloud are untouched. Put the original file or folder back, then sync again.",
 	"「%s」刚刚在别处改过，现在显示最新的内容。刚才的改动如果没有了，请再改一次。":                                 "“%s” was just changed elsewhere, and its latest version is shown now. If your change is gone, please make it again.",
 
 	// A locked document is a record of a database

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/fsutil"
+	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 )
 
@@ -330,20 +331,25 @@ func (f *FolderSpaces) ListFiles(spaceID string) ([]SpaceFileEntry, error) {
 		}
 		f.mu.Unlock()
 	}
+	// Files that are there and cannot be listed are not deleted.
+	unread := func(rel string, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		for was := range known {
+			if was == rel || strings.HasPrefix(was, rel+"/") {
+				return err
+			}
+		}
+		return nil
+	}
 	var out []SpaceFileEntry
-	// The folder of a space may be a link, which DirFS follows.
-	err = fs.WalkDir(os.DirFS(sp.Root), ".", func(rel string, d fs.DirEntry, walkErr error) error {
+	err = fs.WalkDir(folderFS(sp.Root), ".", func(rel string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			if rel == "." {
 				return walkErr
 			}
-			// Files in a folder that cannot be read are not deleted.
-			for was := range known {
-				if strings.HasPrefix(was, rel+"/") && !errors.Is(walkErr, fs.ErrNotExist) {
-					return walkErr
-				}
-			}
-			return nil
+			return unread(rel, walkErr)
 		}
 		if rel == "." {
 			if !d.IsDir() {
@@ -352,7 +358,7 @@ func (f *FolderSpaces) ListFiles(spaceID string) ([]SpaceFileEntry, error) {
 			return nil
 		}
 		if d.Type()&fs.ModeSymlink != 0 {
-			return nil
+			return unread(rel, errLink{rel})
 		}
 		if d.IsDir() {
 			if rel == ".arcmd" || rel == ".arcmd/templates" {
@@ -367,8 +373,11 @@ func (f *FolderSpaces) ListFiles(spaceID string) ([]SpaceFileEntry, error) {
 			return nil
 		}
 		info, err := d.Info()
-		if err != nil || !info.Mode().IsRegular() {
-			return nil
+		if err != nil {
+			return unread(rel, err)
+		}
+		if !info.Mode().IsRegular() {
+			return unread(rel, errLink{rel})
 		}
 		out = append(out, SpaceFileEntry{
 			Path:            rel,
@@ -397,6 +406,24 @@ func (f *FolderSpaces) ListFiles(spaceID string) ([]SpaceFileEntry, error) {
 		}
 	}
 	return out, nil
+}
+
+// folderFS is the folder of a space, which may be a link. os.DirFS follows it as
+// well, but on Windows refuses folders with names like aux.
+type folderFS string
+
+func (f folderFS) at(name string) string { return filepath.Join(string(f), filepath.FromSlash(name)) }
+
+func (f folderFS) Open(name string) (fs.File, error)          { return os.Open(f.at(name)) }
+func (f folderFS) Stat(name string) (fs.FileInfo, error)      { return os.Stat(f.at(name)) }
+func (f folderFS) ReadDir(name string) ([]fs.DirEntry, error) { return os.ReadDir(f.at(name)) }
+
+// errLink is why a space is not synced where a link, which a sync does not
+// follow, is in the place of what was synced.
+type errLink struct{ rel string }
+
+func (e errLink) Error() string {
+	return fmt.Sprintf(i18n.T("「%s」换成了链接，同步读不到它指向的文件，所以停了下来，云端的文件没有动。请把原来的文件或文件夹放回来，再同步一次。"), e.rel)
 }
 
 // ReadFile reads one sync-eligible file inside spaceID and returns its bytes and metadata.

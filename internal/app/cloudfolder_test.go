@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -473,6 +475,62 @@ func TestSyncOfAFolderOnAnotherDisk(t *testing.T) {
 			t.Errorf("the folder has a mark: %v", err)
 		}
 	})
+}
+
+// The user keeps a large folder on another disk and has a link in its place. A
+// sync does not follow it, and what is behind it was not deleted.
+func TestSyncOfAFolderBehindALink(t *testing.T) {
+	link := func(t *testing.T, at, to string) {
+		if err := os.Symlink(to, at); err == nil {
+			return
+		} else if runtime.GOOS != "windows" {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command("cmd", "/c", "mklink", "/J", at, to).CombinedOutput(); err != nil {
+			t.Skipf("no links here: %s", out)
+		}
+	}
+	d := newMirrorDemo(t)
+	root := d.a.state.ActiveSpace().Root
+	writeTestFile(t, filepath.Join(root, "资料", "合同.md"), "# 合同\n")
+	writeTestFile(t, filepath.Join(root, "资料", "assets", "照片.png"), "png")
+	_, files := d.synced()
+	at, away := filepath.Join(root, "资料"), filepath.Join(t.TempDir(), "资料")
+	d.must(os.Rename(at, away))
+	link(t, at, away)
+	d.sync()
+	d.has(files)
+	if d.failed == nil || !strings.Contains(d.failed.Error(), "「资料」换成了链接") {
+		t.Errorf("the user is told %v", d.failed)
+	}
+
+	// The folder is back, and there is a link to what was never synced.
+	d.must(os.Remove(at))
+	d.must(os.Rename(away, at))
+	link(t, filepath.Join(root, "别处"), t.TempDir())
+	d.must(os.Remove(filepath.Join(at, "合同.md")))
+	d.sync()
+	d.must(d.failed)
+	d.has(slices.DeleteFunc(files, func(rel string) bool { return rel == "资料/合同.md" }))
+}
+
+// Windows takes aux for a device. Another computer may have a folder of that
+// name, and the sync goes on with it.
+func TestSyncOfAFolderWithTheNameOfADevice(t *testing.T) {
+	d := newMirrorDemo(t)
+	root, _ := d.synced()
+	d.cloud["aux/x.md"] = "# x\n"
+	d.sync()
+	d.must(d.failed)
+	if _, err := os.Stat(filepath.Join(root, "aux", "x.md")); err != nil {
+		t.Skipf("no such folder here: %v", err)
+	}
+	writeTestFile(t, filepath.Join(root, "计划.md"), "# 计划\n\n第二版。\n")
+	d.sync()
+	d.must(d.failed)
+	if d.cloud["aux/x.md"] == "" || !strings.Contains(d.cloud["计划.md"], "第二版") {
+		t.Errorf("the cloud has %q", d.cloud)
+	}
 }
 
 // Whoever deletes all files of a space deletes them in the cloud too.
