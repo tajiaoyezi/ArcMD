@@ -269,6 +269,56 @@ func TestMergeNextFileWaitsToo(t *testing.T) {
 	}
 }
 
+// The cloud can have another version before the merged text is there. The page
+// says so then, not that all is merged.
+func TestMergeTellsOfTheNextConflictOfTheSameDocument(t *testing.T) {
+	a, tt, dav := setupSyncedWebDAVApp(t)
+	sp := a.state.ActiveSpace()
+	files := []string{"Welcome.md", "Journal/Ideas.md"}
+	a.openIn(sp, files[0])
+	sync := func() {
+		a.checkDisk()
+		tt.Frame()
+		a.runPluginCommand(a.findInstalledPlugin(cloudSyncPluginID), "sync-now", nil, false)
+		tt.Frame()
+	}
+	write := func(text string) {
+		for _, rel := range files {
+			if err := vault.Write(sp.Root, rel, text); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sync()
+	}
+	remote := func(rel, text string) {
+		sum := md5.Sum([]byte(text))
+		dav.mu.Lock()
+		defer dav.mu.Unlock()
+		dav.files["/dav/ArcMD/Personal/"+rel] = appDAVObj{data: []byte(text), etag: hex.EncodeToString(sum[:]), modTime: time.Now().Add(5 * time.Second).UTC()}
+	}
+	write(mergeOld)
+	for _, rel := range files {
+		remote(rel, mergeRemote)
+	}
+	write(mergeLocal)
+	m := waitingMerge{a: a, tt: tt, pending: func() int { return len(a.loadPersistedConflicts()) }}
+	m.click(t, "解决冲突")
+	at := m.open().rel
+	m.writeOwn(t, "Target: BOTH")
+	m.click(t, "完成合并")
+	if !tt.HasText("这篇已合并并保存，还有 1 篇需要你决定") {
+		t.Fatalf("nothing tells of the other file: %q", tt.Texts())
+	}
+	remote(at, "# Plan\n\nTarget: later\n\nTail\n")
+	sync()
+	if n := m.pending(); n != 2 {
+		t.Fatalf("%d conflicts, want 2", n)
+	}
+	if !tt.HasText("这篇文档在本机和云端都改过") || tt.HasText("这篇已合并并保存，还有 2 篇需要你决定") {
+		t.Fatalf("the page does not tell of its own conflict: %q", tt.Texts())
+	}
+}
+
 func TestMergeOwnTextDecidesConflict(t *testing.T) {
 	eachMerge(t, func(t *testing.T, m waitingMerge) {
 		m.writeOwn(t, "Target: BOTH")

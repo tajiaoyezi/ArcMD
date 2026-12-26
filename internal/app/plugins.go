@@ -2413,6 +2413,9 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 		if len(touched) > 0 || p.Manifest.ID == cloudSyncPluginID {
 			a.invalidateConflictsCache()
 			a.refreshMerges()
+			if n := a.mergeNote; n != nil && slices.ContainsFunc(a.loadPersistedConflicts(), func(cf persistedConflict) bool { return n.onto == place{cf.SpaceID, cf.Path} }) {
+				a.mergeNote = nil // the document has a conflict of its own to tell of by now
+			}
 		}
 		if len(touched) > 0 {
 			touchedSpaces := map[string]bool{}
