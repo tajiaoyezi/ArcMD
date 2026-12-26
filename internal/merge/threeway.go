@@ -1,7 +1,6 @@
 package merge
 
 import (
-	"cmp"
 	"maps"
 	"slices"
 	"strings"
@@ -151,13 +150,13 @@ func newPassage(lines []string) passage {
 // paragraph itself, where the other side changed or deleted that one: the empty
 // lines between them, which are matched with those above, are matched with those
 // below. Where the other side wrote something there too, they stay: that is the
-// same place. And so is what one side wrote below a paragraph that is gone on
-// the other side, whatever stands there instead.
+// same place. And so is what one side wrote below a paragraph, where the other
+// side deleted that one, wrote something below it as well, or put a title there.
 func setApart(base, side, other []string, b2s, b2o []int) {
 	blank := func(l string) bool { return strings.TrimSpace(l) == "" }
-	// more reports whether the other side has more paragraphs (1) in the place of
-	// those from line from to line to, as many (0), or fewer (-1).
-	more := func(from, to int) int {
+	// instead is what the other side has in the place of the lines from line from
+	// to line to, and many whether it has as many paragraphs there.
+	instead := func(from, to int) []string {
 		first, last := 0, len(other)
 		if from > 0 {
 			first = b2o[from-1] + 1
@@ -165,8 +164,13 @@ func setApart(base, side, other []string, b2s, b2o []int) {
 		if to < len(base) {
 			last = b2o[to]
 		}
-		return cmp.Compare(len(paragraphs(other, first, last)), len(paragraphs(base, from, to)))
+		return other[first:last]
 	}
+	many := func(from, to int) bool {
+		is := instead(from, to)
+		return len(paragraphs(is, 0, len(is))) == len(paragraphs(base, from, to))
+	}
+	titled := func(lines []string) bool { return len(sectionsOf(passage{lines: lines})) > 1 }
 	for i := 0; i < len(base); i++ {
 		from := i
 		for i < len(base) && blank(base[i]) && b2s[i] >= 0 && b2o[i] >= 0 && (i == from || b2s[i] == b2s[i-1]+1 && b2o[i] == b2o[i-1]+1) {
@@ -188,11 +192,11 @@ func setApart(base, side, other []string, b2s, b2o []int) {
 				end++
 			}
 			switch {
-			case above < from && more(above, from) < 0:
+			case above < from && (!many(above, from) || titled(instead(above, from)) && !titled(base[above:from])):
 				for k := from; k < i; k++ {
 					b2o[k] = -1
 				}
-			case end > i && next-n >= at && slices.Equal(side[next-n:next], base[from:i]) && (more(i, end) == 0 || b2o[i-1]+1 == endOf(b2o, end, len(other))):
+			case end > i && next-n >= at && slices.Equal(side[next-n:next], base[from:i]) && (many(i, end) || b2o[i-1]+1 == endOf(b2o, end, len(other))):
 				for k := from; k < i; k++ {
 					b2s[k] = next - (i - k)
 				}
@@ -210,7 +214,7 @@ func setApart(base, side, other []string, b2s, b2o []int) {
 		for end < len(base) && b2o[end] < 0 {
 			end++
 		}
-		if more(below, end) == 0 {
+		if many(below, end) {
 			for k := range n {
 				b2s[below-n+k], b2s[from+k] = b2s[from+k], -1
 			}

@@ -1,22 +1,43 @@
 package merge
 
 import (
+	"maps"
 	"slices"
 	"strings"
 )
 
 // place is where a line stands: the region in which the item of a list begins
-// that it belongs to, or -1, and whether it is code by its indentation.
+// that it belongs to, or -1, which of the items there it is, and the line it
+// begins with. The line itself is code by its indentation, or not.
 type place struct {
-	item     int
-	indented bool
+	item, nth int
+	of        string
+	indented  bool
+}
+
+// same reports whether two sides mean the same place. An item may be worded in
+// another way on one of them, but not be about something else altogether.
+func (p place) same(o place) bool {
+	if p.item != o.item || p.nth != o.nth || p.indented != o.indented {
+		return false
+	}
+	if p.of == o.of {
+		return true
+	}
+	words := func(line string) map[string]int {
+		w := wordsOf([]string{line})
+		maps.DeleteFunc(w, func(word string, _ int) bool { return saysNothing(word) })
+		return w
+	}
+	return likeness(words(p.of), words(o.of)) >= 0.25
 }
 
 // placesOf goes on with the lines of region i, and returns the places of them.
 func (r *reader) placesOf(i int, lines []string) []place {
 	out := make([]place, len(lines))
+	begun := 0 // of the items there
 	for n := range lines {
-		r.region = i
+		r.item = place{item: i, nth: begun, of: lines[n]}
 		before := len(r.in)
 		was := slices.Clone(r.in)
 		r.read(lines[n : n+1])
@@ -24,9 +45,12 @@ func (r *reader) placesOf(i int, lines []string) []place {
 		text := strings.TrimSpace(lines[n]) != ""
 		for k, width := range r.in {
 			// An item that begins with this line does not hold it.
-			if width > 0 && text && !(k >= before || r.at[k] == i && !slices.Equal(was[:k+1], r.in[:k+1])) {
-				p.item = r.at[k]
+			if width > 0 && text && !(k >= before || r.at[k] == r.item && !slices.Equal(was[:k+1], r.in[:k+1])) {
+				p.item, p.nth, p.of = r.at[k].item, r.at[k].nth, r.at[k].of
 			}
+		}
+		if slices.Contains(r.at, r.item) {
+			begun++
 		}
 		out[n] = p
 	}
@@ -90,7 +114,7 @@ func strayed(chunks []Chunk) map[int]int {
 			got := r.placesOf(i, [2][]string{ch.LeftLines, ch.RightLines}[of])
 			for n, p := range got {
 				is := own[of][i][n]
-				if p == is || (ch.Kind == ChunkUnchanged || ch.Kind == ChunkBothSame) && p == own[1-of][i][n] {
+				if p.same(is) || (ch.Kind == ChunkUnchanged || ch.Kind == ChunkBothSame) && p.same(own[1-of][i][n]) {
 					continue
 				}
 				from := i
