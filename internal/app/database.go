@@ -280,10 +280,12 @@ func (h *appRelationHost) resolveTargetRel(spaceRoot, targetDB string) string {
 	return rel
 }
 
-func (h *appRelationHost) findOpenStore(targetDB string) (*database.Store, *document, string) {
+func (h *appRelationHost) findOpenStore(targetDB string) (st *database.Store, d *document, rel string) {
 	if h == nil || h.app == nil || h.sp == nil {
 		return nil, nil, ""
 	}
+	// One that no view has drawn yet must know the locked documents, too.
+	defer func() { h.app.attachRelationHost(h.sp, st) }()
 	targetClean := filepath.ToSlash(strings.TrimSpace(targetDB))
 	for _, res := range h.app.residentDocuments() {
 		if res != nil && res.space == h.sp && res.loadErr == nil && res.isDatabase() {
@@ -387,8 +389,9 @@ func (h *appRelationHost) SyncExternalRelation(spaceRoot, targetDB, syncedPropID
 			return "", err
 		}
 		extStore.SetRecordGuard(h)
-		if affected, err = extStore.ApplySymmetricRelationDelta(syncedPropID, deltas...); err != nil {
-			return "", err
+		before := extStore.Revision()
+		if affected, err = extStore.ApplySymmetricRelationDelta(syncedPropID, deltas...); err != nil || extStore.Revision() == before {
+			return text, err
 		}
 		if encoded, err := extStore.EncodeMarkdown(time.Now()); err == nil && !h.sp.IsExternal() {
 			return encoded, nil
@@ -439,10 +442,16 @@ func (a *App) flushDatabaseEditsToDocs(sp *space.Space, dbDoc *document, store *
 	if sp == nil || store == nil {
 		return
 	}
+	for _, d := range a.openDocs {
+		if dbDoc == nil && d.forPages && d.dbView.Store == store {
+			dbDoc = d
+		}
+	}
 	if dbDoc != nil {
 		dbDoc.dbDirtySnapshot = true
 	}
-	for _, rel := range affectedPaths {
+	// Relations of the database with itself may have changed further records.
+	for _, rel := range append(slices.Clone(affectedPaths), store.Unwritten()...) {
 		rel = filepath.ToSlash(rel)
 		rec := store.RecordByPath(rel)
 		if rec == nil {
@@ -465,8 +474,50 @@ func (a *App) flushDatabaseEditsToDocs(sp *space.Space, dbDoc *document, store *
 			a.notify("保存失败。%v", err)
 		}
 	}
-	if dbDoc == nil && !sp.IsExternal() {
+	switch {
+	case sp.IsExternal():
+	case dbDoc == nil:
 		a.flushCachedDatabaseMarkdown(sp, store)
+	case dbDoc.forPages && !a.isShown(sp, dbDoc.rel):
+		if err := dbDoc.save(); err != nil {
+			a.notify("保存 %s 失败。%v", dbDoc.title(), err)
+		}
+	}
+}
+
+// linkBack has the records on the other side of two-way relations link to those
+// at rel again, a file or a folder, which are back or could not be deleted.
+func (a *App) linkBack(sp *space.Space, dbDoc *document, store *database.Store, rel string) {
+	_, _ = store.Refresh(a.liveDocsForSpace(sp))
+	for _, rec := range store.Records() {
+		if rec.Path != "" && within(rec.Path, rel) {
+			store.LinkBack(rec.ID)
+		}
+	}
+	if len(store.Unwritten()) > 0 {
+		a.flushDatabaseEditsToDocs(sp, dbDoc, store, nil)
+	}
+}
+
+// linkRestored is linkBack in all databases of sp that have records at rel.
+func (a *App) linkRestored(sp *space.Space, rel string) {
+	if sp.IsExternal() || vault.IsDocument(rel) && !strings.HasSuffix(rel, ".md") {
+		return
+	}
+	infos, _ := database.ListSpaceDatabases(sp.Root)
+	for _, info := range infos {
+		if !slices.ContainsFunc(info.Properties, func(p database.Property) bool { return p.Relation != nil && p.Relation.SyncedPropID != "" }) {
+			continue
+		}
+		store, doc, _ := (&appRelationHost{app: a, sp: sp}).findOpenStore(info.RelPath)
+		if store == nil {
+			var err error
+			if store, err = database.Open(sp.Root, info.RelPath, a.liveDocsForSpace(sp)); err != nil {
+				continue
+			}
+			a.attachRelationHost(sp, store)
+		}
+		a.linkBack(sp, doc, store, rel)
 	}
 }
 
@@ -538,15 +589,14 @@ func (a *App) flushCachedDatabaseMarkdown(sp *space.Space, store *database.Store
 	}
 	flushRel := func(dbRel string, known *string) {
 		encoded, err := store.EncodeMarkdown(time.Now())
-		if err != nil {
-			return
+		if err == nil {
+			_, err = vault.Rewrite(sp.Root, dbRel, func(text string) (string, error) {
+				if text != *known {
+					return "", errChangedElsewhere
+				}
+				return encoded, nil
+			})
 		}
-		_, err = vault.Rewrite(sp.Root, dbRel, func(text string) (string, error) {
-			if text != *known {
-				return "", errChangedElsewhere
-			}
-			return encoded, nil
-		})
 		switch {
 		case err == nil:
 			*known = encoded
@@ -554,6 +604,8 @@ func (a *App) flushCachedDatabaseMarkdown(sp *space.Space, store *database.Store
 			// The views show the file as it is now once the caches are gone.
 			a.invalidatePageDBCache(sp.ID)
 			a.notify("「%s」刚刚在别处改过，现在显示最新的内容。刚才的改动如果没有了，请再改一次。", vault.Title(dbRel))
+		default:
+			a.keepUnwritten(sp, dbRel, store, *known, err)
 		}
 	}
 	for _, entry := range a.pageDBCache {
@@ -568,6 +620,49 @@ func (a *App) flushCachedDatabaseMarkdown(sp *space.Space, store *database.Store
 			return
 		}
 	}
+}
+
+// keepUnwritten has the database rel of sp, which only pages show, stay open
+// as a document with the changes in store, because its file could not be
+// written. Text is what the file held. So the changes are treated as those of
+// any document: ArcMD does not quit without them, and saves them once it can.
+func (a *App) keepUnwritten(sp *space.Space, rel string, store *database.Store, text string, err error) {
+	d := a.openDoc(sp, rel, text, false)
+	if d.loadErr != nil {
+		return
+	}
+	// Which view shows is no loss, nor is the table for other programs.
+	db := *store.Database()
+	db.ActiveView = d.dbView.Store.Database().ActiveView
+	if db.Digest() == d.dbBaseline {
+		return
+	}
+	for key, entry := range a.pageDBCache {
+		if entry != nil && entry.dbRel == rel && strings.HasPrefix(key, sp.ID+"\x00") {
+			delete(a.pageDBCache, key)
+		}
+	}
+	delete(a.embedDBs, sp.ID+"\x00"+rel)
+	d.dbView, d.forPages = dbview.NewState(store), true
+	a.stayOpen(d)
+	a.notify("保存 %s 失败。%v", d.title(), d.notSaved(err, false))
+}
+
+// backToPages has pages show the database d, which was only open because of
+// keepUnwritten and is saved now, with the same store. It has the steps that
+// undo takes back, and a cell in which the user is typing stays as it is.
+func (a *App) backToPages(d *document) {
+	if !d.forPages {
+		return
+	}
+	d.forPages = false
+	if a.isResidentDocument(d) {
+		return // the user opened it
+	}
+	if a.embedDBs == nil {
+		a.embedDBs = make(map[string]*embedDBEntry)
+	}
+	a.embedDBs[d.space.ID+"\x00"+d.rel] = &embedDBEntry{root: d.space.Root, dbRel: d.rel, store: d.dbView.Store, text: d.diskText, stale: true}
 }
 
 var errChangedElsewhere = errors.New("the database was changed elsewhere")
@@ -840,11 +935,8 @@ func (a *App) databaseOptionsForStore(sp *space.Space, store *database.Store, db
 			}
 		}(),
 		OnAfterCreate: func(rec *database.Record) {
-			if dbDoc != nil {
-				dbDoc.dbDirtySnapshot = true
-			} else if sp != nil {
-				a.flushCachedDatabaseMarkdown(sp, store)
-			}
+			store.DropFormerLinks(rec.ID)
+			a.flushDatabaseEditsToDocs(sp, dbDoc, store, nil)
 			a.invalidatePageDBCache(spaceIDOf(sp))
 			a.refreshTree()
 			a.refreshSearch()
@@ -880,10 +972,13 @@ func (a *App) databaseOptionsForStore(sp *space.Space, store *database.Store, db
 			if sp == nil || sp.IsExternal() {
 				return
 			}
+			a.flushDatabaseEditsToDocs(sp, dbDoc, store, nil) // the records that linked to them
 			anyDeleted := false
 			for _, rel := range backingPaths {
 				if a.trashDatabaseBackingPath(sp, rel) {
 					anyDeleted = true
+				} else {
+					defer a.linkBack(sp, dbDoc, store, rel)
 				}
 			}
 			if a.dbPeek.open && a.dbPeek.dbDoc == dbDoc && dbDoc != nil {
@@ -1784,7 +1879,7 @@ func (a *App) owningDatabaseFor(d *document) (*database.Store, string, *document
 			continue
 		}
 		if live == nil {
-			live = []database.LiveDoc{{Path: rel, Text: d.text(), UpdatedAt: time.Now()}}
+			live = append(a.liveDocsForSpace(d.space), database.LiveDoc{Path: rel, Text: d.text(), UpdatedAt: time.Now()})
 		}
 		_, _ = store.Refresh(live)
 		if rec := store.RecordByPath(rel); rec != nil {
@@ -2501,7 +2596,7 @@ func (a *App) importCSVFromPath(sp *space.Space, dir, csvPath string, intoDoc *d
 			a.notify("导入 CSV 失败。%v", err)
 			return intoDoc.rel, res, err
 		}
-		intoDoc.dbDirtySnapshot = true
+		a.flushDatabaseEditsToDocs(sp, intoDoc, intoDoc.dbView.Store, nil)
 		_ = intoDoc.writeDatabase(false)
 		a.refreshOpenDatabases(sp.ID)
 		a.refreshTree()

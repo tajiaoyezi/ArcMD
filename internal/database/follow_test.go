@@ -1,6 +1,7 @@
 package database
 
 import (
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -229,6 +230,53 @@ func TestUndoAfterDatabaseMoved(t *testing.T) {
 	check("edit undone", "Done", "a", "a", "b")
 }
 
+// A card that was dragged on a board after a rename goes back itself: a record
+// that had its name before stays as it is.
+func TestUndoOfADragAfterARename(t *testing.T) {
+	db := NewDefault("Tasks", SourceConfig{Type: SourceFolder})
+	db.Properties = append(db.Properties, Property{ID: "p_note", Key: "note", Name: "Note", Type: PropText})
+	root := t.TempDir()
+	for _, name := range []string{"a", "b"} {
+		if err := vault.Write(root, "Tasks/"+name+".md", "---\nnote: "+name+"\n---\n# "+name+"\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := NewStore(root, "Tasks.db.md", db)
+	if _, err := s.Refresh(nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetCell("Tasks/a.md", "p_note", TextValue("first")); err != nil {
+		t.Fatal(err)
+	}
+	s.Follow(root, Moved{Moves: vault.Moves{{From: "Tasks/a.md", To: "Tasks/c.md"}}})
+	s.Follow(root, Moved{Moves: vault.Moves{{From: "Tasks/b.md", To: "Tasks/a.md"}}})
+	view := db.Views[0].ID
+	if _, err := s.SetCellsAndManualOrder([]CellEdit{{RecordID: "Tasks/a.md", PropID: "p_note", Value: TextValue("dragged")}}, view, []string{"Tasks/a.md", "Tasks/c.md"}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(what, a, c string, order ...string) {
+		t.Helper()
+		if got := []string{s.Record("Tasks/a.md").Props["p_note"].Text, s.Record("Tasks/c.md").Props["p_note"].Text}; !slices.Equal(got, []string{a, c}) {
+			t.Errorf("%s: the notes are %q", what, got)
+		}
+		if got := s.Database().Views[0].ManualOrder; !slices.Equal(got, order) {
+			t.Errorf("%s: the order is %q", what, got)
+		}
+	}
+	check("dragged", "dragged", "first", "Tasks/a.md", "Tasks/c.md")
+	if paths, _ := s.Undo(); !slices.Equal(paths, []string{"Tasks/a.md"}) {
+		t.Errorf("undo wrote %q", paths)
+	}
+	check("undone", "b", "first")
+	s.Undo()
+	check("all undone", "b", "a")
+	s.Redo()
+	if paths, _ := s.Redo(); !slices.Equal(paths, []string{"Tasks/a.md"}) {
+		t.Errorf("redo wrote %q", paths)
+	}
+	check("done again", "dragged", "first", "Tasks/a.md", "Tasks/c.md")
+}
+
 type noRelations struct{}
 
 func (noRelations) ResolveDatabase(string, string) (*Database, []*Record, error) {
@@ -388,6 +436,7 @@ func TestFollowLinks(t *testing.T) {
 		{"a path that is no link", "---\nnext: Work/Tasks/a\n---\n# T\n", ""},
 		{"the path of a relation", "---\ntask: Work/Tasks/a # keep\n---\n# T\n", "---\ntask: Job/Plan/a # keep\n---\n# T\n"},
 		{"paths of relations", "---\ntask:\n  - Work/Tasks/a.md\n  - Work/Tasks 2/a\n  - a\n---\n# T\n", "---\ntask:\n  - Job/Plan/a.md\n  - Work/Tasks 2/a\n  - a\n---\n# T\n"},
+		{"the title of a relation", "---\ngoal: [\"[[Old]]\", old, other]\nnext: \"[[Old]]\"\n---\n# T\n", "---\ngoal: [\"[[New]]\", New, other]\nnext: \"[[Old]]\"\n---\n# T\n"},
 		{"another folder", "---\nnext:\n  - \"[[Work/Tasks 2/a]]\"\n---\n# T\n", ""},
 		{"the text", "---\ntitle: T\n---\n# T\n\n[[Work/Tasks/a]]\n", ""},
 		{"no front matter", "# T\n\n- \"[[Work/Tasks/a]]\"\n", ""},
@@ -396,7 +445,7 @@ func TestFollowLinks(t *testing.T) {
 		if want == "" {
 			want = tc.text
 		}
-		if got := FollowLinks(tc.text, tasksToPlan, map[string]bool{"task": true}); got != want {
+		if got := FollowLinks(tc.text, tasksToPlan, map[string]map[string]string{"task": nil, "goal": {"old": "New"}}); got != want {
 			t.Errorf("%s:\n%q\nnot\n%q", tc.name, got, want)
 		}
 	}
@@ -407,4 +456,183 @@ func TestFollowLinks(t *testing.T) {
 	if v, ok := fm.Get("next"); !ok || !slices.Equal(v.List, []string{`[[Job "x"/a]]`}) || !strings.Contains(text, "other: 1 # keep\n") {
 		t.Errorf("the front matter is %q", text)
 	}
+}
+
+// Of two relations with the same title, only the one to the database with the
+// renamed record follows, also in what undo brings back.
+func TestUndoOfLinksByTitle(t *testing.T) {
+	db := NewDefault("Tasks", SourceConfig{Type: SourceInline})
+	for _, id := range []string{"rows", "files"} {
+		db.Properties = append(db.Properties, Property{ID: id, Key: id, Name: id, Type: PropRelation, Relation: &RelationConfig{TargetDB: id + ".db.md"}})
+	}
+	db.InlineRows = []*Record{{ID: "r", Title: "One", Props: map[string]Value{"rows": ListValue("Reading"), "files": ListValue("Reading", "other")}}}
+	s := NewStore("", "Tasks.db.md", db)
+	if _, err := s.SetCell("r", "files", ListValue("other")); err != nil {
+		t.Fatal(err)
+	}
+	s.Follow("", Moved{Moves: vault.Moves{{From: "files/Reading.md", To: "files/Books.md"}}, Records: map[string]map[string]string{"files.db.md": {"reading": "Books"}}})
+	s.Undo()
+	props := s.Record("r").Props
+	if got := [][]string{props["rows"].List, props["files"].List}; !slices.Equal(got[0], []string{"Reading"}) || !slices.Equal(got[1], []string{"Books", "other"}) {
+		t.Errorf("the row links to %q", got)
+	}
+}
+
+func TestRetitled(t *testing.T) {
+	moves := vault.Moves{{From: "Goals/A.md", To: "Goals/B.md"}, {From: "Goals/sub/C.md", To: "Goals/sub/D.md"}, {From: "Else/E.md", To: "Else/F.md"}, {From: "Goals/G.md", To: "Else/G.md"}}
+	documents := []string{"Goals/B.md", "Goals/sub/D.md", "Goals/sub/a.md", "Else/F.md", "Else/G.md", "Else/c.md"}
+	for name, tc := range map[string]struct {
+		source SourceConfig
+		want   map[string]string
+	}{
+		"folder":            {SourceConfig{Type: SourceFolder}, map[string]string{"a": "B"}},
+		"folder and deeper": {SourceConfig{Type: SourceFolder, Recursive: true}, map[string]string{"c": "D"}},
+		"space":             {SourceConfig{Type: SourceSpace}, map[string]string{"e": "F"}},
+		"rows":              {SourceConfig{Type: SourceInline}, nil},
+	} {
+		if got := NewStore("", "Goals.db.md", NewDefault("Goals", tc.source)).Retitled(moves, documents); !maps.Equal(got, tc.want) {
+			t.Errorf("%s: %q, not %q", name, got, tc.want)
+		}
+	}
+}
+
+func TestMovedRefs(t *testing.T) {
+	rows := func(names ...string) (out []rowTitle) {
+		for _, name := range names {
+			title, id, _ := strings.Cut(name, "=")
+			out = append(out, rowTitle{id, title})
+		}
+		return out
+	}
+	for name, tc := range map[string]struct {
+		was, now []rowTitle
+		links    map[string]string
+	}{
+		"another title":         {rows("A=1", "B=2"), rows("C=1", "B=2"), map[string]string{"A": "C", "a": "C", "[[A]]": "[[C]]", "B": "B", "1": "1"}},
+		"the same":              {rows("A=1", "B=2"), rows("A=1", "B=2"), map[string]string{"A": "A"}},
+		"two change places":     {rows("A=1", "B=2"), rows("B=1", "A=2"), map[string]string{"A": "B", "B": "A"}},
+		"title of a later row":  {rows("A=1", "B=2"), rows("B=1", "B=2"), map[string]string{"A": "B", "B": "2", "b": "2"}},
+		"title of a former row": {rows("A=1", "B=2"), rows("A=1", "A=2"), map[string]string{"A": "A", "B": "2"}},
+		"one title no more":     {rows("A=1", "A=2"), rows("A=1", "B=2"), map[string]string{"A": "A", "2": "B"}},
+		"first of one title":    {rows("A=1", "A=2"), rows("B=1", "A=2"), map[string]string{"A": "B", "2": "A"}},
+		"other case":            {rows("a=1", "A=2"), rows("a=1", "B=2"), map[string]string{"a": "a", "A": "B", "2": "B"}},
+		"case changed":          {rows("a=1"), rows("A=1"), map[string]string{"a": "A"}},
+		"no title yet":          {rows("=1"), rows("A=1"), map[string]string{"1": "A"}},
+		"signs":                 {rows("A/b#1|c=1"), rows("D=1"), map[string]string{"A/b#1|c": "D", "[[A/b#1|c]]": "[[D]]", "A": "A"}},
+		"gone":                  {rows("A=1"), nil, map[string]string{"A": "A"}},
+		"first gone":            {rows("A=1", "A=2"), rows("A=2"), map[string]string{"A": "1", "2": "A"}},
+		"first back":            {rows("A=2"), rows("A=1", "A=2"), map[string]string{"A": "2", "1": "A"}},
+		"new":                   {rows("A=1"), rows("A=1", "A=2"), map[string]string{"A": "A", "2": "2"}},
+	} {
+		refs := movedRefs(tc.was, tc.now)
+		changed := false
+		for ref, want := range tc.links {
+			changed = changed || ref != want
+			if got := (Moved{}).link(ref, refs); got != want {
+				t.Errorf("%s: %q leads to %q, not %q", name, ref, got, want)
+			}
+		}
+		if (refs != nil) != changed {
+			t.Errorf("%s: %q", name, refs)
+		}
+	}
+}
+
+// Rows that link to each other still do after one of them got another title,
+// also in one edit with the links, and when that is undone and done again.
+func TestLinksToARenamedRow(t *testing.T) {
+	s := rowsStore("Rows.db.md", []Property{linked("next", "", "prev"), linked("prev", "Rows.db.md", "next"), linked("else", "Else.db.md", "")}, "a", "b", "c")
+	title := s.Database().TitleProperty().ID
+	for _, ed := range []CellEdit{{"id-a", "next", ListValue("b")}, {"id-c", "else", ListValue("b")}} {
+		if _, err := s.SetCell(ed.RecordID, ed.PropID, ed.Value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.UpdateView(func() ViewConfig {
+		v := s.Database().Views[0]
+		v.Filter = &FilterGroup{Rules: []FilterRule{{PropertyID: "next", Op: OpContains, Value: ListValue("b")}}}
+		return v
+	}()); err != nil {
+		t.Fatal(err)
+	}
+	check := func(when, b string, next, prev [][]string) {
+		t.Helper()
+		wantLinks(t, when, s, "next", next...)
+		wantLinks(t, when, s, "prev", prev...)
+		wantLinks(t, when, s, "else", nil, nil, []string{"b"})
+		if got := s.Database().Views[0].Filter.Rules[0].Value.List; !slices.Equal(got, []string{b}) {
+			t.Errorf("%s: the filter has %q", when, got)
+		}
+	}
+	before := func(when string) { check(when, "b", [][]string{{"b"}, nil, nil}, [][]string{nil, {"a"}, nil}) }
+	after := func(when string) { check(when, "B 2", [][]string{{"B 2"}, nil, nil}, [][]string{nil, {"a"}, nil}) }
+	before("linked")
+	if _, err := s.SetCell("id-b", title, TextValue("B 2")); err != nil {
+		t.Fatal(err)
+	}
+	after("renamed")
+	s.Undo()
+	before("undone")
+	s.Redo()
+	after("done again")
+	s.Undo()
+
+	// The edit has the links as they are before it.
+	if _, err := s.SetCellsBatch([]CellEdit{{"id-b", title, TextValue("d")}, {"id-c", "next", ListValue("b", "a")}}); err != nil {
+		t.Fatal(err)
+	}
+	check("both", "d", [][]string{{"d"}, nil, {"d", "a"}}, [][]string{{"c"}, {"a", "c"}, nil})
+	s.Undo()
+	before("both undone")
+	s.Redo()
+	check("both done again", "d", [][]string{{"d"}, nil, {"d", "a"}}, [][]string{{"c"}, {"a", "c"}, nil})
+}
+
+// Links to one of several rows with the same title lead to that one, whatever
+// happens to the others.
+func TestLinksToRowsOfOneTitle(t *testing.T) {
+	s := rowsStore("Rows.db.md", []Property{linked("next", "", "prev"), linked("prev", "", "next"), linked("one", "", "")}, "a", "b", "c")
+	title := s.Database().TitleProperty().ID
+	if _, err := s.SetCellsBatch([]CellEdit{{"id-a", title, TextValue("x")}, {"id-b", title, TextValue("x")}}); err != nil {
+		t.Fatal(err)
+	}
+	var refs []string
+	for _, c := range s.RelationCandidates(linked("next", "", "prev")) {
+		refs = append(refs, c.Ref)
+	}
+	if !slices.Equal(refs, []string{"x", "id-b", "c"}) {
+		t.Errorf("to pick from are %q", refs)
+	}
+	for _, ed := range []CellEdit{{"id-b", "next", ListValue("c")}, {"id-c", "next", ListValue("x")}, {"id-c", "one", ListValue("x", "id-b")}} {
+		if _, err := s.SetCell(ed.RecordID, ed.PropID, ed.Value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	linked := func(when string) {
+		t.Helper()
+		wantLinks(t, when, s, "next", nil, []string{"c"}, []string{"x"})
+		wantLinks(t, when, s, "prev", []string{"c"}, nil, []string{"id-b"})
+		wantLinks(t, when, s, "one", nil, nil, []string{"x", "id-b"})
+	}
+	linked("linked")
+	if _, err := s.DeleteRecord("id-a"); err != nil {
+		t.Fatal(err)
+	}
+	wantLinks(t, "first deleted", s, "next", []string{"c"}, nil)
+	wantLinks(t, "first deleted", s, "prev", nil, []string{"x"})
+	wantLinks(t, "first deleted", s, "one", nil, []string{"id-a", "x"})
+	s.Undo()
+	linked("undone")
+	if _, err := s.SetCell("id-a", title, TextValue("y")); err != nil {
+		t.Fatal(err)
+	}
+	wantLinks(t, "first renamed", s, "next", nil, []string{"c"}, []string{"y"})
+	wantLinks(t, "first renamed", s, "prev", []string{"c"}, nil, []string{"x"})
+	wantLinks(t, "first renamed", s, "one", nil, nil, []string{"y", "x"})
+	s.Undo()
+	linked("undone")
+	if _, err := s.SetCell("id-b", "next", EmptyValue()); err != nil {
+		t.Fatal(err)
+	}
+	wantLinks(t, "second unlinked", s, "prev", []string{"c"}, nil, nil)
 }

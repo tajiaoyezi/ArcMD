@@ -65,6 +65,7 @@ type document struct {
 	dbBaseline       [32]byte
 	dbSavedRev       uint64
 	dbDirtySnapshot  bool
+	forPages         bool // open only since keepUnwritten
 	pdf              *editor.PDFViewer
 	pdfModNano       int64
 	pdfSize          int64

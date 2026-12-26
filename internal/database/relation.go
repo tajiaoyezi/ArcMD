@@ -51,6 +51,10 @@ type RelationResolver interface {
 // RelationSyncer propagates symmetric link edits to another open or disk-backed database.
 type RelationSyncer interface {
 	SyncExternalRelation(spaceRoot, targetDB, syncedPropID string, deltas ...RelationDelta) ([]string, error)
+	// FollowRows has the relations of other databases to the rows of the one at
+	// dbRel say what leads to these now, where they say what did before: refs has
+	// the one by the other, as Moved.Records.
+	FollowRows(dbRel string, refs map[string]string)
 }
 
 // RelationDelta is what one record, Source, links to or no longer links to.
@@ -61,6 +65,9 @@ type RelationDelta struct {
 	// take the place of one in a column that has room for one only, and undoing
 	// this does not take them from the side that had them.
 	Fill bool
+	// From and Prop are the path of the database that Source is in and the ID of
+	// its column with the links. Only the other side of that column links back.
+	From, Prop string
 }
 
 type extDBCacheEntry struct {
@@ -166,6 +173,25 @@ func RecordLinkRef(rec *Record) string {
 		return rec.Title
 	}
 	return rec.ID
+}
+
+// LinkRef is what a relation holds to lead to rec, one of records. Of several
+// rows with one title only the first goes by it, the others go by their IDs.
+func LinkRef(records []*Record, rec *Record) string {
+	ref := RecordLinkRef(rec)
+	if rec == nil || rec.Path != "" {
+		return ref
+	}
+	for _, r := range records {
+		switch {
+		case r == nil || r.Path != "":
+		case r.ID == rec.ID:
+			return ref
+		case strings.EqualFold(r.Title, ref):
+			return rec.ID
+		}
+	}
+	return ref
 }
 
 // MatchRelationRecord resolves ref against records using path, link target,
@@ -325,11 +351,12 @@ func (s *Store) RelationCandidates(prop Property) []RelationCandidate {
 		return nil
 	}
 	out := make([]RelationCandidate, 0, len(recs))
+	refs := linkRefs(recs)
 	for _, r := range recs {
 		if r == nil {
 			continue
 		}
-		ref := RecordLinkRef(r)
+		ref := refs[r.ID]
 		if ref == "" {
 			continue
 		}
@@ -382,10 +409,8 @@ func (s *Store) SetupTwoWayRelation(propID, targetDBRel, backPropName string) (s
 	if isSelf {
 		// Check existing synced self-relation column first.
 		existingID := ""
-		if srcPropPtr.Relation != nil && srcPropPtr.Relation.SyncedPropID != "" {
-			if bp, bIdx := s.db.PropertyByID(srcPropPtr.Relation.SyncedPropID); bIdx >= 0 && bp.Type == PropRelation {
-				existingID = bp.ID
-			}
+		if i := slices.IndexFunc(s.db.Properties, func(p Property) bool { return isOtherSide(s.spaceRoot, s.dbRel, p, s.dbRel, propID) }); i >= 0 {
+			existingID = s.db.Properties[i].ID
 		}
 		if existingID == "" {
 			backProp := Property{
@@ -420,10 +445,6 @@ func (s *Store) SetupTwoWayRelation(propID, targetDBRel, backPropName string) (s
 	}
 
 	spaceRoot, guard := s.spaceRoot, s.guard
-	srcRelCfg := RelationConfig{}
-	if srcPropPtr.Relation != nil {
-		srcRelCfg = *srcPropPtr.Relation
-	}
 	s.mu.Unlock()
 
 	if guard != nil && guard.RecordReadOnly(targetClean) {
@@ -441,14 +462,10 @@ func (s *Store) SetupTwoWayRelation(propID, targetDBRel, backPropName string) (s
 			return "", err
 		}
 		targetDB = db
-		if srcRelCfg.SyncedPropID != "" {
-			if bp, idx := targetDB.PropertyByID(srcRelCfg.SyncedPropID); idx >= 0 && bp.Type == PropRelation {
-				syncedID = bp.ID
-				if bp.Relation == nil {
-					bp.Relation = &RelationConfig{}
-				}
-				bp.Relation.TargetDB, bp.Relation.SyncedPropID = srcDBRel, propID
-			}
+		// The column may be there from an earlier time.
+		if i := slices.IndexFunc(targetDB.Properties, func(p Property) bool { return isOtherSide(spaceRoot, targetClean, p, srcDBRel, propID) }); i >= 0 {
+			syncedID = targetDB.Properties[i].ID
+			targetDB.Properties[i].Relation.TargetDB = srcDBRel
 		}
 		if syncedID == "" {
 			backProp := Property{
@@ -506,9 +523,9 @@ func (s *Store) SetupTwoWayRelation(propID, targetDBRel, backPropName string) (s
 }
 
 // FillSyncedRelation has the other side of the two-way relation propID link back
-// to every record that links there. It returns the changed records of s, which a
-// relation of a database with itself has.
-func (s *Store) FillSyncedRelation(propID string) ([]string, error) {
+// to every record that links there, or only to those with the IDs. It returns
+// the changed records of s, which a relation of a database with itself has.
+func (s *Store) FillSyncedRelation(propID string, only ...string) ([]string, error) {
 	s.mu.Lock()
 	prop := s.propMap[propID]
 	if prop.Type != PropRelation || prop.Relation == nil || prop.Relation.SyncedPropID == "" {
@@ -518,11 +535,11 @@ func (s *Store) FillSyncedRelation(propID string) ([]string, error) {
 	rel := *prop.Relation
 	var deltas []RelationDelta
 	for _, rec := range s.records {
-		if rec == nil {
+		if rec == nil || len(only) > 0 && !slices.Contains(only, rec.ID) {
 			continue
 		}
 		if links := rec.Props[propID].List; len(links) > 0 {
-			deltas = append(deltas, RelationDelta{Source: RecordLinkRef(rec), Add: slices.Clone(links), Fill: true})
+			deltas = append(deltas, RelationDelta{Source: LinkRef(s.records, rec), Add: slices.Clone(links), Fill: true, From: s.dbRel, Prop: propID})
 		}
 	}
 	self := s.isSelfTargetLocked(rel.TargetDB)
@@ -535,6 +552,53 @@ func (s *Store) FillSyncedRelation(propID string) ([]string, error) {
 		return s.ApplySymmetricRelationDelta(rel.SyncedPropID, deltas...)
 	}
 	return nil, s.runExternalRelationSync([]pendingExternalRelationSync{{rel.TargetDB, rel.SyncedPropID, deltas}})
+}
+
+// isOtherSide reports whether back, a column of the database at own in the space
+// at root, is the other side of the two-way relation propID of the database at
+// rel. It no longer is when one of the two was given another target, and never
+// is for a copy of a database, whose relations are those of the original.
+func isOtherSide(root, own string, back Property, rel, propID string) bool {
+	if back.Type != PropRelation || back.Relation == nil || back.Relation.SyncedPropID != propID {
+		return false
+	}
+	target := filepath.ToSlash(strings.TrimSpace(back.Relation.TargetDB))
+	if target == "" {
+		target = own
+	} else if !vault.IsDatabase(target) {
+		return true // a title or an ID, which the copy has as well
+	}
+	if strings.EqualFold(target, filepath.ToSlash(rel)) {
+		return true
+	}
+	// A locked database still has the name that the other one had before.
+	full, err := vault.Resolve(root, target)
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(full)
+	return errors.Is(err, fs.ErrNotExist)
+}
+
+// GoesBothWays reports whether the relation prop of s has its other side.
+// Databases are those of the space.
+func (s *Store) GoesBothWays(prop Property, databases []SpaceDBInfo) bool {
+	if prop.Relation == nil || prop.Relation.SyncedPropID == "" {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	target, own, columns := prop.Relation.TargetDB, s.dbRel, []Property(nil)
+	if s.isSelfTargetLocked(target) {
+		columns = s.db.Properties
+	} else if i := slices.IndexFunc(databases, func(d SpaceDBInfo) bool { return d.RelPath == target || d.ID == target || d.Title == target }); i >= 0 {
+		own, columns = databases[i].RelPath, databases[i].Properties
+	} else {
+		return true // nothing is known of it
+	}
+	return slices.ContainsFunc(columns, func(back Property) bool {
+		return back.ID == prop.Relation.SyncedPropID && isOtherSide(s.spaceRoot, own, back, s.dbRel, prop.ID)
+	})
 }
 
 // UniquePropertyKey is the key for a new column with this name, which no column
@@ -613,7 +677,7 @@ func (s *Store) ApplySymmetricRelationDelta(syncedPropID string, deltas ...Relat
 	var changed []string
 	fill := false
 	for _, d := range deltas {
-		if strings.TrimSpace(d.Source) == "" {
+		if strings.TrimSpace(d.Source) == "" || d.Prop != "" && !isOtherSide(s.spaceRoot, s.dbRel, prop, d.From, d.Prop) {
 			continue
 		}
 		fill = fill || d.Fill
@@ -659,25 +723,254 @@ func (s *Store) ApplySymmetricRelationDelta(syncedPropID string, deltas ...Relat
 	return s.setCellsBatchInternal(edits, false, fill)
 }
 
+// LinkBack has the other sides of all two-way relations of a record that was
+// deleted and came back link to it again. The changed records of s are among
+// the Unwritten.
+func (s *Store) LinkBack(recordID string) {
+	for _, prop := range s.SchemaSnapshot().Properties {
+		_, _ = s.FillSyncedRelation(prop.ID, recordID)
+	}
+}
+
+// DropFormerLinks has the other sides of the two-way relations of a new record
+// forget the links by its name that it does not have. They are of a record that
+// was deleted where nobody could tell them, such as in another program.
+// The changed records of s are among the Unwritten.
+func (s *Store) DropFormerLinks(recordID string) {
+	rec := s.Record(recordID)
+	ref := RecordLinkRef(rec)
+	if ref == "" || MatchRelationRecord(s.Records(), ref) != rec {
+		return // or they are of another record of that name, which is still there
+	}
+	for _, prop := range s.SchemaSnapshot().Properties {
+		if !prop.goesBothWays() {
+			continue
+		}
+		db, records, err := s.ResolveTargetDatabase(prop.Relation.TargetDB)
+		if err != nil {
+			continue
+		}
+		back, _ := db.PropertyByID(prop.Relation.SyncedPropID)
+		if back == nil {
+			continue
+		}
+		former := RelationDelta{Source: ref, From: s.dbRel, Prop: prop.ID}
+		for _, other := range records {
+			if other != nil && slices.ContainsFunc(other.Props[back.ID].List, func(link string) bool { return strings.EqualFold(link, ref) }) &&
+				!slices.ContainsFunc(rec.Props[prop.ID].List, func(link string) bool { return MatchRelationRecord(records, link) == other }) &&
+				!s.RecordReadOnly(other.ID) {
+				former.Remove = append(former.Remove, LinkRef(records, other))
+			}
+		}
+		if len(former.Remove) == 0 {
+			continue
+		}
+		s.mu.RLock()
+		self := s.isSelfTargetLocked(prop.Relation.TargetDB)
+		s.mu.RUnlock()
+		if self {
+			_, _ = s.ApplySymmetricRelationDelta(back.ID, former)
+		} else {
+			_ = s.runExternalRelationSync([]pendingExternalRelationSync{{prop.Relation.TargetDB, back.ID, []RelationDelta{former}}})
+		}
+	}
+}
+
+func (p Property) goesBothWays() bool {
+	return p.Type == PropRelation && p.Relation != nil && p.Relation.SyncedPropID != ""
+}
+
+// takeLinksLocked takes the links in two-way relations out of rec, which is new
+// and in the database, for linkBackLocked to enter them.
+func (s *Store) takeLinksLocked(rec *Record) []CellEdit {
+	var links []CellEdit
+	for _, prop := range s.db.Properties {
+		if val, ok := rec.Props[prop.ID]; ok && prop.goesBothWays() {
+			links = append(links, CellEdit{RecordID: rec.ID, PropID: prop.ID, Value: val})
+			delete(rec.Props, prop.ID)
+		}
+	}
+	return links
+}
+
+// linkBackLocked enters the links of a new record, whose document has them, so
+// that the other sides link back. It returns what changed.
+func (s *Store) linkBackLocked(links []CellEdit, takers map[string][]*Record) []cellDelta {
+	if len(links) == 0 {
+		return nil
+	}
+	s.settled = s.byID[links[0].RecordID]
+	defer func() { s.settled = nil }()
+	deltas, err := s.planCellsLocked(s.takeOverLocked(links, takers), true, false)
+	if err != nil {
+		return nil // which takes a record or a property that is not there
+	}
+	s.applyCellDeltasLocked(deltas, true)
+	return deltas
+}
+
+// unlinkLocked takes the links in two-way relations out of rec, which is about
+// to go, so that the other sides no longer link to it. It returns what changed.
+func (s *Store) unlinkLocked(rec *Record) []cellDelta {
+	var links []CellEdit
+	for _, prop := range s.db.Properties {
+		if prop.goesBothWays() && len(rec.Props[prop.ID].List) > 0 {
+			links = append(links, CellEdit{RecordID: rec.ID, PropID: prop.ID})
+		}
+	}
+	return s.linkBackLocked(links, nil)
+}
+
+// unlockAndSync ends an operation that may have changed the titles of rows and
+// two-way relations, and tells the databases that link to the rows and those on
+// the other side.
+func (s *Store) unlockAndSync() {
+	syncs := s.takeRelationSyncsLocked()
+	renamed, syncer, own := s.renamed, s.relationSyncer, s.dbRel
+	s.renamed = nil
+	s.unlock()
+	if syncer != nil {
+		for _, refs := range renamed {
+			syncer.FollowRows(own, refs)
+		}
+	}
+	s.runExternalRelationSync(syncs)
+}
+
+// holdRelationSyncs has other databases hear of the two-way relations that
+// change from now on only when release is called, all at once.
+func (s *Store) holdRelationSyncs() (release func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.held = map[string][]*Record{}
+	return func() {
+		s.mu.Lock()
+		s.held = nil
+		s.unlockAndSync()
+	}
+}
+
+// cellEdits are edits of a record that is yet to come.
+func cellEdits(values map[string]Value) []CellEdit {
+	edits := make([]CellEdit, 0, len(values))
+	for id, val := range values {
+		edits = append(edits, CellEdit{PropID: id, Value: val})
+	}
+	return edits
+}
+
+// takers are the records that edits may link to in two-way relations and that
+// have room for one link back, by the ID of the relation. This may open other
+// databases, so s must not be locked.
+func (s *Store) takers(edits []CellEdit) map[string][]*Record {
+	s.mu.RLock()
+	out := s.held
+	s.mu.RUnlock()
+	if out == nil {
+		out = map[string][]*Record{}
+	}
+	for _, ed := range edits {
+		s.mu.RLock()
+		prop, own := s.propMap[ed.PropID], s.dbRel
+		s.mu.RUnlock()
+		if _, known := out[ed.PropID]; known || ed.Value.IsEmpty() || !prop.goesBothWays() {
+			continue
+		}
+		out[ed.PropID] = nil
+		db, records, err := s.ResolveTargetDatabase(prop.Relation.TargetDB)
+		if err != nil {
+			continue
+		}
+		target := prop.Relation.TargetDB
+		if target == "" {
+			target = own
+		}
+		if back, _ := db.PropertyByID(prop.Relation.SyncedPropID); back != nil && back.Relation != nil && back.Relation.LimitOne && isOtherSide(s.spaceRoot, target, *back, own, prop.ID) {
+			out[ed.PropID] = records
+		}
+	}
+	return out
+}
+
+// takeOverLocked adds to edits what they take from other records of s: a record
+// among takers links back to one record only, so the others lose their link.
+func (s *Store) takeOverLocked(edits []CellEdit, takers map[string][]*Record) []CellEdit {
+	out := slices.Clone(edits)
+	for i := range edits {
+		rec, prop, records := s.byID[out[i].RecordID], s.propMap[out[i].PropID], takers[out[i].PropID]
+		if rec == nil || len(records) == 0 || s.readOnlyLocked(rec) {
+			continue
+		}
+		added, _ := diffStringSets(rec.Props[prop.ID].List, CoerceValue(prop, out[i].Value).List)
+		for _, ref := range added {
+			taker := MatchRelationRecord(records, ref)
+			if taker == nil || s.readOnlyLocked(taker) {
+				continue
+			}
+			for _, other := range s.records {
+				if other == nil || other == rec {
+					continue
+				}
+				links := other.Props[prop.ID].List
+				at := slices.IndexFunc(out, func(ed CellEdit) bool { return ed.RecordID == other.ID && ed.PropID == prop.ID })
+				if at >= 0 {
+					links = CoerceValue(prop, out[at].Value).List
+				}
+				left := slices.DeleteFunc(slices.Clone(links), func(link string) bool {
+					return mayName(link, taker) && MatchRelationRecord(records, link) == taker
+				})
+				switch {
+				case len(left) == len(links):
+				case at >= 0:
+					out[at].Value = ListValue(left...)
+				default:
+					out = append(out, CellEdit{RecordID: other.ID, PropID: prop.ID, Value: ListValue(left...)})
+				}
+			}
+		}
+	}
+	return out
+}
+
+// mayName is a quick look whether link can lead to rec at all.
+func mayName(link string, rec *Record) bool {
+	link = strings.ToLower(link)
+	return slices.ContainsFunc([]string{rec.ID, rec.Title, vault.Title(rec.Path)}, func(name string) bool {
+		return name != "" && strings.Contains(link, strings.ToLower(name))
+	})
+}
+
 // relinkedCell is a value of a two-way relation that changed, and the links it
 // had before.
 type relinkedCell struct {
 	rec    *Record
 	propID string
 	was    []string
+	ref    string // what links to rec say, which may be gone later
 }
 
 // takeRelationSyncsLocked is what the running operation has to tell other
 // databases about the two-way relations it changed. An edit, its undoing and
-// doing it again all change both sides.
+// doing it again all change both sides, and each is one step there too.
 func (s *Store) takeRelationSyncsLocked() []pendingExternalRelationSync {
+	if s.held != nil {
+		return nil
+	}
 	var syncs []pendingExternalRelationSync
 	for _, c := range s.relinked {
 		rel := s.propMap[c.propID].Relation
 		add, remove := diffStringSets(c.was, c.rec.Props[c.propID].List)
-		if ref := RecordLinkRef(c.rec); ref != "" && len(add)+len(remove) > 0 && !s.isSelfTargetLocked(rel.TargetDB) {
-			syncs = append(syncs, pendingExternalRelationSync{rel.TargetDB, rel.SyncedPropID, []RelationDelta{{Source: ref, Add: add, Remove: remove}}})
+		if c.ref == "" || len(add)+len(remove) == 0 || s.isSelfTargetLocked(rel.TargetDB) {
+			continue
 		}
+		at := slices.IndexFunc(syncs, func(p pendingExternalRelationSync) bool {
+			return p.targetDB == rel.TargetDB && p.syncedPropID == rel.SyncedPropID
+		})
+		if at < 0 {
+			at = len(syncs)
+			syncs = append(syncs, pendingExternalRelationSync{targetDB: rel.TargetDB, syncedPropID: rel.SyncedPropID})
+		}
+		syncs[at].deltas = append(syncs[at].deltas, RelationDelta{Source: c.ref, Add: add, Remove: remove, From: s.dbRel, Prop: c.propID})
 	}
 	s.relinked = nil
 	return syncs

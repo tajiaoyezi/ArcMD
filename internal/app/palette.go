@@ -800,9 +800,7 @@ func (a *App) appendCommands(out []action) []action {
 				cmd(i18n.T("向当前数据库导入 CSV…"), "", func() { a.pickAndImportCSV(dbDoc) })
 				cmd(i18n.T("新建记录"), "", func() {
 					if rec, err := dbDoc.dbView.Store.CreateRecord(i18n.T("无标题"), nil, ""); err == nil && rec != nil {
-						dbDoc.dbDirtySnapshot = true
-						a.refreshTree()
-						a.refreshSearch()
+						a.databaseOptionsFor(dbDoc).OnAfterCreate(rec)
 					}
 				})
 				cmd(i18n.T("撤销"), "⌘Z", func() {

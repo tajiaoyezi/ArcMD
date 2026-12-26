@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -23,6 +24,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/fsutil"
 	"github.com/Ciao1019/ArcMD/internal/history"
 	"github.com/Ciao1019/ArcMD/internal/search"
+	"github.com/Ciao1019/ArcMD/internal/space"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -3356,4 +3358,243 @@ func TestDatabaseFileKeepsWhatOthersWrote(t *testing.T) {
 			}
 		})
 	}
+}
+
+// unwritable has nobody write a file until the function it returns is called.
+func unwritable(t *testing.T, full string) (writable func()) {
+	t.Helper()
+	mode := func(dir, file os.FileMode) {
+		if err := errors.Join(os.Chmod(filepath.Dir(full), dir), os.Chmod(full, file)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mode(0o555, 0o444)
+	writable = func() { mode(0o755, 0o644) }
+	t.Cleanup(writable)
+	if f, err := os.OpenFile(full, os.O_WRONLY, 0); err == nil {
+		f.Close()
+		t.Skip("this user can write every file")
+	}
+	return writable
+}
+
+// pageWithDatabase shows a page with a table of two rows that are in the file
+// of their database, Work/Tasks.db.md, which has another view, too.
+func pageWithDatabase(t *testing.T) (*App, *ui.Tester, *space.Space) {
+	t.Helper()
+	a, tt := newTestApp(t)
+	tt.Resize(1600, 1400)
+	sp := a.state.ActiveSpace()
+	db := database.NewDefault("Tasks", database.SourceConfig{Type: database.SourceInline})
+	db.InlineRows = []*database.Record{{ID: "r1", Title: "one"}, {ID: "r2", Title: "two"}}
+	other := db.Views[0]
+	other.ID, other.Name = "other", "Other"
+	db.Views = append(db.Views, other)
+	writeSpaceFiles(t, sp, map[string]string{
+		"Work/Tasks.db.md": encodedDatabase(t, "Work", db),
+		"Page.md":          "# Page\n" + databaseEmbed("Work/Tasks.db.md"),
+		"Other.md":         "# Other\n",
+	})
+	a.refreshTree()
+	a.open("Page.md")
+	settle(tt)
+	return a, tt, sp
+}
+
+// enterOnPage gives a row on the page another title, and returns the store
+// that the page shows and what the user is told.
+func enterOnPage(t *testing.T, a *App, tt *ui.Tester, id, title string) (*database.Store, []string) {
+	t.Helper()
+	st, opts, _, err := a.loadDatabaseFor(a.doc, "Work/Tasks.db.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	affected, err := st.SetCell(id, st.Database().TitleProperty().ID, database.TextValue(title))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.notices = nil
+	opts.OnChanged(affected)
+	told := slices.Clone(a.notices)
+	settle(tt)
+	return st, told
+}
+
+func rowTitles(t *testing.T, sp *space.Space) string {
+	t.Helper()
+	var out []string
+	for _, r := range readDatabase(t, sp, "Work/Tasks.db.md").InlineRows {
+		out = append(out, r.Title)
+	}
+	return strings.Join(out, ", ")
+}
+
+// A change on a page to a database whose file cannot be written is not lost:
+// the user is told, the page keeps it, nobody can quit without it, and it is
+// written once that works.
+func TestDatabaseOnAPageThatCannotBeWritten(t *testing.T) {
+	const notSaved = "保存 Tasks 失败"
+	for _, autosave := range []bool{true, false} {
+		t.Run(fmt.Sprintf("autosave %v", autosave), func(t *testing.T) {
+			a, tt, sp := pageWithDatabase(t)
+			if !autosave {
+				a.toggleAutosave()
+			}
+			writable := unwritable(t, filepath.Join(sp.Root, "Work", "Tasks.db.md"))
+
+			st, told := enterOnPage(t, a, tt, "r1", "first")
+			if len(told) != 1 || !strings.Contains(told[0], notSaved) {
+				t.Errorf("told %q", told)
+			}
+			if !tt.HasText("first") {
+				t.Error("the page does not show the change")
+			}
+			again, told := enterOnPage(t, a, tt, "r2", "second")
+			if again != st || len(told) != 1 || !strings.Contains(told[0], notSaved) {
+				t.Errorf("the same store %v, told %q", again == st, told)
+			}
+			a.invalidatePageDBCache("")
+			settle(tt)
+			if !tt.HasText("first") || !tt.HasText("second") {
+				t.Error("the page lost the changes")
+			}
+			if !autosave {
+				a.open("Other.md")
+				settle(tt)
+			}
+			if a.closeMain(nil, "linux") {
+				t.Error("ArcMD quits without the changes")
+			}
+			a.unsaved = unsavedPrompt{}
+			if got := rowTitles(t, sp); got != "one, two" {
+				t.Fatalf("the file has %s", got)
+			}
+
+			writable()
+			if !a.flush() {
+				t.Fatalf("not saved: %q", a.notices)
+			}
+			if got := rowTitles(t, sp); got != "first, second" {
+				t.Errorf("the file has %s", got)
+			}
+			settle(tt)
+			a.open("Page.md")
+			settle(tt)
+			if _, told := enterOnPage(t, a, tt, "r1", "third"); len(told) > 0 || rowTitles(t, sp) != "third, second" {
+				t.Errorf("the file has %s, told %q", rowTitles(t, sp), told)
+			}
+		})
+	}
+}
+
+// Once the file can be written again, the next change on the page writes all,
+// and the page goes on with the same steps to undo.
+func TestDatabaseOnAPageThatCanBeWrittenAgain(t *testing.T) {
+	a, tt, sp := pageWithDatabase(t)
+	a.toggleAutosave() // so nothing but the change writes
+	writable := unwritable(t, filepath.Join(sp.Root, "Work", "Tasks.db.md"))
+	st, told := enterOnPage(t, a, tt, "r1", "first")
+	if len(told) != 1 || !a.residentDocument(sp.ID, "Work/Tasks.db.md").hasUnsavedChanges() {
+		t.Errorf("told %q", told)
+	}
+	writable()
+	again, told := enterOnPage(t, a, tt, "r2", "second")
+	if got := rowTitles(t, sp); got != "first, second" || again != st || len(told) > 0 {
+		t.Errorf("the file has %s, the same store %v, told %q", got, again == st, told)
+	}
+	if a.residentDocument(sp.ID, "Work/Tasks.db.md") != nil {
+		t.Error("the database is still open")
+	}
+	now, opts, _, err := a.loadDatabaseFor(a.doc, "Work/Tasks.db.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	affected, ok := now.Undo()
+	if now != st || !ok {
+		t.Fatal("the steps to undo are gone")
+	}
+	opts.OnChanged(affected)
+	if got := rowTitles(t, sp); got != "first, two" {
+		t.Errorf("after undo the file has %s", got)
+	}
+}
+
+// What another program writes meanwhile is not overwritten.
+func TestDatabaseOnAPageThatChangedWhileItCouldNotBeWritten(t *testing.T) {
+	a, tt, sp := pageWithDatabase(t)
+	full := filepath.Join(sp.Root, "Work", "Tasks.db.md")
+	text, err := os.ReadFile(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writable := unwritable(t, full)
+	enterOnPage(t, a, tt, "r1", "first")
+	theirs := strings.ReplaceAll(string(text), "two", "theirs")
+	writable()
+	if err := os.WriteFile(full, []byte(theirs), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if a.flush() || rowTitles(t, sp) != "one, theirs" {
+		t.Errorf("the file has %s", rowTitles(t, sp))
+	}
+	if d := a.doc; d.rel != "Work/Tasks.db.md" || !d.conflict || d.dbView.Store.Record("r1").Title != "first" {
+		t.Errorf("shown is %s, conflict %v", d.rel, d.conflict)
+	}
+}
+
+// The same goes for a property added on the page of a record.
+func TestPropertyOnAPageThatCannotBeWritten(t *testing.T) {
+	a, tt := newTestApp(t)
+	sp := a.state.ActiveSpace()
+	db := database.NewDefault("Tasks", database.SourceConfig{Type: database.SourceFolder})
+	writeSpaceFiles(t, sp, map[string]string{
+		"Tasks.db.md":    encodedDatabase(t, "", db),
+		"Tasks/Alpha.md": "# Alpha\n",
+	})
+	a.refreshTree()
+	a.open("Tasks/Alpha.md")
+	settle(tt)
+	store, _, dbDoc := a.owningDatabaseFor(a.doc)
+	if store == nil || dbDoc != nil {
+		t.Fatal("the page is no record")
+	}
+	writable := unwritable(t, filepath.Join(sp.Root, "Tasks.db.md"))
+	if err := store.AddProperty(database.Property{ID: "effort", Key: "effort", Name: "Effort", Type: database.PropNumber}); err != nil {
+		t.Fatal(err)
+	}
+	a.notices = nil
+	a.syncDatabaseEditsToDocs(sp, nil, store, nil)
+	if len(a.notices) != 1 {
+		t.Errorf("told %q", a.notices)
+	}
+	settle(tt)
+	if now, _, _ := a.owningDatabaseFor(a.doc); now != store {
+		t.Error("the page lost the property")
+	}
+	writable()
+	if !a.flush() {
+		t.Fatalf("not saved: %q", a.notices)
+	}
+	if _, at := readDatabase(t, sp, "Tasks.db.md").PropertyByID("effort"); at < 0 {
+		t.Error("the file lacks the property")
+	}
+}
+
+// Which view a page shows is not worth a message when it cannot be saved.
+func TestViewOnAPageThatCannotBeWritten(t *testing.T) {
+	a, tt, sp := pageWithDatabase(t)
+	unwritable(t, filepath.Join(sp.Root, "Work", "Tasks.db.md"))
+	st, opts, _, err := a.loadDatabaseFor(a.doc, "Work/Tasks.db.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetActiveView("other"); err != nil {
+		t.Fatal(err)
+	}
+	a.notices = nil
+	opts.OnChanged(nil)
+	if len(a.notices) > 0 || !a.flush() {
+		t.Errorf("told %q", a.notices)
+	}
+	settle(tt)
 }

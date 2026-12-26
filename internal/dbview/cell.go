@@ -531,6 +531,12 @@ func relationDisplayLabels(st *State, prop database.Property, refs []string) []s
 				continue
 			}
 		}
+		if st != nil && st.Store != nil {
+			if title := st.Store.LinkTitle(prop, ref); title != "" {
+				out[i] = title
+				continue
+			}
+		}
 		trimmed := strings.TrimSpace(ref)
 		if slash := strings.LastIndex(trimmed, "/"); slash >= 0 && slash+1 < len(trimmed) {
 			trimmed = trimmed[slash+1:]

@@ -99,6 +99,7 @@ func (a *App) syncOpen() {
 				}
 			}
 			delete(a.openDocs, p)
+			a.backToPages(d)
 			evicted = append(evicted, d)
 		}
 	}

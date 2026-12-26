@@ -55,7 +55,8 @@ type databaseInMove struct {
 	live     *document
 	locked   bool // nothing is written to it
 	changed  bool
-	dir      string // of its records
+	dir      string                       // of its records
+	titles   map[string]map[string]string // its RelatedTitles
 }
 
 // databaseMove is a move as the databases of the space dst follow it. All
@@ -69,6 +70,10 @@ type databaseMove struct {
 	there     map[string]bool // the same
 	live      map[string]*document
 	databases []*databaseInMove
+	// The path of a database whose rows got other titles where no file moved,
+	// and what that is to links, as in names.Records.
+	rowsOf string
+	rows   map[string]string
 }
 
 // pathBelow is where the file of d is below root.
@@ -107,19 +112,7 @@ func (a *App) followDatabases(src, dst *space.Space, root string, moves vault.Mo
 	if src == dst && !allWent(root, moves) || !databasesKnow(root, moves) {
 		return
 	}
-	m := &databaseMove{src: src, dst: dst, root: root, names: database.Moved{Moves: moves}, came: moves.Back(), there: map[string]bool{}, live: map[string]*document{}}
-	open := a.residentDocuments()
-	if a.dbPeek.open && a.dbPeek.dbDoc != nil {
-		open = append(open, a.dbPeek.dbDoc)
-	}
-	for _, d := range open {
-		if d.space != dst {
-			continue
-		}
-		if rel, ok := d.pathBelow(root); ok && m.live[rel] == nil {
-			m.live[rel] = d
-		}
-	}
+	m := &databaseMove{src: src, dst: dst, root: root, names: database.Moved{Moves: moves}, came: moves.Back()}
 	a.listForMove(m)
 	if len(m.databases) == 0 {
 		return
@@ -137,6 +130,35 @@ func (a *App) followDatabases(src, dst *space.Space, root string, moves vault.Mo
 	if wrote {
 		a.refreshSearch()
 	}
+}
+
+// FollowRows has the relations of other databases follow rows that got other
+// titles, as followDatabases does for files.
+func (h *appRelationHost) FollowRows(dbRel string, refs map[string]string) {
+	a, sp := h.app, h.sp
+	m := &databaseMove{src: sp, dst: sp, root: sp.Root, rowsOf: dbRel, rows: refs}
+	a.listForMove(m)
+	m.followSchemas()
+	if !slices.ContainsFunc(m.databases, (*databaseInMove).followsRows) {
+		return
+	}
+	wrote := a.followRecordLinks(m)
+	wrote = a.writeDatabasesInMove(m) || wrote
+	a.invalidatePageDBCache(sp.ID)
+	a.refreshOpenDatabasesExcept(sp.ID, h.src)
+	if wrote {
+		a.refreshSearch()
+	}
+}
+
+// followsRows reports whether f has relations to rows that got other titles.
+func (f *databaseInMove) followsRows() bool {
+	for _, titles := range f.titles {
+		if len(titles) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // databasesKnow reports whether databases or pages with them can know by name
@@ -177,6 +199,19 @@ func statBelow(root, rel string) os.FileInfo {
 
 // listForMove finds the documents and databases that can follow m.
 func (a *App) listForMove(m *databaseMove) {
+	m.there, m.live = map[string]bool{}, map[string]*document{}
+	open := a.residentDocuments()
+	if a.dbPeek.open && a.dbPeek.dbDoc != nil {
+		open = append(open, a.dbPeek.dbDoc)
+	}
+	for _, d := range open {
+		if d.space != m.dst {
+			continue
+		}
+		if rel, ok := d.pathBelow(m.root); ok && m.live[rel] == nil {
+			m.live[rel] = d
+		}
+	}
 	if m.dst.IsExternal() {
 		// The list has no more than single files. The records that moved are
 		// in their folder.
@@ -213,7 +248,7 @@ func (a *App) listForMove(m *databaseMove) {
 			continue
 		}
 		f := &databaseInMove{was: was, rel: rel, moved: moved, live: m.live[rel], locked: !moved && m.dst.IsReadOnly(rel)}
-		if f.live != nil {
+		if f.live != nil && rel != m.rowsOf {
 			f.live = a.readAgain(f.live, func(string) bool { return true })
 			m.live[rel] = f.live
 		}
@@ -244,9 +279,29 @@ func (m *databaseMove) followSchemas() {
 			m.names.Titles[info.Title] = now
 		}
 	}
+	m.names.Records = map[string]map[string]string{}
+	retitled := map[string]map[string]string{}
 	for _, f := range m.databases {
+		if f.was == m.rowsOf {
+			retitled[f.was] = m.rows
+		} else {
+			retitled[f.was] = database.NewStore(m.root, f.was, f.db).Retitled(m.names.Moves, m.docs)
+		}
+		m.names.Records[f.was] = retitled[f.was]
+	}
+	for _, info := range m.infos(true) {
+		for _, name := range []string{info.ID, info.Title, strings.TrimSuffix(info.RelPath, vault.ExtDatabase)} {
+			if _, taken := m.names.Records[name]; !taken {
+				m.names.Records[name] = retitled[info.RelPath]
+			}
+		}
+	}
+	for _, f := range m.databases {
+		if f.rel != m.rowsOf { // whose store has followed its rows itself
+			f.titles = f.db.RelatedTitles(f.was, m.names)
+		}
 		switch {
-		case f.locked:
+		case f.locked, m.rows != nil && !f.followsRows():
 		case f.live != nil:
 			store := f.live.dbView.Store
 			if f.changed = store.Follow(m.root, m.names); f.changed || f.moved {
@@ -308,12 +363,11 @@ func (m *databaseMove) mine(rel string) bool {
 // It reports whether it wrote files.
 func (a *App) followRecordLinks(m *databaseMove) (wrote bool) {
 	touched := func(f *databaseInMove) bool {
-		return slices.ContainsFunc(m.names.Moves, func(p vault.Moved) bool {
+		return m.rowsOf != "" && f.rel == m.rowsOf || slices.ContainsFunc(m.names.Moves, func(p vault.Moved) bool {
 			return f.dir == "" || within(p.From, f.dir) || within(p.To, f.dir) || within(f.dir, p.To)
 		})
 	}
-	var folders []string // of records that may relate to those that moved
-	keys := map[string]bool{}
+	var related []*databaseInMove // whose records may relate to those that moved
 	for _, f := range m.databases {
 		if f.db.Source.Type == database.SourceInline {
 			continue
@@ -327,38 +381,66 @@ func (a *App) followRecordLinks(m *databaseMove) (wrote bool) {
 				return target == "" && o == f || target != "" && (target == o.rel || target == o.db.ID || target == o.db.Title || target+vault.ExtDatabase == o.rel)
 			})
 			if i < 0 || touched(m.databases[i]) {
-				folders = append(folders, f.dir)
-				keys[p.Key] = true
+				related = append(related, f)
+				break
 			}
 		}
 	}
-	follow := func(source string) string { return database.FollowLinks(source, m.names, keys) }
-	names := func(source string) bool { return follow(source) != source }
-	inner := func(frontmatter string) string {
-		const open, end = "---\n", "\n---\n"
-		if frontmatter == "" {
-			return ""
-		}
-		return strings.TrimSuffix(strings.TrimPrefix(follow(open+frontmatter+end), open), end)
+	// Documents that are records of the same databases follow in the same way.
+	type sameRecords struct {
+		keys   map[string]map[string]string // of the relations
+		closed []string
 	}
-	var closed []string
+	groups := map[string]*sameRecords{}
 	for _, rel := range m.docs {
-		if !vault.IsMarkdown(rel) || vault.IsDatabase(rel) || !slices.ContainsFunc(folders, func(dir string) bool { return dir == "" || within(rel, dir) }) {
+		if !vault.IsMarkdown(rel) || vault.IsDatabase(rel) {
 			continue
 		}
+		of, keys := "", map[string]map[string]string{}
+		for _, f := range related {
+			if f.dir != "" && !within(rel, f.dir) {
+				continue
+			}
+			of += f.rel + "\x00"
+			for _, p := range f.db.Properties {
+				if titles := f.titles[p.ID]; p.Type == database.PropRelation && (titles != nil || keys[p.Key] == nil) {
+					keys[p.Key] = titles
+				}
+			}
+		}
+		if of == "" {
+			continue
+		}
+		g := groups[of]
+		if g == nil {
+			g = &sameRecords{keys: keys}
+			groups[of] = g
+		}
 		if d := m.live[rel]; d != nil {
+			follow := func(source string) string { return database.FollowLinks(source, m.names, g.keys) }
+			names := func(source string) bool { return follow(source) != source }
+			inner := func(frontmatter string) string {
+				const open, end = "---\n", "\n---\n"
+				if frontmatter == "" {
+					return ""
+				}
+				return strings.TrimSuffix(strings.TrimPrefix(follow(open+frontmatter+end), open), end)
+			}
 			a.relocateRaw(m, d, rel, names, func(raw string) string { return raw }, inner)
 		} else if m.mine(rel) {
-			closed = append(closed, rel)
+			g.closed = append(g.closed, rel)
 		}
 	}
-	changed, failed := vault.RewriteAll(m.root, closed, follow)
-	for _, rel := range closed {
-		if err := failed[rel]; err != nil {
-			a.notify("更新 %s 的双链失败。%v", rel, err)
+	for _, g := range groups {
+		changed, failed := vault.RewriteAll(m.root, g.closed, func(source string) string { return database.FollowLinks(source, m.names, g.keys) })
+		for _, rel := range g.closed {
+			if err := failed[rel]; err != nil {
+				a.notify("更新 %s 的双链失败。%v", rel, err)
+			}
 		}
+		wrote = wrote || changed > 0
 	}
-	return changed > 0
+	return wrote
 }
 
 // relocateRaw has the page d at rel follow, unless it is locked and stayed
