@@ -3,6 +3,7 @@ package spacegit
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"strings"
 
@@ -21,8 +22,8 @@ const (
 	ProblemHostKey  // the server is not among the known hosts
 	ProblemNotFound // no repository at the address, or no address
 	ProblemTimeout
-	ProblemUnreachable
-	ProblemBehind // the remote has commits this machine does not
+	ProblemUnreachable // or the connection was cut
+	ProblemBehind      // the remote has commits this machine does not
 )
 
 // ProblemOf sorts an error of Push, Pull, Fetch or RemoteMoved.
@@ -57,7 +58,8 @@ func ProblemOf(err error) Problem {
 		return ProblemBehind
 	case errors.Is(err, context.DeadlineExceeded), has("i/o timeout", "tls handshake timeout"):
 		return ProblemTimeout
-	case errors.As(err, &dns), errors.As(err, &op), has("no such host", "connection refused", "connection reset", "unreachable"):
+	case errors.As(err, &dns), errors.As(err, &op), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF),
+		has("no such host", "connection refused", "connection reset", "forcibly closed", "unreachable", ": eof", "unexpected eof"):
 		return ProblemUnreachable
 	}
 	return ProblemOther
