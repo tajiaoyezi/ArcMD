@@ -249,29 +249,44 @@ func Record(root, rel, content string, now time.Time, keep bool) error {
 	return thin(root, rel, dir)
 }
 
-// thin removes versions until Keep are left, not counting milestones. The
-// newest half is left alone. Of the others, first those go that are within Gap
-// of both their neighbours, as many short sessions leave them, so that the
-// versions of earlier days last. Then the oldest go.
+// thin removes the oldest versions beyond Keep. Milestones do not count, nor do
+// those that stay: every session leaves one, and a document may have hundreds
+// from an ArcMD that never removed any, which are not to go all at once. But
+// what is replaced again and again, as an agent does, leaves one each time. So
+// those that stay and are within Gap of both their neighbours have a limit of
+// Keep of their own. Of these the newest half is left alone, and of the others
+// the one goes whose neighbours are the closest to each other.
 func thin(root, rel, dir string) error {
 	versions, err := List(root, rel)
 	if err != nil {
 		return err
 	}
-	versions = slices.DeleteFunc(versions, func(v Version) bool { return v.Label != "" })
-	for len(versions) > Keep {
-		goes := len(versions) - 1
-		for i := goes - 1; i >= Keep/2; i-- {
-			at := versions[i].Time
-			if versions[i-1].Time.Sub(at) < Gap && at.Sub(versions[i+1].Time) < Gap {
-				goes = i
-				break
+	for {
+		count, crowded := 0, 0
+		oldest, closest, least := 0, 0, 2*Gap
+		for i, v := range versions {
+			switch {
+			case v.Label != "":
+			case !v.Kept:
+				count, oldest = count+1, i
+			case i == 0 || i == len(versions)-1:
+			case versions[i-1].Time.Sub(v.Time) < Gap && v.Time.Sub(versions[i+1].Time) < Gap:
+				crowded++
+				if span := versions[i-1].Time.Sub(versions[i+1].Time); crowded > Keep/2 && span <= least {
+					closest, least = i, span
+				}
 			}
+		}
+		goes := oldest
+		if count <= Keep {
+			if crowded <= Keep {
+				return nil
+			}
+			goes = closest
 		}
 		_ = os.Remove(filepath.Join(dir, versions[goes].File))
 		versions = slices.Delete(versions, goes, goes+1)
 	}
-	return nil
 }
 
 // Retain records content, which is about to be replaced, as a version that
