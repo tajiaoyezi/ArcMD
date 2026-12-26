@@ -653,3 +653,67 @@ func TestBoardCardCopyTitleContextMenuAndShortcut(t *testing.T) {
 	t.Run("editable", func(t *testing.T) { runCase(t, false) })
 	t.Run("readonly", func(t *testing.T) { runCase(t, true) })
 }
+
+func TestBoardEmptyGroupColumnShowsLabelNotRenameInput(t *testing.T) {
+	st := buildTestStore(t)
+	unassigned, err := st.CreateRecord("待归类酒店", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := st.Database()
+	boardView := dbview.NewViewConfig(database.ViewBoard, "看板", db)
+	boardView.Group = &database.GroupConfig{PropertyID: "prop_status", StatusBy: "option"}
+	if err := st.AddView(boardView, true); err != nil {
+		t.Fatal(err)
+	}
+
+	state, tt, _, _, _ := makeTesterWithOptions(t, st, nil)
+	// Scroll right enough if needed so the trailing "无状态" column is visible on screen.
+	state.BoardScrollX.ScrollTo(600, 0)
+	tt.Frame()
+
+	if _, ok := tt.Find("无状态"); !ok {
+		t.Fatalf("expected visible empty-status column header '无状态', texts=%v", tt.Texts())
+	}
+	if _, hasRenameInput := tt.AccessByRole(ui.RoleTextField, "重命名列"); hasRenameInput {
+		t.Fatal("empty-status column unexpectedly rendered column rename TextField")
+	}
+	if tt.HasText("保存") {
+		t.Fatalf("empty-status column unexpectedly rendered 保存 button, texts=%v", tt.Texts())
+	}
+	if _, hasMenu := tt.AccessNamed("列菜单: 无状态"); hasMenu {
+		t.Fatal("empty-status column must not expose rename column menu")
+	}
+
+	// Clicking the empty-status column header must not enter rename mode or mutate record status.
+	if err := tt.Click("无状态"); err != nil {
+		t.Fatalf("click 无状态 failed: %v", err)
+	}
+	tt.Frame()
+	if _, hasRenameInput := tt.AccessByRole(ui.RoleTextField, "重命名列"); hasRenameInput {
+		t.Fatal("clicking 无状态 entered rename mode")
+	}
+	if got := st.Record(unassigned.ID).Props["prop_status"].Text; got != "" {
+		t.Fatalf("unassigned record status mutated to %q", got)
+	}
+
+	// Renaming a real status column still works cleanly.
+	state.BoardScrollX.ScrollTo(0, 0)
+	tt.Frame()
+	state.BoardRenamingColKey.Set("进行中")
+	state.BoardRenamingColDraft = "开发中"
+	tt.Frame()
+	if _, hasRenameInput := tt.AccessByRole(ui.RoleTextField, "重命名列"); !hasRenameInput {
+		t.Fatal("expected rename input for real status column 进行中")
+	}
+	if err := tt.Click("保存"); err != nil {
+		t.Fatalf("click 保存 for real column rename failed: %v", err)
+	}
+	tt.Frame()
+	if got := st.RecordByPath("产品路线图/plan.md").Props["prop_status"].Text; got != "开发中" {
+		t.Fatalf("expected plan.md status renamed to 开发中, got %q", got)
+	}
+	if got := st.Record(unassigned.ID).Props["prop_status"].Text; got != "" {
+		t.Fatalf("renaming real column mutated unassigned record status to %q", got)
+	}
+}
