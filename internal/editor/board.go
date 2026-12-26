@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/i18n"
@@ -244,6 +245,8 @@ type boardElemKey struct {
 	ptsLen      int
 }
 
+var boardCount atomic.Uint64
+
 // NewBoard creates an interactive Board wrapping scene.
 func NewBoard(scene *whiteboard.Scene) *Board {
 	if scene == nil {
@@ -280,14 +283,15 @@ func NewBoard(scene *whiteboard.Scene) *Board {
 		pathCache:      map[string]cachedBoardElem{},
 		textCache:      map[string]*textlayout.TextLayout{},
 		version:        1,
-		revision:       1,
+		revision:       boardCount.Add(1) << 32,
 	}
 }
 
 // Version increments on committed edits and undo/redo steps.
 func (b *Board) Version() uint64 { return b.version }
 
-// Revision increments on every live change (including ongoing drags).
+// Revision increments on every live change (including ongoing drags). No two
+// boards share one, so a page that shows a board notices another in its place.
 func (b *Board) Revision() uint64 { return b.revision }
 
 // SceneSnapshot returns a safe clone of the current scene with viewport metadata.
@@ -317,6 +321,21 @@ func (b *Board) ReplaceScene(scene *whiteboard.Scene, recordUndo bool) {
 	b.editingGroupID = ""
 	b.pathCache = map[string]cachedBoardElem{}
 	b.bump(true)
+}
+
+// busy reports whether a stroke or a text is under way.
+func (b *Board) busy() bool { return b.dragMode != dragNone || b.editingID != "" }
+
+// follow shows scene, which another program or pane made of the scene. Undo
+// does not go back beyond it, for that would take the change away again.
+func (b *Board) follow(scene *whiteboard.Scene) {
+	same, now := scene.Clone(), b.SceneSnapshot()
+	same.AppState.Zoom, same.AppState.ScrollX, same.AppState.ScrollY = now.AppState.Zoom, now.AppState.ScrollX, now.AppState.ScrollY
+	if same.Digest() == now.Digest() {
+		return
+	}
+	b.ReplaceScene(scene, false)
+	b.History = whiteboard.NewHistory()
 }
 
 // PreserveViewport copies pan, zoom, and fitted state from another board.

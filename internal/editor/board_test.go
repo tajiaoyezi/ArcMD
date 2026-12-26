@@ -166,7 +166,7 @@ func TestAmphibiousSVGMarkdownEmbedInlineEdit(t *testing.T) {
 		LoadWhiteboard: func(url string) (*whiteboard.Scene, uint64, error) {
 			return stored[url], revs[url], nil
 		},
-		SaveWhiteboard: func(url string, scene *whiteboard.Scene) uint64 {
+		SaveWhiteboard: func(url string, scene *whiteboard.Scene, _ uint64) uint64 {
 			stored[url] = scene.Clone()
 			revs[url]++
 			return revs[url]
@@ -220,7 +220,7 @@ func TestMathBlockPreservedAfterInsertWhiteboardAndSlashFocus(t *testing.T) {
 		LoadWhiteboard: func(url string) (*whiteboard.Scene, uint64, error) {
 			return stored[url], 1, nil
 		},
-		SaveWhiteboard: func(url string, scene *whiteboard.Scene) uint64 {
+		SaveWhiteboard: func(url string, scene *whiteboard.Scene, _ uint64) uint64 {
 			stored[url] = scene.Clone()
 			return 2
 		},
@@ -364,7 +364,7 @@ func TestBoardModalAndLargeCanvasDrawingCoordinates(t *testing.T) {
 			LoadWhiteboard: func(url string) (*whiteboard.Scene, uint64, error) {
 				return stored[url], 1, nil
 			},
-			SaveWhiteboard: func(url string, scene *whiteboard.Scene) uint64 {
+			SaveWhiteboard: func(url string, scene *whiteboard.Scene, _ uint64) uint64 {
 				stored[url] = scene.Clone()
 				return 2
 			},
@@ -1150,7 +1150,7 @@ func makeWhiteboardDocTester(t *testing.T, md string, stored map[string]*whitebo
 			}
 			return nil, 0, os.ErrNotExist
 		},
-		SaveWhiteboard: func(url string, scene *whiteboard.Scene) uint64 {
+		SaveWhiteboard: func(url string, scene *whiteboard.Scene, _ uint64) uint64 {
 			stored[url] = scene.Clone()
 			return 2
 		},
@@ -1473,6 +1473,21 @@ func TestWhiteboardBrokenSVGRegularSVGColumnsReadOnlyAndMenu(t *testing.T) {
 	ttCtx.Frame()
 	if len(eCtx.Doc.Blocks) != 2 || eCtx.Doc.Blocks[0].Text() != "Before" || eCtx.Doc.Blocks[1].Text() != "After" {
 		t.Fatalf("context menu 删除 did not delete whiteboard embed: %+v", eCtx.Doc.Blocks)
+	}
+}
+
+// A board in a code block that cannot be read stays as it is, for the first
+// stroke on an empty canvas would replace it.
+func TestUnreadableBoardBlockDoesNotOpen(t *testing.T) {
+	const src = `{"type": "excalidraw", "version": 99, "elements": []}`
+	e, tt := makeWhiteboardDocTester(t, "```excalidraw\n"+src+"\n```\n", nil, nil, nil)
+	id := e.Doc.Blocks[0].ID
+	e.startBoardEditing(id)
+	tt.Frame()
+	e.openBoardModal(id)
+	tt.Frame()
+	if e.boardEditing != "" || e.boardModalID != "" || e.Doc.Blocks[0].Text() != src {
+		t.Fatalf("the board opened: %q %q, its source is %q", e.boardEditing, e.boardModalID, e.Doc.Blocks[0].Text())
 	}
 }
 

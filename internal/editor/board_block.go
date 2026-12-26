@@ -1,6 +1,8 @@
 package editor
 
 import (
+	"errors"
+	"io/fs"
 	"path"
 	"strings"
 	"time"
@@ -33,7 +35,14 @@ type embedBoardCache struct {
 	rev   uint64
 	scene *whiteboard.Scene
 	err   error
+	// looked is the resourceGeneration in which it was loaded.
+	looked uint64
 }
+
+// boardSync is what the canvas of an embedded board has of its file: the
+// revision of the file, and the version of the canvas that showed it. A canvas
+// with another version has drawings that the file does not have.
+type boardSync struct{ rev, version uint64 }
 
 func isWhiteboardBlock(b *document.Block) bool {
 	if b == nil || b.Kind != "code" {
@@ -105,7 +114,31 @@ func (e *Editor) copySingleBlock(b *document.Block, write func(string)) {
 	e.writeFragment(doc, "", write)
 }
 
+// boardOpens reports whether the board of the block id can be drawn on. One
+// that cannot be read keeps its card, which tells why: the first stroke on an
+// empty canvas would replace all that is on the board. One without a file gets
+// it with the first stroke.
+func (e *Editor) boardOpens(id string) bool {
+	b := e.blockByID(id)
+	if b == nil {
+		return true
+	}
+	var err error
+	if isWhiteboardEmbed(b) && e.loadWhiteboard != nil {
+		_, _, err = e.loadWhiteboard(b.URL)
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) || e.boardForBlock(b) == nil {
+		e.ready = false
+		e.updateAfter(0)
+		return false
+	}
+	return true
+}
+
 func (e *Editor) startBoardEditing(id string) {
+	if id != "" && !e.boardOpens(id) {
+		return
+	}
 	e.boardEditing = id
 	e.boardFocusPending = id != ""
 	e.ready = false
@@ -113,7 +146,7 @@ func (e *Editor) startBoardEditing(id string) {
 }
 
 func (e *Editor) openBoardModal(id string) {
-	if e.ReadOnly || id == "" {
+	if e.ReadOnly || id == "" || !e.boardOpens(id) {
 		return
 	}
 	e.boardModalID = id
@@ -199,6 +232,8 @@ func (e *Editor) whiteboardSceneFor(id, src string) (*whiteboard.Scene, error) {
 	return scene, err
 }
 
+// boardForBlock is the canvas of the board of b with what its file, or the
+// block, has now, or nil when that cannot be read.
 func (e *Editor) boardForBlock(b *document.Block) *Board {
 	if b == nil {
 		return nil
@@ -207,8 +242,8 @@ func (e *Editor) boardForBlock(b *document.Block) *Board {
 		e.boards = map[string]*Board{}
 	}
 	if isWhiteboardEmbed(b) {
-		if e.boardEmbedRev == nil {
-			e.boardEmbedRev = map[string]uint64{}
+		if e.boardSyncs == nil {
+			e.boardSyncs = map[string]boardSync{}
 		}
 		var scene *whiteboard.Scene
 		var rev uint64
@@ -216,17 +251,22 @@ func (e *Editor) boardForBlock(b *document.Block) *Board {
 		if e.loadWhiteboard != nil {
 			scene, rev, err = e.loadWhiteboard(b.URL)
 		}
-		if err != nil || scene == nil {
-			scene = whiteboard.NewScene()
-		}
 		board, ok := e.boards[b.ID]
 		if !ok {
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
 			board = NewBoard(scene.Clone())
 			e.boards[b.ID] = board
-			e.boardEmbedRev[b.ID] = rev
-		} else if e.boardEmbedRev[b.ID] != rev {
-			board.ReplaceScene(scene.Clone(), false)
-			e.boardEmbedRev[b.ID] = rev
+			e.boardSyncs[b.ID] = boardSync{rev, board.Version()}
+			return board
+		}
+		// What is drawn and not in the file yet stays: saving it settles which
+		// of the two the file gets.
+		synced := e.boardSyncs[b.ID]
+		if err == nil && scene != nil && rev != synced.rev && board.Version() == synced.version && !board.busy() {
+			board.follow(scene)
+			e.boardSyncs[b.ID] = boardSync{rev, board.Version()}
 		}
 		return board
 	}
@@ -237,8 +277,8 @@ func (e *Editor) boardForBlock(b *document.Block) *Board {
 	board, ok := e.boards[b.ID]
 	if !ok || e.boardSynced[b.ID] != src {
 		scene, err := whiteboard.Decode(src)
-		if err != nil || scene == nil {
-			scene = whiteboard.NewScene()
+		if err != nil {
+			return nil
 		}
 		if !ok {
 			board = NewBoard(scene)
@@ -261,11 +301,17 @@ func (e *Editor) commitBoardToBlock(id string, b *Board) {
 	}
 	if isWhiteboardEmbed(blk) {
 		if e.saveWhiteboard != nil {
-			rev := e.saveWhiteboard(blk.URL, b.SceneSnapshot())
-			if e.boardEmbedRev == nil {
-				e.boardEmbedRev = map[string]uint64{}
+			if b.Version() == e.boardSyncs[id].version {
+				e.boardForBlock(blk) // the file may have changed, the canvas did not
 			}
-			e.boardEmbedRev[id] = rev
+			rev := e.saveWhiteboard(blk.URL, b.SceneSnapshot(), e.boardSyncs[id].rev)
+			if rev == 0 {
+				return // the canvas still has what could not be saved
+			}
+			if e.boardSyncs == nil {
+				e.boardSyncs = map[string]boardSync{}
+			}
+			e.boardSyncs[id] = boardSync{rev, b.Version()}
 			delete(e.embedBoards, blk.URL)
 		}
 		return
@@ -290,7 +336,7 @@ func (e *Editor) commitBoardToBlock(id string, b *Board) {
 func (e *Editor) whiteboardRow(r *row, o Options, gap float32) float32 {
 	b := r.leaf.Block
 	src := b.Text()
-	editing := !e.printing && !e.ReadOnly && e.boardEditing == b.ID && e.boardModalID != b.ID
+	editing := !e.printing && !e.ReadOnly && e.boardEditing == b.ID && e.boardModalID != b.ID && e.boardForBlock(b) != nil
 	r.boardEditing = editing
 	r.boardEmbed = false
 	e.hasMediaEmbeds = true
@@ -304,7 +350,6 @@ func (e *Editor) whiteboardRow(r *row, o Options, gap float32) float32 {
 			h = max(boardMinEditH, min(boardMaxEditH, custom))
 		}
 		r.boardRect = ui.Rect{X: r.rect.X, Y: r.rect.Y + boardMargin, W: r.rect.W, H: h}
-		_ = e.boardForBlock(b)
 		r.rect.H = 2*boardMargin + h + gap
 		return r.rect.H
 	}
@@ -330,7 +375,7 @@ func (e *Editor) layoutWhiteboardEmbed(r *row, o Options, gap float32) float32 {
 	b := r.leaf.Block
 	r.boardEmbed = true
 	e.hasMediaEmbeds = true
-	editing := !e.printing && !e.ReadOnly && e.saveWhiteboard != nil && e.boardEditing == b.ID && e.boardModalID != b.ID
+	editing := !e.printing && !e.ReadOnly && e.saveWhiteboard != nil && e.boardEditing == b.ID && e.boardModalID != b.ID && e.boardForBlock(b) != nil
 	r.boardEditing = editing
 	r.boardErr = ""
 	r.boardError = nil
@@ -347,7 +392,6 @@ func (e *Editor) layoutWhiteboardEmbed(r *row, o Options, gap float32) float32 {
 		}
 		x := r.rect.X + (r.rect.W-availW)/2
 		r.boardRect = ui.Rect{X: x, Y: r.rect.Y + boardMargin, W: availW, H: h}
-		_ = e.boardForBlock(b)
 		r.rect.H = 2*boardMargin + h + gap
 		return r.rect.H
 	}
@@ -360,6 +404,10 @@ func (e *Editor) layoutWhiteboardEmbed(r *row, o Options, gap float32) float32 {
 		return r.rect.H
 	}
 	scene, rev, err := e.loadWhiteboard(b.URL)
+	if e.embedBoards == nil {
+		e.embedBoards = map[string]embedBoardCache{}
+	}
+	e.embedBoards[b.URL] = embedBoardCache{rev: rev, scene: scene, err: err, looked: e.resourceGeneration}
 	if err != nil || scene == nil {
 		msg := i18n.T("白板无法打开")
 		if err != nil {
@@ -373,10 +421,6 @@ func (e *Editor) layoutWhiteboardEmbed(r *row, o Options, gap float32) float32 {
 		r.rect.H = 2*boardMargin + h + gap
 		return r.rect.H
 	}
-	if e.embedBoards == nil {
-		e.embedBoards = map[string]embedBoardCache{}
-	}
-	e.embedBoards[b.URL] = embedBoardCache{rev: rev, scene: scene, err: nil}
 	r.boardScene = scene
 
 	availW := r.rect.W
@@ -388,6 +432,61 @@ func (e *Editor) layoutWhiteboardEmbed(r *row, o Options, gap float32) float32 {
 	r.boardRect = ui.Rect{X: x, Y: r.rect.Y + boardMargin, W: availW, H: h}
 	r.rect.H = 2*boardMargin + h + gap
 	return r.rect.H
+}
+
+// boardLocked reports whether err is for a board whose file is there but could
+// not be read, as while a sync has it open. That passes without a change of the
+// file.
+func boardLocked(err error) bool {
+	var file *fs.PathError
+	return errors.As(err, &file) && !errors.Is(err, fs.ErrNotExist)
+}
+
+// awaitBoards looks again in a moment for the boards on the page that are
+// locked.
+func (e *Editor) awaitBoards() {
+	for _, cached := range e.embedBoards {
+		if boardLocked(cached.err) {
+			e.updateAfter(time.Second)
+			return
+		}
+	}
+}
+
+// boardsStale reports whether the file of a board on the page changed since it
+// was laid out, or can be read by now. One that could not be read for another
+// reason than a lock needs a change first, and looking for a file that is not
+// there goes through the whole space.
+func (e *Editor) boardsStale() bool {
+	if e.loadWhiteboard == nil {
+		return false
+	}
+	for url, cached := range e.embedBoards {
+		if cached.err != nil && !boardLocked(cached.err) {
+			if cached.looked == e.resourceGeneration {
+				continue
+			}
+			cached.looked = e.resourceGeneration
+			e.embedBoards[url] = cached
+		}
+		if _, rev, err := e.loadWhiteboard(url); err == nil && (cached.err != nil || rev != cached.rev) {
+			return true
+		}
+	}
+	return false
+}
+
+// followBoards has the canvases that are open take in what changed in the
+// files of their boards.
+func (e *Editor) followBoards() {
+	for _, id := range []string{e.boardEditing, e.boardModalID} {
+		if id == "" {
+			continue
+		}
+		if b := e.blockByID(id); b != nil && isWhiteboardEmbed(b) {
+			e.boardForBlock(b)
+		}
+	}
 }
 
 func boardPreviewHeight(scene *whiteboard.Scene, width float32, printing bool) float32 {

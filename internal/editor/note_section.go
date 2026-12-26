@@ -319,12 +319,8 @@ func (e *Editor) embeddedResourcesStale() bool {
 			}
 		}
 	}
-	if e.loadWhiteboard != nil {
-		for url, cached := range e.embedBoards {
-			if _, revision, err := e.loadWhiteboard(url); err == nil && revision != cached.rev {
-				return true
-			}
-		}
+	if e.boardsStale() {
+		return true
 	}
 	if e.loadPDF != nil {
 		for url, cached := range e.embedPDFs {

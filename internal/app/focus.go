@@ -743,7 +743,7 @@ func (a *App) editorOptionsFor(width float32, focus bool, d *document) editor.Op
 		Bookmarks:             a.marksOf(d),
 		LoadWhiteboard:        func(url string) (*whiteboard.Scene, uint64, error) { return a.loadWhiteboardFor(d, url) },
 		CreateWhiteboard:      func(scene *whiteboard.Scene) (string, error) { return a.createWhiteboardAssetFor(d, scene) },
-		SaveWhiteboard:        func(url string, scene *whiteboard.Scene) uint64 { return a.saveWhiteboardFor(d, url, scene) },
+		SaveWhiteboard:        func(url string, s *whiteboard.Scene, base uint64) uint64 { return a.saveWhiteboardFor(d, url, s, base) },
 		OpenWhiteboard:        func(url string, split bool) { a.openWhiteboardFrom(d, url, split) },
 		SaveBlockAsWhiteboard: func(blockID string, scene *whiteboard.Scene) { a.saveBlockAsWhiteboard(d, blockID, scene) },
 		BoardWikiSuggest:      func(q string) []string { return a.boardWikiNames(d, q) },

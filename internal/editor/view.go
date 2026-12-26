@@ -337,12 +337,12 @@ type Editor struct {
 
 	boards                   map[string]*Board
 	boardSynced              map[string]string
-	boardEmbedRev            map[string]uint64
+	boardSyncs               map[string]boardSync
 	boardScenes              map[string]boardSceneCache
 	embedBoards              map[string]embedBoardCache
 	loadWhiteboard           func(string) (*whiteboard.Scene, uint64, error)
 	createWhiteboard         func(*whiteboard.Scene) (string, error)
-	saveWhiteboard           func(string, *whiteboard.Scene) uint64
+	saveWhiteboard           func(string, *whiteboard.Scene, uint64) uint64
 	openWhiteboard           func(string, bool)
 	saveBlockAsWhiteboard    func(string, *whiteboard.Scene)
 	boardWikiSuggest         func(string) []string
@@ -1077,10 +1077,12 @@ type Options struct {
 	// Reserved are keys the host handles, which the page does not take
 	// even where it would, as ⌃⌘↑ would move the caret.
 	Reserved []Combo
-	// Whiteboard integration callbacks.
+	// Whiteboard integration callbacks. SaveWhiteboard gets the revision of the
+	// board that scene was drawn on, and returns the new one, or 0 if scene is
+	// not saved, which the user is told.
 	LoadWhiteboard        func(url string) (*whiteboard.Scene, uint64, error)
 	CreateWhiteboard      func(scene *whiteboard.Scene) (url string, err error)
-	SaveWhiteboard        func(url string, scene *whiteboard.Scene) uint64
+	SaveWhiteboard        func(url string, scene *whiteboard.Scene, base uint64) uint64
 	OpenWhiteboard        func(url string, split bool)
 	SaveBlockAsWhiteboard func(blockID string, scene *whiteboard.Scene)
 	BoardWikiSuggest      func(query string) []string
@@ -2452,15 +2454,8 @@ func (e *Editor) layout(o Options) {
 	}
 	// A forced layout already reloads each section. Probing the same
 	// files first doubles the I/O on every card size change.
-	embedStale := e.ready && e.noteSectionsStale()
-	if e.loadWhiteboard != nil && len(e.embedBoards) > 0 {
-		for url, cached := range e.embedBoards {
-			if _, rev, err := e.loadWhiteboard(url); err == nil && rev != cached.rev {
-				embedStale = true
-				break
-			}
-		}
-	}
+	embedStale := e.ready && e.noteSectionsStale() || e.boardsStale()
+	e.followBoards()
 	if !embedStale && e.loadPDF != nil && len(e.embedPDFs) > 0 {
 		for url, cached := range e.embedPDFs {
 			if _, rev, err := e.loadPDF(url); err == nil && rev != cached.rev {
@@ -2581,6 +2576,7 @@ func (e *Editor) layout(o Options) {
 	clear(e.decorations)
 	clear(e.handles)
 	clear(e.resizers)
+	clear(e.embedBoards)
 	e.rows = e.rows[:0]
 	e.decorations = e.decorations[:0]
 	e.handles = e.handles[:0]

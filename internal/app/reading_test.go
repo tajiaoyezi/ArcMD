@@ -186,7 +186,7 @@ func TestWhiteboardReadingLockSurvivesSwitch(t *testing.T) {
 	a.open("Welcome.md")
 	scene := whiteboard.NewScene()
 	scene.Elements = append(scene.Elements, whiteboard.NewElement(whiteboard.KindEllipse, 20, 40, 60, 80))
-	if rev := a.saveWhiteboardFor(a.doc, rel, scene); rev != 0 {
+	if rev := a.saveWhiteboardFor(a.doc, rel, scene, 0); rev != 0 {
 		t.Fatal("an embedded view overwrote a locked whiteboard")
 	}
 	a.open(rel)
