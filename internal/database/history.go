@@ -1,5 +1,7 @@
 package database
 
+import "slices"
+
 const maxHistoryEntries = 100
 
 // UndoBlockKind identifies why the step at the top of History cannot be undone.
@@ -13,6 +15,7 @@ const (
 type historyStep struct {
 	label   string
 	blocked UndoBlockKind
+	gone    []string // the records that the blocked step deleted
 	undo    func(s *Store) []string
 	redo    func(s *Store) []string
 	moved   int // the moves in History before the step
@@ -71,6 +74,8 @@ func (h *History) push(step historyStep) {
 		h.entries = h.entries[:h.pos]
 	}
 	if step.blocked != "" && len(h.entries) > 0 && h.entries[len(h.entries)-1].blocked == step.blocked {
+		last := &h.entries[len(h.entries)-1]
+		last.gone = append(last.gone, step.gone...)
 		h.seq++
 		return
 	}
@@ -83,6 +88,21 @@ func (h *History) push(step historyStep) {
 	}
 	h.pos = len(h.entries)
 	h.seq++
+}
+
+// cameBack forgets the deletions of records that are all there again, and undo
+// goes on with the steps before them.
+func (h *History) cameBack(there func(id string) bool) {
+	for i := len(h.entries) - 1; i >= 0; i-- {
+		step := &h.entries[i]
+		if step.blocked != UndoBlockedDeleteRecord || slices.ContainsFunc(step.gone, func(id string) bool { return !there(id) }) {
+			continue
+		}
+		h.entries = slices.Delete(h.entries, i, i+1)
+		if i < h.pos {
+			h.pos--
+		}
+	}
 }
 
 func (h *History) undo(s *Store) ([]string, bool) {

@@ -482,7 +482,7 @@ func (a *App) flushDatabaseEditsToDocs(sp *space.Space, dbDoc *document, store *
 			}
 			continue
 		}
-		if err := store.FlushRecord(rec.ID); err != nil {
+		if err := store.FlushRecord(rec.ID); err != nil && !a.keepUnwrittenRecord(sp, store, rec) {
 			a.notify("保存失败。%v", err)
 		}
 	}
@@ -526,7 +526,7 @@ func (a *App) restoreTogether(restore func()) {
 	}
 }
 
-// linkRestored is linkBack in all databases of sp that have records at rels.
+// linkRestored is linkBack in all databases of sp that may have records at rels.
 func (a *App) linkRestored(sp *space.Space, rels ...string) {
 	rels = slices.DeleteFunc(rels, func(rel string) bool { return vault.IsDocument(rel) && !strings.HasSuffix(rel, ".md") })
 	if sp.IsExternal() || len(rels) == 0 {
@@ -538,11 +538,11 @@ func (a *App) linkRestored(sp *space.Space, rels ...string) {
 	}
 	infos, _ := database.ListSpaceDatabases(sp.Root)
 	for _, info := range infos {
-		if !slices.ContainsFunc(info.Properties, func(p database.Property) bool { return p.Relation != nil && p.Relation.SyncedPropID != "" }) {
-			continue
-		}
 		store, doc, _ := (&appRelationHost{app: a, sp: sp}).findOpenStore(info.RelPath)
 		if store == nil {
+			if !slices.ContainsFunc(info.Properties, func(p database.Property) bool { return p.Relation != nil && p.Relation.SyncedPropID != "" }) {
+				continue // nor does it have steps to undo
+			}
 			var err error
 			if store, err = database.Open(sp.Root, info.RelPath, a.liveDocsForSpace(sp)); err != nil {
 				continue
@@ -679,6 +679,26 @@ func (a *App) keepUnwritten(sp *space.Space, rel string, store *database.Store, 
 	d.dbView, d.forPages = dbview.NewState(store), true
 	a.stayOpen(d)
 	a.notify("保存 %s 失败。%v", d.title(), d.notSaved(err, false))
+}
+
+// keepUnwrittenRecord does for the document of rec what keepUnwritten does for a
+// database. Else the value would be gone when store reads its records again,
+// while the other side of a relation has the link.
+func (a *App) keepUnwrittenRecord(sp *space.Space, store *database.Store, rec *database.Record) bool {
+	text, err := readFile(sp, rec.Path)
+	if err != nil {
+		return false
+	}
+	d := a.openDoc(sp, rec.Path, text, false)
+	if d.loadErr != nil {
+		return false
+	}
+	d.enterEdits(store.TakeEdits(rec.ID))
+	if err = d.write(false); err != nil {
+		a.stayOpen(d)
+		a.notify("保存 %s 失败。%v", d.title(), err)
+	}
+	return true
 }
 
 // backToPages has pages show the database d, which was only open because of
