@@ -16,6 +16,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/space"
+	"github.com/Ciao1019/ArcMD/internal/uimenu"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -33,6 +34,7 @@ type windowHandle interface {
 // docWindow is a document shown in a window of its own.
 type docWindow struct {
 	win windowHandle
+	ctx *ui.Context
 	doc *document
 	// paper is the theme of the window's page: that of the document's own
 	// space, which need not be the one the main window shows.
@@ -182,6 +184,7 @@ func (a *App) makeWindow(title string, view func(), close func() bool) windowHan
 // closeWindow saves the window's document and lets the window go, unless
 // it cannot be saved.
 func (a *App) closeWindow(w *docWindow) bool {
+	uimenu.FinishEdit(w.ctx)
 	if d := w.doc; d != nil {
 		if a.autosaveEnabled() {
 			ok := true
@@ -238,6 +241,7 @@ func (a *App) backToMain(w *docWindow, shown ...func(*document)) {
 // over the page.
 func (a *App) windowView(w *docWindow) {
 	c := ui.Current()
+	w.ctx = c
 	a.bindWindowModel(c, false)
 	c.SetMenuPresentation(ui.PopoverMenus)
 	paperFor := func(base *ui.Theme) *ui.Theme {

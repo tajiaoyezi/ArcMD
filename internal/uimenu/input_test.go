@@ -153,3 +153,52 @@ func TestCellInputSubmitVsBlur(t *testing.T) {
 		}
 	})
 }
+
+// A field that goes together with its page does not hear that it lost the
+// focus. FinishEdit keeps what is typed before that, once, and only in the
+// window it is asked for.
+func TestFinishEdit(t *testing.T) {
+	type window struct {
+		*ui.Tester
+		c       *ui.Context
+		shown   *ui.Signal[bool]
+		draft   string
+		commits int
+	}
+	open := func() *window {
+		w := &window{shown: ui.NewSignal(true)}
+		w.Tester = ui.NewTester(func() {
+			w.c = ui.Current()
+			ui.Column().Children(func() {
+				ui.Show(w.shown.Get, func() {
+					InlineInput(&w.draft, func() { w.commits++ }, func() {}, nil).Label("Title")
+				})
+				ui.Button("Other")
+			})
+		}, 350, 300)
+		w.Frame()
+		if err := w.Focus("Title"); err != nil {
+			t.Fatal(err)
+		}
+		w.Type("typed")
+		return w
+	}
+	a, b := open(), open()
+	FinishEdit(a.c)
+	FinishEdit(a.c)
+	if a.commits != 1 || b.commits != 0 {
+		t.Fatalf("commits %d and %d", a.commits, b.commits)
+	}
+	if err := a.Focus("Other"); err != nil {
+		t.Fatal(err)
+	}
+	if a.commits != 1 {
+		t.Fatalf("%d commits after the focus left", a.commits)
+	}
+	b.shown.Set(false)
+	b.Frame()
+	FinishEdit(b.c)
+	if b.commits != 0 {
+		t.Fatal("a field that is gone is finished")
+	}
+}

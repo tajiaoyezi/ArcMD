@@ -6,6 +6,7 @@ import (
 
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/space"
+	"github.com/Ciao1019/ArcMD/internal/uimenu"
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -30,7 +31,17 @@ func (a *App) toggleAutosave() {
 
 // saveNow explicitly saves resident documents (⌘S or the command bar).
 func (a *App) saveNow() {
+	a.finishEdits()
 	a.flush()
+}
+
+// finishEdits keeps what is typed in the title of a database, in a cell or as
+// another name, before the page it is on goes or everything is saved.
+func (a *App) finishEdits() {
+	uimenu.FinishEdit(a.mainCtx)
+	for _, w := range a.windows {
+		uimenu.FinishEdit(w.ctx)
+	}
 }
 
 // discardEdits drops in-memory edits on d, restoring what is on disk without
@@ -150,6 +161,7 @@ func (a *App) withPeekDoc(docs []*document) []*document {
 }
 
 func (a *App) confirmLeave(docs []*document, proceed func()) bool {
+	a.finishEdits()
 	if a.autosaveEnabled() {
 		return a.flush()
 	}

@@ -956,6 +956,7 @@ func (a *App) showMain(w mainWindow) {
 // hideMain flushes autosaved documents and hides the main window without
 // tearing down background services (IPC, file watches, or plugins).
 func (a *App) hideMain(w mainWindow) bool {
+	a.finishEdits()
 	if a.autosaveEnabled() {
 		if !a.flush() {
 			if w != nil {
@@ -990,6 +991,7 @@ func (a *App) closeMain(w mainWindow, goos string) bool {
 	}
 	quitting := a.quitting
 	again := func() { a.retryCloseMain(w, goos, quitting) }
+	a.finishEdits()
 	if a.autosaveEnabled() {
 		if !a.flush() {
 			if w != nil {
@@ -2336,7 +2338,11 @@ func (a *App) switchSpaceOnly(id string) bool {
 		return false
 	}
 	next := a.state.Get(id)
-	if next == nil || !a.canEnter(next.Root) || (a.autosaveEnabled() && !a.flush()) {
+	if next == nil || !a.canEnter(next.Root) {
+		return false
+	}
+	a.finishEdits()
+	if a.autosaveEnabled() && !a.flush() {
 		return false
 	}
 	if a.carrying == nil && a.carried == nil {
