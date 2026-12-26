@@ -392,7 +392,7 @@ func (a *App) ensureSourcePreviewEditor(d *document) bool {
 	return false
 }
 
-func (a *App) flushPendingCodeToPreview(d *document) {
+func (d *document) flushPendingCodeToPreview() {
 	if d.sourcePreviewEd == nil || d.sourcePreviewEd.Composing() || d.sourceRichReplacePending || d.preview == d.sourcePreviewText {
 		return
 	}
@@ -424,7 +424,7 @@ func (a *App) syncPreviewToCode(d *document) (float32, float32, bool) {
 	if (d.previewClickPending || d.sourceActiveSide == sourceSidePreview) &&
 		d.sourcePreviewDirty && !d.sourceRichReplacePending && d.preview != d.sourcePreviewText &&
 		d.sourcePreviewEd.Version() == d.sourcePreviewSyncedVer {
-		a.flushPendingCodeToPreview(d)
+		d.flushPendingCodeToPreview()
 	}
 
 	richEdited := false
@@ -554,7 +554,7 @@ func (a *App) syncCodeToPreview(d *document, created bool) {
 			if !clicked && wait > 0 {
 				c.After(wait, a.modelChanged)
 			} else {
-				a.flushPendingCodeToPreview(d)
+				d.flushPendingCodeToPreview()
 				updated = true
 			}
 		}
