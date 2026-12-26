@@ -2190,8 +2190,12 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 
 	var snapshots []plugin.SpaceSnapshot
 	stateDir := ""
+	var taken []string // the spaces the sync takes
 	if isCloudSync {
 		stateDir = a.cloudSyncStateDir()
+		if taken = onlySpaceIDs; len(taken) == 0 {
+			taken = stringSliceValue(a.pluginConfig(p)["spaces"])
+		}
 	}
 	for _, sp := range a.state.Spaces {
 		if sp.IsExternal() || sp.Root == "" {
@@ -2433,18 +2437,22 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 	}
 	a.pluginsUI.stops[p.Manifest.ID] = cancel
 	post := a.asyncPost()
-	invoke := func() (*plugin.Response, error) {
-		defer cancel()
-		defer settleSyncedFolders(stateDir, snapshots)()
-		return inst.Invoke(ctx, req)
+	settle := func() {
+		for _, sp := range snapshots {
+			settleSyncedFolder(stateDir, sp.ID, sp.Root, slices.Contains(taken, sp.ID))
+		}
 	}
 	if a.pluginsUI.sync || post == nil {
-		resp, err := invoke()
+		settle()
+		resp, err := inst.Invoke(ctx, req)
+		cancel()
 		finish(resp, err)
 		return
 	}
 	go func() {
-		resp, err := invoke()
+		defer cancel()
+		settle()
+		resp, err := inst.Invoke(ctx, req)
 		post(func() { finish(resp, err) })
 	}()
 }
@@ -3655,6 +3663,7 @@ func (a *App) finalizePendingPulls(spaceIDs, syncedIDs []string, resultsKnown bo
 		a.detachSpace(sp)
 		if !info.hadDir {
 			// Remove only a directory that is still completely empty.
+			unmarkFolder(sp.Root)
 			_ = os.Remove(sp.Root)
 		}
 		rolledBack = append(rolledBack, info.item.Name)

@@ -26,6 +26,7 @@ type mirrorDemo struct {
 	cloud  map[string]string
 	asked  []string // what differs on both sides
 	failed error
+	writes func() // before a file is written, when set
 }
 
 func newMirrorDemo(t *testing.T) *mirrorDemo {
@@ -39,6 +40,7 @@ func newMirrorDemo(t *testing.T) *mirrorDemo {
 		}
 		return &plugin.Response{Status: "ok"}, nil
 	})
+	d.must(a.pluginsUI.cfg.Save(d.p.Manifest, map[string]any{"spaces": []string{a.state.ActiveSpace().ID}}))
 	return d
 }
 
@@ -86,6 +88,9 @@ func (d *mirrorDemo) mirror(files plugin.SpaceService) error {
 		if _, known := last.Files[rel]; known {
 			delete(d.cloud, rel)
 			continue
+		}
+		if d.writes != nil {
+			d.writes()
 		}
 		if _, err := files.WriteFile(id, rel, []byte(text), "", 0); err != nil {
 			return err
@@ -388,17 +393,50 @@ func TestSyncOfAFolderOnAnotherDisk(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	t.Run("no mark before the first sync is done", func(t *testing.T) {
+	t.Run("deleted while the first sync brings the files", func(t *testing.T) {
 		diskFolderID = func(string) string { return other }
 		t.Cleanup(func() { diskFolderID = fsutil.FolderID })
 		d := newMirrorDemo(t)
 		root := d.a.state.ActiveSpace().Root
-		d.p = registerTestPlugin(d.a, d.p.Manifest, func(context.Context, plugin.Request) (*plugin.Response, error) {
-			return &plugin.Response{Status: "同步失败"}, nil
-		})
+		for _, rel := range filesUnder(t, root) {
+			d.must(os.Remove(filepath.Join(root, filepath.FromSlash(rel))))
+		}
+		files := []string{"1.md", "2.md", "3.md", "4.md"}
+		for _, rel := range files {
+			d.cloud[rel] = "# " + rel + "\n"
+		}
+		n := 0
+		d.writes = func() {
+			if n++; n == 3 {
+				d.must(os.RemoveAll(root))
+			}
+		}
 		d.sync()
-		if _, err := os.Stat(filepath.Join(root, ".arcmd")); !os.IsNotExist(err) {
-			t.Errorf("a sync that failed wrote into the folder: %v", err)
+		if got := filesUnder(t, root); len(got) != 2 {
+			t.Fatalf("setup: the folder has %q", got)
+		}
+		d.sync()
+		d.has(files)
+		if got := filesUnder(t, root); !slices.Equal(got, files) {
+			t.Errorf("the folder has %q, want %q", got, files)
+		}
+	})
+	t.Run("a space from the cloud that fails leaves no folder", func(t *testing.T) {
+		a, tt := newTestApp(t)
+		diskFolderID = func(string) string { return other }
+		t.Cleanup(func() { diskFolderID = fsutil.FolderID })
+		installCloudSyncViaUI(t, a, tt)
+		items := []remoteSpaceItem{{Name: "Work", Folder: "Work"}}
+		a.setCloudSyncRemoteSpaces(items)
+		root := ""
+		a.pluginsUI.instances[cloudSyncPluginID] = pullCommand(func(req plugin.Request) *plugin.Response {
+			root = a.state.Get(stringSliceValue(req.Args["spaceIds"])[0]).Root
+			return &plugin.Response{Status: "同步失败", Data: map[string]any{"syncedSpaceIds": []any{}}}
+		})
+		a.pullAllRemoteSpaces(items)
+		settle(tt)
+		if root == "" || isDir(root) {
+			t.Errorf("the folder %q is left", root)
 		}
 	})
 	t.Run("the folder is moved before a version noted it", func(t *testing.T) {
