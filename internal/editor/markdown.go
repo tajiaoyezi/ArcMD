@@ -4696,10 +4696,10 @@ func chooseOuterMarkdownMark(runs []document.Run, i int) (kind, val string, end 
 }
 
 func renderMarkdownRunSlice(runs []document.Run, before, after rune) string {
-	return renderMarkdownRuns(runs, before, after, false)
+	return renderMarkdownRuns(runs, before, after, false, false)
 }
 
-func renderMarkdownRuns(runs []document.Run, before, after rune, inKbd bool) string {
+func renderMarkdownRuns(runs []document.Run, before, after rune, inKbd, inLink bool) string {
 	var out strings.Builder
 	prev := before
 	escapeCrossHL := runsHaveCrossHighlightLiteral(runs)
@@ -4708,7 +4708,7 @@ func renderMarkdownRuns(runs []document.Run, before, after rune, inKbd bool) str
 		r := runs[i]
 		kind, val, j := chooseOuterMarkdownMark(runs, i)
 		if kind == "" {
-			leaf := formatMarkdownLeafRun(r, inKbd, escapeCrossHL, escapeStrike)
+			leaf := formatMarkdownLeafRun(r, inKbd, inLink, escapeCrossHL, escapeStrike)
 			out.WriteString(leaf)
 			if lr := lastRuneOfString(leaf); lr != 0 {
 				prev = lr
@@ -4740,7 +4740,7 @@ func renderMarkdownRuns(runs []document.Run, before, after rune, inKbd bool) str
 		case "strike":
 			innerPrev, innerNext = '~', '~'
 		}
-		inner := renderMarkdownRuns(sub, innerPrev, innerNext, inKbd || kind == "kbd")
+		inner := renderMarkdownRuns(sub, innerPrev, innerNext, inKbd || kind == "kbd", inLink || kind == "link")
 		var chunk string
 		switch kind {
 		case "link":
@@ -4863,10 +4863,10 @@ func runsHaveLiteralStrike(runs []document.Run) bool {
 	return false
 }
 
-func formatMarkdownLeafRun(run document.Run, skipWiki, forceEscapeHL, escapeStrike bool) string {
+func formatMarkdownLeafRun(run document.Run, skipWiki, inLink, forceEscapeHL, escapeStrike bool) string {
 	if run.IsImage() {
 		if !validImportedImageSrc(run.Image.URL) {
-			return escapePlainSegment(run.Image.Alt, skipWiki, forceEscapeHL)
+			return escapePlainSegment(run.Image.Alt, skipWiki, inLink, forceEscapeHL)
 		}
 		if run.Image.Width > 0 || run.Image.Height > 0 {
 			return formatMarkdownHTMLImgTag(run.Image)
@@ -4890,7 +4890,7 @@ func formatMarkdownLeafRun(run document.Run, skipWiki, forceEscapeHL, escapeStri
 	}
 	var escaped strings.Builder
 	writePlain := func(s string) {
-		text := escapePlainSegment(s, skipWiki, forceEscapeHL)
+		text := escapePlainSegment(s, skipWiki, inLink, forceEscapeHL)
 		if escapeStrike {
 			// As for underscores, keep ranges such as 20~25 readable.
 			start := 0
@@ -4922,18 +4922,27 @@ func formatMarkdownLeafRun(run document.Run, skipWiki, forceEscapeHL, escapeStri
 	return text
 }
 
-func escapePlainSegment(s string, skipWiki, forceEscapeHL bool) string {
+func escapePlainSegment(s string, skipWiki, inLink, forceEscapeHL bool) string {
+	escape := func(s string) string {
+		s = escapeMarkdownPlainOpt(s, forceEscapeHL)
+		if inLink {
+			// The text of a link ends with the first ] that has no [, and
+			// those are escaped. After one of them \] would end a formula.
+			s = strings.ReplaceAll(s, "]", "&#93;")
+		}
+		return s
+	}
 	if skipWiki {
-		return escapeMarkdownPlainOpt(s, forceEscapeHL)
+		return escape(s)
 	}
 	links := wiki.Links(s)
 	if len(links) == 0 {
-		return escapeMarkdownPlainOpt(s, forceEscapeHL)
+		return escape(s)
 	}
 	var b strings.Builder
 	pos := 0
 	for _, l := range links {
-		b.WriteString(escapeMarkdownPlainOpt(s[pos:l.Start], forceEscapeHL))
+		b.WriteString(escape(s[pos:l.Start]))
 		b.WriteString("[[")
 		b.WriteString(escapeWikiInner(s[l.Start+2:l.End-2], forceEscapeHL))
 		b.WriteString("]]")
@@ -4944,7 +4953,7 @@ func escapePlainSegment(s string, skipWiki, forceEscapeHL bool) string {
 			pos++
 		}
 	}
-	b.WriteString(escapeMarkdownPlainOpt(s[pos:], forceEscapeHL))
+	b.WriteString(escape(s[pos:]))
 	return b.String()
 }
 

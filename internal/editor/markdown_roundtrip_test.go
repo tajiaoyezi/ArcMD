@@ -1402,3 +1402,29 @@ func TestTableRowWithMoreCellsThanTheHeader(t *testing.T) {
 		t.Error("the cell has another place in the source")
 	}
 }
+
+// Brackets in the text of a link do not end it, and what looks like them
+// elsewhere is written as ever.
+func TestBracketsInLinkTextRoundTrip(t *testing.T) {
+	for _, tc := range []struct{ source, want string }{
+		{"A fact [[1]](https://x.y/a), [[2]](https://x.y/b).", `A fact [\[1&#93;](https://x.y/a), [\[2&#93;](https://x.y/b).`},
+		{`[a\] b](u.md) and [c \[ d](v.md)`, `[a&#93; b](u.md) and [c \[ d](v.md)`},
+		{`[**[1]** x](u.md) \[x] [y&#93;](v.md)`, `[**\[1&#93;** x](u.md) \[x] [y&#93;](v.md)`},
+		{"[`x]`](u.md) [see [[Note]] too](v.md)", "[`x]`](u.md) [see [[Note]] too](v.md)"},
+		{"[[Note]] [[Note|x]] ![a [b] c](a.png) \\[x] y] $a_{[1]}$", "[[Note]] [[Note|x]] ![a \\[b\\] c](a.png) \\[x] y] $a_{[1]}$"},
+		{"See[^1] and [that[^1]](u.md).\n\n[^1]: note", "See[^1] and [that[^1]](u.md).\n\n[^1]: note"},
+	} {
+		e := document.NewEngine(ImportMarkdown("Text. " + tc.source + "\n"))
+		typeAt(t, e, "Text.", "More. ")
+		got := ExportMarkdown(e.Doc)
+		if want := "More. Text. " + tc.want + "\n"; got != want {
+			t.Errorf("got  %q\nwant %q", got, want)
+		}
+		if strings.Contains(tc.source, "![") {
+			continue
+		}
+		if !sameDocumentSemantics(ImportMarkdown(got), e.Doc) {
+			t.Errorf("%q is read as something else", got)
+		}
+	}
+}
