@@ -479,3 +479,49 @@ func TestFolderSpacesOfAFolderNamedLikeADevice(t *testing.T) {
 		t.Errorf("lists %+v, %v", files, err)
 	}
 }
+
+// The folder of a space goes away while a command runs. Nothing makes it again,
+// and nobody hears that its files are gone.
+func TestFolderSpacesWhoseFolderGoesAway(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "space")
+	elsewhere := errors.New("elsewhere")
+	var same error
+	trash := func(_, _, spRoot, rel string) error { return os.Remove(filepath.Join(spRoot, rel)) }
+	fs := NewFolderSpaces([]SpaceSnapshot{{ID: "sp1", Root: root, Same: func() error { return same }}}, nil, trash)
+	try := func(why string) {
+		t.Helper()
+		for what, err := range map[string]error{
+			"lists":   func() error { _, err := fs.ListFiles("sp1"); return err }(),
+			"reads":   func() error { _, _, err := fs.ReadFile("sp1", "a.md"); return err }(),
+			"writes":  func() error { _, err := fs.WriteFile("sp1", "b.md", []byte("b"), "", 0); return err }(),
+			"copies":  func() error { _, err := fs.WriteConflict("sp1", "a.md", []byte("b")); return err }(),
+			"deletes": fs.DeleteFile("sp1", "a.md", ""),
+		} {
+			var told *SpaceError
+			if err == nil || errors.As(err, &told) || same != nil && !errors.Is(err, same) {
+				t.Errorf("%s: it %s with %v", why, what, err)
+			}
+		}
+	}
+	try("no folder")
+	if _, err := os.Stat(root); err == nil {
+		t.Fatal("the folder is there again")
+	}
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "a.md"), []byte("a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fs.WriteFile("sp1", "b.md", []byte("b"), "", 0); err != nil || fs.Moved() != nil {
+		t.Fatalf("%v, moved: %v", err, fs.Moved())
+	}
+	same = elsewhere
+	try("another folder")
+	if !errors.Is(fs.Moved(), elsewhere) {
+		t.Errorf("moved: %v", fs.Moved())
+	}
+	if files, _ := os.ReadDir(root); len(files) != 2 {
+		t.Errorf("the other folder has %v", files)
+	}
+}

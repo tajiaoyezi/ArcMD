@@ -41,6 +41,9 @@ type SpaceSnapshot struct {
 	// was last synced. ok is false when it did not change since, or that is not
 	// known.
 	SyncedText func(file SpaceFileEntry) (text string, ok bool)
+	// Same, if set, returns why Root is not the folder it was when the command
+	// began: it was moved, or another one has taken its place.
+	Same func() error
 }
 
 // TrashFunc moves a file at rel inside space root to ArcMD's trashbin and system trash.
@@ -181,6 +184,7 @@ type FolderSpaces struct {
 	synced         map[SpaceFileKey]bool   // when the space was last synced
 	syncedTexts    map[SpaceFileKey]string // of documents that changed since
 	held           map[SpaceFileKey]bool   // see Hold
+	moved          error                   // see Moved
 }
 
 // NewFolderSpaces constructs a SpaceService over spaces, dirty open-document paths,
@@ -257,6 +261,32 @@ func (f *FolderSpaces) Hold(spaceID, rel string, held bool) {
 		f.held = map[SpaceFileKey]bool{}
 	}
 	f.held[SpaceFileKey{SpaceID: spaceID, Path: rel}] = held
+}
+
+// here returns an error unless the folder of sp is still there. A file would
+// make it again, and the ones that were in it would count as deleted.
+func (f *FolderSpaces) here(sp SpaceSnapshot) error {
+	if sp.Same != nil {
+		if err := sp.Same(); err != nil {
+			f.mu.Lock()
+			f.moved = err
+			f.mu.Unlock()
+			return err
+		}
+	}
+	info, err := os.Stat(sp.Root)
+	if err == nil && !info.IsDir() {
+		err = &fs.PathError{Op: "open", Path: sp.Root, Err: fs.ErrNotExist}
+	}
+	return err
+}
+
+// Moved returns why files of a space were not read or written, if its folder
+// went away meanwhile.
+func (f *FolderSpaces) Moved() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.moved
 }
 
 func (f *FolderSpaces) markTouched(spaceID, rel string) {
@@ -352,9 +382,6 @@ func (f *FolderSpaces) ListFiles(spaceID string) ([]SpaceFileEntry, error) {
 			return unread(rel, walkErr)
 		}
 		if rel == "." {
-			if !d.IsDir() {
-				return &fs.PathError{Op: "open", Path: sp.Root, Err: fs.ErrNotExist}
-			}
 			return nil
 		}
 		if d.Type()&fs.ModeSymlink != 0 {
@@ -387,6 +414,10 @@ func (f *FolderSpaces) ListFiles(spaceID string) ([]SpaceFileEntry, error) {
 		})
 		return nil
 	})
+	// Half of the files are missing when the folder was moved meanwhile.
+	if moved := f.here(sp); moved != nil {
+		err = moved
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -439,6 +470,9 @@ func (f *FolderSpaces) ReadFile(spaceID, rel string) ([]byte, SpaceFileMeta, err
 	if err != nil {
 		return nil, SpaceFileMeta{}, &SpaceError{Code: CodeInvalidArgument, Err: err}
 	}
+	if err := f.here(sp); err != nil {
+		return nil, SpaceFileMeta{}, err
+	}
 	info, err := os.Lstat(full)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -483,6 +517,9 @@ func (f *FolderSpaces) WriteFile(spaceID, rel string, data []byte, expectedSHA25
 		return SpaceFileMeta{}, &SpaceError{Code: CodeInvalidArgument, Err: err}
 	}
 	defer fsutil.Exclusive()()
+	if err := f.here(sp); err != nil {
+		return SpaceFileMeta{}, err
+	}
 	if info, err := os.Lstat(full); err == nil {
 		if info.Mode()&fs.ModeSymlink != 0 || !info.Mode().IsRegular() {
 			return SpaceFileMeta{}, &SpaceError{Code: CodeInvalidArgument, Err: fmt.Errorf("path %q is not a regular file", rel)}
@@ -501,7 +538,11 @@ func (f *FolderSpaces) WriteFile(spaceID, rel string, data []byte, expectedSHA25
 		return SpaceFileMeta{}, &SpaceError{Code: CodeConflict, Err: fmt.Errorf("file %q was removed or moved locally", rel)}
 	}
 
-	if err := fsutil.WriteFileAtomic(full, data, 0o644); err != nil {
+	err = fsutil.WriteFileAtomic(full, data, 0o644)
+	if moved := f.here(sp); moved != nil { // just now
+		err = moved
+	}
+	if err != nil {
 		return SpaceFileMeta{}, err
 	}
 	if modTimeUnixNano > 0 {
@@ -540,6 +581,9 @@ func (f *FolderSpaces) WriteConflict(spaceID, rel string, data []byte) (SpaceFil
 	if stem == "" {
 		stem = base
 		ext = ""
+	}
+	if err := f.here(sp); err != nil {
+		return SpaceFileMeta{}, err
 	}
 	stamp := f.now().Format("2006-01-02 1504")
 	for i := 1; i < 1000; i++ {
@@ -592,6 +636,9 @@ func (f *FolderSpaces) DeleteFile(spaceID, rel, expectedSHA256 string) error {
 	}
 	if f.trash == nil {
 		return errors.New("plugin: trash handler is not configured")
+	}
+	if err := f.here(sp); err != nil {
+		return err
 	}
 	gone, err := leave(full, rel, expectedSHA256)
 	if err != nil {

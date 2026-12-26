@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -30,6 +32,7 @@ type mirrorDemo struct {
 	failed error
 	writes func() // before a file is written, when set
 	cut    error  // what ends the plugin once the files are here, when set
+	goesOn bool   // when a file cannot be written
 }
 
 func newMirrorDemo(t *testing.T) *mirrorDemo {
@@ -103,6 +106,9 @@ func (d *mirrorDemo) mirror(files plugin.SpaceService) error {
 			d.writes()
 		}
 		if _, err := files.WriteFile(id, rel, []byte(text), "", 0); err != nil {
+			if d.goesOn {
+				continue
+			}
 			return err
 		}
 		keep(rel, text)
@@ -426,13 +432,92 @@ func TestSyncOfAFolderOnAnotherDisk(t *testing.T) {
 			}
 		}
 		d.sync()
-		if got := filesUnder(t, root); len(got) != 2 {
-			t.Fatalf("setup: the folder has %q", got)
+		if d.failed == nil || isDir(root) {
+			t.Fatalf("the sync makes the folder again: %v", d.failed)
 		}
+		d.must(os.Mkdir(root, 0o755))
 		d.sync()
 		d.has(files)
 		if got := filesUnder(t, root); !slices.Equal(got, files) {
 			t.Errorf("the folder has %q, want %q", got, files)
+		}
+	})
+	t.Run("made again from a backup", func(t *testing.T) {
+		d, root, _, _ := demo(t)
+		backup := filepath.Join(t.TempDir(), "backup")
+		d.must(os.CopyFS(backup, os.DirFS(root)))
+		writeTestFile(t, filepath.Join(root, "计划.md"), "# 计划\n\n第二版。\n")
+		writeTestFile(t, filepath.Join(root, "新的.md"), "# 新的\n")
+		d.cut = errors.New("module closed") // what it did until then counts
+		d.sync()
+		d.cut = nil
+		d.sync()
+		files := slices.Sorted(maps.Keys(d.cloud))
+		d.must(os.RemoveAll(root))
+		d.must(os.CopyFS(root, os.DirFS(backup)))
+		d.sync()
+		d.has(files)
+		if !strings.Contains(d.cloud["计划.md"], "第二版") || !slices.Equal(d.asked, []string{"计划.md"}) {
+			t.Errorf("the cloud has %q, asked about %q", d.cloud["计划.md"], d.asked)
+		}
+
+		// From there on it is the folder of the space.
+		d.must(os.Remove(filepath.Join(root, "新的.md")))
+		d.sync()
+		d.has(slices.DeleteFunc(files, func(rel string) bool { return rel == "新的.md" }))
+	})
+	t.Run("the backup is from while a sync ran", func(t *testing.T) {
+		d, root, _, _ := demo(t)
+		d.cloud["1.md"], d.cloud["2.md"] = "# 1\n", "# 2\n"
+		backup := filepath.Join(t.TempDir(), "backup")
+		d.writes = func() {
+			if !isDir(backup) {
+				d.must(os.CopyFS(backup, os.DirFS(root)))
+			}
+		}
+		d.sync()
+		files := slices.Sorted(maps.Keys(d.cloud))
+		d.must(os.RemoveAll(root))
+		d.must(os.CopyFS(root, os.DirFS(backup)))
+		d.sync()
+		d.has(files)
+	})
+	t.Run("two computers sync the same folder", func(t *testing.T) {
+		d, root, files, _ := demo(t)
+		other := newMirrorDemo(t)
+		other.cloud = d.cloud
+		if !other.a.applySpaceFolderRelocation(other.a.state.ActiveSpace().ID, root) {
+			t.Fatalf("setup: %q", other.a.notices)
+		}
+		for i, by := range []*mirrorDemo{other, d, other, d} {
+			by.sync()
+			// What one deletes stays deleted: it does not begin anew after the
+			// other one has synced.
+			gone := files[i%len(files)]
+			if i < 2 {
+				continue
+			}
+			d.must(os.Remove(filepath.Join(root, filepath.FromSlash(gone))))
+			by.sync()
+			if _, ok := d.cloud[gone]; ok || by.failed != nil || len(by.asked) > 0 {
+				t.Errorf("%s is still there after sync %d: %v, asked about %q", gone, i, by.failed, by.asked)
+			}
+		}
+	})
+	t.Run("an older version noted the folder", func(t *testing.T) {
+		d, root, files, _ := demo(t)
+		state := d.a.cloudSyncStateDir()
+		id := d.a.state.ActiveSpace().ID
+		last := readSyncedFolder(state, id)
+		d.must(os.Remove(filepath.Join(root, filepath.FromSlash(last.turnMark()))))
+		b, err := json.Marshal(syncedFolder{Root: last.Root, ID: last.ID})
+		d.must(err)
+		d.must(os.WriteFile(syncedFolderFile(state, id), b, 0o600))
+		d.must(os.Remove(filepath.Join(root, "计划.md")))
+		d.sync()
+		d.has(slices.DeleteFunc(files, func(rel string) bool { return rel == "计划.md" }))
+		if now := readSyncedFolder(state, id); now.ID != last.ID || now.Turn == "" {
+			t.Errorf("it notes %+v, before %+v", now, last)
 		}
 	})
 	t.Run("a space from the cloud that fails leaves no folder", func(t *testing.T) {
@@ -474,6 +559,84 @@ func TestSyncOfAFolderOnAnotherDisk(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(folderMark))); !os.IsNotExist(err) {
 			t.Errorf("the folder has a mark: %v", err)
 		}
+	})
+}
+
+// The user moves the folder of a space while a sync still brings files, or puts
+// another one in its place. The sync neither makes the old one again nor writes
+// into the other, and what it did not write was not deleted.
+func TestSyncWhoseFolderGoesAway(t *testing.T) {
+	all := []string{"1.md", "2.md", "3.md", "4.md", "5.md"}
+	begin := func(t *testing.T) (d *mirrorDemo, root, id string) {
+		d = newMirrorDemo(t)
+		sp := d.a.state.ActiveSpace()
+		for _, rel := range filesUnder(t, sp.Root) {
+			d.must(os.Remove(filepath.Join(sp.Root, filepath.FromSlash(rel))))
+		}
+		for _, rel := range all {
+			d.cloud[rel] = "# " + rel + "\n"
+		}
+		return d, sp.Root, sp.ID
+	}
+	third := func(d *mirrorDemo, do func()) {
+		n := 0
+		d.writes = func() {
+			if n++; n == 3 {
+				do()
+			}
+		}
+	}
+	check := func(d *mirrorDemo, root string) {
+		d.t.Helper()
+		d.sync()
+		d.must(d.failed)
+		d.has(all)
+		if got := filesUnder(d.t, root); !slices.Equal(got, all) {
+			d.t.Errorf("the folder has %q, want %q", got, all)
+		}
+	}
+	for _, told := range []string{"during the sync", "afterwards"} {
+		for _, goesOn := range []bool{false, true} { // whether the plugin tries the other files
+			t.Run(fmt.Sprintf("moved, ArcMD is told %s, goes on %v", told, goesOn), func(t *testing.T) {
+				d, root, id := begin(t)
+				d.goesOn = goesOn
+				to := filepath.Join(t.TempDir(), "moved")
+				tell := func() {
+					if !d.a.applySpaceFolderRelocation(id, to) {
+						t.Fatalf("setup: %q", d.a.notices)
+					}
+				}
+				third(d, func() {
+					d.must(os.Rename(root, to))
+					if told == "during the sync" {
+						tell()
+					}
+				})
+				d.sync()
+				if st := d.a.pluginRunState(cloudSyncPluginID); !strings.Contains(st.err, "「Personal」的文件夹在同步时被移走或换掉了") {
+					t.Errorf("the user is told %q", st.err)
+				}
+				if isDir(root) {
+					t.Errorf("the old folder is there again with %q", filesUnder(t, root))
+				}
+				if told == "afterwards" {
+					tell()
+				}
+				check(d, to)
+			})
+		}
+	}
+	t.Run("another one is in its place", func(t *testing.T) {
+		d, root, _ := begin(t)
+		third(d, func() {
+			d.must(os.Rename(root, filepath.Join(t.TempDir(), "moved")))
+			writeTestFile(t, filepath.Join(root, "1.md"), "# 1.md\n")
+		})
+		d.sync()
+		if got := filesUnder(t, root); d.failed == nil || !slices.Equal(got, []string{"1.md"}) {
+			t.Errorf("%v, the other folder has %q", d.failed, got)
+		}
+		check(d, root)
 	})
 }
 
