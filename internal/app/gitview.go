@@ -1288,7 +1288,18 @@ func (v *gitView) message(line, tall func() bool) {
 				})
 			})
 		})
-		ui.Box().Style(s.Grow(func() float32 { return b2f(tall()) })) // the buttons stay at the bottom
+		// The buttons stay at the bottom. A press on the room above them writes
+		// in the field that it is under.
+		ui.Box().Style(s.Grow(func() float32 { return b2f(tall()) }), s.Cursor(s.CursorText)).KeepFocus().OnPointer(func(ev ui.PointerEvent) {
+			switch {
+			case ev.Kind != ui.PointerPress || ev.Button != 0:
+			case p.noteOpen:
+				p.noteFocus = true
+				a.modelChanged()
+			default:
+				p.message.Focus(ui.FocusOptions{PreventScroll: true})
+			}
+		})
 		ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Order(func() int { return int(b2f(line())) }), s.NoShrink(true),
 			s.PaddingRight(pick(7, 7, 4)), s.PaddingBottom(pick(7, 7, 0))).Children(func() {
 			ui.DynamicOn(noted, func(on bool) {

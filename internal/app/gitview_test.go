@@ -250,6 +250,32 @@ func TestGitCommitWithNoteAndPush(t *testing.T) {
 
 // Without animations the note is there in full at once, and takes the keys
 // just the same.
+// Below the document the field is a card, of which the message has the first
+// line. A press under it writes there too.
+func TestGitWritesWhereTheCardIsEmpty(t *testing.T) {
+	d := newGitDemo(t)
+	d.changes(1)
+	d.show()
+	d.press("移到下边")
+	d.settle()
+	message, button := d.spot("提交说明"), d.spot("添加备注")
+	if button.Y-message.Y < 50 {
+		t.Fatalf("no empty space between %v and %v", message, button)
+	}
+	empty := ui.Point{X: message.X, Y: (message.Y + button.Y) / 2}
+	d.tt.ClickAt(empty)
+	d.tt.Type("标题")
+	d.click("添加备注")
+	d.tt.Type("一行")
+	d.must(d.tt.Focus("提交说明"))
+	d.tt.ClickAt(ui.Point{X: message.X, Y: button.Y - 22})
+	d.settle()
+	d.tt.Type("。")
+	if p := &d.a.gitPanel; p.commitMsg != "标题" || p.commitBody != "一行。" {
+		t.Fatalf("the message is %q and the note %q", p.commitMsg, p.commitBody)
+	}
+}
+
 func TestGitNoteTakesTheKeys(t *testing.T) {
 	for _, still := range []bool{false, true} {
 		bothPlaces(t, func(t *testing.T, d *gitDemo) {
