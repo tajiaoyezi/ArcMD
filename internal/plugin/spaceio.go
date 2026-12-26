@@ -36,6 +36,10 @@ type SpaceSnapshot struct {
 	// synced, which a sync takes for deleted when they are not listed any
 	// more. An error stops the sync.
 	LastSynced func() (map[string]bool, error)
+	// SyncedText, if set, returns what the document file held when the space
+	// was last synced. ok is false when it did not change since, or that is not
+	// known.
+	SyncedText func(file SpaceFileEntry) (text string, ok bool)
 }
 
 // TrashFunc moves a file at rel inside space root to ArcMD's trashbin and system trash.
@@ -173,8 +177,9 @@ type FolderSpaces struct {
 	trash          TrashFunc
 	now            func() time.Time
 	touched        map[SpaceFileKey]bool
-	synced         map[SpaceFileKey]bool // when the space was last synced
-	held           map[SpaceFileKey]bool // see Hold
+	synced         map[SpaceFileKey]bool   // when the space was last synced
+	syncedTexts    map[SpaceFileKey]string // of documents that changed since
+	held           map[SpaceFileKey]bool   // see Hold
 }
 
 // NewFolderSpaces constructs a SpaceService over spaces, dirty open-document paths,
@@ -217,6 +222,8 @@ func NewFolderSpaces(spaces []SpaceSnapshot, dirty map[SpaceFileKey]bool, trashF
 		now:     time.Now,
 		touched: map[SpaceFileKey]bool{},
 		synced:  map[SpaceFileKey]bool{},
+
+		syncedTexts: map[SpaceFileKey]string{},
 	}
 }
 
@@ -263,6 +270,15 @@ func (f *FolderSpaces) WasSynced(spaceID, rel string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.synced[SpaceFileKey{SpaceID: spaceID, Path: rel}]
+}
+
+// SyncedText returns what the document rel held when the space was last synced
+// before this. ok is false when it had not changed since.
+func (f *FolderSpaces) SyncedText(spaceID, rel string) (text string, ok bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	text, ok = f.syncedTexts[SpaceFileKey{SpaceID: spaceID, Path: rel}]
+	return text, ok
 }
 
 // Touched returns all space files created, modified, or trashed through this SpaceService.
@@ -368,6 +384,18 @@ func (f *FolderSpaces) ListFiles(spaceID string) ([]SpaceFileEntry, error) {
 	slices.SortFunc(out, func(a, b SpaceFileEntry) int {
 		return strings.Compare(a.Path, b.Path)
 	})
+	if sp.SyncedText != nil {
+		for _, e := range out {
+			if !known[e.Path] || !vault.IsMarkdown(e.Path) || vault.IsDatabase(e.Path) {
+				continue
+			}
+			if text, ok := sp.SyncedText(e); ok {
+				f.mu.Lock()
+				f.syncedTexts[SpaceFileKey{SpaceID: spaceID, Path: e.Path}] = text
+				f.mu.Unlock()
+			}
+		}
+	}
 	return out, nil
 }
 

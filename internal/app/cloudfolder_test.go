@@ -27,6 +27,7 @@ type mirrorDemo struct {
 	asked  []string // what differs on both sides
 	failed error
 	writes func() // before a file is written, when set
+	cut    error  // what ends the plugin once the files are here, when set
 }
 
 func newMirrorDemo(t *testing.T) *mirrorDemo {
@@ -35,7 +36,9 @@ func newMirrorDemo(t *testing.T) *mirrorDemo {
 	d := &mirrorDemo{t: t, a: a, tt: tt, cloud: map[string]string{}}
 	d.p = registerTestPlugin(a, &plugin.Manifest{ID: cloudSyncPluginID, Name: "Cloud", Version: "1.0.0", Runtime: plugin.RuntimeWASM}, func(ctx context.Context, _ plugin.Request) (*plugin.Response, error) {
 		d.asked = nil
-		if d.failed = d.mirror(plugin.SpaceServiceFromContext(ctx)); d.failed != nil {
+		if d.failed = d.mirror(plugin.SpaceServiceFromContext(ctx)); d.cut != nil {
+			return nil, d.cut
+		} else if d.failed != nil {
 			return &plugin.Response{Status: "同步失败：" + d.failed.Error()}, nil
 		}
 		return &plugin.Response{Status: "ok"}, nil
@@ -45,7 +48,7 @@ func newMirrorDemo(t *testing.T) *mirrorDemo {
 }
 
 func (d *mirrorDemo) mirror(files plugin.SpaceService) error {
-	id := d.a.state.ActiveSpace().ID
+	id, before := d.a.state.ActiveSpace().ID, maps.Clone(d.cloud)
 	listed, err := files.ListFiles(id)
 	if err != nil {
 		return err
@@ -74,6 +77,11 @@ func (d *mirrorDemo) mirror(files plugin.SpaceService) error {
 				return err
 			}
 			continue
+		case has && there != text && known && was.LocalSHA256 == sha256OfBytes([]byte(text)):
+			if _, err := files.WriteFile(id, rel, []byte(there), was.LocalSHA256, 0); err != nil {
+				return err
+			}
+			text = there
 		case has && there != text && was.LocalSHA256 != sha256OfBytes([]byte(there)):
 			d.asked = append(d.asked, rel)
 			continue
@@ -96,6 +104,10 @@ func (d *mirrorDemo) mirror(files plugin.SpaceService) error {
 			return err
 		}
 		keep(rel, text)
+	}
+	if d.cut != nil { // it uploads last, and then keeps what it knows
+		d.cloud = before
+		return nil
 	}
 	b, err := json.Marshal(next)
 	if err != nil {

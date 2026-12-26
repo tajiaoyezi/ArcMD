@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"maps"
 	"path"
 	"path/filepath"
@@ -143,5 +144,89 @@ func TestSyncKeepsTheNumberOfALockedRecord(t *testing.T) {
 	d.must(d.failed)
 	if now, want := d.numbers(root), "Mine T-2, One T-1, Other T-5, Theirs T-2, Third T-3"; now != want {
 		t.Errorf("the records are %s, want %s", now, want)
+	}
+}
+
+// A record that got another number is in the cloud with it only after the next
+// sync. Until then another device can give that number to one of its own.
+func TestSyncNumbersRecordsApartThatDevicesAddInTurns(t *testing.T) {
+	a, b := newMirrorDemo(t), newMirrorDemo(t)
+	b.cloud = a.cloud
+	rootA, rootB := a.numbered(), b.a.state.ActiveSpace().Root
+	b.sync()
+	for _, n := range []string{"1", "2", "3"} {
+		a.record(rootA, "A"+n)
+		b.record(rootB, "B"+n)
+		a.sync()
+		b.sync()
+	}
+	for range 3 {
+		a.sync()
+		b.sync()
+	}
+	want := "A1 T-2, A2 T-3, A3 T-7, B1 T-5, B2 T-4, B3 T-6, One T-1"
+	for name, now := range map[string]string{"a": a.numbers(rootA), "b": b.numbers(rootB), "the cloud": numbersIn(a.cloud)} {
+		if now != want {
+			t.Errorf("%s has %s, want %s", name, now, want)
+		}
+	}
+	if len(a.asked)+len(b.asked) > 0 {
+		t.Errorf("asked about %q and %q", a.asked, b.asked)
+	}
+}
+
+// The next sync has nothing to bring, so it would not look at the numbers.
+func TestSyncThatBreaksOffNumbersRecordsApart(t *testing.T) {
+	d := newMirrorDemo(t)
+	root := d.numbered()
+	d.record(root, "Mine")
+	d.cloud["Tasks/Theirs.md"] = task("Theirs", "T-2")
+	d.cut = errors.New("out of time")
+	d.sync()
+	d.cut = nil
+	d.sync()
+	d.must(d.failed)
+	if now, want := d.numbers(root), "Mine T-3, One T-1, Theirs T-2"; now != want {
+		t.Errorf("the records are %s, want %s", now, want)
+	}
+}
+
+// The other one gets a new number, though it was made first.
+func TestGitPullKeepsTheNumberOfALockedRecord(t *testing.T) {
+	d := newGitDemo(t)
+	const file = "Tasks.db.md"
+	store := database.NewStore(d.root, file, database.NewDefault("Tasks", database.SourceConfig{Type: database.SourceFolder}))
+	d.must(store.AddProperty(database.Property{ID: "no", Key: "no", Name: "No", Type: database.PropUniqueID, UniqueID: &database.UniqueIDConfig{Prefix: "T", Next: 1}}))
+	text, err := store.EncodeMarkdown(d.now)
+	d.must(err)
+	d.write(file, text)
+	d.commit("Tasks", "", "林夏", d.now)
+	d.push()
+
+	other := t.TempDir()
+	d.must(cloneInto(d.bare, other))
+	add := func(root, title, who string, at time.Time) {
+		st, err := database.Open(root, file, nil)
+		d.must(err)
+		_, err = st.CreateRecord(title, nil, "")
+		d.must(err)
+		text, err := st.EncodeMarkdown(at)
+		d.must(err)
+		writeGitTestDoc(t, root, file, text)
+		gitCommitAt(t, root, title, "", who, at)
+	}
+	add(other, "Theirs", "周远", d.now.Add(time.Minute))
+	d.must(pushFrom(other))
+	add(d.root, "Mine", "林夏", d.now.Add(2*time.Minute))
+	d.a.state.ActiveSpace().SetReadOnly("Tasks/Mine.md", true)
+
+	d.a.refreshTree()
+	d.a.open("Tasks/Mine.md")
+	d.a.openGitPanel()
+	d.settle()
+	d.a.gitPull()
+	settleGit(d.tt)
+	if mine, theirs := d.read("Tasks/Mine.md"), d.read("Tasks/Theirs.md"); !strings.Contains(mine, "no: T-1") || !strings.Contains(theirs, "no: T-2") {
+		t.Errorf("the records are\n%s\n%s", mine, theirs)
 	}
 }
