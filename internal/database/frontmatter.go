@@ -845,6 +845,16 @@ func unwrapWikiTarget(s string) string {
 	return s
 }
 
+// bareLink is what a record reads from its document if that has s, for an s that
+// is one link in brackets.
+func bareLink(s string) string {
+	link := strings.TrimSpace(s)
+	if len(link) < 4 || !strings.HasPrefix(link, "[[") || strings.Index(link, "]]") < len(link)-3 {
+		return s
+	}
+	return unwrapWikiTarget(link)
+}
+
 // wrapWikiTarget is what unwrapWikiTarget reads as s: a link if one can hold s.
 func wrapWikiTarget(s string) string {
 	s = strings.TrimSpace(s)

@@ -1591,7 +1591,7 @@ func bothShown(t *testing.T, a *App, tt *ui.Tester) (tasks, goals func()) {
 // A step finds its link however that was written, and wherever the record is by
 // now that it leads to.
 func TestUndoOfALinkThatReadsAnotherWayNow(t *testing.T) {
-	for _, link := range []string{"[[Goals/h]]", "[[Goals/h|H]]", "Goals/h.md", "h"} {
+	for _, link := range []string{"[[Goals/h]]", "[[Goals/h|H]]", "[[Goals/h#Aim]]", "Goals/h.md", "h"} {
 		t.Run(link, func(t *testing.T) {
 			a, tt := twoWaySpace(t, nil, map[string]string{"Tasks/c.md": "# C\n"})
 			openAt(t, a, tt, "Tasks.db.md")
@@ -1599,6 +1599,11 @@ func TestUndoOfALinkThatReadsAnotherWayNow(t *testing.T) {
 				t.Fatal(err)
 			}
 			settle(tt)
+			want := link
+			if strings.HasPrefix(link, "[[") {
+				want = "Goals/h"
+			}
+			linkedAs(t, a, "linked", "Goals.db.md", "p_rel", "p_back", map[string]string{"b": want}, map[string]string{"h": "Tasks/b"})
 			relate(t, a, tt, "Tasks/c.md", "p_rel", "Goals/g")
 			undo(t, a, tt)
 			linkedAs(t, a, "undone", "Goals.db.md", "p_rel", "p_back", map[string]string{"c": ""}, map[string]string{"g": "Tasks/a", "h": "Tasks/b"})
@@ -1718,6 +1723,23 @@ func TestUndoOfALinkWhileOneSideIsLocked(t *testing.T) {
 		undo(t, a, tt)
 		linkedAs(t, a, "undone", "Tasks.db.md", "p_next", "p_prev", map[string]string{"a": ""}, map[string]string{"b": ""})
 	})
+}
+
+// Tasks that had the same next one before the relation got room for one keep it
+// when a change of another task is undone.
+func TestUndoAfterARelationGotRoomForOne(t *testing.T) {
+	a, tt := chain(t, false)
+	relate(t, a, tt, "Tasks/a.md", "p_next", "Tasks/c")
+	relate(t, a, tt, "Tasks/b.md", "p_next", "Tasks/c")
+	st := a.doc.dbView.Store
+	prop, _ := st.SchemaSnapshot().PropertyByID("p_prev")
+	limited := prop.Clone()
+	limited.Relation.LimitOne = true
+	affected, err := st.UpdateProperty(limited)
+	changed(t, a, tt, affected, err)
+	relate(t, a, tt, "Tasks/a.md", "p_next")
+	undo(t, a, tt)
+	linkedAs(t, a, "undone", "Tasks.db.md", "p_next", "p_prev", map[string]string{"a": "Tasks/c", "b": "Tasks/c"}, map[string]string{"c": "Tasks/a Tasks/b"})
 }
 
 // A step of a database related to itself that is undone after a record is back

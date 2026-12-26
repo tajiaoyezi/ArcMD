@@ -200,7 +200,14 @@ func LinkRef(records []*Record, rec *Record) string {
 // MatchRelationRecord resolves ref against records using path, link target,
 // ID, filename stem, and page title (exact match before case-insensitive match).
 func MatchRelationRecord(records []*Record, ref string) *Record {
-	clean := linkedName(ref)
+	clean := strings.TrimSpace(ref)
+	if strings.HasPrefix(clean, "[[") && strings.HasSuffix(clean, "]]") {
+		clean = clean[2 : len(clean)-2]
+		if target, _, hasAlias := strings.Cut(clean, "|"); hasAlias {
+			clean = target
+		}
+		clean = strings.TrimSpace(clean)
+	}
 	if clean == "" {
 		return nil
 	}
@@ -225,15 +232,6 @@ func MatchRelationRecord(records []*Record, ref string) *Record {
 		}
 	}
 	return nil
-}
-
-// linkedName is what a link says without its brackets and alias.
-func linkedName(link string) string {
-	link = strings.TrimSpace(link)
-	if strings.HasPrefix(link, "[[") && strings.HasSuffix(link, "]]") && len(link) >= 4 {
-		link, _, _ = strings.Cut(link[2:len(link)-2], "|")
-	}
-	return strings.TrimSpace(link)
 }
 
 // SetRelationResolver attaches a host resolver for cross-database reads.
@@ -1043,11 +1041,11 @@ func (s *Store) takers(edits []CellEdit) map[string][]*Record {
 func (s *Store) takeOverAgain(step *historyStep) []string {
 	step.took = nil
 	edits, was := s.linksBackLocked()
-	shared := s.sharedLocked()
+	shared := s.sharedLocked(edits)
 	for _, c := range s.relinked {
 		links := c.rec.Props[c.propID].List
 		added, _ := diffStringSets(c.was, links)
-		if len(added) == 0 || s.byID[c.rec.ID] != c.rec || !shared(c.propID, added) ||
+		if len(added) == 0 || s.byID[c.rec.ID] != c.rec || !shared(c.rec, c.propID, added) ||
 			slices.ContainsFunc(edits, func(ed CellEdit) bool { return ed.RecordID == c.rec.ID && ed.PropID == c.propID }) {
 			continue
 		}
@@ -1081,29 +1079,44 @@ func (s *Store) matcherLocked() func(link string) *Record {
 	}
 }
 
-// sharedLocked tells whether takeOverLocked has to look at links of the relation
-// prop: always if they lead to another database, and else if more than one
-// record has one of them.
-func (s *Store) sharedLocked() func(prop string, links []string) bool {
+// sharedLocked tells whether takeOverLocked has to look at links that a record
+// got in the relation prop: always if they lead to another database, and else if
+// a further record has one of them, which does not link back to it once the
+// edits are made. One that does was there before: the relation may have had room
+// for more than one link then.
+func (s *Store) sharedLocked(edits []CellEdit) func(rec *Record, prop string, links []string) bool {
 	match := s.matcherLocked()
-	known := map[string]map[*Record]int{}
-	return func(prop string, links []string) bool {
-		if !s.isSelfTargetLocked(s.propMap[prop].Relation.TargetDB) {
+	known := map[string]map[*Record][]*Record{}
+	return func(rec *Record, prop string, links []string) bool {
+		rel := s.propMap[prop].Relation
+		if !s.isSelfTargetLocked(rel.TargetDB) {
 			return true
 		}
 		from, ok := known[prop]
 		if !ok {
-			from = map[*Record]int{}
-			for _, rec := range s.records {
-				if rec != nil {
-					for _, link := range rec.Props[prop].List {
-						from[match(link)]++
+			from = map[*Record][]*Record{}
+			for _, r := range s.records {
+				if r != nil {
+					for _, link := range r.Props[prop].List {
+						from[match(link)] = append(from[match(link)], r)
 					}
 				}
 			}
 			known[prop] = from
 		}
-		return slices.ContainsFunc(links, func(link string) bool { return match(link) != nil && from[match(link)] > 1 })
+		return slices.ContainsFunc(links, func(link string) bool {
+			to := match(link)
+			if to == nil {
+				return false
+			}
+			back := to.Props[rel.SyncedPropID].List
+			if at := slices.IndexFunc(edits, func(ed CellEdit) bool { return ed.RecordID == to.ID && ed.PropID == rel.SyncedPropID }); at >= 0 {
+				back = edits[at].Value.List
+			}
+			return slices.ContainsFunc(from[to], func(r *Record) bool {
+				return r != rec && !slices.ContainsFunc(back, func(link string) bool { return match(link) == r })
+			})
+		})
 	}
 }
 

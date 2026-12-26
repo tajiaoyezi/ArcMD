@@ -298,9 +298,9 @@ func CoerceValue(prop Property, v Value) Value {
 		}
 		if prop.Type == PropRelation {
 			v = v.Clone()
-			v.Text = linkedName(v.Text)
+			v.Text = bareLink(v.Text)
 			for i, link := range v.List {
-				v.List[i] = linkedName(link)
+				v.List[i] = bareLink(link)
 			}
 		}
 		switch v.Kind {
