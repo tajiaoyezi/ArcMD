@@ -197,6 +197,7 @@ func TestUpstreamOfAnotherName(t *testing.T) {
 func TestPullIntoAShallowClone(t *testing.T) {
 	t.Parallel()
 	a, _ := remotePair(t)
+	commitFile(t, a, "between.md", "between\n", "Between")
 	commitFile(t, a, "gone.md", "gone\n", "Two")
 	push(t, a)
 	st, err := Status(a)
