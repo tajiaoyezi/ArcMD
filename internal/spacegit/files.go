@@ -553,7 +553,8 @@ func indexChanges(repo *git.Repository, changes []fileChange) error {
 			continue
 		}
 		e := &index.Entry{Name: ch.rel, Hash: ch.to.Hash, Mode: ch.to.Mode}
-		if ch.written != nil {
+		// The index has no times before 1970, and would be left empty.
+		if ch.written != nil && ch.written.ModTime().Unix() >= 0 {
 			e.ModifiedAt, e.Size = ch.written.ModTime(), uint32(ch.written.Size())
 		}
 		idx.Entries = append(idx.Entries, e)
