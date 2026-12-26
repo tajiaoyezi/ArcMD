@@ -25,7 +25,10 @@ func TestAlong(t *testing.T) {
 			"# Plan\n\nFirst.\n\nSecond.\n\nThird!\n", "# Plan\n\nFirst.\n\nSecond, by them.\n\nThird!\n",
 		}},
 		{"a paragraph that is gone", "Zero.\n\n" + was, was, []string{"Zero.\n\n" + base, "Zero.\n\n" + other}, []string{base, other}},
-		{"a paragraph beside it that is gone", was, "# Plan\n\nSecond.\n\nThird.\n", []string{base, other}, []string{base, other}},
+		{"a paragraph beside it that is gone", was, "# Plan\n\nSecond.\n\nThird.\n", []string{base, other}, []string{
+			"# Plan\n\nSecond, as it was.\n\nThird.\n", "# Plan\n\nSecond, by them.\n\nThird.\n",
+		}},
+		{"a line beside it that is gone", "- First.\n- Second.\n", "- Second.\n", []string{"- First.\n- Second, by them.\n"}, []string{"- First.\n- Second, by them.\n"}},
 		{"a property", "---\nicon: a\n---\n" + was, "---\nicon: b\n---\n" + was, []string{"---\nicon: a\ngoal: 5\n---\n" + base, "---\nicon: a\n---\n" + other}, []string{
 			"---\nicon: b\ngoal: 5\n---\n" + base, "---\nicon: b\n---\n" + other,
 		}},

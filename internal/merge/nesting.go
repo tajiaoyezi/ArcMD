@@ -53,6 +53,9 @@ func marksOf(lines []string) []mark {
 // reader reads a document as the editor does, from its beginning to some line.
 type reader struct {
 	in        []int  // the quotes, as 0, and the items of lists that hold the line, by the columns before their text
+	at        []int  // the regions in which these began
+	region    int    // that is read
+	indented  bool   // the line is code by its indentation
 	fence     string // of what takes the lines as they are
 	html      bool   // which goes on to an empty line
 	paragraph bool   // which does so too, unless something else begins
@@ -68,6 +71,7 @@ func (r reader) equal(o reader) bool {
 func (r *reader) read(lines []string) []mark {
 	var out []mark
 	for i, line := range lines {
+		r.indented = false
 		text, n := spaced(line), 0
 		for ; n < len(r.in); n++ {
 			rest, ok := within(text, r.in[n])
@@ -117,20 +121,21 @@ func (r *reader) read(lines []string) []mark {
 // begin looks at a line whose first n quotes and items are those of the lines
 // above, and returns its text where that holds the lines below, or none.
 func (r *reader) begin(text string, n int) string {
-	was, more := r.in, r.paragraph
+	was, wasAt, more := r.in, r.at, r.paragraph
 	inside := more && n == len(was)
-	for r.in = was[:n:n]; ; more, inside = false, false {
+	for r.in, r.at = was[:n:n], wasAt[:n:n]; ; more, inside = false, false {
 		rest, width, ok := holder(text, inside)
 		if !ok {
 			break
 		}
-		r.in, text = append(r.in, width), rest
+		r.in, r.at, text = append(r.in, width), append(r.at, r.region), rest
 	}
 	indent := len(text) - len(strings.TrimLeft(text, " "))
 	text = strings.TrimSpace(text)
 	r.html, r.paragraph = false, false
 	switch {
-	case text == "" || indent > 3 && !more: // code by its indentation
+	case text == "" || indent > 3 && !more:
+		r.indented = text != ""
 		return ""
 	case indent > 3:
 	case beginsFence(text) != "" || strings.HasPrefix(text, comment):
@@ -142,7 +147,7 @@ func (r *reader) begin(text string, n int) string {
 		return ""
 	}
 	if r.paragraph = true; more {
-		r.in = was // even where it goes on further left
+		r.in, r.at = was, wasAt // even where it goes on further left
 	}
 	return ""
 }
