@@ -1466,7 +1466,16 @@ func (m *docMerge) save(text string) error {
 	if texts, _ := m.texts(); texts != m.from {
 		return errConflict
 	}
-	return vault.Write(m.space.Root, m.rel, text)
+	was, _ := vault.Read(m.space.Root, m.rel)
+	if err := vault.Write(m.space.Root, m.rel, text); err != nil {
+		return err
+	}
+	versions, now := a.historyRoot(m.space), time.Now()
+	if was != "" {
+		_ = history.Retain(versions, m.rel, was, now.Add(-time.Second))
+	}
+	_ = history.Record(versions, m.rel, text, now, false)
+	return nil
 }
 
 // asFile is text as the file rel of sp has it.

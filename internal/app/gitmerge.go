@@ -352,7 +352,8 @@ func (a *App) currentDocumentText(sp *space.Space, rel string) (text string, ope
 
 // saveMerged gives the open document the merged text and saves it. It writes
 // the file first, so that when that fails the editor still has what the user
-// left in it. What another program wrote there since is a new conflict.
+// left in it. What another program wrote there since is a new conflict. What
+// the merge replaces stays in the versions.
 //
 // With that the merge is saved. The rest is a save like any other, which finds
 // what is written meanwhile, and which can fail and be tried again.
@@ -378,15 +379,13 @@ func (d *document) saveMerged(text string) error {
 			text = editor.NormalizeLineEndings(text, d.targetLineEnding())
 		}
 	}
-	before := d.diskText
 	if err == nil {
 		err = d.replaceKnown(text)
 	}
 	if err != nil {
 		return err
 	}
-	d.historyStarted = false // so that what the merge replaces stays a version
-	d.recordVersion(before)
+	d.recordVersion("") // what was there is kept already
 	if view != nil {
 		d.dbView, d.dbDirtySnapshot = view, true
 	} else {
@@ -479,7 +478,9 @@ func blockContents(b *model.Block) string {
 }
 
 // replaceKnown writes text over the file, as long as it still holds what the
-// document knows of it.
+// document knows of it. The versions keep what goes with that: the text that
+// was saved last, what another program wrote over it, and what is not saved.
+// The last two are nowhere else, so nothing is written if they can't be kept.
 func (d *document) replaceKnown(text string) error {
 	d.waitAsyncSave()
 	defer fsutil.Exclusive()()
@@ -495,6 +496,21 @@ func (d *document) replaceKnown(text string) error {
 	case disk != known:
 		d.conflict, d.diskNow = true, disk
 		return errConflict
+	}
+	_ = d.keepVersion(d.diskText)
+	if d.conflict {
+		if err := d.keepVersion(disk); err != nil {
+			return err
+		}
+	}
+	if d.dirty() {
+		mine, err := d.fileText()
+		if err == nil {
+			err = d.keepVersion(mine)
+		}
+		if err != nil {
+			return err
+		}
 	}
 	if err := writeFile(d.space, d.rel, text); err != nil {
 		return err
