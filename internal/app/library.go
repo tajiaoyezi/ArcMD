@@ -78,8 +78,9 @@ const (
 type library struct {
 	open bool
 	page libraryPage // the page shown, kept while it is closed
-	// searching tells whether the page's search field has the keyboard, or
-	// takes it as the page opens.
+	// search is the page's search field. searching tells whether it has the
+	// keyboard, or takes it as the page is made.
+	search    ui.Element
 	searching bool
 	// frames counts the frames since it opened or closed, for the slide.
 	frames int
@@ -189,21 +190,27 @@ func (a *App) openLibrary(page libraryPage) {
 	if !l.open {
 		l.frames = 0
 	}
-	if !l.open || l.page != page {
-		l.searching = true
-	}
 	l.open, l.page = true, page
+	l.takeKeys()
 	a.spaceForm = spaceForm{knob: -1}
 	a.renaming = ""
 	a.palette.open = false
 	a.loadLibrary()
 }
 
-// librarySearchKeys gives field, the search of the library's page, the keyboard
-// as the page opens. The page is made anew when the window takes other colors
-// or a card changes. What is written in the document or in a card then stays
-// there.
+// takeKeys gives the page's search the keyboard: the field there is, and the one
+// of a page that is about to be made.
+func (l *library) takeKeys() {
+	l.searching = true
+	l.search.Focus()
+}
+
+// librarySearchKeys has field, the search of the library's page, take the
+// keyboard when it is asked to or had it. The page is made anew when the window
+// takes other colors or a card changes, too. What is written in the document or
+// in a card then stays there.
 func (a *App) librarySearchKeys(field ui.Element) {
+	a.library.search = field
 	if a.library.searching {
 		field.AutoFocus()
 	}

@@ -405,6 +405,61 @@ func TestLibrarySearchLeavesTheKeyboard(t *testing.T) {
 	}
 }
 
+// Choosing a filter, or the page again, gives the keyboard to its search.
+func TestLibrarySearchTakesTheKeyboard(t *testing.T) {
+	click := func(name string) func(*testing.T, *App, *ui.Tester) {
+		return func(t *testing.T, a *App, tt *ui.Tester) {
+			if err := tt.Click(name); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for name, c := range map[string]struct {
+		page libraryPage
+		do   func(*testing.T, *App, *ui.Tester)
+	}{
+		"a kind":     {libCards, click("摘录")},
+		"a tag":      {libCards, click("#tagged")},
+		"all spaces": {libCards, click("全部空间")},
+		"no filter": {libCards, func(t *testing.T, a *App, tt *ui.Tester) {
+			tt.Type("One")
+			settle(tt)
+			click("清除筛选")(t, a, tt)
+		}},
+		"no search": {libCards, func(t *testing.T, a *App, tt *ui.Tester) {
+			tt.Type("One")
+			settle(tt)
+			click("清空搜索")(t, a, tt)
+		}},
+		"the cards again": {libCards, func(t *testing.T, a *App, tt *ui.Tester) {
+			caretAtEnd(a, tt)
+			a.openCardsLibrary()
+		}},
+		"the trash again": {libTrash, func(t *testing.T, a *App, tt *ui.Tester) {
+			caretAtEnd(a, tt)
+			a.openTrash()
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			tt.Resize(1400, 800)
+			sp := a.state.ActiveSpace()
+			if _, _, err := cards.Save(sp.Root, cards.Card{Title: "One", SpaceID: sp.ID, Body: "Body", Tags: []string{"tagged"}}); err != nil {
+				t.Fatal(err)
+			}
+			a.openLibrary(c.page)
+			settle(tt)
+			c.do(t, a, tt)
+			settle(tt)
+			tt.Type("abc")
+			settle(tt)
+			if got := a.cardUI.query + a.library.query; got != "abc" {
+				t.Errorf("the search has %q, the document %q", got, a.doc.plainText())
+			}
+		})
+	}
+}
+
 // The paper follows the space's look: a space set to dark has dark paper
 // while the system is light, and one set to light has light paper while
 // the system is dark.

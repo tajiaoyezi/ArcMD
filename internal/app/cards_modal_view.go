@@ -308,7 +308,7 @@ func (a *App) cardPickerView() {
 							ui.Text(fmt.Sprintf("%d", total)).Style(style.FontSize(11.5), style.FontWeight(style.Medium), style.TextColor(ink.Alpha(0.76)))
 						})
 					})
-					a.cardScopeToggle(mt, &pk.allSpaces, "picker-scope")
+					a.cardScopeToggle(mt, &pk.allSpaces, "picker-scope", a.modelChanged)
 				})
 			})
 

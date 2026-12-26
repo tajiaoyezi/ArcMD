@@ -282,6 +282,11 @@ func (a *App) libraryCardFilters() {
 		}
 	}
 
+	// After a filter is chosen the next letters are searched for.
+	filtered := func() {
+		a.library.takeKeys()
+		a.modelChanged()
+	}
 	root := ui.Column().Key("library-cards").Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Padding(20, 20, 16, 20), style.Gap(12))
 	root.Children(func() {
 		// Top header bar: title, count, space scope switch, "+ 新建卡片".
@@ -296,7 +301,7 @@ func (a *App) libraryCardFilters() {
 			})
 
 			// Current space / All spaces segmented toggle.
-			a.cardScopeToggle(t, &a.cardUI.allSpaces, "lib-card-scope")
+			a.cardScopeToggle(t, &a.cardUI.allSpaces, "lib-card-scope", filtered)
 
 			newBtn := a.button("lib-card-new", "+ "+i18n.T("新建卡片"), sbtnPrimary, false)
 			newBtn.OnClick(func() {
@@ -325,16 +330,14 @@ func (a *App) libraryCardFilters() {
 						})
 						clr.OnClick(func() {
 							a.cardUI.query = ""
-							a.modelChanged()
+							filtered()
 						})
 					}
 				})
 			})
 
 			// Source filter dropdown.
-			a.cardSourceFilterButton(t, "lib-card-source-filter", idx.Sources(activeSpaceID), &a.cardUI.sourceKey, func() {
-				a.modelChanged()
-			}, false)
+			a.cardSourceFilterButton(t, "lib-card-source-filter", idx.Sources(activeSpaceID), &a.cardUI.sourceKey, filtered, false)
 		})
 
 		// Kind pills + Clear filters bar.
@@ -350,16 +353,14 @@ func (a *App) libraryCardFilters() {
 				a.cardUI.tags = nil
 				a.cardUI.sourceKey = ""
 				a.cardUI.query = ""
-				a.modelChanged()
+				filtered()
 			},
-			func() { a.modelChanged() },
+			filtered,
 			false,
 		)
 
 		// Horizontally scrollable tag filter chips.
-		a.cardTagFilterBar(t, "lib-card", idx.Tags(activeSpaceID), &a.cardUI.tags, a.cardUI.tagScroll.Track(), func() {
-			a.modelChanged()
-		}, false)
+		a.cardTagFilterBar(t, "lib-card", idx.Tags(activeSpaceID), &a.cardUI.tags, a.cardUI.tagScroll.Track(), filtered, false)
 
 		type gridKey struct {
 			query string
@@ -459,7 +460,7 @@ func (a *App) libraryCardDetail(t *ui.Theme, width float32, selected func() *car
 	})
 }
 
-func (a *App) cardScopeToggle(t *ui.Theme, allSpaces *bool, keyPrefix string) {
+func (a *App) cardScopeToggle(t *ui.Theme, allSpaces *bool, keyPrefix string, chosen func()) {
 	ink := libraryInk(t)
 	ui.Row().Style(style.Height(30), style.Padding(3, 3), style.Radius(9), style.Background(ink.Alpha(0.06)), style.Gap(2), style.NoShrink(true)).Children(func() {
 		opt := func(key, label string, all bool) {
@@ -479,7 +480,7 @@ func (a *App) cardScopeToggle(t *ui.Theme, allSpaces *bool, keyPrefix string) {
 			})
 			b.OnClick(func() {
 				*allSpaces = all
-				a.modelChanged()
+				chosen()
 			})
 		}
 		opt(keyPrefix+":cur", i18n.T("当前空间"), false)
