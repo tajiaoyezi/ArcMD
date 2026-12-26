@@ -861,7 +861,7 @@ func TestRecordsFollowAnExternalDatabase(t *testing.T) {
 		t.Run(how, func(t *testing.T) {
 			a, tt := newExternalTestApp(t)
 			dst := a.state.ActiveSpace()
-			outside := &space.Space{Root: t.TempDir()}
+			outside := &space.Space{Root: canonicalPath(t.TempDir())}
 			relatedDatabases(t, outside, "Tasks", "Goals")
 			for _, rel := range []string{"Tasks/a.md", "Tasks.db.md"} {
 				if !a.openSystemFile(filepath.Join(outside.Root, rel)) {

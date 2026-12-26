@@ -334,6 +334,11 @@ func TestOthersShowAttachmentsThatWereMerged(t *testing.T) {
 func TestAttachmentsThatOthersUseStayInTheSpace(t *testing.T) {
 	a, tt := newTestApp(t)
 	sp, other := a.state.ActiveSpace(), a.state.Add("Other", t.TempDir())
+	// The path of a space can go through a link, as all of /tmp does on macOS.
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(sp.Root, link); err == nil {
+		sp.Root = link
+	}
 	sp.PerDocAssets = true
 	writePage(t, a, "计划.assets/图.png", "picture")
 	writePage(t, a, "计划.assets/手册.pdf", "pdf")

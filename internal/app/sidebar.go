@@ -216,8 +216,11 @@ func (a *App) sidebarRowIconSize() float32 {
 }
 
 // holdSidebarMenu pairs a root menu's lifetime with the floating sidebar,
-// including menus opened by a button or the keyboard.
+// including menus opened by a button or the keyboard. A preview would cover
+// the menu, so the row under the pointer has none until the pointer leaves it.
 func (a *App) holdSidebarMenu() {
+	a.dismissPreview()
+	a.preview.suppress = a.preview.pointer
 	if !a.folded() {
 		return
 	}

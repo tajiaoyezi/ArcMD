@@ -1327,8 +1327,8 @@ func (a *App) gitPushAct() spacegit.Activity {
 	}
 }
 
-func gitPushNow(ctx context.Context, root string, cfg spacegit.RemoteConfig, act spacegit.Activity) error {
-	_, err := spacegit.Push(ctx, root, cfg)
+func gitPushNow(ctx context.Context, root string, cfg spacegit.RemoteConfig, act spacegit.Activity) (spacegit.PushResult, error) {
+	res, err := spacegit.Push(ctx, root, cfg)
 	switch {
 	case err == nil:
 	case errors.Is(err, context.Canceled):
@@ -1337,7 +1337,7 @@ func gitPushNow(ctx context.Context, root string, cfg spacegit.RemoteConfig, act
 		act.Result = spacegit.ActivityFailed
 	}
 	_ = spacegit.LogActivity(root, act)
-	return err
+	return res, err
 }
 
 // gitPushLeft pushes what was committed for that in a space the user left
@@ -1357,7 +1357,7 @@ func (a *App) gitPushLeft(sp *space.Space, act spacegit.Activity) {
 	}
 	a.inBackground(func() func() {
 		defer cancel()
-		err := gitPushNow(ctx, sp.Root, cfg, act)
+		_, err := gitPushNow(ctx, sp.Root, cfg, act)
 		return func() {
 			a.gitEnded(sp)
 			a.gitBack(sp)
@@ -1383,8 +1383,10 @@ func (a *App) gitStartPush(committed bool) {
 	p.op = &gitOp{act}
 	a.gitRows(gitCue{})
 	away := func(err error) { a.gitFailedAway(sp, gitPushing, err, cfg) }
-	gitRun(a, gitPushing, func(ctx context.Context, root string) error {
-		return gitPushNow(ctx, root, cfg, act)
+	var res spacegit.PushResult
+	gitRun(a, gitPushing, func(ctx context.Context, root string) (err error) {
+		res, err = gitPushNow(ctx, root, cfg, act)
+		return err
 	}, func(err error, d gitData) {
 		if errors.Is(err, context.Canceled) {
 			a.gitEnd(d, gitCue{})
@@ -1401,8 +1403,11 @@ func (a *App) gitStartPush(committed bool) {
 			a.gitShowRows(d, gitCue{drop: drop})
 			a.gitLater(n*drop+200, func() {
 				a.gitEnd(d, gitCue{})
-				if committed {
+				switch {
+				case committed:
 					a.gitToast(fmt.Sprintf(i18n.T("已提交并推送到 %s"), act.Remote), "", "", nil)
+				case res.UpToDate:
+					a.gitToast(i18n.T("没有要推送的提交"), "", "", nil)
 				}
 			})
 		}, func() { away(err) })

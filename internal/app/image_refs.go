@@ -390,7 +390,15 @@ func scanAttachmentRefs(sp *space.Space, live []liveImageRefs, excludeRel string
 	// attachments outside the space into the reference index.
 	root := canonicalPath(sp.Root)
 	refKey := func(rel, src string) string {
-		full, err := resolveDisplayImage(sp, rel, strings.TrimSpace(src))
+		src = strings.TrimSpace(src)
+		full, err := resolveDisplayImage(sp, rel, src)
+		// An address can open a file at a page or a chapter. A name can have a
+		// "#" as well, so the whole address comes first.
+		if base, _, ok := strings.Cut(src, "#"); ok && base != "" {
+			if _, statErr := os.Stat(full); err != nil || statErr != nil {
+				full, err = resolveDisplayImage(sp, rel, base)
+			}
+		}
 		if err != nil {
 			return ""
 		}

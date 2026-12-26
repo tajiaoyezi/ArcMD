@@ -402,3 +402,24 @@ func TestSidebarResizeSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The edge is as high as the window, so there is no room for its tip above or
+// below it.
+func TestSidebarEdgeTipIsReadable(t *testing.T) {
+	a, tt := newTestApp(t)
+	settle(tt)
+	edge := a.sidebarPaneWidth()
+	for _, y := range []float32{300, 60, 700} {
+		tt.MoveTo(ui.Point{X: 600, Y: 400})
+		tt.Advance(2 * time.Second)
+		tt.MoveTo(ui.Point{X: edge, Y: y})
+		tt.Advance(2 * time.Second)
+		tip, shown := tt.AccessByRole(ui.RoleTooltip, "")
+		if !shown {
+			t.Fatalf("no tip at %v", y)
+		}
+		if r := tip.Bounds; r.H < 20 || r.X < edge || r.Y < 0 || r.Y+r.H > 800 || r.Y > y+r.H || r.Y+r.H < y-r.H {
+			t.Errorf("with the pointer at %v the tip is at %+v", y, r)
+		}
+	}
+}
