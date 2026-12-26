@@ -3708,7 +3708,7 @@ func exportWithSourceChunks(doc *document.Document, orig parsedMarkdown, buckets
 			case it.chunkIdx >= 0 && items[idx-1].chunkIdx >= 0 && it.chunkIdx == items[idx-1].chunkIdx+1 && orig.chunks[it.chunkIdx].sepBefore != "":
 				body.WriteString(orig.chunks[it.chunkIdx].sepBefore)
 			case items[idx-1].isList && it.isList && (it.chunkIdx < 0 || ahead[it.chunkIdx] == ""):
-				body.WriteByte('\n')
+				body.WriteString(betweenListItems(items[idx-1].text, it.text))
 			default:
 				body.WriteString("\n\n")
 			}
@@ -3775,6 +3775,32 @@ func joinsListAt(blocks []*document.Block, i int) bool {
 	return b.Kind == "numbered" && b.Start == 0 && hasAdjacentNumberedItem(blocks[:i], b.Indent)
 }
 
+// listItemStart finds the marker of a list item, and tells whether its line has
+// more than that.
+var listItemStart = regexp.MustCompile(`^( *)(?:[-*+]|(\d+)[.)])(?:[ \t]+(\S)?|$)`)
+
+// betweenListItems returns what goes between the Markdown of two blocks of a
+// list. An item without text, or with a number other than 1, needs a blank line
+// when it is the first one below another: straight after its text it is read as
+// more of that text, and a hyphen as the line below a heading.
+func betweenListItems(prev, next string) string {
+	line, _, _ := strings.Cut(next, "\n")
+	item := listItemStart.FindStringSubmatch(line)
+	if item == nil || item[3] != "" && (item[2] == "" || item[2] == "1") {
+		return "\n"
+	}
+	lines := strings.Split(prev, "\n")
+	for _, line := range slices.Backward(lines) {
+		if above := listItemStart.FindStringSubmatch(line); above != nil {
+			if above[3] != "" && len(item[1]) > len(above[1]) {
+				return "\n\n"
+			}
+			break
+		}
+	}
+	return "\n"
+}
+
 func renderMarkdownBlockList(blocks []*document.Block) string {
 	return renderBlockList(blocks, false)
 }
@@ -3822,7 +3848,7 @@ func renderBlockList(blocks []*document.Block, quoted bool) string {
 					out.WriteByte('\n')
 				}
 			case items[idx-1].isList && it.isList:
-				out.WriteByte('\n')
+				out.WriteString(betweenListItems(items[idx-1].text, it.text))
 			default:
 				out.WriteString("\n\n")
 			}

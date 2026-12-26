@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -1203,4 +1204,47 @@ func TestIssue388LiteralBracketMathAndLeadingWhitespaceRoundTrip(t *testing.T) {
 			}
 		}
 	})
+}
+
+// An item without text, or with a number other than 1, cannot follow straight
+// after the text of the item it is in: read again, that would be a heading, or
+// have the marker in its text.
+func TestFirstItemBelowAnother(t *testing.T) {
+	item := func(kind, text string, indent, start int) *document.Block {
+		b := document.NewBlock(kind, text)
+		b.Indent, b.Start = indent, start
+		return b
+	}
+	read := func(blocks []*document.Block) (s string) {
+		for _, b := range blocks {
+			s += fmt.Sprintf("%s %d %q\n", b.Kind, b.Indent, b.Text())
+		}
+		return s
+	}
+	for _, parent := range []string{"bullet", "numbered", "task"} {
+		for _, first := range []*document.Block{
+			item("bullet", "", 1, 0), item("numbered", "", 1, 0), item("task", "", 1, 0), item("numbered", "two", 1, 3),
+		} {
+			for _, more := range [][]*document.Block{nil, {item("bullet", "", 2, 0)}, {item(first.Kind, "", 1, 0)}, {item(parent, "last", 0, 0)}} {
+				if len(more) > 0 && more[0].Indent == 2 && first.Text() == "" {
+					continue
+				}
+				doc := ImportMarkdown("Text\n")
+				doc.Blocks = append(doc.Blocks, item(parent, "one", 0, 0), first)
+				doc.Blocks = append(doc.Blocks, more...)
+				text := ExportMarkdown(doc)
+				if got, want := read(ImportMarkdown(text).Blocks), read(doc.Blocks); got != want {
+					t.Errorf("%q is read as\n%swant\n%s", text, got, want)
+				}
+			}
+		}
+	}
+	// Nothing changes where the items can follow each other.
+	for _, text := range []string{"- one\n  - two\n    - three\n- \n- last\n", "1. one\n   1. two\n   2. \n2. last\n", "- one\n  - [ ] two\n"} {
+		doc := ImportMarkdown(text)
+		doc.ImportSource = ""
+		if got := ExportMarkdown(doc); got != text {
+			t.Errorf("%q becomes %q", text, got)
+		}
+	}
 }
