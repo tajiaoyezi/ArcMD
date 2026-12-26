@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/database"
 	"github.com/Ciao1019/ArcMD/internal/space"
 	"github.com/Ciao1019/ArcMD/internal/trashbin"
 	"github.com/egoist/mygo/ui"
@@ -443,13 +444,10 @@ func TestDeletingARowWhoseDocumentHasEdits(t *testing.T) {
 		a, tt := newTestApp(t)
 		a.trashFile = os.Remove
 		sp := a.state.ActiveSpace()
-		if err := os.MkdirAll(filepath.Join(sp.Root, "Tasks"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(sp.Root, "Tasks", "One.md"), []byte("# One\n\nText\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		a.newDatabaseNamed("", "Tasks")
+		db := database.NewDefault("Tasks", database.SourceConfig{Type: database.SourceFolder})
+		writeSpaceFiles(t, sp, map[string]string{"Tasks.db.md": encodedDatabase(t, "", db), "Tasks/One.md": "# One\n\nText\n"})
+		a.refreshTree()
+		a.open("Tasks.db.md")
 		settle(tt)
 		table := a.doc
 		if table == nil || !table.isDatabase() || len(table.dbView.Store.Records()) != 1 {
