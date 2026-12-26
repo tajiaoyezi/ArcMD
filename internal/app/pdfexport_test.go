@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/pdfdoc"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -196,4 +197,125 @@ func TestPDFProgressSnapshot(t *testing.T) {
 	tt.Advance(2 * time.Millisecond)
 	tt.Frame()
 	savePNG(t, filepath.Join(dir, "pdf-export-progress.png"), tt)
+}
+
+func TestAppPDFExportIncludesFoldedContentAndPreservesEditorFolds(t *testing.T) {
+	a, tt := newTestApp(t)
+	md := strings.Join([]string{
+		"# 折叠导出测试",
+		"",
+		"<details>",
+		"<summary>FOLD-CLOSED-T</summary>",
+		"",
+		"FOLD-CLOSED-BODY",
+		"",
+		"<details>",
+		"<summary>FOLD-NESTED-T</summary>",
+		"",
+		"FOLD-NESTED-BODY",
+		"",
+		"</details>",
+		"",
+		"</details>",
+		"",
+		"<details>",
+		"<summary>FOLD-EXPANDED-IN-EDITOR-T</summary>",
+		"",
+		"FOLD-EXPANDED-IN-EDITOR-BODY",
+		"",
+		"</details>",
+		"",
+		"## HEADING-FOLD-T",
+		"",
+		"HEADING-FOLD-BODY",
+		"",
+		"## LIST-SECTION-T",
+		"",
+		"- LIST-FOLD-PARENT",
+		"  - LIST-FOLD-CHILD",
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(root(a), "FoldPDF.md"), []byte(md), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.open("FoldPDF.md")
+	tt.Frame()
+
+	ed := a.doc.ed
+	var closedID, expandedID, headingID, listID string
+	for _, b := range ed.Doc.Blocks {
+		switch b.Text() {
+		case "FOLD-CLOSED-T":
+			closedID = b.ID
+		case "FOLD-EXPANDED-IN-EDITOR-T":
+			expandedID = b.ID
+		case "HEADING-FOLD-T":
+			headingID = b.ID
+		case "LIST-FOLD-PARENT":
+			listID = b.ID
+		}
+	}
+	// Expand the second toggle in the live editor, and fold the heading & list item.
+	ed.Engine.ToggleFold(expandedID)
+	ed.Engine.ToggleFold(headingID)
+	ed.Engine.ToggleFold(listID)
+	tt.Frame()
+
+	a.exportPDF()
+	finishTestPDF(t, a, tt)
+
+	data, err := os.ReadFile(filepath.Join(root(a), "FoldPDF.pdf"))
+	if err != nil {
+		t.Fatalf("read exported PDF: %v", err)
+	}
+	doc, err := pdfdoc.OpenBytesPureGo(data)
+	if err != nil {
+		t.Fatalf("pdfdoc.OpenBytesPureGo: %v", err)
+	}
+	defer doc.Close()
+
+	var text strings.Builder
+	for i := 0; i < doc.PageCount(); i++ {
+		text.WriteString(doc.PageText(i))
+		text.WriteByte('\n')
+	}
+	got := text.String()
+	for _, want := range []string{
+		"FOLD-CLOSED-T",
+		"FOLD-CLOSED-BODY",
+		"FOLD-NESTED-T",
+		"FOLD-NESTED-BODY",
+		"FOLD-EXPANDED-IN-EDITOR-T",
+		"FOLD-EXPANDED-IN-EDITOR-BODY",
+		"HEADING-FOLD-T",
+		"HEADING-FOLD-BODY",
+		"LIST-FOLD-PARENT",
+		"LIST-FOLD-CHILD",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("exported PDF missing %q\nPDF text:\n%s", want, got)
+		}
+	}
+
+	// Verify live editor fold states were not modified by exporting.
+	blockByID := func(id string) bool {
+		for _, b := range ed.Doc.Blocks {
+			if b.ID == id {
+				return ed.IsFolded(b)
+			}
+		}
+		t.Fatalf("block %q not found", id)
+		return false
+	}
+	if !blockByID(closedID) {
+		t.Error("closed toggle unexpectedly unfolded in editor")
+	}
+	if blockByID(expandedID) {
+		t.Error("editor-expanded toggle unexpectedly folded in editor")
+	}
+	if !blockByID(headingID) {
+		t.Error("folded heading unexpectedly unfolded in editor")
+	}
+	if !blockByID(listID) {
+		t.Error("folded list item unexpectedly unfolded in editor")
+	}
 }
