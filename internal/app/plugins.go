@@ -2301,6 +2301,8 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 			a.tellSettled()
 			a.cloudCopied(spaceSvc.Touched())
 			defer a.keepSyncedTexts()
+		} else if p.Manifest.ID == cloudSyncPluginID {
+			a.tellSettled() // before the sync that waits
 		}
 		for _, d := range a.residentDocuments() {
 			if d.missing { // unless the file could not be moved to the trash
