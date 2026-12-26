@@ -522,6 +522,9 @@ func (a *App) copyWithResources(src *space.Space, rel string, dst *space.Space, 
 					coverURLs[old] = coverURL
 				}
 			}
+			d.followLinks(target, src.ID == dst.ID, func(file string) (string, bool) {
+				return vault.Moves{{From: rel, To: copiedTo}}.Path(file)
+			})
 		}
 		text, idMap, rewriteErr := copyDocumentText(target, d.original, d.urls, coverURLs)
 		if rewriteErr != nil {
@@ -635,12 +638,7 @@ func (a *App) copyDocuments(sp *space.Space, rel string) ([]*movingDocument, err
 			return nil, err
 		}
 		doc.MapImages(func(url string) string { d.urls[url] = url; return url })
-		doc.MapLinks(func(url string) string {
-			if a.isAttachmentLink(sp, p.Path, url) {
-				d.urls[url] = url
-			}
-			return url
-		})
+		doc.MapLinks(func(url string) string { d.collectLink(a, sp, url); return url })
 		docs = append(docs, d)
 	}
 	return docs, nil

@@ -548,12 +548,13 @@ func (a *App) relink(from, to string, allowed map[string]bool) {
 			return [][2]string{{from, to}}
 		}
 		return nil
-	}, to)
+	}, nil, to)
 }
 
 // relinkDoc resolves references against the tree before the move. The same
 // spelling can refer to different files depending on the source directory.
-func (a *App) relinkDoc(sp *space.Space, fromRel, toRel string, titleAllowed map[string]bool) {
+// With relocated, the ordinary links in what moved follow already.
+func (a *App) relinkDoc(sp *space.Space, fromRel, toRel string, titleAllowed map[string]bool, relocated bool) {
 	if sp == nil || fromRel == "" || toRel == "" || fromRel == toRel {
 		return
 	}
@@ -621,6 +622,12 @@ func (a *App) relinkDoc(sp *space.Space, fromRel, toRel string, titleAllowed map
 			pairs = append(pairs, [2]string{target, next})
 		}
 		return pairs
+	}, func(file place, links []string) map[string]string {
+		source := previous(file.space, file.rel)
+		if file.space != sp.ID || sp.IsExternal() || relocated && source != file.rel {
+			return nil
+		}
+		return relinkedFiles(sp, source, file.rel, fromRel, toRel, links)
 	}, vault.Title(toRel))
 }
 
@@ -638,7 +645,12 @@ func wikiTargets(text string) (targets []string) {
 	return targets
 }
 
-func (a *App) relinkReferences(pairsFor func(file place, targets []string) [][2]string, displayTo string) {
+// relinkReferences changes the names that pairsFor gives for those a document
+// has, and the addresses that urlsFor gives for those of its ordinary links.
+func (a *App) relinkReferences(pairsFor func(file place, targets []string) [][2]string, urlsFor func(file place, links []string) map[string]string, displayTo string) {
+	if urlsFor == nil {
+		urlsFor = func(place, []string) map[string]string { return nil }
+	}
 	changed := 0
 	resident := map[place]bool{}
 	for _, d := range a.residentDocuments() {
@@ -646,7 +658,11 @@ func (a *App) relinkReferences(pairsFor func(file place, targets []string) [][2]
 		if d.loadErr != nil || d.isDatabase() || d.isPDF() || d.isBook() || d.isMDZ() {
 			continue
 		}
-		if pairs := pairsFor(place{d.space.ID, d.rel}, wikiTargets(d.plainText())); len(pairs) > 0 {
+		var urls map[string]string
+		if !d.isWhiteboard() && !d.ed.ReadOnly {
+			urls = urlsFor(place{d.space.ID, d.rel}, d.linkURLs())
+		}
+		if pairs := pairsFor(place{d.space.ID, d.rel}, wikiTargets(d.plainText())); len(pairs)+len(urls) > 0 {
 			if d.isWhiteboard() {
 				if !d.boardReadOnly && d.board.RewriteWikiLinkPairs(pairs) {
 					changed++
@@ -659,7 +675,9 @@ func (a *App) relinkReferences(pairsFor func(file place, targets []string) [][2]
 					out, _ := wiki.RenameMany(s, pairs)
 					return out
 				}
-				if d.ed.Engine.MapProse(rename) {
+				renamed := len(pairs) > 0 && d.ed.Engine.MapProse(rename)
+				d.ed.RelocateLinks(urls)
+				if renamed || len(urls) > 0 {
 					if d.source {
 						d.refreshSourceFromModel()
 					}
@@ -700,7 +718,7 @@ func (a *App) relinkReferences(pairsFor func(file place, targets []string) [][2]
 		if sp.IsReadOnly(file.rel) {
 			continue
 		}
-		if refs, ok := known[file.space][file.rel]; ok && len(pairsFor(file, refs.names)) == 0 {
+		if refs, ok := known[file.space][file.rel]; ok && len(pairsFor(file, refs.names))+len(urlsFor(file, refs.links)) == 0 {
 			continue
 		}
 		text, err := readFile(sp, file.rel)
@@ -710,7 +728,7 @@ func (a *App) relinkReferences(pairsFor func(file place, targets []string) [][2]
 		var pairs [][2]string
 		if !vault.IsWhiteboard(file.rel) {
 			pairs = pairsFor(file, wikiTargets(text))
-			if len(pairs) == 0 {
+			if len(pairs) == 0 && len(urlsFor(file, known[file.space][file.rel].links)) == 0 {
 				continue
 			}
 		}
@@ -732,7 +750,9 @@ func (a *App) relinkReferences(pairsFor func(file place, targets []string) [][2]
 				out, _ := wiki.RenameMany(s, pairs)
 				return out
 			}
-			ok = d.ed.Engine.MapProse(rename)
+			urls := urlsFor(file, d.ed.LinkURLs())
+			ok = len(pairs) > 0 && d.ed.Engine.MapProse(rename) || len(urls) > 0
+			d.ed.RelocateLinks(urls)
 		}
 		if !ok {
 			continue
@@ -983,7 +1003,8 @@ type noteReferences struct {
 	size     int64
 	modified time.Time
 	embeds   []string // as Engine.ImageURLs has them
-	names    []string // of its links and embeds
+	names    []string // of its [[links]] and embeds
+	links    []string // the addresses of its other links
 }
 
 // referencesOf returns what these documents of sp name. A file is read again
@@ -1002,7 +1023,10 @@ func (a *App) referencesOf(sp *space.Space, docs []vault.DocStat) map[string]not
 				continue
 			}
 			known = noteReferences{size: info.Size, modified: info.Modified}
-			if isBoard || isArcmd && strings.Contains(text, `"image"`) || !isArcmd && strings.Contains(text, "![[") {
+			if !isArcmd && !isBoard {
+				known.links = linksInMarkdown(text)
+			}
+			if isBoard || isArcmd && (strings.Contains(text, `"image"`) || strings.Contains(text, `"link"`)) || !isArcmd && strings.Contains(text, "![[") {
 				switch d := a.openDoc(sp, info.Path, text, false); {
 				case d.loadErr != nil:
 					text = ""
@@ -1010,6 +1034,9 @@ func (a *App) referencesOf(sp *space.Space, docs []vault.DocStat) map[string]not
 					text = d.plainText()
 				default:
 					known.embeds = d.ed.ImageURLs()
+					if isArcmd {
+						known.links = d.ed.LinkURLs()
+					}
 				}
 			}
 			known.names = wikiTargets(text)

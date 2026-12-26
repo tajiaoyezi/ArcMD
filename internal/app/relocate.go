@@ -28,6 +28,7 @@ type movingDocument struct {
 	rel, original string
 	disk, to      string // its path below the folder it leaves, and in the space it comes to
 	urls          map[string]string
+	links         map[string]string // the documents that its links are of
 	live          *document
 }
 
@@ -250,6 +251,7 @@ func (a *App) relocate(src *space.Space, rel string, dst *space.Space, move func
 			}
 			d.urls[old] = newURL
 		}
+		d.followLinks(target, src.ID == dst.ID, went.disk.Path)
 		if len(d.urls) == 0 {
 			continue
 		}
@@ -414,12 +416,7 @@ func (a *App) movingDocument(sp *space.Space, rel string) (*movingDocument, erro
 			return err
 		}
 		doc.MapImages(func(url string) string { d.urls[url] = url; return url })
-		doc.MapLinks(func(url string) string {
-			if a.isAttachmentLink(sp, rel, url) {
-				d.urls[url] = url
-			}
-			return url
-		})
+		doc.MapLinks(func(url string) string { d.collectLink(a, sp, url); return url })
 		return nil
 	}
 	if err := collect(text); err != nil {
@@ -430,9 +427,7 @@ func (a *App) movingDocument(sp *space.Space, rel string) (*movingDocument, erro
 			d.urls[url] = url
 		}
 		for _, url := range d.live.ed.LinkURLs() {
-			if a.isAttachmentLink(sp, rel, url) {
-				d.urls[url] = url
-			}
+			d.collectLink(a, sp, url)
 		}
 	}
 	histRoot := a.historyRoot(sp)
@@ -773,6 +768,36 @@ func finishMovedExclusiveDocAssets(oldAssetsFull, dstRoot, dstDocRel string, kee
 	}
 }
 
+// inNewFolder returns the path below its new folder of the attachment name of
+// a document: the same when the whole folder went (files is nil), else where
+// files has it, and "" for one that did not go along.
+func inNewFolder(files map[string]string, name string) string {
+	if files == nil {
+		return name
+	}
+	if to, ok := files[name]; ok {
+		return to
+	}
+	for file, to := range files {
+		if strings.EqualFold(file, name) {
+			return to
+		}
+	}
+	return ""
+}
+
+// removeEmptyFolders removes the folder dir and those in it, as far as there
+// is nothing left in them.
+func removeEmptyFolders(dir string) {
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if e.IsDir() {
+			removeEmptyFolders(filepath.Join(dir, e.Name()))
+		}
+	}
+	_ = os.Remove(dir)
+}
+
 // renameWithResources renames rel to name in sp and, when rel is a document
 // with an exclusive sibling "<oldStem>.assets", "<assets>/<oldStem>", or
 // space-level "<folder>/<oldSub>" directory, renames/merges that directory and
@@ -862,8 +887,8 @@ func (a *App) renameWithResources(sp *space.Space, rel, name string) (to string,
 				return raw
 			}
 			_, rest, _ := strings.Cut(clean, "/")
-			if mapped, ok := entryMap[rest]; ok {
-				rest = mapped
+			if rest = inNewFolder(entryMap, rest); rest == "" {
+				return raw
 			}
 			next := escapeImagePath(path.Join(newAssetsDir, rest))
 			if hasFrag {
@@ -890,8 +915,8 @@ func (a *App) renameWithResources(sp *space.Space, rel, name string) (to string,
 			if rest == "" || rest == "." {
 				return raw
 			}
-			if mapped, ok := entryMap[rest]; ok {
-				rest = mapped
+			if rest = inNewFolder(entryMap, rest); rest == "" {
+				return raw
 			}
 			next := escapeImagePath(path.Join(newPrefix, rest))
 			if hasFrag {
@@ -925,8 +950,8 @@ func (a *App) renameWithResources(sp *space.Space, rel, name string) (to string,
 			if rest == "" || rest == "." {
 				return raw
 			}
-			if mapped, ok := entryMap[rest]; ok {
-				rest = mapped
+			if rest = inNewFolder(entryMap, rest); rest == "" {
+				return raw
 			}
 			next := docRelativeURL(newDocDir, path.Join(newRel, rest))
 			if hasFrag {
@@ -941,7 +966,7 @@ func (a *App) renameWithResources(sp *space.Space, rel, name string) (to string,
 		return to, nil
 	}
 
-	entryMap := map[string]string{}
+	var entryMap map[string]string // where files went that go into a folder that is there
 	renamedAssets := false
 	var sources, copies []string // of the files that go into a folder that is there
 	putBack := func() error {
@@ -963,35 +988,39 @@ func (a *App) renameWithResources(sp *space.Space, rel, name string) (to string,
 			}
 		}
 	} else if stErr == nil && nfi.IsDir() {
-		if entries, dErr := os.ReadDir(oldFull); dErr == nil {
-			renamedAssets = true
-			for _, e := range entries {
-				if e.IsDir() || e.Type()&fs.ModeSymlink != 0 {
-					continue
-				}
-				srcFile := filepath.Join(oldFull, e.Name())
-				data, readErr := os.ReadFile(srcFile)
-				if readErr != nil {
-					continue
-				}
-				destBaseDir := parentDir(to)
-				origRel := path.Join(newDirForPublish, e.Name())
-				if publishFolderMode {
-					destBaseDir = newDirForPublish
-					origRel = e.Name()
-				}
-				fileRel, made, _, cpErr := publishCopyIn(sp.Root, destBaseDir, origRel, newDirForPublish, data, publishFolderMode)
-				if cpErr != nil {
-					continue
-				}
-				if made != "" {
-					a.markSelfWrite(made)
-					copies = append(copies, made)
-				}
-				entryMap[e.Name()] = path.Base(fileRel)
-				sources = append(sources, srcFile)
+		renamedAssets = true
+		entryMap = map[string]string{}
+		_ = filepath.WalkDir(oldFull, func(srcFile string, e fs.DirEntry, err error) error {
+			if err != nil || !e.Type().IsRegular() {
+				return nil
 			}
-		}
+			name, err := filepath.Rel(oldFull, srcFile)
+			if err != nil {
+				return nil
+			}
+			name = filepath.ToSlash(name)
+			data, err := os.ReadFile(srcFile)
+			if err != nil {
+				return nil
+			}
+			destBaseDir := parentDir(to)
+			origRel := path.Join(newDirForPublish, name)
+			if publishFolderMode {
+				destBaseDir = newDirForPublish
+				origRel = name
+			}
+			fileRel, made, _, err := publishCopyIn(sp.Root, destBaseDir, escapeImagePath(origRel), newDirForPublish, data, publishFolderMode)
+			if err != nil {
+				return nil
+			}
+			if made != "" {
+				a.markSelfWrite(made)
+				copies = append(copies, made)
+			}
+			entryMap[name] = strings.TrimPrefix(fileRel, newRel+"/")
+			sources = append(sources, srcFile)
+			return nil
+		})
 	}
 	if !renamedAssets {
 		return to, nil
@@ -1006,12 +1035,14 @@ func (a *App) renameWithResources(sp *space.Space, rel, name string) (to string,
 	urls := map[string]string{}
 	collectFromText := func(text string) {
 		if doc, dErr := imageDocument(to, text); dErr == nil {
-			doc.MapImages(func(u string) string {
+			collect := func(u string) string {
 				if next := mapOne(u, entryMap); next != u {
 					urls[u] = next
 				}
 				return u
-			})
+			}
+			doc.MapImages(collect)
+			doc.MapLinks(collect)
 		}
 	}
 
@@ -1021,7 +1052,7 @@ func (a *App) renameWithResources(sp *space.Space, rel, name string) (to string,
 		collectFromText(diskText)
 	}
 	if live != nil && !live.isWhiteboard() && !live.isPDF() && !live.isBook() && !live.isMDZ() && !live.isDatabase() {
-		for _, u := range live.ed.ImageURLs() {
+		for _, u := range append(live.ed.ImageURLs(), live.ed.LinkURLs()...) {
 			if next := mapOne(u, entryMap); next != u {
 				urls[u] = next
 			}
@@ -1056,9 +1087,7 @@ func (a *App) renameWithResources(sp *space.Space, rel, name string) (to string,
 	for _, f := range sources {
 		_ = os.Remove(f)
 	}
-	if rem, remErr := os.ReadDir(oldFull); remErr == nil && len(rem) == 0 {
-		_ = os.Remove(oldFull)
-	}
+	removeEmptyFolders(oldFull)
 
 	if len(urls) > 0 {
 		_ = history.CopyTo(histRoot, rel, histRoot, to, func(hName, hText string) (string, error) {
@@ -1069,6 +1098,7 @@ func (a *App) renameWithResources(sp *space.Space, rel, name string) (to string,
 		if live != nil && !live.isWhiteboard() && !live.isPDF() && !live.isBook() && !live.isMDZ() && !live.isDatabase() {
 			wasClean := err == nil && !live.changed()
 			live.ed.RelocateImages(urls)
+			live.ed.RelocateLinks(urls)
 			if known {
 				live.diskText = diskText
 			}

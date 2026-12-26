@@ -572,7 +572,7 @@ func (a *App) renameDatabaseTitle(sp *space.Space, dbDoc *document, newTitle str
 	if to != rel {
 		a.moved(sp, rel, to)
 		if vault.IsDocument(rel) {
-			a.relinkDoc(sp, rel, to, sources)
+			a.relinkDoc(sp, rel, to, sources, false)
 		}
 		if d := a.residentDocument(sp.ID, to); d != nil {
 			dbDoc = d // another program may have written it
