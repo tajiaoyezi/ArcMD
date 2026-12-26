@@ -174,6 +174,7 @@ type FolderSpaces struct {
 	now            func() time.Time
 	touched        map[SpaceFileKey]bool
 	synced         map[SpaceFileKey]bool // when the space was last synced
+	held           map[SpaceFileKey]bool // see Hold
 }
 
 // NewFolderSpaces constructs a SpaceService over spaces, dirty open-document paths,
@@ -239,6 +240,17 @@ func (f *FolderSpaces) allowed(sp SpaceSnapshot, rel string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.synced[SpaceFileKey{SpaceID: sp.ID, Path: rel}]
+}
+
+// Hold keeps the plugin from writing to rel: the user decided what is in it
+// after the plugin read what it knows of the file. Held with false ends that.
+func (f *FolderSpaces) Hold(spaceID, rel string, held bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.held == nil {
+		f.held = map[SpaceFileKey]bool{}
+	}
+	f.held[SpaceFileKey{SpaceID: spaceID, Path: rel}] = held
 }
 
 func (f *FolderSpaces) markTouched(spaceID, rel string) {
@@ -399,7 +411,10 @@ func (f *FolderSpaces) WriteFile(spaceID, rel string, data []byte, expectedSHA25
 	if !f.allowed(sp, rel) {
 		return SpaceFileMeta{}, &SpaceError{Code: CodeInvalidArgument, Err: fmt.Errorf("path %q cannot be synced", rel)}
 	}
-	if f.dirty[SpaceFileKey{SpaceID: spaceID, Path: rel}] {
+	f.mu.Lock()
+	held := f.held[SpaceFileKey{SpaceID: spaceID, Path: rel}]
+	f.mu.Unlock()
+	if held || f.dirty[SpaceFileKey{SpaceID: spaceID, Path: rel}] {
 		return SpaceFileMeta{}, &SpaceError{Code: CodeDirty, Err: fmt.Errorf("file %q has unsaved local edits", rel)}
 	}
 	full, err := vault.Resolve(sp.Root, rel)

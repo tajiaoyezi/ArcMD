@@ -1348,6 +1348,15 @@ func (m *docMerge) finish() {
 	if copy := a.residentDocument(m.space.ID, m.cloud.ConflictCopyPath); copy != nil && !a.flushDocs([]*document{copy}) {
 		return // it goes away, with all that was written in it
 	}
+	if files := a.cloud.writes; files != nil && m.source == mergeCloud {
+		// The sync on its way has the texts from before.
+		files.Hold(m.space.ID, m.rel, true)
+		defer func() {
+			if !m.ended {
+				files.Hold(m.space.ID, m.rel, false)
+			}
+		}()
+	}
 	for tries := 0; ; tries++ {
 		if m.outdated() {
 			return

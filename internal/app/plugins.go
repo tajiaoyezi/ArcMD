@@ -2139,7 +2139,7 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 			a.pluginsUI.settings.pullingFolders = nil
 			a.finalizePendingPulls(onlySpaceIDs, nil, true)
 		}
-		if !quiet && !(isCloudSync && !isPull && a.cloudTells(trigger, true)) {
+		if !quiet && !(isCloudSync && !isPull && a.cloudTells(trigger, "", quiet, true)) {
 			a.notify("%v", err)
 		}
 		if isCloudSync && !isPull {
@@ -2312,7 +2312,7 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 				a.pluginsUI.settings.pullingFolders = nil
 				a.finalizePendingPulls(onlySpaceIDs, nil, len(onlySpaceIDs) == 1)
 			}
-			if !quiet && !off && !(isCloudSync && !isPull && a.cloudTells(trigger, true)) {
+			if !quiet && !off && !(isCloudSync && !isPull && a.cloudTells(trigger, "", quiet, true)) {
 				a.notify("插件「%s」执行失败。%v", i18n.T(p.Manifest.Name), plain(err.Error()))
 			}
 			if isPull {
@@ -2350,7 +2350,7 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 				if !quiet {
 					a.notify("%s", i18n.T(editNotice))
 				}
-			} else if resp.Toast != "" && !stopped && !(isCloudSync && !isPull && a.cloudTells(trigger, failed != "")) && (!quiet || strings.Contains(resp.Toast, "失败") || strings.Contains(resp.Toast, "冲突") ||
+			} else if resp.Toast != "" && !stopped && !(isCloudSync && !isPull && a.cloudTells(trigger, resp.Toast, quiet, failed != "")) && (!quiet || strings.Contains(resp.Toast, "失败") || strings.Contains(resp.Toast, "冲突") ||
 				strings.Contains(resp.Toast, "上传") || strings.Contains(resp.Toast, "下载") || strings.Contains(resp.Toast, "删除")) {
 				a.notify("%s", plain(resp.Toast))
 			}

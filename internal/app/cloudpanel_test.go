@@ -1636,6 +1636,70 @@ func TestCloudMergeWhenArcMDCloses(t *testing.T) {
 	}
 }
 
+// TestCloudMergeStaysWhileASyncRuns takes back what the cloud changed alone. A
+// sync on its way, which knows nothing of that, would merge it in once more.
+func TestCloudMergeStaysWhileASyncRuns(t *testing.T) {
+	d := newCloudDemo(t)
+	d.conflicts(gitDemoRoadmap)
+	d.sync()
+	d.a.open(gitDemoRoadmap)
+	settleMerge(d.tt)
+	d.tap("解决冲突")
+	d.merge().chooseRest(1)
+	settleMerge(d.tt)
+	d.tap("来自云端，已自动合并")
+	d.tap("撤销这处")
+	want := strings.Replace(cloudDemoSides(gitDemoRoadmap)[2], "，周五看一遍数据", "", 1)
+	want = strings.Replace(want, "日活到一万。", "日活到一万二。", 1)
+
+	id, runs := d.a.state.ActiveSpace().ID, 0
+	d.a.pluginsUI.instances[cloudSyncPluginID] = pluginRuns(func() {
+		if runs++; runs > 1 {
+			return
+		}
+		files := d.a.cloud.writes
+		d.merge().finish()
+		_, now, err := files.ReadFile(id, gitDemoRoadmap)
+		d.must(err)
+		if _, err := files.WriteFile(id, gitDemoRoadmap, []byte(cloudDemoSides(gitDemoRoadmap)[2]), now.SHA256, 0); err == nil {
+			t.Error("the sync wrote over the merged text")
+		}
+	})
+	d.a.runPluginCommand(d.a.cloudPlugin(), "sync-now", map[string]any{"trigger": "auto"}, true)
+	settleMerge(d.tt)
+	if runs == 0 || d.a.openMerge(d.a.doc) != nil {
+		t.Fatalf("setup: %d syncs, and the merge is over: %v", runs, d.a.openMerge(d.a.doc) == nil)
+	}
+	if got := d.read(gitDemoRoadmap); got != want {
+		t.Errorf("the file has\n%s\nwant\n%s", got, want)
+	}
+	if n := len(d.a.cloudConflicts()); n != 0 {
+		t.Errorf("%d conflicts are left", n)
+	}
+}
+
+// TestCloudSyncLeavesOut has a sync leave out what is not saved or too large.
+// The panel does not know, so the plugin tells.
+func TestCloudSyncLeavesOut(t *testing.T) {
+	const says = "云端同步完成：上传 1，跳过未保存 1，跳过超大文件 1"
+	d := newCloudDemo(t)
+	d.show()
+	d.a.pluginsUI.instances[cloudSyncPluginID] = syncPlugin(func(plugin.SpaceService) (*plugin.Response, error) {
+		return &plugin.Response{Toast: says, Status: says}, nil
+	})
+	d.click("立即同步")
+	if !d.soon(says) {
+		t.Fatalf("got %q", d.tt.Texts())
+	}
+	d.settle()
+	d.tt.Advance(20 * time.Second)
+	d.lacks(says)
+	d.a.runPluginCommand(d.a.cloudPlugin(), "sync-now", map[string]any{"trigger": "auto"}, true)
+	if d.soon(says) {
+		t.Fatal("it tells of a sync nobody asked for")
+	}
+}
+
 func TestCloudPanelWhileItSyncs(t *testing.T) {
 	d := newCloudDemo(t)
 	d.changes(3)

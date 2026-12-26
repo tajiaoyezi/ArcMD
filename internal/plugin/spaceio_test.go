@@ -176,6 +176,11 @@ func TestFolderSpacesOperations(t *testing.T) {
 	}
 
 	sum := sha256.Sum256(b)
+	fs.Hold("sp1", "Welcome.md", true)
+	if _, err := fs.WriteFile("sp1", "Welcome.md", []byte("# Welcome v2\n"), hex.EncodeToString(sum[:]), 0); err == nil {
+		t.Fatal("WriteFile overwrote a file that is held")
+	}
+	fs.Hold("sp1", "Welcome.md", false)
 	mt := time.Date(2026, 11, 18, 9, 0, 0, 0, time.UTC).UnixNano()
 	updated, err := fs.WriteFile("sp1", "Welcome.md", []byte("# Welcome v2\n"), hex.EncodeToString(sum[:]), mt)
 	if err != nil {

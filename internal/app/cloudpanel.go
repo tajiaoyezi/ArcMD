@@ -509,10 +509,12 @@ func (a *App) cloudSync() {
 
 // cloudTells reports whether ArcMD tells how a sync ended, and leaves out what
 // the plugin says: the panel shows it, or there is something to decide about.
-// A phone has neither the panel nor the pages on which that is done.
-func (a *App) cloudTells(trigger string, failed bool) bool {
+// What the sync left out, only the plugin knows. A phone has neither the panel
+// nor the pages on which one decides.
+func (a *App) cloudTells(trigger, said string, quiet, failed bool) bool {
 	a.invalidateConflictsCache()
-	return !a.cfg.Phone && (trigger == "post-merge" || a.sideShows() == sideCloud || !failed && len(a.syncedConflicts()) > 0)
+	return !a.cfg.Phone && (trigger == "post-merge" || !failed && len(a.syncedConflicts()) > 0 ||
+		a.sideShows() == sideCloud && (quiet || !strings.Contains(said, "跳过")))
 }
 
 // cloudSyncEnds is told that a sync of all spaces ended. reason is why it did
