@@ -294,6 +294,26 @@ func TestLinksOfACopiedDocument(t *testing.T) {
 	inFile(t, a, "计划.md", "[周报](周报.md)")
 }
 
+func TestCopyKeepsWhatStandsBesideLinks(t *testing.T) {
+	a, tt := newTestApp(t)
+	page := strings.NewReplacer("\ufeff", "", "\r\n", "\n", "[[计划]]", "计划").Replace(besideLinks)
+	writePage(t, a, "计划.md", "# 计划\n")
+	writePage(t, a, "存档/旧.md", "# 旧\n")
+	writePage(t, a, "索引.md", page)
+	settle(tt)
+	sp := a.state.ActiveSpace()
+	a.copyEntries(sp, []string{"索引.md"})
+	a.pasteInto(sp, "存档", "")
+	settle(tt)
+	want := strings.NewReplacer("](计划.md", "](../计划.md", "\"计划.md\"", "\"../计划.md\"", "]: 计划.md", "]: ../计划.md").Replace(page)
+	if got := mustRead(t, root(a), "存档/索引.md"); got != want {
+		t.Errorf("the copy is\n%s\nwant\n%s", got, want)
+	}
+	if got := mustRead(t, root(a), "索引.md"); got != page {
+		t.Errorf("the original is\n%s", got)
+	}
+}
+
 // A locked document is not written, and one that is open keeps its text.
 func TestLinksOfALockedDocumentStay(t *testing.T) {
 	a, tt := newTestApp(t)

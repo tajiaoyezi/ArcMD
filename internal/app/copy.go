@@ -724,6 +724,7 @@ func copyDocumentText(rel, text string, urls, coverURLs map[string]string) (stri
 		}
 		doc := editor.ImportMarkdown(text)
 		mapCopyURLs(doc)
+		doc.ImportSource = editor.RelocateSource(doc.ImportSource, urls, urls)
 		if err := doc.Validate(); err != nil {
 			return "", nil, err
 		}
