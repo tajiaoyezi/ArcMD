@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -392,4 +393,50 @@ func TestSpaceSwitchImmediatelyDismissesPreview(t *testing.T) {
 			t.Fatalf("preview remained visible during swipe: shown=%+v hover=%+v", a.preview.shown, a.preview.hover)
 		}
 	})
+}
+
+// A menu without room below its row opens above the pointer, which then still
+// rests on the row.
+func TestNoPreviewOverTheMenuOfARow(t *testing.T) {
+	a, tt := newTestApp(t)
+	a.state.Favorites = nil
+	sp := a.state.ActiveSpace()
+	for i := range 14 {
+		if err := os.WriteFile(filepath.Join(sp.Root, "Journal", fmt.Sprintf("Plan %02d.md", i)), []byte("# Plan\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.refreshTree()
+	settle(tt)
+	over := func(rel string) ui.Point {
+		r := rowRect(a, rel)
+		return ui.Point{X: r.X + 40, Y: r.Y + r.H/2}
+	}
+	for _, rests := range []time.Duration{0, 200 * time.Millisecond, time.Second} {
+		// The preview of the row before is still there.
+		tt.MoveTo(over("Journal/Plan 02.md"))
+		tt.Frame()
+		tt.Advance(time.Second)
+		tt.Frame()
+		if a.preview.shown == nil {
+			t.Fatal("no preview")
+		}
+		tt.MoveTo(over("Journal/Plan 09.md"))
+		tt.Advance(rests)
+		tt.RightClickAt(over("Journal/Plan 09.md"))
+		for range 60 {
+			tt.Advance(33 * time.Millisecond)
+			tt.Frame()
+		}
+		if last, ok := tt.Find("移到废纸篓"); !ok || last.Y > over("Journal/Plan 09.md").Y {
+			t.Fatalf("the menu is not above the row: %+v", last)
+		}
+		if a.preview.shown != nil {
+			t.Errorf("after %v there is a preview beside the menu", rests)
+		}
+		tt.Key(0, ui.KeyEscape)
+		tt.MoveTo(ui.Point{X: 700, Y: 700})
+		tt.Advance(time.Second)
+		tt.Frame()
+	}
 }
