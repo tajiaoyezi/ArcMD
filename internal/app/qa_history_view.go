@@ -43,11 +43,11 @@ func qaHistoryIconButton(key string, icon *ui.SVG, label, tip string) ui.Element
 }
 
 // qaHistoryDrawer renders the in-card historical conversations drawer and its
-// click-outside scrim inside qa-card.
-func (a *App) qaHistoryDrawer(spaceID string, s *qaSession) {
+// click-outside scrim inside qa-card. focus gives it the keyboard.
+func (a *App) qaHistoryDrawer(spaceID string, s *qaSession, focus bool) (drawer ui.Element) {
 	c := ui.Current()
 	if !a.qa.historyOpen || strings.TrimSpace(spaceID) == "" {
-		return
+		return drawer
 	}
 	t := c.Theme()
 	col := previewColors(t, a.look)
@@ -69,9 +69,12 @@ func (a *App) qaHistoryDrawer(spaceID string, s *qaSession) {
 		a.closeQAHistory()
 	})
 
-	drawer := ui.Column().Key("qa-history-drawer").Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Bottom(0), style.Width(drawerW), style.ZIndex(11), style.Background(col.fill.Alpha(0.96)), style.BorderColor(separator(t)), style.Shadow(style.BoxShadow{X: 6, Y: 0, Blur: 24, Spread: 0, Color: col.shadow}), style.Overflow(style.Clip), style.BorderWidth(0, 1, 0, 0)).
+	drawer = ui.Column().Key("qa-history-drawer").Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Bottom(0), style.Width(drawerW), style.ZIndex(11), style.Background(col.fill.Alpha(0.96)), style.BorderColor(separator(t)), style.Shadow(style.BoxShadow{X: 6, Y: 0, Blur: 24, Spread: 0, Color: col.shadow}), style.Overflow(style.Clip), style.BorderWidth(0, 1, 0, 0)).
 		Role(ui.RoleGroup).Label(i18n.T("历史对话"))
-	drawer.Focusable().AutoFocus().OnShortcut(0, ui.KeyEscape, func() {
+	if drawer.Focusable(); focus {
+		drawer.AutoFocus()
+	}
+	drawer.OnShortcut(0, ui.KeyEscape, func() {
 		if a.qa.historySearchOpen {
 			a.qa.historySearchOpen = false
 			a.qa.historyQuery = ""
@@ -85,16 +88,22 @@ func (a *App) qaHistoryDrawer(spaceID string, s *qaSession) {
 		drawer.Style(style.Of(ui.Animate(&ui.Transition{Animation: drawerSpring, ExitDuration: 180 * time.Millisecond, ExitEase: ui.EaseIn, Position: true, Size: true, Colors: true, Shadow: true, Opacity: true, Pose: true}), style.Enter(style.TranslatePercent(-100, 0), style.Opacity(0.85)), style.Exit(style.TranslatePercent(-100, 0), style.Opacity(0.6))))
 	}
 
+	made := false
 	drawer.Children(func() {
 		ui.Column().Key("qa-history-inner").Style(style.Grow(1), style.MinHeight(0), style.Padding(10, 8, 8, 8), style.Gap(6)).Children(func() {
 			// Top header bar (32 DIP): switches cleanly between title+actions and inline search.
 			ui.DynamicOn(func() bool { a.watchModel(); return a.qa.historySearchOpen }, func(searching bool) {
+				focus := focus || made // the user just opened the search
+				made = true
 				if searching {
 					bar := ui.Row().Key("qa-history-search-bar").Style(style.Height(32), style.Padding(0, 2, 0, 8), style.Gap(4), style.Radius(8), style.Align(style.Center), style.Background(field(t)), style.BorderWidth(1), style.BorderColor(style.Palette.Border.Alpha(0.45)))
 					bar.Children(func() {
 						ui.Icon(iconSearch).Style(style.FontSize(13), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 						in := a.textInput(&a.qa.historyQuery).Placeholder(i18n.T("搜索对话"))
-						in.Style(style.Grow(1), style.MinWidth(0), style.Height(28), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent)).FocusRing(false).Label(i18n.T("搜索对话")).AutoFocus()
+						in.Style(style.Grow(1), style.MinWidth(0), style.Height(28), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent)).FocusRing(false).Label(i18n.T("搜索对话"))
+						if focus {
+							in.AutoFocus()
+						}
 						a.trackQAInputFocus(in.Element)
 						if in.Focused() {
 							bar.Style(style.BorderWidth(1), style.BorderColor(style.Palette.Accent.Alpha(0.55)))
@@ -164,6 +173,7 @@ func (a *App) qaHistoryDrawer(spaceID string, s *qaSession) {
 			})
 		})
 	})
+	return drawer
 }
 
 func (a *App) qaHistoryRow(spaceID string, s *qaSession, item agent.SessionSummary, col previewLook) {
