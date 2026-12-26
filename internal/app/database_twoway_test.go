@@ -757,6 +757,30 @@ func TestDeletedRecordOfATwoWayRelation(t *testing.T) {
 	})
 }
 
+// A locked record keeps its links also when the store that would change them
+// has not been drawn yet.
+func TestLockedRecordOnTheOtherSideOfARelation(t *testing.T) {
+	a, tt := twoWaySpace(t, nil, nil)
+	sp := a.state.ActiveSpace()
+	openAt(t, a, tt, "Tasks.db.md")
+	tasks := a.doc
+	a.openSplit(sp, "Goals/h.md", false, false)
+	settle(tt)
+	page := a.doc
+	a.activateDocument(tasks)
+	settle(tt)
+	sp.SetReadOnly("Goals/g.md", true)
+	before := spaceFiles(t, sp)["Goals/g.md"]
+	a.invalidatePageDBCache(sp.ID)
+	if st, _, _ := a.owningDatabaseFor(page); st == nil {
+		t.Fatal("the page is no record")
+	}
+	relate(t, a, tt, "Tasks/a.md", "p_rel")
+	if got := spaceFiles(t, sp)["Goals/g.md"]; got != before {
+		t.Errorf("the locked goal is\n%s\nit was\n%s", got, before)
+	}
+}
+
 // A new record is not linked to what linked to one of its name, which another
 // program deleted.
 func TestNewRecordNamedLikeOneThatIsGone(t *testing.T) {

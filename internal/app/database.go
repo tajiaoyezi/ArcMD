@@ -280,10 +280,12 @@ func (h *appRelationHost) resolveTargetRel(spaceRoot, targetDB string) string {
 	return rel
 }
 
-func (h *appRelationHost) findOpenStore(targetDB string) (*database.Store, *document, string) {
+func (h *appRelationHost) findOpenStore(targetDB string) (st *database.Store, d *document, rel string) {
 	if h == nil || h.app == nil || h.sp == nil {
 		return nil, nil, ""
 	}
+	// One that no view has drawn yet must know the locked documents, too.
+	defer func() { h.app.attachRelationHost(h.sp, st) }()
 	targetClean := filepath.ToSlash(strings.TrimSpace(targetDB))
 	for _, res := range h.app.residentDocuments() {
 		if res != nil && res.space == h.sp && res.loadErr == nil && res.isDatabase() {
