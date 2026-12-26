@@ -1999,7 +1999,7 @@ func (a *App) followTitle() {
 		if to != from {
 			a.movedKeepingTree(sp, from, to, !untitled)
 			if !untitled {
-				a.relinkDoc(sp, from, to, sources)
+				a.relinkDoc(sp, from, to, sources, false)
 			}
 		}
 		if d.source {
@@ -2139,7 +2139,7 @@ func (a *App) finishRename(openDuplicated bool) {
 	if to != rel {
 		a.moved(sp, rel, to)
 		if vault.IsDocument(rel) {
-			a.relinkDoc(sp, rel, to, sources)
+			a.relinkDoc(sp, rel, to, sources, false)
 		}
 	} else {
 		a.reopenResidentPDFs(sp, rel)
@@ -2195,7 +2195,7 @@ func (a *App) moved(sp *space.Space, from, to string) {
 func (a *App) movedAfterRelocate(sp *space.Space, from, to string) {
 	a.movedImpl(sp, from, to, true, false)
 	if to != from && vault.IsDocument(from) {
-		a.relinkDoc(sp, from, to, nil)
+		a.relinkDoc(sp, from, to, nil, true)
 	}
 }
 
@@ -2237,9 +2237,9 @@ func (a *App) movedImpl(sp *space.Space, from, to string, refreshTree, relinkSec
 	a.followDatabases(sp, sp, root, moves)
 	a.relinkWhiteboardEmbed(sp, from, to)
 	if !vault.IsDocument(from) {
-		a.relinkDoc(sp, from, to, nil)
+		a.relinkDoc(sp, from, to, nil, !relinkSections)
 	} else if len(moves) > 1 && !sp.IsExternal() {
-		a.relinkDoc(sp, moves[1].From, moves[1].To, nil)
+		a.relinkDoc(sp, moves[1].From, moves[1].To, nil, !relinkSections)
 	}
 	if relinkSections {
 		a.relinkNoteSectionFiles(noteSectionMove{sp, sp, from, to}, false)
