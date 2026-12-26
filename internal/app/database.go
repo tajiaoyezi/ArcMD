@@ -574,9 +574,7 @@ func (a *App) invalidatePageDBCache(spaceID string) {
 		if a.pageDBCache != nil {
 			clear(a.pageDBCache)
 		}
-		if a.embedDBs != nil {
-			clear(a.embedDBs)
-		}
+		a.refreshEmbeddedDatabases("")
 		if a.dbViewListCache != nil {
 			clear(a.dbViewListCache)
 		}
@@ -588,15 +586,35 @@ func (a *App) invalidatePageDBCache(spaceID string) {
 			delete(a.pageDBCache, k)
 		}
 	}
-	for k := range a.embedDBs {
-		if strings.HasPrefix(k, prefix) {
-			delete(a.embedDBs, k)
-		}
-	}
+	a.refreshEmbeddedDatabases(spaceID)
 	for k := range a.dbViewListCache {
 		if strings.HasPrefix(k, prefix) {
 			delete(a.dbViewListCache, k)
 		}
+	}
+}
+
+// refreshEmbeddedDatabases has the databases that pages show, in the space with
+// the ID or in all, read their records again. A store stays as long as the file
+// of its database is as the store knows it, for it has the steps that undo
+// takes back. The others go, and the page reads the database anew.
+func (a *App) refreshEmbeddedDatabases(spaceID string) {
+	for key, entry := range a.embedDBs {
+		id, _, _ := strings.Cut(key, "\x00")
+		if spaceID != "" && id != spaceID {
+			continue
+		}
+		sp := a.state.Get(id)
+		if sp == nil || sp.Root != entry.root {
+			delete(a.embedDBs, key)
+			continue
+		}
+		if text, err := vault.Read(sp.Root, entry.dbRel); err != nil || text != entry.text {
+			delete(a.embedDBs, key)
+			continue
+		}
+		_, _ = entry.store.Refresh(a.liveDocsForSpace(sp))
+		entry.store.InvalidateComputed()
 	}
 }
 
@@ -2008,6 +2026,7 @@ func (a *App) isFoldedDBFolder(sp *space.Space, n *vault.Node) bool {
 }
 
 type embedDBEntry struct {
+	root  string // of the space the store reads
 	dbRel string
 	store *database.Store
 	text  string // as in pageDBEntry
@@ -2072,7 +2091,7 @@ func (a *App) loadDatabaseFor(d *document, target string) (*database.Store, dbvi
 	if a.embedDBs == nil {
 		a.embedDBs = make(map[string]*embedDBEntry)
 	}
-	a.embedDBs[key] = &embedDBEntry{dbRel: dbRel, store: store, text: text}
+	a.embedDBs[key] = &embedDBEntry{root: sp.Root, dbRel: dbRel, store: store, text: text}
 	opts := a.databaseOptionsForStore(sp, store, nil, d)
 	opts.Embedded = true
 	return store, opts, store.Revision(), nil
@@ -2135,7 +2154,7 @@ func (a *App) createEmbeddedDatabaseFor(d *document, title string) (string, stri
 		a.embedDBs = make(map[string]*embedDBEntry)
 	}
 	store := database.NewStore(sp.Root, rel, db)
-	a.embedDBs[sp.ID+"\x00"+rel] = &embedDBEntry{dbRel: rel, store: store, text: content}
+	a.embedDBs[sp.ID+"\x00"+rel] = &embedDBEntry{root: sp.Root, dbRel: rel, store: store, text: content}
 	a.refreshTree()
 	a.refreshSearch()
 	snap := database.RenderGFMSnapshot(docDir, db, nil)

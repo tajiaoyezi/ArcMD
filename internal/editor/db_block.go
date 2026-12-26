@@ -418,6 +418,11 @@ func (e *Editor) databaseControls(o Options) {
 			}
 			syncKey := id + "\x00" + spec.Target
 			st = e.dbStates[id]
+			if st != nil && st.Store != store && db != nil && db.ID != "" && st.Store.Database().ID == db.ID {
+				// Another program changed the database, which was read anew.
+				// What the user is doing in the table goes on.
+				st.Store = store
+			}
 			if st == nil || st.Store != store {
 				st = dbview.NewState(store)
 				st.LocalView = true
