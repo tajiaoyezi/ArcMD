@@ -1120,6 +1120,8 @@ func TestGitBranchNames(t *testing.T) {
 	for name, want := range map[string]string{
 		"checkpoint-2": "已经有分支「checkpoint-2」",
 		"a~b":          "分支名里不能有",
+		"a..b":         "连续的点",
+		"":             "先填写分支名",
 	} {
 		d := newGitDemo(t)
 		d.show()
