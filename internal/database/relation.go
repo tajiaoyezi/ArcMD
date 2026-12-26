@@ -806,7 +806,7 @@ func (s *Store) linkBackLocked(links []CellEdit, takers map[string][]*Record) []
 	}
 	s.settled = s.byID[links[0].RecordID]
 	defer func() { s.settled = nil }()
-	deltas, err := s.planCellsLocked(s.takeOverLocked(links, takers), true, false)
+	deltas, err := s.planCellsLocked(s.takeOverLocked(links, nil, takers), true, false)
 	if err != nil {
 		return nil // which takes a record or a property that is not there
 	}
@@ -899,16 +899,52 @@ func (s *Store) takers(edits []CellEdit) map[string][]*Record {
 	return out
 }
 
+// takeOverAgain is takeOverLocked for the links to other databases that step,
+// which was just undone or done again, brought back. The other side may have
+// got room for one link only since then. It returns the documents that change.
+func (s *Store) takeOverAgain(step *historyStep) []string {
+	step.took = nil
+	var edits []CellEdit
+	var was [][]string
+	for _, c := range s.relinked {
+		links := c.rec.Props[c.propID].List
+		added, _ := diffStringSets(c.was, links)
+		if len(added) == 0 || s.byID[c.rec.ID] != c.rec || s.isSelfTargetLocked(s.propMap[c.propID].Relation.TargetDB) ||
+			slices.ContainsFunc(edits, func(ed CellEdit) bool { return ed.RecordID == c.rec.ID && ed.PropID == c.propID }) {
+			continue
+		}
+		edits = append(edits, CellEdit{RecordID: c.rec.ID, PropID: c.propID, Value: ListValue(links...)})
+		was = append(was, c.was)
+	}
+	if len(edits) == 0 {
+		return nil
+	}
+	s.mu.Unlock()
+	takers := s.takers(edits)
+	s.mu.Lock()
+	deltas, err := s.planCellsLocked(s.takeOverLocked(edits, was, takers), false, false)
+	if err != nil {
+		return nil
+	}
+	step.took, step.tookMoved = deltas, len(s.history.moved)
+	return s.applyCellDeltasLocked(deltas, true)
+}
+
 // takeOverLocked adds to edits what they take from other records of s: a record
 // among takers links back to one record only, so the others lose their link.
-func (s *Store) takeOverLocked(edits []CellEdit, takers map[string][]*Record) []CellEdit {
+// Was has the links before each of the edits if those are in s already.
+func (s *Store) takeOverLocked(edits []CellEdit, was [][]string, takers map[string][]*Record) []CellEdit {
 	out := slices.Clone(edits)
 	for i := range edits {
 		rec, prop, records := s.byID[out[i].RecordID], s.propMap[out[i].PropID], takers[out[i].PropID]
 		if rec == nil || len(records) == 0 || s.readOnlyLocked(rec) {
 			continue
 		}
-		added, _ := diffStringSets(rec.Props[prop.ID].List, CoerceValue(prop, out[i].Value).List)
+		before := rec.Props[prop.ID].List
+		if was != nil {
+			before = was[i]
+		}
+		added, _ := diffStringSets(before, CoerceValue(prop, out[i].Value).List)
 		for _, ref := range added {
 			taker := MatchRelationRecord(records, ref)
 			if taker == nil || s.readOnlyLocked(taker) {

@@ -1410,3 +1410,63 @@ func TestLinksToRowsWithSignsInTheTitle(t *testing.T) {
 		})
 	}
 }
+
+// Undo brings a link back to a task that may have one goal only since then. The
+// goal it had meanwhile loses it, on both sides, and has it again after redo.
+func TestUndoOfALinkToWhatHasRoomForOneNow(t *testing.T) {
+	for _, rows := range []bool{false, true} {
+		t.Run(map[bool]string{false: "files", true: "rows"}[rows], func(t *testing.T) {
+			first, second := "Goals/g", "Goals/h"
+			var change func(tasks, goals *database.Database)
+			more := map[string]string{}
+			ids := [2]string{"Goals/g.md", "Goals/h.md"}
+			if rows {
+				first, second, ids = "g", "h", [2]string{goalID(1), goalID(2)}
+				change = goalRows("g", "h")
+				more["Tasks/a.md"] = "---\ngoals:\n  - \"[[g]]\"\n---\n\n# A\n"
+			}
+			a, tt := twoWaySpace(t, change, more)
+			openAt(t, a, tt, "Tasks.db.md")
+			tasks := a.doc
+			a.openSplit(a.state.ActiveSpace(), "Goals.db.md", false, false)
+			settle(tt)
+			goals := a.doc
+			check := func(when, task, g, h string) {
+				t.Helper()
+				got, back := linksIn(t, a, "Tasks.db.md", "p_rel")["a"], linksIn(t, a, "Goals.db.md", "p_back")
+				if got != task || back["g"] != g || back["h"] != h {
+					t.Errorf("%s: the task has the goal %q, the goals have %q", when, got, back)
+				}
+			}
+			relate(t, a, tt, ids[1], "p_back", "Tasks/a")
+			relate(t, a, tt, ids[1], "p_back")
+			check("before", first, "Tasks/a", "")
+
+			a.activateDocument(tasks)
+			settle(tt)
+			clickOn(t, tt, ui.RoleButton, "属性")
+			settle(tt)
+			clickOn(t, tt, ui.RoleButton, "配置属性: Goals")
+			settle(tt)
+			clickOn(t, tt, ui.RoleSwitch, "限制为单条关联")
+			settle(tt)
+			if prop, _ := tasks.dbView.Store.Database().PropertyByID("p_rel"); !prop.Relation.LimitOne {
+				t.Fatal("the task still has room for more")
+			}
+
+			a.activateDocument(goals)
+			settle(tt)
+			undo(t, a, tt)
+			check("undone", second, "", "Tasks/a")
+			redo(t, a, tt)
+			check("done again", first, "Tasks/a", "")
+			undo(t, a, tt)
+			check("undone again", second, "", "Tasks/a")
+			undo(t, a, tt)
+			redo(t, a, tt)
+			check("the first step done again", second, "", "Tasks/a")
+			redo(t, a, tt)
+			check("both done again", first, "Tasks/a", "")
+		})
+	}
+}

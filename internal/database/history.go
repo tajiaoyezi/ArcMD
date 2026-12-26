@@ -7,6 +7,11 @@ type historyStep struct {
 	undo  func(s *Store) []string
 	redo  func(s *Store) []string
 	moved int // the moves in History before the step
+	// took is what Store.takeOverAgain changed when the step was last undone or
+	// done again, with the moves in History before that. The next time takes it
+	// back.
+	took      []cellDelta
+	tookMoved int
 }
 
 // History maintains a bounded undo/redo stack for database cell edits,
@@ -63,7 +68,7 @@ func (h *History) undo(s *Store) ([]string, bool) {
 		return nil, false
 	}
 	h.pos--
-	return h.run(s, h.entries[h.pos].undo, h.entries[h.pos].moved), true
+	return h.step(s, &h.entries[h.pos], h.entries[h.pos].undo), true
 }
 
 func (h *History) redo(s *Store) ([]string, bool) {
@@ -71,7 +76,14 @@ func (h *History) redo(s *Store) ([]string, bool) {
 		return nil, false
 	}
 	h.pos++
-	return h.run(s, h.entries[h.pos-1].redo, h.entries[h.pos-1].moved), true
+	return h.step(s, &h.entries[h.pos-1], h.entries[h.pos-1].redo), true
+}
+
+func (h *History) step(s *Store, step *historyStep, change func(s *Store) []string) (paths []string) {
+	if len(step.took) > 0 {
+		paths = h.run(s, func(s *Store) []string { return s.applyCellDeltasLocked(step.took, false) }, step.tookMoved)
+	}
+	return append(paths, h.run(s, change, step.moved)...)
 }
 
 // follow notes a move for the steps there are.

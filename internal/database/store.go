@@ -580,7 +580,7 @@ func (s *Store) setCellsBatchInternal(edits []CellEdit, syncRelations, fill bool
 	}
 
 	s.mu.Lock()
-	deltas, err := s.planCellsLocked(s.takeOverLocked(edits, takers), syncRelations, fill)
+	deltas, err := s.planCellsLocked(s.takeOverLocked(edits, nil, takers), syncRelations, fill)
 	if err != nil {
 		s.unlock()
 		return nil, err
@@ -1950,6 +1950,8 @@ func (s *Store) Undo() ([]string, bool) {
 	if ok {
 		if len(paths) == 0 && len(s.refused) > 0 {
 			s.history.pos++ // the step stays for when its records can change again
+		} else {
+			paths = append(paths, s.takeOverAgain(&s.history.entries[s.history.pos])...)
 		}
 		s.bumpRevisionLocked()
 	}
@@ -1964,6 +1966,8 @@ func (s *Store) Redo() ([]string, bool) {
 	if ok {
 		if len(paths) == 0 && len(s.refused) > 0 {
 			s.history.pos--
+		} else {
+			paths = append(paths, s.takeOverAgain(&s.history.entries[s.history.pos-1])...)
 		}
 		s.bumpRevisionLocked()
 	}
