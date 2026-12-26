@@ -18,10 +18,12 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/cgi"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -432,7 +434,7 @@ func seed(dir, plugins string) {
 	tidy.LastOpen = "目录.md"
 
 	cloud := newCloud(dir, conf, plugins, sp, books)
-	serve(cloud.dir)
+	serve(dir)
 	cloud.sync()
 	cloud.wasSynced(early(155 * time.Minute))
 
@@ -496,6 +498,7 @@ type cloud struct {
 const (
 	pluginID = "dev.arcmd.cloud-sync"
 	address  = "127.0.0.1:47625"
+	gitHost  = "127.0.0.1:47626"
 	market   = "https://github.com/Ciao1019/arcmd-plugins/releases/download/catalog/index.json"
 )
 
@@ -532,17 +535,59 @@ func fetchPlugin(dir string) {
 
 var serving bool
 
-// serve makes a folder a WebDAV server that only this computer reaches.
+// serve makes the cloud's folder a WebDAV server and the remote repository a
+// Git server with a login, which only this computer reaches.
 func serve(dir string) {
 	if serving {
 		return
 	}
 	serving = true
-	l, err := net.Listen("tcp", address)
+	at := func(address string, h http.Handler) {
+		l, err := net.Listen("tcp", address)
+		must(err)
+		go func() { log.Println(http.Serve(l, rough(dir, h))) }()
+	}
+	at(address, &webdav.Handler{Prefix: "/dav", FileSystem: webdav.Dir(filepath.Join(dir, "云端")), LockSystem: webdav.NewMemLS()})
+	at(gitHost, gitServer(filepath.Join(dir, "远端仓库.git")))
+}
+
+// rough answers like a bad connection: as many seconds late as the file 慢速
+// in dir says, and not at all while there is a file 断开.
+func rough(dir string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if text, err := os.ReadFile(filepath.Join(dir, "慢速")); err == nil {
+			late, _ := strconv.Atoi(strings.TrimSpace(string(text)))
+			select {
+			case <-time.After(time.Duration(late) * time.Second):
+			case <-r.Context().Done():
+				return
+			}
+		}
+		if _, err := os.Stat(filepath.Join(dir, "断开")); err == nil {
+			panic(http.ErrAbortHandler)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// gitServer is Git's own server for repo, at /notes.git. The login is made up
+// and opens nothing else.
+func gitServer(repo string) http.Handler {
+	at, err := exec.Command("git", "--exec-path").Output()
 	must(err)
-	go func() {
-		log.Println(http.Serve(l, &webdav.Handler{Prefix: "/dav", FileSystem: webdav.Dir(dir), LockSystem: webdav.NewMemLS()}))
-	}()
+	program := filepath.Join(strings.TrimSpace(string(at)), "git-http-backend")
+	if runtime.GOOS == "windows" {
+		program += ".exe"
+	}
+	serve := &cgi.Handler{Path: program, Root: "/notes.git", Env: []string{"GIT_PROJECT_ROOT=" + repo, "GIT_HTTP_EXPORT_ALL=1", "REMOTE_USER=linxia"}}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if user, token, _ := r.BasicAuth(); user != "linxia" || token != "test-token" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="notes"`)
+			http.Error(w, "log in first", http.StatusUnauthorized)
+			return
+		}
+		serve.ServeHTTP(w, r)
+	})
 }
 
 func newCloud(dir, conf, plugins string, spaces ...*space.Space) *cloud {
@@ -681,7 +726,7 @@ func main() {
 		must(os.WriteFile(mark, []byte("done\n"), 0o644))
 		fmt.Println("made", data)
 	}
-	serve(filepath.Join(data, "云端"))
+	serve(data)
 	app := exec.Command(exe)
 	app.Env = append(os.Environ(), "ARCMD_HOME="+filepath.Join(data, "home"))
 	if runtime.GOOS == "windows" {
