@@ -419,7 +419,7 @@ func (a *App) windowDocument(w *docWindow, d *document, paperTheme *ui.Signal[*u
 			})
 		})
 		a.modalView(func() bool { return a.dbPeek.open && a.dbPeek.mode == dbview.OpenCenterPeek }, a.databasePeekModal)
-		a.modalView(func() bool { return a.unsaved.open && len(a.unsaved.docs) == 1 && a.unsaved.docs[0] == d }, a.unsavedPromptView)
+		a.modalView(func() bool { return a.asksIn(d) }, a.unsavedPromptView)
 	})
 }
 

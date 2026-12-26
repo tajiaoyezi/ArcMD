@@ -1561,7 +1561,7 @@ func (a *App) showIn(sp *space.Space, rel string, shown ...func(*document)) bool
 		}
 		return false
 	}
-	if !a.confirmNavigation(func() { a.openIn(sp, rel, shown...) }) {
+	if !a.confirmNavigation(func() { a.openIn(sp, rel, shown...) }, place{sp.ID, rel}) {
 		return false
 	}
 	prev := a.doc

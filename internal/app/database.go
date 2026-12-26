@@ -923,23 +923,25 @@ func (a *App) openRecordPeek(dbDoc *document, store *database.Store, sp *space.S
 	if mode == "" {
 		mode = dbview.OpenSidePeek
 	}
-	if dbDoc == nil && rec.Path != "" {
-		a.closeRecordPeek()
-		a.openIn(sp, rec.Path)
+	// Switching records: detach previous peek doc cleanly without leaking bitmaps.
+	if prev := a.dbPeek.doc; prev != nil && (prev.space != sp || prev.rel != rec.Path) {
+		if !a.leavePeekDoc(func() { a.openRecordPeek(dbDoc, store, sp, rec, mode) }) {
+			return
+		}
+		a.detachPeekDoc()
+	}
+	if rec.Path != "" && (dbDoc == nil || mode == dbview.OpenFullPage) {
+		// The page takes over the document of the panel, with what was written
+		// there, unless there is no file any more.
+		if d := a.dbPeek.doc; d != nil && d.missing && !a.flushDocs([]*document{d}) {
+			return
+		}
+		a.openIn(sp, rec.Path, func(*document) { a.closeRecordPeek() })
 		return
 	}
 	if mode == dbview.OpenFullPage {
-		targetPath := rec.Path
 		a.closeRecordPeek()
-		if targetPath != "" {
-			a.openIn(sp, targetPath)
-		}
 		return
-	}
-
-	// Switching records: detach previous peek doc cleanly without leaking bitmaps.
-	if a.dbPeek.doc != nil && a.dbPeek.doc.rel != rec.Path {
-		a.detachPeekDoc()
 	}
 
 	if !a.dbPeek.open {
@@ -977,6 +979,9 @@ func (a *App) openRecordPeek(dbDoc *document, store *database.Store, sp *space.S
 	if a.dbPeek.doc == nil || a.dbPeek.doc.space != sp || a.dbPeek.doc.rel != rec.Path {
 		if existing := a.residentDocument(sp.ID, rec.Path); existing != nil && existing.loadErr == nil {
 			a.dbPeek.doc = existing
+			if !inPins(sp, rec.Path) {
+				delete(a.openDocs, place{sp.ID, rec.Path}) // where detachPeekDoc kept it
+			}
 		} else {
 			text, err := readFile(sp, rec.Path)
 			if err != nil {
@@ -996,6 +1001,35 @@ func (a *App) openRecordPeek(dbDoc *document, store *database.Store, sp *space.S
 	}
 }
 
+// onlyInPeek reports whether the record's document goes when the panel lets go
+// of it. A pinned one stays open, and another pane or window may have it, too.
+func (a *App) onlyInPeek() bool {
+	d := a.dbPeek.doc
+	if d == nil || inPins(d.space, d.rel) {
+		return false
+	}
+	a.dbPeek.doc = nil
+	defer func() { a.dbPeek.doc = d }()
+	return !a.isResidentDocument(d)
+}
+
+// leavePeekDoc saves what was written in the panel, or asks about it, before
+// the panel shows something else. If it returns false, the panel has to stay
+// for now, and proceed runs once the user has answered.
+func (a *App) leavePeekDoc(proceed func()) bool {
+	switch {
+	case a.dbPeek.doc == nil:
+		return true
+	case a.autosaveEnabled():
+		return a.flushDocs([]*document{a.dbPeek.doc})
+	default:
+		return !a.onlyInPeek() || a.confirmLeaveDocs([]*document{a.dbPeek.doc}, proceed)
+	}
+}
+
+// detachPeekDoc takes the document out of the panel. The panel may also go
+// without a question, with its database for example. What could not be saved
+// stays open then.
 func (a *App) detachPeekDoc() {
 	prev := a.dbPeek.doc
 	a.dbPeek.doc = nil
@@ -1003,15 +1037,37 @@ func (a *App) detachPeekDoc() {
 	if prev == nil {
 		return
 	}
-	if a.autosaveEnabled() && prev.hasUnsavedChanges() && prev.loadErr == nil {
-		_ = prev.save()
+	unsaved := prev.loadErr == nil && prev.hasUnsavedChanges() && (!a.autosaveEnabled() || prev.save() != nil)
+	if a.isResidentDocument(prev) {
+		return
 	}
-	for _, r := range a.residentDocuments() {
-		if r == prev {
-			return
-		}
+	if unsaved {
+		a.openDocs[place{prev.space.ID, prev.rel}] = prev
+		return
 	}
 	prev.close()
+}
+
+// leaveRecordPeek closes the panel for the user, who is asked first about what
+// is not saved.
+func (a *App) leaveRecordPeek() {
+	if a.leavePeekDoc(a.leaveRecordPeek) {
+		a.closeRecordPeek()
+	}
+}
+
+// showPeekOf brings the panel with d to the front, and reports whether it is
+// on the screen.
+func (a *App) showPeekOf(d *document) bool {
+	db := a.dbPeek.dbDoc
+	if !a.dbPeek.open || a.dbPeek.doc != d || db == nil {
+		return false
+	}
+	if w := a.windowOf(db.space.ID, db.rel); w != nil && w.doc == db {
+		w.win.Focus()
+		return true
+	}
+	return a.activateDocument(db) || a.dbPeek.mode == dbview.OpenCenterPeek
 }
 
 func (a *App) closeRecordPeek() {
@@ -1065,6 +1121,10 @@ func (a *App) syncInlinePeekBody() {
 
 func (a *App) syncPeekBodyEdits() {
 	if !a.dbPeek.open {
+		return
+	}
+	if a.dbPeek.dbDoc != nil && !a.isResidentDocument(a.dbPeek.dbDoc) {
+		a.closeRecordPeek()
 		return
 	}
 	if a.dbPeek.doc == nil {
@@ -1179,7 +1239,7 @@ func (a *App) databasePeekModal() {
 
 	dt := a.documentTheme(a.paperDarkForDoc(d))
 	modalSpring := ui.Animation{Spring: ui.SpringOptions{Duration: 220 * time.Millisecond, Bounce: 0.04}}
-	a.dialog("db-center-peek", &a.dbPeek.open, a.closeRecordPeek, func(backdrop, panel ui.Element) {
+	a.dialog("db-center-peek", &a.dbPeek.open, a.leaveRecordPeek, func(backdrop, panel ui.Element) {
 		styleModalBackdrop(backdrop, c.Theme(), a.look)
 		backdrop.Style(style.Padding(28, 32))
 		panel.Style(style.Width(760)).Style(style.MaxWidth(style.Percent(90)), style.Height(style.Percent(86))).Style(style.MinHeight(360)).
@@ -1296,9 +1356,7 @@ func (a *App) databasePeekContent(dbDoc *document, width float32) {
 				a.openRecordPeek(dbDoc, store, dbDoc.space, rec, dbview.OpenFullPage)
 			})
 		}
-		iconButton("peek-close", iconX, i18n.T("关闭预览"), i18n.T("关闭预览"), false).Style(style.Width(26), style.Height(26)).OnClick(func() {
-			a.closeRecordPeek()
-		})
+		iconButton("peek-close", iconX, i18n.T("关闭预览"), i18n.T("关闭预览"), false).Style(style.Width(26), style.Height(26)).OnClick(a.leaveRecordPeek)
 	})
 
 	// Editable, multi-line wrapping title below the compact header bar.
@@ -1419,9 +1477,16 @@ func (a *App) databasePeekContent(dbDoc *document, width float32) {
 		edOpts.HideFrontmatter = true
 		edOpts.ShowWordBadge = false
 		edOpts.Column = max(float32(220), width-36)
+		a.documentStrip(func() *document { return pd })
 		ui.Column().Key("peek-body").Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Overflow(style.Clip)).Children(func() {
-			editor.View(pd.ed, edOpts)
-			a.watchStores(pd, pd.editors)
+			ui.DynamicOn(func() pageCover { a.watchModel(); return a.coverFor(pd) }, func(cover pageCover) {
+				if cover != nil {
+					cover.view(width)
+					return
+				}
+				editor.View(pd.ed, edOpts)
+				a.watchStores(pd, pd.editors)
+			})
 		})
 		return
 	}

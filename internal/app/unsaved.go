@@ -137,6 +137,19 @@ func (a *App) documentsIn(sp *space.Space, rels ...string) []*document {
 // has unsaved edits. Either way a document may have another name afterwards,
 // for its title.
 func (a *App) confirmLeaveDocs(docs []*document, proceed func()) bool {
+	return a.confirmLeave(a.withPeekDoc(docs), proceed)
+}
+
+// withPeekDoc adds the record in the panel beside a database to docs when the
+// database is one of them, because the panel goes with it.
+func (a *App) withPeekDoc(docs []*document) []*document {
+	if a.dbPeek.open && a.dbPeek.dbDoc != nil && slices.Contains(docs, a.dbPeek.dbDoc) && a.onlyInPeek() {
+		return append(slices.Clone(docs), a.dbPeek.doc)
+	}
+	return docs
+}
+
+func (a *App) confirmLeave(docs []*document, proceed func()) bool {
 	if a.autosaveEnabled() {
 		return a.flush()
 	}
@@ -161,17 +174,21 @@ func (a *App) confirmLeaveDocs(docs []*document, proceed func()) bool {
 }
 
 // confirmNavigation keeps a link in its original pane if a save decision
-// postpones opening or creating its destination.
-func (a *App) confirmNavigation(proceed func()) bool {
+// postpones opening or creating its destination. Nothing is asked about a
+// document in the places to: it is what will be shown, with its text.
+func (a *App) confirmNavigation(proceed func(), to ...place) bool {
+	leaving := slices.DeleteFunc(slices.Clone(a.withPeekDoc(a.leavingCurrentDoc())), func(d *document) bool {
+		return slices.Contains(to, place{d.space.ID, d.rel})
+	})
 	if a.paneNavigation && a.split != nil {
 		pane := a.split.panes[a.split.active]
-		return a.confirmLeaveDocs(a.leavingCurrentDoc(), func() {
+		return a.confirmLeave(leaving, func() {
 			if a.split != nil && slices.Contains(a.split.panes, pane) {
 				a.navigateInPane(pane.doc, proceed)
 			}
 		})
 	}
-	return a.confirmLeaveDocs(a.leavingCurrentDoc(), proceed)
+	return a.confirmLeave(leaving, proceed)
 }
 
 // showDraft shows the document the active space was left with when only its
@@ -197,16 +214,21 @@ func (a *App) showDraft(sp *space.Space, rel string) {
 // place would retire it from memory (unpinned and not held by a split group).
 func (a *App) leavingCurrentDoc() []*document {
 	d := a.doc
-	if d == nil || d.loadErr != nil || !d.hasUnsavedChanges() {
-		return nil
-	}
-	if inPins(d.space, d.rel) {
+	if d == nil || inPins(d.space, d.rel) {
 		return nil
 	}
 	if a.split != nil && !a.paneNavigation {
 		return nil
 	}
 	return []*document{d}
+}
+
+// asksIn reports whether the question belongs in the window of d: it is about
+// d, or the record in the panel beside it, and nothing else.
+func (a *App) asksIn(d *document) bool {
+	return a.unsaved.open && len(a.unsaved.docs) > 0 && !slices.ContainsFunc(a.unsaved.docs, func(asked *document) bool {
+		return asked != d && (asked != a.dbPeek.doc || a.dbPeek.dbDoc != d)
+	})
 }
 
 func (a *App) unsavedPromptView() {
