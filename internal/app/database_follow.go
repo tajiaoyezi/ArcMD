@@ -275,6 +275,29 @@ func (m *databaseMove) infos(before bool) []database.SpaceDBInfo {
 	return out
 }
 
+// spelled is the path of the database that a disk which ignores case finds at
+// rel, now or before the move, and else rel.
+func (m *databaseMove) spelled(rel string, before bool) string {
+	for _, exact := range []bool{true, false} {
+		for _, f := range m.databases {
+			is := f.rel
+			if before {
+				is = f.was
+			}
+			if is == rel || !exact && strings.EqualFold(is, rel) && m.ignoresCase(f.rel) {
+				return is
+			}
+		}
+	}
+	return rel
+}
+
+// ignoresCase reports whether the disk finds the file rel by other letters too.
+func (m *databaseMove) ignoresCase(rel string) bool {
+	is, other := statBelow(m.root, rel), statBelow(m.root, strings.ToUpper(rel))
+	return is != nil && other != nil && os.SameFile(is, other)
+}
+
 // mine reports whether the document rel, which is not open, is to be written.
 func (m *databaseMove) mine(rel string) bool {
 	_, moved := m.came.Path(rel)
@@ -439,9 +462,10 @@ func (a *App) followEmbeds(m *databaseMove) (wrote bool) {
 // embedInMove returns what a raw block of the page d says after the move. The
 // page was at was.
 func (a *App) embedInMove(m *databaseMove, d *document, was string) func(raw string) string {
-	is := func(rel string) bool { return m.there[rel] }
+	is := func(rel string) bool { return m.there[rel] || m.spelled(rel, false) != rel }
 	// What is there now was there before, unless it came with the move.
 	wasThere := func(rel string) bool {
+		rel = m.spelled(rel, true)
 		if now, moved := m.names.Moves.Path(rel); moved {
 			return m.there[now]
 		}
@@ -451,7 +475,7 @@ func (a *App) embedInMove(m *databaseMove, d *document, was string) func(raw str
 	before, now := m.infos(true), m.infos(false)
 	finds := func(target, rel string) bool {
 		found, _, ok := findEmbedded(d.rel, target, is, func() []database.SpaceDBInfo { return now })
-		return ok && found == rel
+		return ok && m.spelled(found, false) == rel
 	}
 	tables := map[editor.DatabaseEmbedSpec]string{}
 	return func(raw string) string {
@@ -463,6 +487,7 @@ func (a *App) embedInMove(m *databaseMove, d *document, was string) func(raw str
 		if !ok {
 			return raw
 		}
+		old = m.spelled(old, true)
 		rel, moved := m.names.Moves.Path(old)
 		if !moved && parentDir(was) == parentDir(d.rel) {
 			return raw
