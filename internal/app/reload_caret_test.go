@@ -138,6 +138,26 @@ func TestReloadKeepsSelectionAndScroll(t *testing.T) {
 	}
 }
 
+// A page scrolled to its end stays there: the backlinks below the text are part
+// of its height from the first frame on.
+func TestReloadAtTheEndKeepsScroll(t *testing.T) {
+	a, tt := newTestApp(t)
+	text := "# 长文档\n\n" + strings.Repeat("一段。\n\n", 200)
+	writePage(t, a, "长.md", text)
+	a.open("长.md")
+	settle(tt)
+	a.doc.ed.SetScrollYImmediate(a.doc.ed.Scroll.MaxY())
+	settle(tt)
+	at := a.doc.ed.Scroll.Y()
+	if at < 1000 {
+		t.Fatalf("the end of the page is at %v", at)
+	}
+	writtenElsewhere(t, a, tt, "长.md", strings.Replace(text, "一段。", "这一段改了。", 1))
+	if y := a.doc.ed.Scroll.Y(); y != at {
+		t.Errorf("scrolled from %v to %v", at, y)
+	}
+}
+
 // The same in the source.
 func TestTypingGoesOnInTheSourceAfterADialogOverAReload(t *testing.T) {
 	a, tt := newTestApp(t)

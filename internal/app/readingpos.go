@@ -239,6 +239,9 @@ func preserveDocumentViewState(from, to *document) {
 		return
 	}
 	followCaret(from, to)
+	if from.ed != nil && to.ed != nil {
+		to.ed.KeepSlotHeights(from.ed)
+	}
 	// A reload must never unlock the editor, including inherently read-only files.
 	if from.ed != nil && from.ed.ReadOnly && to.ed != nil && !to.ed.ReadOnly {
 		to.ed.SetReadOnly(true)

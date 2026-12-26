@@ -3525,6 +3525,13 @@ func (e *Editor) decorationOffset(d decoration) (dx, dy float32) {
 	return dx, dy
 }
 
+// KeepSlotHeights takes the heights of the Header and Footer slots from the
+// editor that showed the document before. Without them the page is too short
+// until its slots are measured, and one scrolled to its end moves up.
+func (e *Editor) KeepSlotHeights(before *Editor) {
+	e.headerSlotH, e.footerH = before.headerSlotH, before.footerH
+}
+
 func (e *Editor) scrollContentHeight(hasFooter bool) float32 {
 	height := e.height
 	if hasFooter && e.footerH > 0 {
