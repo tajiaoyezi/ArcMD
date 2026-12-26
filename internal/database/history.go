@@ -95,7 +95,10 @@ func (h *History) run(s *Store, change func(s *Store) []string, moved int) []str
 		known[name] = true
 		return name
 	}
-	s.renameLocked(names{note, note, note})
+	s.renameLocked(names{note, note, func(prop, ref string) string {
+		note(prop + "\x00" + ref)
+		return ref
+	}})
 	title := s.db.Title
 
 	h.since = moved
@@ -113,7 +116,15 @@ func (h *History) run(s *Store, change func(s *Store) []string, moved int) []str
 			return ref
 		}
 	}
-	s.renameLocked(names{now(Moved.Target), now(Moved.path), now(Moved.record)})
+	s.renameLocked(names{now(Moved.Target), now(Moved.path), func(prop, ref string) string {
+		if known[prop+"\x00"+ref] {
+			return ref
+		}
+		for _, m := range later {
+			ref = m.recordOf(prop, ref)
+		}
+		return ref
+	}})
 	if s.db.Title != title {
 		for _, m := range later {
 			s.db.Title = m.title(m.rel, s.db.Title)

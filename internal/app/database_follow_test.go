@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"maps"
 	"os"
 	"path"
@@ -1036,6 +1037,86 @@ func TestCopiedDatabaseKeepsItsRecords(t *testing.T) {
 					t.Fatalf("the copy has %d records", len(recs))
 				}
 			})
+		}
+	}
+}
+
+// Links to a record by its title follow the file of the record. They stay when
+// a page of that name gets another one that is no record of the database the
+// relation goes to, in values as in filters, templates and forms.
+func TestLinksByTitleFollowTheirRecord(t *testing.T) {
+	inline, folder := database.SourceConfig{Type: database.SourceInline}, database.SourceConfig{Type: database.SourceFolder}
+	for _, tc := range []struct {
+		name, rename, want string
+		goals              database.SourceConfig
+	}{
+		{"a page called like a row", "Journal/Reading.md", "Reading", inline},
+		{"a page called like a record", "Journal/Reading.md", "Reading", folder},
+		{"the record", "Goals/Reading.md", "Books", folder},
+	} {
+		for _, rows := range []bool{true, false} {
+			for _, open := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s/rows %v/open %v", tc.name, rows, open), func(t *testing.T) {
+					a, tt := newTestApp(t)
+					sp := a.state.ActiveSpace()
+					goal := database.ListValue("Reading")
+					source := folder
+					if rows {
+						source = inline
+					}
+					tasks, goals := relationDatabase("Tasks", source, "Goals.db.md"), relationDatabase("Goals", tc.goals, "")
+					files := map[string]string{"Journal/Reading.md": "Text\n", "Tasks/One.md": "---\ngoals:\n  - \"[[Reading]]\"\n---\n\n# One\n"}
+					if tc.goals.Type == database.SourceInline {
+						goals.InlineRows = []*database.Record{{ID: "g1", Title: "Reading"}}
+					} else {
+						files["Goals/Reading.md"] = "Text\n"
+					}
+					if rows {
+						tasks.InlineRows = []*database.Record{{ID: "t1", Title: "One", Props: map[string]database.Value{"p_rel": goal.Clone()}}}
+					}
+					byDefault := goal.Clone()
+					view := &tasks.Views[0]
+					view.Filter = &database.FilterGroup{Rules: []database.FilterRule{{PropertyID: "p_rel", Op: database.OpContains, Value: goal.Clone()}}}
+					view.Group = &database.GroupConfig{PropertyID: "p_rel", Order: []string{"Reading"}}
+					view.Form = &database.FormViewConfig{Fields: []database.FormFieldConfig{{PropertyID: "p_rel", Default: &byDefault}}}
+					tasks.Templates = []database.Template{{ID: "new", Name: "New", Props: map[string]database.Value{"p_rel": goal.Clone()}}}
+					files["Tasks.db.md"], files["Goals.db.md"] = encodedDatabase(t, "", tasks), encodedDatabase(t, "", goals)
+					writeSpaceFiles(t, sp, files)
+					a.refreshTree()
+					if open {
+						a.open("Tasks.db.md")
+						settle(tt)
+					}
+					renameInList(a, tc.rename, "Books")
+					settle(tt)
+					if !a.flush() {
+						t.Fatal(a.notices)
+					}
+					st, err := database.Open(sp.Root, "Tasks.db.md", nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					stores := []*database.Store{st}
+					if open {
+						stores = append(stores, a.doc.dbView.Store)
+					}
+					for _, st := range stores {
+						db := st.Database()
+						view := db.Views[0]
+						for where, got := range map[string][]string{
+							"value":    st.Records()[0].Props["p_rel"].List,
+							"filter":   view.Filter.Rules[0].Value.List,
+							"group":    view.Group.Order,
+							"form":     view.Form.Fields[0].Default.List,
+							"template": db.Templates[0].Props["p_rel"].List,
+						} {
+							if !slices.Equal(got, []string{tc.want}) {
+								t.Errorf("the %s has %q, not %q", where, got, tc.want)
+							}
+						}
+					}
+				})
+			}
 		}
 	}
 }

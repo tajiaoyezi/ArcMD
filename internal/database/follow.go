@@ -10,11 +10,13 @@ import (
 
 // Moved is where files and folders of a space went. Titles holds the former
 // titles of databases among them that others may be related to by title, with
-// the paths of those databases now.
+// the paths of those databases now. Records holds what Store.Retitled says of
+// each database, by all that relations call it before the move.
 type Moved struct {
 	Moves   vault.Moves
 	Titles  map[string]string
-	records map[string]string // former titles of records in lower case, and their titles now
+	Records map[string]map[string]string
+	related map[string]map[string]string // the Records of the relations of the store that follows, by their IDs
 }
 
 // Target is what a reference to a database is after the move: a path, a path
@@ -55,8 +57,12 @@ func (m Moved) title(rel, title string) string {
 }
 
 // record is what a reference to a record is after the move. One without a
-// folder is a title.
-func (m Moved) record(ref string) string {
+// folder is a title and stays.
+func (m Moved) record(ref string) string { return m.link(ref, nil) }
+
+// link is record where titles are those of the Records of the database that ref
+// is a record of.
+func (m Moved) link(ref string, titles map[string]string) string {
 	inner, link := ref, false
 	if strings.LastIndex(ref, "[[") == 0 && strings.HasSuffix(ref, "]]") {
 		inner, link = ref[2:len(ref)-2], true
@@ -71,7 +77,7 @@ func (m Moved) record(ref string) string {
 	to, ok := "", false
 	switch {
 	case !strings.Contains(clean, "/"):
-		to, ok = m.records[strings.ToLower(clean)]
+		to, ok = titles[strings.ToLower(clean)]
 	case vault.IsMarkdown(clean):
 		to, ok = m.Moves.Path(clean)
 	default:
@@ -88,10 +94,15 @@ func (m Moved) record(ref string) string {
 }
 
 // names give what a database knows by name other names: databases, files and
-// folders, and records in values.
-type names struct{ database, file, record func(string) string }
+// folders, and records in the values of the relation with the ID prop.
+type names struct {
+	database, file func(string) string
+	record         func(prop, ref string) string
+}
 
-func (m Moved) names() names { return names{m.Target, m.path, m.record} }
+func (m Moved) names() names { return names{m.Target, m.path, m.recordOf} }
+
+func (m Moved) recordOf(prop, ref string) string { return m.link(ref, m.related[prop]) }
 
 // rename gives s the name and notes whether that is another one.
 func rename(s *string, name func(string) string, changed *bool) {
@@ -100,10 +111,10 @@ func rename(s *string, name func(string) string, changed *bool) {
 	}
 }
 
-func (n names) value(v Value, changed *bool) Value {
-	rename(&v.Text, n.record, changed)
+func (n names) value(prop string, v Value, changed *bool) Value {
+	rename(&v.Text, func(ref string) string { return n.record(prop, ref) }, changed)
 	for i, ref := range v.List {
-		if to := n.record(ref); to != ref {
+		if to := n.record(prop, ref); to != ref {
 			v.List = slices.Clone(v.List) // others may hold the same list
 			v.List[i], *changed = to, true
 		}
@@ -114,7 +125,7 @@ func (n names) value(v Value, changed *bool) Value {
 func (n names) props(related map[string]bool, props map[string]Value, changed *bool) {
 	for id := range related {
 		if v, ok := props[id]; ok {
-			props[id] = n.value(v, changed)
+			props[id] = n.value(id, v, changed)
 		}
 	}
 }
@@ -124,8 +135,8 @@ func (n names) filter(related map[string]bool, g *FilterGroup, changed *bool) {
 		return
 	}
 	for i := range g.Rules {
-		if related[g.Rules[i].PropertyID] {
-			g.Rules[i].Value = n.value(g.Rules[i].Value, changed)
+		if id := g.Rules[i].PropertyID; related[id] {
+			g.Rules[i].Value = n.value(id, g.Rules[i].Value, changed)
 		}
 	}
 	for i := range g.Groups {
@@ -139,7 +150,7 @@ func (n names) group(related map[string]bool, g *GroupConfig, changed *bool) {
 	}
 	for _, keys := range [][]string{g.Order, g.Collapsed} {
 		for i := range keys {
-			rename(&keys[i], n.record, changed)
+			rename(&keys[i], func(ref string) string { return n.record(g.PropertyID, ref) }, changed)
 		}
 	}
 }
@@ -186,7 +197,7 @@ func (d *Database) rename(n names) (changed bool) {
 		if v.Form != nil {
 			for _, f := range v.Form.Fields {
 				if f.Default != nil && related[f.PropertyID] {
-					*f.Default = n.value(*f.Default, &changed)
+					*f.Default = n.value(f.PropertyID, *f.Default, &changed)
 				}
 			}
 		}
@@ -209,9 +220,61 @@ func (d *Database) Follow(rel string, m Moved) bool {
 	if d == nil {
 		return false
 	}
+	m.related = d.RelatedTitles(rel, m)
 	changed := d.rename(m.names())
 	rename(&d.Title, func(title string) string { return m.title(rel, title) }, &changed)
 	return changed
+}
+
+// RelatedTitles are the m.Records that the relations of d, the database that
+// was at rel before the move, may name, by the IDs of the relations.
+func (d *Database) RelatedTitles(rel string, m Moved) map[string]map[string]string {
+	related := map[string]map[string]string{}
+	for _, p := range d.Properties {
+		if p.Type != PropRelation || p.Relation == nil {
+			continue
+		}
+		target := filepath.ToSlash(strings.TrimSpace(p.Relation.TargetDB))
+		if target == "" {
+			target = rel
+		}
+		related[p.ID] = m.Records[target]
+	}
+	return related
+}
+
+// Retitled are the former titles, in lower case, of the records of s that have
+// another one after moves, with the new ones. Documents are all there are now.
+// A title that a record has which stayed is that of this one.
+func (s *Store) Retitled(moves vault.Moves, documents []string) map[string]string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	back := moves.Back()
+	stayed := slices.DeleteFunc(slices.Clone(documents), func(rel string) bool {
+		_, came := back.Path(rel)
+		return came
+	})
+	return s.retitledLocked(moves, stayed)
+}
+
+func (s *Store) retitledLocked(moves vault.Moves, paths []string) map[string]string {
+	if s.db == nil || s.isInlineLocked() {
+		return nil
+	}
+	dir, recursive := s.resolveSourceDirLocked(), s.db.Source.Type == SourceSpace || s.db.Source.Recursive
+	titles := map[string]string{}
+	for _, p := range moves {
+		was, now := vault.Title(p.From), vault.Title(p.To)
+		if !vault.IsMarkdown(p.From) || was == now || !pathInsideSource(p.From, dir, recursive) {
+			continue
+		}
+		if !slices.ContainsFunc(paths, func(rel string) bool {
+			return rel != p.From && strings.EqualFold(vault.Title(rel), was) && pathInsideSource(rel, dir, recursive)
+		}) {
+			titles[strings.ToLower(was)] = now
+		}
+	}
+	return titles
 }
 
 // Follow is Database.Follow for an open database, whose records, undo steps
@@ -222,10 +285,17 @@ func (s *Store) Follow(root string, m Moved) bool {
 	if s.db == nil {
 		return false
 	}
-	m.records = map[string]string{}
-	for _, p := range m.Moves {
-		if was, now := vault.Title(p.From), vault.Title(p.To); vault.IsMarkdown(p.From) && was != now {
-			m.records[strings.ToLower(was)] = now
+	m.related = s.db.RelatedTitles(s.dbRel, m)
+	var paths []string
+	for _, rec := range s.records {
+		if rec != nil {
+			paths = append(paths, rec.Path)
+		}
+	}
+	own := s.retitledLocked(m.Moves, paths)
+	for _, p := range s.db.Properties {
+		if p.Type == PropRelation && (p.Relation == nil || s.isSelfTargetLocked(p.Relation.TargetDB)) {
+			m.related[p.ID] = own
 		}
 	}
 	s.history.follow(m, s.dbRel)
@@ -301,8 +371,9 @@ func (s *Store) renameLocked(n names) bool {
 // FollowLinks is the document source after a move: the links in its front
 // matter, as the values of relations are, name the same documents. So do the
 // paths under the keys of relations, which others write without brackets.
-// Links without a folder name a title and stay.
-func FollowLinks(source string, m Moved, relations map[string]bool) string {
+// Links without a folder name a title. They stay, except for those under the
+// keys of relations to the titles there.
+func FollowLinks(source string, m Moved, relations map[string]map[string]string) string {
 	return ApplyFrontmatter(source, func(fm *FrontmatterDoc) {
 		for i := range fm.entries {
 			e := &fm.entries[i]
@@ -312,10 +383,11 @@ func FollowLinks(source string, m Moved, relations map[string]bool) string {
 			val, lines := cloneFMValue(e.val), slices.Clone(e.rawLines)
 			changed := false
 			link := func(s *string) {
-				if !relations[e.key] && (!strings.HasPrefix(*s, "[[") || !strings.HasSuffix(*s, "]]")) {
+				titles, related := relations[e.key]
+				if !related && (!strings.HasPrefix(*s, "[[") || !strings.HasSuffix(*s, "]]")) {
 					return
 				}
-				if to := m.record(*s); to != *s {
+				if to := m.link(*s, titles); to != *s {
 					for j := range lines {
 						lines[j] = strings.ReplaceAll(lines[j], *s, to)
 					}

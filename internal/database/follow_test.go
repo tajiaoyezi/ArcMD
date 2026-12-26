@@ -1,6 +1,7 @@
 package database
 
 import (
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -435,6 +436,7 @@ func TestFollowLinks(t *testing.T) {
 		{"a path that is no link", "---\nnext: Work/Tasks/a\n---\n# T\n", ""},
 		{"the path of a relation", "---\ntask: Work/Tasks/a # keep\n---\n# T\n", "---\ntask: Job/Plan/a # keep\n---\n# T\n"},
 		{"paths of relations", "---\ntask:\n  - Work/Tasks/a.md\n  - Work/Tasks 2/a\n  - a\n---\n# T\n", "---\ntask:\n  - Job/Plan/a.md\n  - Work/Tasks 2/a\n  - a\n---\n# T\n"},
+		{"the title of a relation", "---\ngoal: [\"[[Old]]\", old, other]\nnext: \"[[Old]]\"\n---\n# T\n", "---\ngoal: [\"[[New]]\", New, other]\nnext: \"[[Old]]\"\n---\n# T\n"},
 		{"another folder", "---\nnext:\n  - \"[[Work/Tasks 2/a]]\"\n---\n# T\n", ""},
 		{"the text", "---\ntitle: T\n---\n# T\n\n[[Work/Tasks/a]]\n", ""},
 		{"no front matter", "# T\n\n- \"[[Work/Tasks/a]]\"\n", ""},
@@ -443,7 +445,7 @@ func TestFollowLinks(t *testing.T) {
 		if want == "" {
 			want = tc.text
 		}
-		if got := FollowLinks(tc.text, tasksToPlan, map[string]bool{"task": true}); got != want {
+		if got := FollowLinks(tc.text, tasksToPlan, map[string]map[string]string{"task": nil, "goal": {"old": "New"}}); got != want {
 			t.Errorf("%s:\n%q\nnot\n%q", tc.name, got, want)
 		}
 	}
@@ -453,5 +455,43 @@ func TestFollowLinks(t *testing.T) {
 	fm, _, _, _ := SplitFrontmatter(text)
 	if v, ok := fm.Get("next"); !ok || !slices.Equal(v.List, []string{`[[Job "x"/a]]`}) || !strings.Contains(text, "other: 1 # keep\n") {
 		t.Errorf("the front matter is %q", text)
+	}
+}
+
+// Of two relations with the same title, only the one to the database with the
+// renamed record follows, also in what undo brings back.
+func TestUndoOfLinksByTitle(t *testing.T) {
+	db := NewDefault("Tasks", SourceConfig{Type: SourceInline})
+	for _, id := range []string{"rows", "files"} {
+		db.Properties = append(db.Properties, Property{ID: id, Key: id, Name: id, Type: PropRelation, Relation: &RelationConfig{TargetDB: id + ".db.md"}})
+	}
+	db.InlineRows = []*Record{{ID: "r", Title: "One", Props: map[string]Value{"rows": ListValue("Reading"), "files": ListValue("Reading", "other")}}}
+	s := NewStore("", "Tasks.db.md", db)
+	if _, err := s.SetCell("r", "files", ListValue("other")); err != nil {
+		t.Fatal(err)
+	}
+	s.Follow("", Moved{Moves: vault.Moves{{From: "files/Reading.md", To: "files/Books.md"}}, Records: map[string]map[string]string{"files.db.md": {"reading": "Books"}}})
+	s.Undo()
+	props := s.Record("r").Props
+	if got := [][]string{props["rows"].List, props["files"].List}; !slices.Equal(got[0], []string{"Reading"}) || !slices.Equal(got[1], []string{"Books", "other"}) {
+		t.Errorf("the row links to %q", got)
+	}
+}
+
+func TestRetitled(t *testing.T) {
+	moves := vault.Moves{{From: "Goals/A.md", To: "Goals/B.md"}, {From: "Goals/sub/C.md", To: "Goals/sub/D.md"}, {From: "Else/E.md", To: "Else/F.md"}, {From: "Goals/G.md", To: "Else/G.md"}}
+	documents := []string{"Goals/B.md", "Goals/sub/D.md", "Goals/sub/a.md", "Else/F.md", "Else/G.md", "Else/c.md"}
+	for name, tc := range map[string]struct {
+		source SourceConfig
+		want   map[string]string
+	}{
+		"folder":            {SourceConfig{Type: SourceFolder}, map[string]string{"a": "B"}},
+		"folder and deeper": {SourceConfig{Type: SourceFolder, Recursive: true}, map[string]string{"c": "D"}},
+		"space":             {SourceConfig{Type: SourceSpace}, map[string]string{"e": "F"}},
+		"rows":              {SourceConfig{Type: SourceInline}, nil},
+	} {
+		if got := NewStore("", "Goals.db.md", NewDefault("Goals", tc.source)).Retitled(moves, documents); !maps.Equal(got, tc.want) {
+			t.Errorf("%s: %q, not %q", name, got, tc.want)
+		}
 	}
 }
