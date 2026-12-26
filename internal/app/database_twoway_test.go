@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/database"
 	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/uitest"
+	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -1130,4 +1132,363 @@ func TestLinksToRowsOfOneTitle(t *testing.T) {
 	}
 	undo(t, a, tt)
 	check("back", "Tasks/a", "Tasks/b", map[string]string{"a": "未命名记录", "b": goalID(2)})
+}
+
+// clickOn clicks the element of the database shown that screen readers call so.
+func clickOn(t *testing.T, tt *ui.Tester, role ui.AccessRole, name string) {
+	t.Helper()
+	e, ok := tt.AccessByRole(role, name)
+	if !ok {
+		t.Fatalf("no %q", name)
+	}
+	tt.ClickAt(ui.Point{X: e.Bounds.X + e.Bounds.W/2, Y: e.Bounds.Y + e.Bounds.H/2})
+}
+
+// A new row takes no links from one whose title differs in case only.
+func TestNewRowNamedLikeAnotherInOtherLetters(t *testing.T) {
+	post := func(t *testing.T, a *App, tt *ui.Tester, title string) {
+		openAt(t, a, tt, "Goals.db.md")
+		clickOn(t, tt, ui.RoleTextField, "快速发布")
+		tt.Frame()
+		tt.Type(title)
+		tt.Key(0, ui.KeyEnter)
+		settle(tt)
+		if !a.flush() {
+			t.Fatalf("not saved: %q", a.notices)
+		}
+	}
+	agent := func(t *testing.T, a *App, _ *ui.Tester, title string) {
+		if _, err := a.ctlDatabaseRecords([]byte(`{"path":"Goals.db.md","op":"add","title":"` + title + `"}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, add := range map[string]func(*testing.T, *App, *ui.Tester, string){"posted": post, "by an agent": agent} {
+		t.Run(name, func(t *testing.T) {
+			a, tt := twoWaySpace(t, func(tasks, goals *database.Database) {
+				goalRows("api", "h")(tasks, goals)
+				goals.Views = []database.ViewConfig{{ID: "feed", Name: "Feed", Type: database.ViewFeed, Primary: true, Feed: &database.FeedViewConfig{}}}
+				goals.ActiveView = "feed"
+			}, map[string]string{
+				"Tasks/a.md": "---\ngoals:\n  - \"[[api]]\"\n---\n\n# A\n",
+				"Tasks/b.md": "---\ngoals:\n  - \"[[Gone]]\"\n---\n\n# B\n",
+			})
+			add(t, a, tt, "API")
+			add(t, a, tt, "gone")
+			if got := linksIn(t, a, "Tasks.db.md", "p_rel"); got["a"] != "api" || got["b"] != "" {
+				t.Errorf("the tasks have the goals %q", got)
+			}
+			if rows := readDatabase(t, a.state.ActiveSpace(), "Goals.db.md").InlineRows; len(rows) != 4 || len(rows[2].Props["p_back"].List) > 0 {
+				t.Errorf("the goals are %v", rows)
+			}
+		})
+	}
+}
+
+// syncCounter counts what a database tells the others.
+type syncCounter struct {
+	*appRelationHost
+	links, titles int
+}
+
+func (c *syncCounter) SyncExternalRelation(root, target, prop string, deltas ...database.RelationDelta) ([]string, error) {
+	c.links++
+	return c.appRelationHost.SyncExternalRelation(root, target, prop, deltas...)
+}
+
+func (c *syncCounter) FollowRows(rel string, refs map[string]string) {
+	c.titles++
+	c.appRelationHost.FollowRows(rel, refs)
+}
+
+// Several records that are deleted at once tell the other database once, which
+// may have to read all its records for that. The links to a row that stays
+// lead to it still.
+func TestDeletingRecordsOfATwoWayRelationAtOnce(t *testing.T) {
+	for _, rows := range []bool{false, true} {
+		t.Run(map[bool]string{false: "files", true: "rows"}[rows], func(t *testing.T) {
+			more := map[string]string{
+				"Goals/g.md": "---\nback:\n  - \"[[Tasks/a]]\"\n  - \"[[Tasks/c]]\"\n---\n\n# G\n",
+				"Goals/h.md": "---\nback:\n  - \"[[Tasks/b]]\"\n---\n\n# H\n",
+				"Tasks/b.md": "---\ngoals:\n  - \"[[Goals/h]]\"\n---\n\n# B\n",
+				"Tasks/c.md": "---\ngoals:\n  - \"[[Goals/g]]\"\n---\n\n# C\n",
+			}
+			left, stays := "Tasks/c", "C"
+			a, tt := twoWaySpace(t, func(tasks, _ *database.Database) {
+				if !rows {
+					return
+				}
+				left, stays = "y", "y"
+				tasks.Source.Type = database.SourceInline
+				tasks.InlineRows = nil
+				for i, title := range []string{"x", "x", "y"} {
+					goal := database.ListValue([]string{"Goals/g", "Goals/h", "Goals/g"}[i])
+					tasks.InlineRows = append(tasks.InlineRows, &database.Record{ID: goalID(i + 1), Title: title, Props: map[string]database.Value{"p_rel": goal}})
+				}
+				more["Goals/g.md"] = "---\nback:\n  - \"[[x]]\"\n  - \"[[y]]\"\n---\n\n# G\n"
+				more["Goals/h.md"] = "---\nback:\n  - \"[[" + goalID(2) + "]]\"\n---\n\n# H\n"
+			}, more)
+			a.trashFile = os.Remove
+			openAt(t, a, tt, "Tasks.db.md")
+			st := a.doc.dbView.Store
+			count := &syncCounter{appRelationHost: &appRelationHost{app: a, sp: a.state.ActiveSpace(), src: st}}
+			st.SetRelationSyncer(count)
+			clickOn(t, tt, ui.RoleCheckBox, "全选")
+			settle(tt)
+			clickOn(t, tt, ui.RoleCheckBox, stays)
+			settle(tt)
+			clickOn(t, tt, ui.RoleButton, "移到废纸篓")
+			settle(tt)
+			if !a.flush() {
+				t.Fatalf("not saved: %q", a.notices)
+			}
+			if n := len(st.Records()); n != 1 {
+				t.Fatalf("%d records are left", n)
+			}
+			if count.links != 1 || count.titles > 1 {
+				t.Errorf("told %d times of links and %d times of titles", count.links, count.titles)
+			}
+			if got := linksIn(t, a, "Goals.db.md", "p_back"); got["g"] != left || got["h"] != "" {
+				t.Errorf("the goals have the tasks %q", got)
+			}
+			if !rows {
+				return
+			}
+			undo(t, a, tt)
+			undo(t, a, tt)
+			if got := linksIn(t, a, "Goals.db.md", "p_back"); got["g"] != "y x" || got["h"] != goalID(2) {
+				t.Errorf("undone: the goals have the tasks %q", got)
+			}
+		})
+	}
+}
+
+// Records that are back together, or could not be deleted together, are linked
+// to again in one step.
+func TestRestoringRecordsOfATwoWayRelationAtOnce(t *testing.T) {
+	both := map[string]string{
+		"Goals/g.md": "---\nback:\n  - \"[[Tasks/a]]\"\n  - \"[[Tasks/b]]\"\n---\n\n# G\n",
+		"Tasks/b.md": "---\ngoals:\n  - \"[[Goals/g]]\"\n---\n\n# B\n",
+	}
+	open := func(t *testing.T) (*App, *ui.Tester, *database.History) {
+		a, tt := twoWaySpace(t, nil, both)
+		openAt(t, a, tt, "Tasks.db.md")
+		tasks := a.doc
+		a.openSplit(a.state.ActiveSpace(), "Goals.db.md", false, false)
+		settle(tt)
+		goals := a.doc.dbView.Store.History()
+		a.activateDocument(tasks)
+		settle(tt)
+		return a, tt, goals
+	}
+	check := func(t *testing.T, a *App, tt *ui.Tester, goals *database.History, steps int, back string) {
+		t.Helper()
+		settle(tt)
+		if !a.flush() {
+			t.Fatalf("not saved: %q", a.notices)
+		}
+		if got := linksIn(t, a, "Goals.db.md", "p_back"); got["g"] != back || goals.Len() != steps {
+			t.Errorf("the goal has the tasks %q after %d steps", got["g"], goals.Len())
+		}
+	}
+	t.Run("restored", func(t *testing.T) {
+		a, tt, goals := open(t)
+		a.trashFile = os.Remove
+		a.trashGroup([]string{"Tasks/a.md", "Tasks/b.md"})
+		restore := a.undos[len(a.undos)-1].OnAction
+		settle(tt)
+		writeSpaceFiles(t, a.state.ActiveSpace(), map[string]string{"Tasks/a.md": "# A\n", "Tasks/b.md": "# B\n"})
+		restore()
+		check(t, a, tt, goals, 1, "Tasks/a Tasks/b Tasks/a 2 Tasks/b 2")
+	})
+	t.Run("restored in the table", func(t *testing.T) {
+		a, tt, goals := open(t)
+		a.trashFile = os.Remove
+		clickOn(t, tt, ui.RoleCheckBox, "全选")
+		settle(tt)
+		clickOn(t, tt, ui.RoleButton, "移到废纸篓")
+		check(t, a, tt, goals, 1, "")
+		undoMove(t, tt)
+		check(t, a, tt, goals, 2, "Tasks/a Tasks/b")
+	})
+	t.Run("could not be deleted", func(t *testing.T) {
+		a, tt, goals := open(t)
+		a.trashFile = func(string) error { return errors.New("no trash") }
+		clickOn(t, tt, ui.RoleCheckBox, "全选")
+		settle(tt)
+		clickOn(t, tt, ui.RoleButton, "移到废纸篓")
+		check(t, a, tt, goals, 2, "Tasks/a Tasks/b")
+	})
+}
+
+// When the file of the database on the other side, which is not open, cannot be
+// written, the user is told, ArcMD does not quit without the link back, and it
+// is written once that works, by saving or by the next change.
+func TestOtherSideOfARelationThatCannotBeWritten(t *testing.T) {
+	const notSaved = "保存 Goals 失败"
+	start := func(t *testing.T) (a *App, tt *ui.Tester, writable func()) {
+		a, tt = twoWaySpace(t, goalRows("g", "h"), map[string]string{"Tasks/a.md": "---\ngoals:\n  - \"[[g]]\"\n---\n\n# A\n"})
+		openAt(t, a, tt, "Tasks.db.md")
+		return a, tt, unwritable(t, filepath.Join(a.state.ActiveSpace().Root, "Goals.db.md"))
+	}
+	// link returns what the user is told.
+	link := func(t *testing.T, a *App, tt *ui.Tester, record string, refs ...string) []string {
+		t.Helper()
+		settle(tt)
+		paths, err := a.doc.dbView.Store.SetCell(record, "p_rel", database.ListValue(refs...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.databaseOptionsFor(a.doc).OnChanged(paths)
+		told := slices.Clone(a.notices)
+		settle(tt)
+		return told
+	}
+	check := func(t *testing.T, a *App, g, h string) {
+		t.Helper()
+		if got := linksIn(t, a, "Goals.db.md", "p_back"); got["g"] != g || got["h"] != h {
+			t.Errorf("the goals have the tasks %q", got)
+		}
+	}
+	t.Run("saved later", func(t *testing.T) {
+		a, tt, writable := start(t)
+		if told := link(t, a, tt, "Tasks/b.md", "h"); len(told) != 1 || !strings.Contains(told[0], notSaved) {
+			t.Errorf("told %q", told)
+		}
+		if a.closeMain(nil, "linux") {
+			t.Error("ArcMD quits without the link back")
+		}
+		a.unsaved = unsavedPrompt{}
+		writable()
+		if !a.flush() {
+			t.Fatalf("not saved: %q", a.notices)
+		}
+		check(t, a, "Tasks/a", "Tasks/b")
+	})
+	t.Run("changed again", func(t *testing.T) {
+		a, tt, writable := start(t)
+		link(t, a, tt, "Tasks/b.md", "h")
+		writable()
+		if told := link(t, a, tt, "Tasks/a.md", "h"); len(told) > 0 {
+			t.Errorf("told %q", told)
+		}
+		check(t, a, "", "Tasks/b Tasks/a")
+	})
+	t.Run("changed by another program", func(t *testing.T) {
+		a, tt, writable := start(t)
+		link(t, a, tt, "Tasks/b.md", "h")
+		writable()
+		root := a.state.ActiveSpace().Root
+		text, err := vault.Read(root, "Goals.db.md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		theirs := strings.ReplaceAll(text, `"h"`, `"theirs"`)
+		if theirs == text {
+			t.Fatal("nothing changed")
+		}
+		writeSpaceFiles(t, a.state.ActiveSpace(), map[string]string{"Goals.db.md": theirs})
+		if a.flush() {
+			t.Error("saved over what another program wrote")
+		}
+		if now, _ := vault.Read(root, "Goals.db.md"); now != theirs {
+			t.Errorf("the file is\n%s", now)
+		}
+	})
+	t.Run("cannot be read", func(t *testing.T) {
+		a, tt := twoWaySpace(t, goalRows("g", "h"), nil)
+		openAt(t, a, tt, "Tasks.db.md")
+		writeSpaceFiles(t, a.state.ActiveSpace(), map[string]string{"Goals.db.md": "---\narcmd: database\n---\n\n```arcmd-db\n{\n```\n"})
+		if told := link(t, a, tt, "Tasks/b.md", "h"); len(told) != 1 || !strings.Contains(told[0], notSaved) {
+			t.Errorf("told %q", told)
+		}
+	})
+}
+
+// A link to a row whose title has signs that end the name in a link leads to
+// the row still when the record is read again, and follows the title.
+func TestLinksToRowsWithSignsInTheTitle(t *testing.T) {
+	for _, title := range []string{"Sprint #1", "C#", "#1", "now | later"} {
+		t.Run(title, func(t *testing.T) {
+			a, tt := twoWaySpace(t, goalRows("g", title), map[string]string{"Tasks/a.md": "---\ngoals:\n  - \"[[g]]\"\n---\n\n# A\n"})
+			openAt(t, a, tt, "Tasks.db.md")
+			relate(t, a, tt, "Tasks/b.md", "p_rel", title)
+			check := func(when, a1, b string) {
+				t.Helper()
+				if got := linksIn(t, a, "Tasks.db.md", "p_rel"); got["a"] != a1 || got["b"] != b {
+					t.Errorf("%s: the tasks have the goals %q", when, got)
+				}
+			}
+			check("linked", "g", title)
+			openAt(t, a, tt, "Goals.db.md")
+			retitle(t, a, tt, goalID(2), "plain")
+			check("renamed", "g", "plain")
+			undo(t, a, tt)
+			check("undone", "g", title)
+			retitle(t, a, tt, goalID(1), title+"!")
+			check("the other one renamed", title+"!", title)
+			if got := linksIn(t, a, "Goals.db.md", "p_back"); got[strings.ToLower(title)] != "Tasks/b" || got[strings.ToLower(title)+"!"] != "Tasks/a" {
+				t.Errorf("the goals have the tasks %q", got)
+			}
+		})
+	}
+}
+
+// Undo brings a link back to a task that may have one goal only since then. The
+// goal it had meanwhile loses it, on both sides, and has it again after redo.
+func TestUndoOfALinkToWhatHasRoomForOneNow(t *testing.T) {
+	for _, rows := range []bool{false, true} {
+		t.Run(map[bool]string{false: "files", true: "rows"}[rows], func(t *testing.T) {
+			first, second := "Goals/g", "Goals/h"
+			var change func(tasks, goals *database.Database)
+			more := map[string]string{}
+			ids := [2]string{"Goals/g.md", "Goals/h.md"}
+			if rows {
+				first, second, ids = "g", "h", [2]string{goalID(1), goalID(2)}
+				change = goalRows("g", "h")
+				more["Tasks/a.md"] = "---\ngoals:\n  - \"[[g]]\"\n---\n\n# A\n"
+			}
+			a, tt := twoWaySpace(t, change, more)
+			openAt(t, a, tt, "Tasks.db.md")
+			tasks := a.doc
+			a.openSplit(a.state.ActiveSpace(), "Goals.db.md", false, false)
+			settle(tt)
+			goals := a.doc
+			check := func(when, task, g, h string) {
+				t.Helper()
+				got, back := linksIn(t, a, "Tasks.db.md", "p_rel")["a"], linksIn(t, a, "Goals.db.md", "p_back")
+				if got != task || back["g"] != g || back["h"] != h {
+					t.Errorf("%s: the task has the goal %q, the goals have %q", when, got, back)
+				}
+			}
+			relate(t, a, tt, ids[1], "p_back", "Tasks/a")
+			relate(t, a, tt, ids[1], "p_back")
+			check("before", first, "Tasks/a", "")
+
+			a.activateDocument(tasks)
+			settle(tt)
+			clickOn(t, tt, ui.RoleButton, "属性")
+			settle(tt)
+			clickOn(t, tt, ui.RoleButton, "配置属性: Goals")
+			settle(tt)
+			clickOn(t, tt, ui.RoleSwitch, "限制为单条关联")
+			settle(tt)
+			if prop, _ := tasks.dbView.Store.Database().PropertyByID("p_rel"); !prop.Relation.LimitOne {
+				t.Fatal("the task still has room for more")
+			}
+
+			a.activateDocument(goals)
+			settle(tt)
+			undo(t, a, tt)
+			check("undone", second, "", "Tasks/a")
+			redo(t, a, tt)
+			check("done again", first, "Tasks/a", "")
+			undo(t, a, tt)
+			check("undone again", second, "", "Tasks/a")
+			undo(t, a, tt)
+			redo(t, a, tt)
+			check("the first step done again", second, "", "Tasks/a")
+			redo(t, a, tt)
+			check("both done again", first, "Tasks/a", "")
+		})
+	}
 }

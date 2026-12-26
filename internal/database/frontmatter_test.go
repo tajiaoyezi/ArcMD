@@ -261,3 +261,26 @@ func TestCollectRecordTagsIgnoresCodeBlocksAndInlineCode(t *testing.T) {
 		t.Fatalf("Tags = %q, want [Core 性能优化]", rec.Tags)
 	}
 }
+
+// Links to records whose name has a sign that ends it in a link are read as
+// they were written. Those that the user wrote with a heading or another text
+// lead to the record as before.
+func TestRelationsToNamesWithSigns(t *testing.T) {
+	schema := []Property{{ID: "one", Key: "one", Type: PropRelation, Relation: &RelationConfig{TargetDB: "Goals.db.md", LimitOne: true}}, {ID: "all", Key: "all", Type: PropRelation, Relation: &RelationConfig{TargetDB: "Goals.db.md"}}}
+	for _, name := range []string{"plain", "Sprint #1", "#1", "C#", "Goals/C#", "now | later", `a "b" #c`, "x: #y"} {
+		fm := &FrontmatterDoc{}
+		WritePropsToFrontmatter(schema, fm, map[string]Value{"one": ListValue(name), "all": ListValue(name, "other")})
+		text := "---\n" + fm.Format() + "\n---\n\n# T\n"
+		props := ExtractRecordFromMarkdown(schema, "T.md", text, time.Time{}, time.Time{}).Props
+		if one, all := props["one"].List, props["all"].List; !slices.Equal(one, []string{name}) || !slices.Equal(all, []string{name, "other"}) {
+			t.Errorf("%q is read as %q and %q from\n%s", name, one, all, text)
+		}
+		if name == "plain" && !strings.Contains(text, "[[plain]]") {
+			t.Errorf("no link in\n%s", text)
+		}
+	}
+	byHand := "---\nall:\n  - \"[[g|the goal]]\"\n  - \"[[Goals/h#Plan]]\"\n---\n"
+	if got := ExtractRecordFromMarkdown(schema, "T.md", byHand, time.Time{}, time.Time{}).Props["all"].List; !slices.Equal(got, []string{"g", "Goals/h"}) {
+		t.Errorf("the links lead to %q", got)
+	}
+}

@@ -446,6 +446,7 @@ type App struct {
 	dbPeek             dbPeekState
 	pageDBCache        map[string]*pageDBEntry
 	embedDBs           map[string]*embedDBEntry
+	restored           map[*space.Space][]string // the paths that linkRestored gets at the end of restoreTogether
 	dbViewListCache    map[string]*sidebarDBMeta
 	webClipModal       webClipModalState
 	webClipMu          sync.Mutex

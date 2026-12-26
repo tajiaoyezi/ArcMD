@@ -64,9 +64,19 @@ func (m Moved) record(ref string) string { return m.link(ref, nil) }
 // link is record where titles are those of the Records of the database that ref
 // is a record of.
 func (m Moved) link(ref string, titles map[string]string) string {
-	inner, link := ref, false
+	name, rest, link := m.linked(ref, titles)
+	if link {
+		return "[[" + name + rest + "]]"
+	}
+	return name
+}
+
+// linked has the parts of link: the name of the record, what a link has after
+// that, and whether ref is a link.
+func (m Moved) linked(ref string, titles map[string]string) (name, rest string, link bool) {
+	name = ref
 	if strings.LastIndex(ref, "[[") == 0 && strings.HasSuffix(ref, "]]") {
-		inner, link = ref[2:len(ref)-2], true
+		name, link = ref[2:len(ref)-2], true
 	}
 	titled := func(title string) (string, bool) {
 		title = strings.TrimSpace(title)
@@ -76,19 +86,15 @@ func (m Moved) link(ref string, titles map[string]string) string {
 		}
 		return to, ok
 	}
-	rest := ""
-	if to, ok := titled(inner); ok { // it may have any of the characters below
-		if link {
-			return "[[" + to + "]]"
-		}
-		return to
+	if to, ok := titled(name); ok { // it may have any of the characters below
+		return to, "", link
 	}
 	if link {
-		if i := strings.IndexAny(inner, "#|"); i >= 0 {
-			inner, rest = inner[:i], inner[i:]
+		if i := strings.IndexAny(name, "#|"); i >= 0 {
+			name, rest = name[:i], name[i:]
 		}
 	}
-	clean := filepath.ToSlash(strings.TrimSpace(inner))
+	clean := filepath.ToSlash(strings.TrimSpace(name))
 	to, ok := "", false
 	switch {
 	case !strings.Contains(clean, "/"):
@@ -99,13 +105,10 @@ func (m Moved) link(ref string, titles map[string]string) string {
 		to, ok = m.Moves.Path(clean + ".md")
 		to = strings.TrimSuffix(to, ".md")
 	}
-	if !ok {
-		return ref
+	if ok {
+		name = to
 	}
-	if link {
-		return "[[" + to + rest + "]]"
-	}
-	return to
+	return name, rest, link
 }
 
 // names give what a database knows by name other names: databases, files and
@@ -403,6 +406,9 @@ func FollowLinks(source string, m Moved, relations map[string]map[string]string)
 					return
 				}
 				if to := m.link(*s, titles); to != *s {
+					if name, _, _ := m.linked(*s, titles); related && !fitsLink(name) {
+						to = name
+					}
 					for j := range lines {
 						lines[j] = strings.ReplaceAll(lines[j], *s, to)
 					}
@@ -556,6 +562,25 @@ func movedRefs(was, now []rowTitle) map[string]string {
 	}
 	if !moved {
 		return nil
+	}
+	return refs
+}
+
+// joinRefs is what leads to rows after several changes of their titles, each of
+// which is what movedRefs says.
+func joinRefs(changes []map[string]string) map[string]string {
+	if len(changes) == 0 {
+		return nil
+	}
+	refs := changes[0]
+	for _, next := range changes[1:] {
+		joined := make(map[string]string, len(refs)+len(next))
+		for _, known := range []map[string]string{refs, next} {
+			for ref := range known {
+				joined[ref] = Moved{}.link(Moved{}.link(ref, refs), next)
+			}
+		}
+		refs = joined
 	}
 	return refs
 }

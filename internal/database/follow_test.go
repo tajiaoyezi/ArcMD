@@ -449,6 +449,16 @@ func TestFollowLinks(t *testing.T) {
 			t.Errorf("%s:\n%q\nnot\n%q", tc.name, got, want)
 		}
 	}
+	// A title that a link would end early is no link, neither before nor after.
+	for _, tc := range []struct{ from, to, text, want string }{
+		{"old", "C#", "goal: [\"[[Old]]\", other]\nnext: \"[[Old]]\"", "goal: [\"C#\", other]\nnext: \"[[Old]]\""},
+		{"c#", "New", "goal:\n  - \"C#\"\n  - \"[[C|C]]\"\nnext: \"C#\"", "goal:\n  - \"New\"\n  - \"[[C|C]]\"\nnext: \"C#\""},
+	} {
+		text := FollowLinks("---\n"+tc.text+"\n---\n# T\n", Moved{}, map[string]map[string]string{"goal": {tc.from: tc.to}})
+		if want := "---\n" + tc.want + "\n---\n# T\n"; text != want {
+			t.Errorf("%s is %s now:\n%q\nnot\n%q", tc.from, tc.to, text, want)
+		}
+	}
 	// Links that can't stand in the entry as it is written are written anew.
 	odd := Moved{Moves: vault.Moves{{From: "Work/Tasks", To: `Job "x"`}}}
 	text := FollowLinks("---\nother: 1 # keep\nnext:\n  - \"[[Work/Tasks/a]]\"\n---\n# T\n", odd, nil)

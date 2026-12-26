@@ -384,8 +384,10 @@ func (h *appRelationHost) SyncExternalRelation(spaceRoot, targetDB, syncedPropID
 	}
 	extStore = nil
 	var affected []string
+	was, linked := "", false
 	_, err := vault.Rewrite(spaceRoot, targetRel, func(text string) (string, error) {
 		var err error
+		was = text
 		if extStore, err = database.OpenText(spaceRoot, targetRel, text, h.app.liveDocsForSpace(h.sp)); err != nil {
 			return "", err
 		}
@@ -394,6 +396,7 @@ func (h *appRelationHost) SyncExternalRelation(spaceRoot, targetDB, syncedPropID
 		if affected, err = extStore.ApplySymmetricRelationDelta(syncedPropID, deltas...); err != nil || extStore.Revision() == before {
 			return text, err
 		}
+		linked = true
 		if encoded, err := extStore.EncodeMarkdown(time.Now()); err == nil && !h.sp.IsExternal() {
 			return encoded, nil
 		}
@@ -401,6 +404,14 @@ func (h *appRelationHost) SyncExternalRelation(spaceRoot, targetDB, syncedPropID
 	})
 	if len(affected) > 0 {
 		h.app.flushDatabaseEditsToDocs(h.sp, nil, extStore, affected)
+	}
+	switch {
+	case err == nil || errors.Is(err, fs.ErrNotExist):
+	case linked && h.app.residentDocument(h.sp.ID, targetRel) == nil:
+		h.app.keepUnwritten(h.sp, targetRel, extStore, was, err)
+		err = nil
+	case extStore == nil && !fill: // whoever fills a column tells about it
+		h.app.notify("保存 %s 失败。%v", vault.Title(targetRel), err)
 	}
 	if extStore != nil {
 		h.app.refreshOpenDatabasesExcept(h.sp.ID, h.src)
@@ -487,22 +498,42 @@ func (a *App) flushDatabaseEditsToDocs(sp *space.Space, dbDoc *document, store *
 }
 
 // linkBack has the records on the other side of two-way relations link to those
-// at rel again, a file or a folder, which are back or could not be deleted.
-func (a *App) linkBack(sp *space.Space, dbDoc *document, store *database.Store, rel string) {
+// at rels again, files or folders, which are back or could not be deleted.
+func (a *App) linkBack(sp *space.Space, dbDoc *document, store *database.Store, rels ...string) {
 	_, _ = store.Refresh(a.liveDocsForSpace(sp))
+	var back []string
 	for _, rec := range store.Records() {
-		if rec.Path != "" && within(rec.Path, rel) {
-			store.LinkBack(rec.ID)
+		if rec.Path != "" && slices.ContainsFunc(rels, func(rel string) bool { return within(rec.Path, rel) }) {
+			back = append(back, rec.ID)
 		}
 	}
+	store.LinkBack(back...)
 	if len(store.Unwritten()) > 0 {
 		a.flushDatabaseEditsToDocs(sp, dbDoc, store, nil)
 	}
 }
 
-// linkRestored is linkBack in all databases of sp that have records at rel.
-func (a *App) linkRestored(sp *space.Space, rel string) {
-	if sp.IsExternal() || vault.IsDocument(rel) && !strings.HasSuffix(rel, ".md") {
+// restoreTogether has restore bring back what was deleted together. Databases
+// read their records again for linkRestored, which is slow for one item at a
+// time.
+func (a *App) restoreTogether(restore func()) {
+	a.restored = map[*space.Space][]string{}
+	restore()
+	restored := a.restored
+	a.restored = nil
+	for sp, rels := range restored {
+		a.linkRestored(sp, rels...)
+	}
+}
+
+// linkRestored is linkBack in all databases of sp that have records at rels.
+func (a *App) linkRestored(sp *space.Space, rels ...string) {
+	rels = slices.DeleteFunc(rels, func(rel string) bool { return vault.IsDocument(rel) && !strings.HasSuffix(rel, ".md") })
+	if sp.IsExternal() || len(rels) == 0 {
+		return
+	}
+	if a.restored != nil {
+		a.restored[sp] = append(a.restored[sp], rels...)
 		return
 	}
 	infos, _ := database.ListSpaceDatabases(sp.Root)
@@ -518,7 +549,7 @@ func (a *App) linkRestored(sp *space.Space, rel string) {
 			}
 			a.attachRelationHost(sp, store)
 		}
-		a.linkBack(sp, doc, store, rel)
+		a.linkBack(sp, doc, store, rels...)
 	}
 }
 
@@ -623,10 +654,11 @@ func (a *App) flushCachedDatabaseMarkdown(sp *space.Space, store *database.Store
 	}
 }
 
-// keepUnwritten has the database rel of sp, which only pages show, stay open
-// as a document with the changes in store, because its file could not be
-// written. Text is what the file held. So the changes are treated as those of
-// any document: ArcMD does not quit without them, and saves them once it can.
+// keepUnwritten has the database rel of sp, which only pages show or which is
+// on the other side of a relation, stay open as a document with the changes in
+// store, because its file could not be written. Text is what the file held. So
+// the changes are treated as those of any document: ArcMD does not quit without
+// them, and saves them once it can.
 func (a *App) keepUnwritten(sp *space.Space, rel string, store *database.Store, text string, err error) {
 	d := a.openDoc(sp, rel, text, false)
 	if d.loadErr != nil {
@@ -904,17 +936,19 @@ func (a *App) restoreDatabaseTrashedItems(sp *space.Space, dbDoc *document, item
 		return
 	}
 	restored := 0
-	for _, it := range items {
-		rel, err := a.restoreTrashItem(sp, it)
-		if rel == "" {
-			a.notify("恢复「%s」失败。%v", it.Name(), err)
-			continue
+	a.restoreTogether(func() {
+		for _, it := range items {
+			rel, err := a.restoreTrashItem(sp, it)
+			if rel == "" {
+				a.notify("恢复「%s」失败。%v", it.Name(), err)
+				continue
+			}
+			if err != nil {
+				a.notify("「%s」正文已恢复，但评论恢复失败（可重新恢复或运行「重试恢复评论」）：%v", it.Name(), err)
+			}
+			restored++
 		}
-		if err != nil {
-			a.notify("「%s」正文已恢复，但评论恢复失败（可重新恢复或运行「重试恢复评论」）：%v", it.Name(), err)
-		}
-		restored++
-	}
+	})
 	if restored == 0 {
 		return
 	}
@@ -1013,7 +1047,7 @@ func (a *App) databaseOptionsForStore(sp *space.Space, store *database.Store, db
 			a.flushDatabaseEditsToDocs(sp, dbDoc, store, nil) // the records that linked to them
 			anyDeleted := false
 			var keptItems []trashbin.Item
-			var trashedPaths []string
+			var trashedPaths, stayed []string
 			for _, rel := range backingPaths {
 				if kept, ok, deleted := a.trashDatabaseBackingPath(sp, rel); deleted {
 					anyDeleted = true
@@ -1022,8 +1056,11 @@ func (a *App) databaseOptionsForStore(sp *space.Space, store *database.Store, db
 						trashedPaths = append(trashedPaths, rel)
 					}
 				} else {
-					defer a.linkBack(sp, dbDoc, store, rel)
+					stayed = append(stayed, rel)
 				}
+			}
+			if len(stayed) > 0 {
+				defer a.linkBack(sp, dbDoc, store, stayed...)
 			}
 			if a.dbPeek.open && a.dbPeek.dbDoc == dbDoc && dbDoc != nil {
 				if store.Record(a.dbPeek.recordID) == nil {
