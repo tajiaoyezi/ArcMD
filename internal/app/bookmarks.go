@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"slices"
@@ -289,7 +290,7 @@ func (a *App) stepBookmark(dir int) {
 	}
 	marks := a.marksOf(d)
 	if len(marks) == 0 {
-		a.notify("这篇文档还没有书签。按 %s 标记当前段落。", a.firstKey("bookmark"))
+		a.notify("这篇文档还没有书签。按 %s 标记当前段落。", a.bookmarkKey())
 		return
 	}
 	blocks := slices.Collect(editor.BookmarkBlocks(d.ed.Doc.Blocks))
@@ -303,13 +304,15 @@ func (a *App) stepBookmark(dir int) {
 	}
 }
 
-// firstKey is the first key of the command, or its name in the command
-// bar when it has none.
+// firstKey is the first key of the command, "" when it has none.
 func (a *App) firstKey(id string) string {
-	if k := a.keyLabel(id); k != "" {
-		return strings.Split(k, " / ")[0]
-	}
-	return i18n.T("命令栏「添加书签」")
+	return strings.Split(a.keyLabel(id), " / ")[0]
+}
+
+// bookmarkKey is how to add a bookmark: the first key, or the name in the
+// command bar when it has none.
+func (a *App) bookmarkKey() string {
+	return cmp.Or(a.firstKey("bookmark"), i18n.T("命令栏「添加书签」"))
 }
 
 // reservedKeys are the app-level shortcut keys that the page must leave to the

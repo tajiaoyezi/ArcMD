@@ -237,6 +237,9 @@ func TestRevealShortcutSpaceHomeLibraryAndModals(t *testing.T) {
 	if !tt.HasText(i18n.RevealDocumentInFileManager()) || !tt.HasText(a.firstKey("reveal")) {
 		t.Fatalf("更多 menu missing reveal label %q or shortcut %q; texts=%q", i18n.RevealDocumentInFileManager(), a.firstKey("reveal"), tt.Texts())
 	}
+	if a.keyLabel("comments") == "" && tt.HasText("命令栏「添加书签」") {
+		t.Fatalf("更多 menu gives the comments the key of the bookmarks: %q", tt.Texts())
+	}
 	if err := tt.Click(i18n.RevealDocumentInFileManager()); err != nil {
 		t.Fatalf("click reveal in 更多 menu: %v", err)
 	}
