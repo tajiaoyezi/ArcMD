@@ -189,7 +189,7 @@ func (e *Editor) canConvertInline(l document.Leaf, raw string, start, end int, l
 	}
 	line := before[strings.LastIndexByte(before, '\n')+1:]
 	a, z := document.Len(before), document.Len(raw[:end])
-	if inURLToken(line) || e.inOpenHTMLTag(l.Start+a, l.Start) || inUnclosedInlineCode(l, l.Start+a) ||
+	if inURLToken(line) || e.inOpenHTMLTag(l.Start+a, l.Start) || e.inUnclosedInlineCode(l, l.Start+a) ||
 		e.inImageDestination(l.Start+a, l.Start+z) {
 		return false
 	}
@@ -224,7 +224,7 @@ func (e *Editor) tryFillInline(l document.Leaf, target ui.TextInputRange, text s
 	if mark == "" || text[0] == open[0] || text[len(text)-1] == close[0] {
 		return false
 	}
-	if e.escapes.contains(l.Block.ID, a-len(open), a) || e.escapes.contains(l.Block.ID, z, z+len(close)) {
+	if hasEscape(l.Block, a-len(open), a) || hasEscape(l.Block, z, z+len(close)) {
 		return false
 	}
 	// Inserting a space between the stars at the start of a paragraph

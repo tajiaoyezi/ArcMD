@@ -11,6 +11,17 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+var dismissCanceledIME = DismissNativeIME
+
+// Only editor-initiated cancellation needs to notify the input method.
+// Clear our marked range first: AppKit can call back synchronously.
+func (e *Editor) cancelPreedit() {
+	e.cancelComposition()
+	if e.focused {
+		dismissCanceledIME()
+	}
+}
+
 func (e *Editor) handleZoomInput(ev canvasinput.Event) bool {
 	if e.onZoom == nil || e.printing || e.HasZoomModal() {
 		return false
@@ -252,6 +263,9 @@ func (e *Editor) input(ev canvasinput.Event, read func() string, write func(stri
 			ev.Mods &^= ui.Shift
 		}
 		e.startTextSelection(ev, at)
+		if ev.Mods == 0 && ev.Clicks < 2 {
+			e.clickEscape(at, ev.X, ev.Y)
+		}
 		if ev.Clicks == 2 {
 			if r := e.rowAt(at); r != nil && isPDFEmbed(r.leaf.Block) && !r.pdfBrowsing && r.pdfError == nil {
 				e.openPDFModal(r.leaf.Block.ID)
@@ -848,8 +862,8 @@ handleTableCellPassedThrough:
 		return true
 	}
 	if _, composing := e.MarkedRange(); composing {
-		if key == ui.KeyEscape {
-			e.cancelComposition()
+		if key == ui.KeyEscape || (mods == ui.Cmd && key == ui.KeyZ && !e.ReadOnly) {
+			e.cancelPreedit()
 			return true
 		}
 		return false
@@ -957,6 +971,9 @@ handleTableCellPassedThrough:
 			direction = 1
 		}
 		selection := e.Selection().Range
+		if mods == 0 && e.stepEscape(direction) {
+			return true
+		}
 		if mods == 0 && direction > 0 && e.exitFilledInline() {
 			return true
 		}
@@ -982,6 +999,10 @@ handleTableCellPassedThrough:
 		}
 		switch {
 		case !shift && selection.Start != selection.End:
+			// Do not glide from the previous cell when collapsing a Tab selection.
+			if mods == 0 && selection == e.cellTabSelection {
+				e.motion.caret = caretGlide{}
+			}
 			position = selection.Start
 			if direction > 0 {
 				position = selection.End
@@ -1073,7 +1094,31 @@ handleTableCellPassedThrough:
 			e.compileTypedImage(p.end + 1)
 		}
 		e.refused = e.refused || e.ReadOnly
+		if e.insideEscape() {
+			l := e.LeafAt(e.Caret)
+			pos := document.ByteOffset(l.Block.Text(), e.Caret-l.Start)
+			br := "\n"
+			if shift || l.Block.Kind == "cell" {
+				br = "\u2028"
+			}
+			e.Engine.Edit(func() {
+				removeEscape(l.Block, pos)
+				e.Engine.ReplaceLiteral(e.Caret, e.Caret, `\`+br)
+			})
+			e.sync()
+			e.reveal, e.vertical = true, false
+			return true
+		}
 		if !shift && mods == 0 && !e.ReadOnly {
+			if e.canRetryEscape() {
+				l := e.LeafAt(e.Caret)
+				e.retryEscape(l, true)
+				if l.Block.Kind == "cell" {
+					e.cellEnter()
+				}
+				e.reveal, e.vertical = true, false
+				return true
+			}
 			if e.consumeMathFenceEnter() || e.exitInlineMath() || e.cellEnter() {
 				e.vertical = false
 				return true
@@ -1084,22 +1129,16 @@ handleTableCellPassedThrough:
 		e.reveal, e.vertical = true, false
 		return true
 	case ui.KeyTab:
-		if e.ReadOnly && len(e.laidSlots) > 0 && mods&^ui.Shift == 0 {
+		if mods & ^ui.Shift != 0 || e.ReadOnly && len(e.laidSlots) > 0 {
 			return false
 		}
-		if !shift && mods == 0 && e.Anchor == e.Caret && !e.ReadOnly {
+		if !shift && e.Anchor == e.Caret && !e.ReadOnly {
 			if e.exitInlineMath() || e.exitFilledInline() || e.tabOutPair() || e.exitDisplayMath() || e.tabFromMermaidPreview() {
 				e.vertical = false
 				return true
 			}
 		}
-		if e.cellTab(shift) {
-			return true
-		}
-		if mods&ui.Ctrl != 0 || mods&ui.Alt != 0 {
-			return false
-		}
-		if mods & ^ui.Shift == 0 && e.columnTab(shift) {
+		if e.cellTab(shift) || e.columnTab(shift) {
 			return true
 		}
 		if e.ReadOnly {
@@ -1131,6 +1170,17 @@ func (e *Editor) delete(direction int, word, line bool) {
 		return
 	}
 	e.sourcePreview = sourcePreview{}
+	if !word && !line && e.escapeAt(e.Caret) {
+		if (direction < 0) == e.insideEscape() {
+			e.editEscape("", false)
+			return
+		}
+		if direction > 0 {
+			e.editEscape("", true)
+			e.startEscape(e.LeafAt(e.Caret))
+			return
+		}
+	}
 	if direction < 0 && !word && !line && (e.rollbackSmartInput() || e.deletePair()) {
 		return
 	}

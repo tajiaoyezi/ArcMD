@@ -119,7 +119,6 @@ func TestInlineCodeLiteralInput(t *testing.T) {
 	for _, tc := range []struct{ name, markdown, text string }{
 		{"code block", "```go\nx\n```", "x"},
 		{"keycap", "<kbd>x</kbd>", "x"},
-		{"escaped opener", "", "\\"},
 		{"longer fence", "", "`"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -135,6 +134,17 @@ func TestInlineCodeLiteralInput(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("escaped opener", func(t *testing.T) {
+		e, tt := newTester("")
+		focus(e, tt)
+		typeKeys(tt, "\\`abc`")
+		want := []document.Run{{Text: "`abc`"}}
+		if got := e.Doc.Blocks[0].Runs; !slices.Equal(got, want) {
+			t.Fatalf("escaped backtick became code: %+v", got)
+		}
+		checkBackslashExport(t, e.Committed(), "\\`abc\\`\n")
+	})
 
 	t.Run("replace unrelated range", func(t *testing.T) {
 		e := New("")

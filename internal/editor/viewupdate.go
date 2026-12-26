@@ -204,7 +204,7 @@ func (e *Editor) Command(name string, run bool) bool {
 	case "cut", "delete":
 		enabled = selected && !e.ReadOnly
 	case "undo":
-		enabled = !e.ReadOnly && e.Engine.CanUndo()
+		enabled = !e.ReadOnly && (e.Composing() || e.Engine.CanUndo())
 	case "redo":
 		enabled = !e.ReadOnly && e.Engine.CanRedo()
 	case "selectAll":

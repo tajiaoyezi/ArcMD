@@ -124,9 +124,17 @@ func TestStickyHeaderInlineHits(t *testing.T) {
 }
 
 func TestStickyTableContextMenu(t *testing.T) {
-	for _, target := range []string{"pinned-header", "body"} {
-		t.Run(target, func(t *testing.T) {
-			header := target == "pinned-header"
+	for _, tc := range []struct {
+		name             string
+		row, col         int
+		wantRow, wantCol bool
+	}{
+		{"pinned-header", 0, 2, true, false},
+		{"pinned-corner", 0, 0, true, true},
+		{"body", 60, 2, false, false},
+		{"first-column", 60, 0, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			e, tt := newTester("| A | B | C |\n|---|---|---|\n" + strings.Repeat("| a | b | c |\n", 100))
 			focus(e, tt)
 			tab := e.Doc.Blocks[0]
@@ -135,21 +143,24 @@ func TestStickyTableContextMenu(t *testing.T) {
 			tt.Frame()
 			scroll := e.Scroll.Y()
 			b, _ := tt.Find("文档")
-			row := 60
-			y := (d.rows[row] + d.rows[row+1]) / 2
-			name := "menu-body.png"
-			if header {
-				row = 0
+			y := (d.rows[tc.row] + d.rows[tc.row+1]) / 2
+			if tc.row == 0 {
 				top, h := e.stickyTableTop(d)
+				if h == 0 || top <= d.rect.Y {
+					t.Fatal("expected a pinned header")
+				}
 				y = top + h/2
-				name = "menu-pinned-header.png"
 			}
-			tt.RightClickAt(ui.Point{X: b.X + d.cols[2] + 24, Y: b.Y + y})
+			tt.RightClickAt(ui.Point{X: b.X + d.cols[tc.col] + 24, Y: b.Y + y})
 			tt.Frame()
-			if !tt.HasText("标题行") || !tt.HasText("标题列") || e.Scroll.Y() != scroll || e.Engine.LeafAt(e.Caret).Block.ID != tab.Children[row].Children[2].ID {
-				t.Fatalf("wrong menu or cell at row %d", row)
+			tt.Advance(time.Second)
+			if !tt.HasExactText("表格样式") || tt.HasExactText("标题行") != tc.wantRow || tt.HasExactText("标题列") != tc.wantCol {
+				t.Fatalf("unexpected menu at (%d,%d): %v", tc.row, tc.col, tt.Texts())
 			}
-			saveTableFocusSnapshot(t, tt, name)
+			if e.Scroll.Y() != scroll || e.Engine.LeafAt(e.Caret).Block.ID != tab.Children[tc.row].Children[tc.col].ID {
+				t.Fatalf("wrong scroll or target at (%d,%d)", tc.row, tc.col)
+			}
+			saveTableFocusSnapshot(t, tt, "menu-"+tc.name+".png")
 		})
 	}
 }

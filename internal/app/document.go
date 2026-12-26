@@ -30,6 +30,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/imagecodec"
 	"github.com/Ciao1019/ArcMD/internal/mdz"
 	"github.com/Ciao1019/ArcMD/internal/prefs"
+	"github.com/Ciao1019/ArcMD/internal/search"
 	"github.com/Ciao1019/ArcMD/internal/space"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/Ciao1019/ArcMD/internal/whiteboard"
@@ -153,6 +154,7 @@ type document struct {
 	sourceLines                ui.TextLines
 	sourcePlain                string
 	sourcePlainCodeSpans       [][2]int
+	sourcePlainLinks           []search.FileLink
 	sourcePlainVer             uint64
 	sourcePlainKnown           bool
 	sourceTabOp                int
@@ -225,6 +227,7 @@ type document struct {
 	// plain is the text search sees, for plainRev (search.go).
 	plain          string
 	plainCodeSpans [][2]int
+	plainLinks     []search.FileLink
 	plainRev       uint64
 	plainKnown     bool
 	// savedWrites counts successful disk writes of this document; notedWrites

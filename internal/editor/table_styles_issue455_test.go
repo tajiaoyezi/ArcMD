@@ -190,7 +190,7 @@ func TestTableHeaderColAndStylesAllUIEntries(t *testing.T) {
 		t.Fatalf("TableStyle = %q, want horizontal after block menu click", tbl.TableStyle)
 	}
 
-	// Entry 3: Right-click context menu inside cell -> 标题列 & 表格样式 submenu.
+	// Entry 3: Right-click the first column with the caret in a body cell.
 	leaf, ok := e.Engine.LeafByID(tbl.Children[1].Children[1].ID)
 	if !ok {
 		t.Fatal("missing cell(1,1) leaf")
@@ -202,7 +202,7 @@ func TestTableHeaderColAndStylesAllUIEntries(t *testing.T) {
 	if !ok {
 		t.Fatal("missing table decoration")
 	}
-	cellX := d.cols[1] + 20
+	cellX := d.cols[0] + 20
 	cellY := d.rows[1] + 15
 	tt.RightClickAt(ui.Point{X: cellX, Y: cellY})
 	tt.Frame()

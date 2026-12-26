@@ -587,3 +587,22 @@ func TestPositionedTextReusesPaddedGlyphs(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCJKFontPickPrefersRegular(t *testing.T) {
+	for _, family := range []string{"MiSans", "SourceHanSansSC", "SourceHanSerifSC"} {
+		regular, ok := classifyFontFile(family + "-Regular.otf")
+		if !ok || !regular.cjk {
+			t.Fatalf("%s is not recognized as a CJK font", family)
+		}
+		if serif := family == "SourceHanSerifSC"; (regular.family == FontSerif) != serif {
+			t.Errorf("%s: family %v", family, regular.family)
+		}
+		// These sort ahead of Regular by file name, so they must score lower.
+		for _, weight := range []string{"ExtraLight", "Light", "Normal", "Thin"} {
+			c, ok := classifyFontFile(family + "-" + weight + ".otf")
+			if !ok || c.score >= regular.score {
+				t.Errorf("%s-%s: score %d, Regular %d", family, weight, c.score, regular.score)
+			}
+		}
+	}
+}

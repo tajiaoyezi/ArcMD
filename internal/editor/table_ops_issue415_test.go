@@ -455,11 +455,14 @@ func TestTableSqueezeAtMaxWidthAndContextMenuActions(t *testing.T) {
 			tbl.Widths, tbl.TableWidth, origW0, origW1, origTotal)
 	}
 
-	// Right-click inside cell (1,1) -> "选中单元格" and "标题行" work.
+	// A body cell can be selected but cannot toggle either table header.
 	d, _ := e.tableDecoration(tbl.ID)
 	cellPt := ui.Point{X: bounds.X + d.cols[1] + 24, Y: bounds.Y + d.rows[1] + (d.rows[2]-d.rows[1])/2}
 	tt.RightClickAt(cellPt)
 	tt.Frame()
+	if tt.HasText("标题行") || tt.HasText("标题列") {
+		t.Fatal("body cell offered table header toggles")
+	}
 	if err := tt.Click("选中单元格"); err != nil {
 		t.Fatalf("context menu missing Select Cell: %v", err)
 	}
@@ -468,6 +471,10 @@ func TestTableSqueezeAtMaxWidthAndContextMenuActions(t *testing.T) {
 	if !e.tableCellSel.ok || e.tableCellSel.cellID != c11.ID {
 		t.Fatalf("context menu Select Cell did not select (1,1): %+v", e.tableCellSel)
 	}
+	// Dismiss the floating cell toolbar covering the first row.
+	tt.ClickAt(cellPt)
+	tt.Frame()
+	cellPt.Y = bounds.Y + (d.rows[0]+d.rows[1])/2
 	tt.RightClickAt(cellPt)
 	tt.Frame()
 	if err := tt.Click("标题行"); err != nil {

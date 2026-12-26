@@ -31,7 +31,7 @@ func (e *Editor) typeInlineDelimiter(l document.Leaf, text string) {
 
 // inUnclosedInlineCode keeps smart punctuation and brackets literal while
 // the writer is entering the contents of a code span.
-func inUnclosedInlineCode(l document.Leaf, pos int) bool {
+func (e *Editor) inUnclosedInlineCode(l document.Leaf, pos int) bool {
 	raw := l.Block.Text()
 	before := raw[:document.ByteOffset(raw, pos-l.Start)]
 	if !strings.Contains(before, "`") {
@@ -58,6 +58,10 @@ func inUnclosedInlineCode(l document.Leaf, pos int) bool {
 				i++
 			}
 		case '`':
+			if hasEscape(l.Block, i, i+1) {
+				i++
+				continue
+			}
 			end, closed := scanMarkdownBackticks(before, i)
 			if !closed && end == i+1 {
 				return !inOpenHTMLComment(before[:i]) && !inURLToken(before[start:i])

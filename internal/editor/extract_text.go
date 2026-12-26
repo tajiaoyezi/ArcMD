@@ -8,10 +8,11 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/document"
 )
 
-// extractMarkdownPlainWithSpans extracts searchable plain text, the frontmatter
+// ExtractMarkdownWithLinks reports link destinations and label byte offsets in
+// the returned text to visit, when supplied. It extracts searchable plain text, the frontmatter
 // page icon, and non-prose code/math byte intervals in a single linear pass
 // without constructing a Markdown AST or rich document tree.
-func extractMarkdownPlainWithSpans(source string) (text, icon string, codeSpans [][2]int) {
+func ExtractMarkdownWithLinks(source string, visit func(start, end int, href string)) (text, icon string, codeSpans [][2]int) {
 	body := source
 	if strings.HasPrefix(body, "\xef\xbb\xbf") {
 		body = body[3:]
@@ -27,6 +28,7 @@ func extractMarkdownPlainWithSpans(source string) (text, icon string, codeSpans 
 	out.Grow(min(len(body), 64<<10))
 	var lineBuf strings.Builder
 	var lineSpans [][2]int
+	var links []inlineLink
 
 	inFence := false
 	var fenceChar byte
@@ -76,17 +78,28 @@ func extractMarkdownPlainWithSpans(source string) (text, icon string, codeSpans 
 		}
 		lineBuf.Reset()
 		lineSpans = lineSpans[:0]
-		cleanInlineMarkdown(&lineBuf, trimmed, &lineSpans)
+		links = links[:0]
+		var collect *[]inlineLink
+		if visit != nil {
+			collect = &links
+		}
+		cleanInlineMarkdown(&lineBuf, trimmed, &lineSpans, collect)
 		raw := lineBuf.String()
 		cleaned := strings.TrimSpace(raw)
 		if cleaned == "" {
 			return
 		}
 		base, _, wrote := writeLine(cleaned)
-		if !wrote || len(lineSpans) == 0 {
+		if !wrote || len(lineSpans)+len(links) == 0 {
 			return
 		}
 		leadTrim := len(raw) - len(strings.TrimLeftFunc(raw, unicode.IsSpace))
+		for _, l := range links {
+			a, z := max(0, l.start-leadTrim), min(len(cleaned), l.end-leadTrim)
+			if a < z {
+				visit(base+a, base+z, l.href)
+			}
+		}
 		for _, sp := range lineSpans {
 			a := max(0, sp[0]-leadTrim)
 			z := min(len(cleaned), sp[1]-leadTrim)
@@ -588,7 +601,27 @@ func stripListPrefix(s string) string {
 	return s
 }
 
-func cleanInlineMarkdown(b *strings.Builder, s string, lineSpans *[][2]int) {
+type inlineLink struct {
+	start, end, rawStart, rawEnd int
+	href                         string
+}
+
+// VisitMarkdownLineLinks reports byte offsets in a raw prose line for the
+// streaming index, which keeps the original Markdown instead of plain text.
+func VisitMarkdownLineLinks(line string, visit func(start, end int, href string)) {
+	if !strings.Contains(line, "](") {
+		return
+	}
+	var b strings.Builder
+	var spans [][2]int
+	var links []inlineLink
+	cleanInlineMarkdown(&b, line, &spans, &links)
+	for _, l := range links {
+		visit(l.rawStart, l.rawEnd, l.href)
+	}
+}
+
+func cleanInlineMarkdown(b *strings.Builder, s string, lineSpans *[][2]int, links *[]inlineLink) {
 	emitSpace := func() {
 		if b.Len() == 0 {
 			return
@@ -638,7 +671,15 @@ func cleanInlineMarkdown(b *strings.Builder, s string, lineSpans *[][2]int) {
 					if closePar := findMatchingParen(s, afterBr); closePar > afterBr {
 						label := s[labelStart : labelStart+closeBr]
 						if label != "" {
-							cleanInlineMarkdown(b, label, lineSpans)
+							start := b.Len()
+							cleanInlineMarkdown(b, label, lineSpans, nil)
+							if links != nil && ch == '[' && codeTagDepth == 0 {
+								dest, _ := splitTrailingMarkdownImageTitle(strings.TrimSpace(s[afterBr+1 : closePar]))
+								if strings.HasPrefix(dest, "<") && strings.HasSuffix(dest, ">") {
+									dest = dest[1 : len(dest)-1]
+								}
+								*links = append(*links, inlineLink{start, b.Len(), labelStart, labelStart + closeBr, html.UnescapeString(dest)})
+							}
 						}
 						i = closePar + 1
 						continue

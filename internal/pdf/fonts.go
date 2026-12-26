@@ -318,9 +318,10 @@ func classifyFontFile(p string) (fontCandidate, bool) {
 		if strings.Contains(base, "songti") {
 			family = FontSerif
 		}
-	case strings.Contains(base, "notosanscjk") || strings.Contains(base, "notosanssc") || strings.Contains(base, "wenquanyi"):
+	case strings.Contains(base, "notosanscjk") || strings.Contains(base, "notosanssc") || strings.Contains(base, "wenquanyi") ||
+		strings.Contains(base, "sourcehansans") || strings.Contains(base, "misans"):
 		score, cjk = 110, true
-	case strings.Contains(base, "notoserifcjk"):
+	case strings.Contains(base, "notoserifcjk") || strings.Contains(base, "sourcehanserif"):
 		score, cjk, family = 105, true, FontSerif
 	case strings.Contains(base, "msyh") || strings.Contains(base, "yahei") || strings.Contains(base, "simhei") || strings.Contains(base, "deng"):
 		score, cjk = 110, true
@@ -344,6 +345,14 @@ func classifyFontFile(p string) (fontCandidate, bool) {
 	}
 	if !bold && !italic {
 		score += 4
+		// Thin and light cuts sort ahead of Regular by file name
+		// (MiSans-ExtraLight.ttf), so rank them below it.
+		switch {
+		case strings.Contains(base, "light") || strings.Contains(base, "thin") || strings.Contains(base, "hairline"):
+			score -= 3
+		case strings.Contains(base, "-normal"):
+			score--
+		}
 	}
 	return fontCandidate{path: p, family: family, bold: bold, italic: italic, cjk: cjk, score: score}, true
 }

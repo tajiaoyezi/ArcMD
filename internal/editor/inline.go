@@ -63,6 +63,7 @@ func (o *inlineObject) imageBounds(x, y float32) ui.Rect {
 type textLayout struct {
 	*textlayout.TextLayout
 	objects   []inlineObject
+	slashes   []escapeStop
 	hasImages bool
 }
 
@@ -529,11 +530,29 @@ func (e *Editor) shapeInline(b *document.Block, spans []ui.Span, font textlayout
 		}
 		offset += n
 	}
+
 	sort.Slice(l.objects, func(i, j int) bool { return l.objects[i].start < l.objects[j].start })
 	var visible []ui.Span
 	pos, delta := 0, 0
+	markers := e.escapeMarkers(b, text)
+	appendText := func(end int) {
+		for len(markers) > 0 && markers[0] < end {
+			at := markers[0]
+			markers = markers[1:]
+			if at < pos { // Inside an inline object.
+				continue
+			}
+			visible = append(visible, sliceSpans(spans, pos, at)...)
+			visible = append(visible, ui.Span{Text: `\`, Style: style.Of(style.TextColor(e.page.Placeholder))})
+			l.slashes = append(l.slashes, escapeStop{at, at - delta})
+			pos = at
+			delta--
+		}
+		visible = append(visible, sliceSpans(spans, pos, end)...)
+	}
 	for i := range l.objects {
 		o := &l.objects[i]
+		appendText(o.start)
 		o.index = o.start - delta
 		span := ui.Span{Text: "\ufffc"}
 		if o.hasImage {
@@ -564,12 +583,12 @@ func (e *Editor) shapeInline(b *document.Block, spans []ui.Span, font textlayout
 				span.ObjectDescent = max(0, h-base-shift)
 			}
 		}
-		visible = append(visible, sliceSpans(spans, pos, o.start)...)
+
 		visible = append(visible, span)
 		pos = o.end
 		delta += o.end - o.start - 1
 	}
-	visible = append(visible, sliceSpans(spans, pos, document.Len(text))...)
+	appendText(document.Len(text))
 	if len(visible) == 0 {
 		visible = spans
 	}
@@ -739,7 +758,7 @@ func (l *textLayout) visual(at int, end bool) int {
 		}
 		delta += o.end - o.start - 1
 	}
-	return at - delta
+	return at - delta + sort.Search(len(l.slashes), func(i int) bool { return l.slashes[i].offset >= at })
 }
 
 func (l *textLayout) model(at int) int {
@@ -750,7 +769,7 @@ func (l *textLayout) model(at int) int {
 		}
 		delta += o.end - o.start - 1
 	}
-	return at + delta
+	return at + delta - sort.Search(len(l.slashes), func(i int) bool { return l.slashes[i].index >= at })
 }
 
 func (l *textLayout) Caret(at int) ui.Rect { return l.TextLayout.Caret(l.visual(at, false)) }
@@ -805,7 +824,12 @@ func (l *textLayout) NextBoundary(at int) int {
 			}
 		}
 	}
-	return l.model(l.TextLayout.NextBoundary(l.visual(at, false)))
+	visual := l.visual(at, false)
+	next := l.TextLayout.NextBoundary(visual)
+	if next > visual && l.model(next) == at {
+		next = l.TextLayout.NextBoundary(next)
+	}
+	return l.model(next)
 }
 
 func (l *textLayout) PreviousBoundary(at int) int {

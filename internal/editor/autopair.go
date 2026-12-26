@@ -125,14 +125,14 @@ func (e *Editor) pairInput(r *ui.TextInputRange, text string) bool {
 			e.typeInlineDelimiter(l, text)
 			return true
 		}
-		if imeInlineDelim && !e.inInlineMathAt(target.Start) && !inImage && !inUnclosedInlineCode(l, target.Start) {
+		if imeInlineDelim && !e.inInlineMathAt(target.Start) && !inImage && !e.inUnclosedInlineCode(l, target.Start) {
 			e.typeInlineDelimiter(l, text)
 			return true
 		}
 	}
 	pair, ok := bracketPairs[text]
 	if ok || text == "”" || text == "’" || text == "-" || text == "." || text == "*" || text == "_" || text == "~" || text == "=" || text == ">" {
-		if (target.Start == target.End || e.mark != nil) && inUnclosedInlineCode(l, target.Start) {
+		if (target.Start == target.End || e.mark != nil) && e.inUnclosedInlineCode(l, target.Start) {
 			e.smartBack = smartRollback{}
 			e.shiftPairs(target, document.Len(text))
 			e.Buffer.ReplaceText(r, text)

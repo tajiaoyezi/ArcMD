@@ -28,6 +28,7 @@ type historyEntry struct {
 	blockID      string
 	runs         []Run
 	comments     []InlineComment
+	escapes      []int
 	rawSpacer    bool
 	hasEditRange bool
 	editStart    int
@@ -57,6 +58,7 @@ func (e *Engine) captureHistory(id string) historyEntry {
 				blockID:   id,
 				runs:      slices.Clone(leaf.Block.Runs),
 				comments:  slices.Clone(leaf.Block.Comments),
+				escapes:   slices.Clone(leaf.Block.MarkdownEscapes),
 				rawSpacer: leaf.Block.RawSpacer,
 			}
 		}
@@ -82,6 +84,7 @@ func (e *Engine) restoreHistory(entry historyEntry) (leafID, beforeText, afterTe
 	before := leaf.Block.Text()
 	leaf.Block.Runs = slices.Clone(entry.runs)
 	leaf.Block.Comments = slices.Clone(entry.comments)
+	leaf.Block.MarkdownEscapes = entry.escapes
 	leaf.Block.RawSpacer = entry.rawSpacer
 	after := leaf.Block.Text()
 	e.publishTextChange(i, before, after)
@@ -92,9 +95,11 @@ func (e *Engine) restoreHistory(entry historyEntry) (leafID, beforeText, afterTe
 // LeafState captures the mutable state of a single leaf block and selection so
 // IME composition inside one paragraph can avoid cloning unrelated blocks.
 type LeafState struct {
-	BlockID       string
-	Runs          []Run
-	Comments      []InlineComment
+	BlockID         string
+	Runs            []Run
+	Comments        []InlineComment
+	MarkdownEscapes []int
+
 	RawSpacer     bool
 	Anchor, Caret int
 	Typing        Style
@@ -147,6 +152,7 @@ func (e *Engine) replaceTextWithOptions(a, z int, text string, committed, allowA
 			blockID:      b.ID,
 			runs:         slices.Clone(b.Runs),
 			comments:     slices.Clone(b.Comments),
+			escapes:      slices.Clone(b.MarkdownEscapes),
 			rawSpacer:    b.RawSpacer,
 			hasEditRange: true,
 			editStart:    a - first.Start,
@@ -162,6 +168,9 @@ func (e *Engine) replaceTextWithOptions(a, z int, text string, committed, allowA
 	e.notifyBeforeLeafChange(b.ID, b.Runs)
 	beforeRev, beforeVer := e.revision, e.version
 	i := e.leafIDs[first.Block.ID]
+	if len(b.MarkdownEscapes) > 0 {
+		b.MarkdownEscapes = spliceEscapes(b.MarkdownEscapes, b.MarkdownEscapes, ByteOffset(before, a-first.Start), ByteOffset(before, z-first.Start), len(text))
+	}
 	b.Runs = runs
 	b.Comments = nextComments
 	b.RawSpacer = nextRawSpacer
@@ -208,14 +217,15 @@ func (e *Engine) CaptureLeaf(a, z int) (LeafState, bool) {
 		return LeafState{}, false
 	}
 	return LeafState{
-		BlockID:   b.ID,
-		Runs:      slices.Clone(b.Runs),
-		Comments:  slices.Clone(b.Comments),
-		RawSpacer: b.RawSpacer,
-		Anchor:    e.Anchor,
-		Caret:     e.Caret,
-		Typing:    e.Typing,
-		Explicit:  e.Explicit,
+		BlockID:         b.ID,
+		Runs:            slices.Clone(b.Runs),
+		Comments:        slices.Clone(b.Comments),
+		MarkdownEscapes: slices.Clone(b.MarkdownEscapes),
+		RawSpacer:       b.RawSpacer,
+		Anchor:          e.Anchor,
+		Caret:           e.Caret,
+		Typing:          e.Typing,
+		Explicit:        e.Explicit,
 	}, true
 }
 
@@ -252,6 +262,7 @@ func (e *Engine) RestoreLeaf(s LeafState) bool {
 	before := leaf.Block.Text()
 	leaf.Block.Runs = slices.Clone(s.Runs)
 	leaf.Block.Comments = slices.Clone(s.Comments)
+	leaf.Block.MarkdownEscapes = slices.Clone(s.MarkdownEscapes)
 	leaf.Block.RawSpacer = s.RawSpacer
 	e.Anchor, e.Caret = s.Anchor, s.Caret
 	e.Typing, e.Explicit = s.Typing, s.Explicit
@@ -329,6 +340,7 @@ func (e *Engine) CommitLeaf(s LeafState, a, z int, text string) bool {
 			blockID:      s.BlockID,
 			runs:         slices.Clone(s.Runs),
 			comments:     slices.Clone(s.Comments),
+			escapes:      slices.Clone(s.MarkdownEscapes),
 			rawSpacer:    s.RawSpacer,
 			hasEditRange: true,
 			editStart:    commitStart,
@@ -339,6 +351,9 @@ func (e *Engine) CommitLeaf(s LeafState, a, z int, text string) bool {
 		e.version++
 	}
 	if previewChanged {
+		if len(b.MarkdownEscapes) > 0 {
+			b.MarkdownEscapes = spliceEscapes(b.MarkdownEscapes, b.MarkdownEscapes, ByteOffset(before, a-leaf.Start), ByteOffset(before, z-leaf.Start), len(text))
+		}
 		b.Runs = runs
 		b.Comments = nextComments
 		b.RawSpacer = nextRawSpacer
@@ -375,6 +390,16 @@ func (e *Engine) CommitLeaf(s LeafState, a, z int, text string) bool {
 // ReplaceBlockRuns replaces one leaf block's runs atomically without cloning
 // unrelated blocks, publishing a single-leaf TextChange and undo entry.
 func (e *Engine) ReplaceBlockRuns(id string, runs []Run, anchor, caret int, typing Style, explicit bool) bool {
+	return e.replaceBlockRuns(id, runs, anchor, caret, typing, explicit, nil)
+}
+
+// ReplaceEscapedRuns records an edit to a Markdown escape even if removing
+// just the source backslash leaves the visible punctuation unchanged.
+func (e *Engine) ReplaceEscapedRuns(id string, runs []Run, offsets []int, caret int, typing Style) bool {
+	return e.replaceBlockRuns(id, runs, caret, caret, typing, true, &offsets)
+}
+
+func (e *Engine) replaceBlockRuns(id string, runs []Run, anchor, caret int, typing Style, explicit bool, escapes *[]int) bool {
 	if e.ReadOnly || e.depth != 0 {
 		return false
 	}
@@ -390,7 +415,7 @@ func (e *Engine) ReplaceBlockRuns(id string, runs []Run, anchor, caret int, typi
 	after := blockText(next)
 	nextComments := shiftCommentsByDiff(b.Comments, before, after)
 	nextRawSpacer := b.RawSpacer && !runsHasText(next) && !slices.ContainsFunc(next, Run.IsImage) && len(nextComments) == 0
-	if !slices.Equal(b.Runs, next) || b.RawSpacer != nextRawSpacer {
+	if !slices.Equal(b.Runs, next) || b.RawSpacer != nextRawSpacer || escapes != nil && !slices.Equal(*escapes, b.MarkdownEscapes) {
 		beforeRev, beforeVer := e.revision, e.version
 		e.notifyBeforeLeafChange(id, b.Runs)
 		entry := historyEntry{
@@ -398,7 +423,13 @@ func (e *Engine) ReplaceBlockRuns(id string, runs []Run, anchor, caret int, typi
 			blockID:   id,
 			runs:      slices.Clone(b.Runs),
 			comments:  slices.Clone(b.Comments),
+			escapes:   slices.Clone(b.MarkdownEscapes),
 			rawSpacer: b.RawSpacer,
+		}
+		if escapes != nil {
+			b.MarkdownEscapes = slices.Clone(*escapes)
+		} else {
+			b.shiftEscapesByDiff(before, after)
 		}
 		b.Runs = next
 		b.Comments = nextComments
@@ -452,8 +483,10 @@ func (e *Engine) ReplaceBlockRunsAndComments(id string, runs []Run, comments []I
 			blockID:   id,
 			runs:      slices.Clone(b.Runs),
 			comments:  slices.Clone(b.Comments),
+			escapes:   slices.Clone(b.MarkdownEscapes),
 			rawSpacer: b.RawSpacer,
 		}
+		b.shiftEscapesByDiff(before, after)
 		b.Runs = next
 		b.Comments = nextComments
 		b.RawSpacer = nextRawSpacer
@@ -504,4 +537,30 @@ func (e *Engine) publishTextChange(index int, before, after string) {
 	if e.OnChange != nil {
 		e.OnChange()
 	}
+}
+
+// spliceEscapes keeps provenance on the untouched prefix and suffix. Use
+// the actual edit range, since repeated punctuation makes a diff ambiguous.
+func spliceEscapes(left, right []int, start, end, inserted int) []int {
+	var out []int
+	for _, pos := range left {
+		if pos < start {
+			out = append(out, pos)
+		}
+	}
+	for _, pos := range right {
+		if pos >= end {
+			out = append(out, pos-end+start+inserted)
+		}
+	}
+	return out
+}
+
+func (b *Block) shiftEscapesByDiff(before, after string) {
+	if len(b.MarkdownEscapes) == 0 || before == after {
+		return
+	}
+	prefix, suffix := commonPrefixSuffixU16(before, after)
+	a, z := ByteOffset(before, prefix), ByteOffset(before, Len(before)-suffix)
+	b.MarkdownEscapes = spliceEscapes(b.MarkdownEscapes, b.MarkdownEscapes, a, z, len(after)-len(before)+z-a)
 }

@@ -247,6 +247,10 @@ type InlineComment struct {
 }
 
 type Block struct {
+	// MarkdownEscapes records byte offsets of literal punctuation for live editing.
+	// The punctuation itself is already in Runs. This is not a formatting mark.
+	MarkdownEscapes []int `json:"-"`
+
 	MapList     *ListPlacement  `json:"-"`
 	RawSpacer   bool            `json:"-"`                     // Transient import provenance for standalone HTML spacers (e.g. <br>).
 	ImageWidth  float32         `json:"imageWidth,omitempty"`  // Preferred DIP width; zero is natural.
@@ -384,6 +388,7 @@ func (b *Block) Text() string {
 
 func (b *Block) Clone() *Block {
 	out := *b
+	out.MarkdownEscapes = slices.Clone(b.MarkdownEscapes)
 	out.Runs = append([]Run(nil), b.Runs...)
 	out.Comments = append([]InlineComment(nil), b.Comments...)
 	out.Widths = append([]float32(nil), b.Widths...)
@@ -1617,6 +1622,12 @@ func (d *Document) PlainText() string {
 // code/kbd runs so callers can exclude code from tag/link matching while still
 // keeping full-text search over the entire document.
 func (d *Document) PlainTextAndCodeSpans() (string, [][2]int) {
+	return d.PlainTextWithLinks(nil)
+}
+
+// PlainTextWithLinks also reports the byte range and destination of each
+// linked label. Adjacent formatting runs may belong to the same link.
+func (d *Document) PlainTextWithLinks(visit func(start, end int, href string)) (string, [][2]int) {
 	if d == nil {
 		return "", nil
 	}
@@ -1659,12 +1670,26 @@ func (d *Document) PlainTextAndCodeSpans() (string, [][2]int) {
 				addSpan(blockStart, out.Len())
 				continue
 			}
+			linkStart, href := out.Len(), ""
 			for _, run := range block.Runs {
+				dest := run.Style.Link
+				if run.Style.Code || run.Style.Kbd {
+					dest = ""
+				}
+				if visit != nil && dest != href {
+					if href != "" {
+						visit(linkStart, out.Len(), href)
+					}
+					linkStart, href = out.Len(), dest
+				}
 				runStart := out.Len()
 				out.WriteString(run.Text)
 				if run.Style.Code || run.Style.Kbd {
 					addSpan(runStart, out.Len())
 				}
+			}
+			if href != "" {
+				visit(linkStart, out.Len(), href)
 			}
 		}
 	}

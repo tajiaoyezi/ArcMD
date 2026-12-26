@@ -59,6 +59,25 @@ type hitsKey struct {
 	liveRevision uint64
 }
 
+// Keep local destinations separate from searchable text. Store relative
+// paths so a live document can be moved without rebuilding its text.
+type documentLinks []search.FileLink
+
+func (links *documentLinks) add(start, end int, href string) {
+	_, file, _, ok := splitDocumentLink(href)
+	if !ok || start >= end {
+		return
+	}
+	norm, valid := normalizeRelativeRef(strings.TrimPrefix(file, "/"))
+	if !valid {
+		return
+	}
+	if strings.HasPrefix(file, "/") {
+		norm = "/" + norm
+	}
+	*links = append(*links, search.FileLink{Path: strings.Clone(norm), Start: start, End: end})
+}
+
 // extractText is the plain text a document file is searched by: its
 // blocks' text, a line each, as the editor's find box sees it, and its
 // page icon.
@@ -98,15 +117,16 @@ func extractText(name, content string) (search.Extracted, error) {
 	if vault.IsDatabase(name) {
 		return extractDatabaseSearchText(name, content), nil
 	}
+	var links documentLinks
 	if strings.EqualFold(path.Ext(name), ".arcmd") {
 		doc, err := model.Decode(content)
 		if err != nil {
 			return search.Extracted{}, err
 		}
-		text, codeSpans := doc.PlainTextAndCodeSpans()
-		return search.Extracted{Text: text, Icon: doc.Icon, CodeSpans: codeSpans}, nil
+		text, codeSpans := doc.PlainTextWithLinks(links.add)
+		return search.Extracted{Text: text, Icon: doc.Icon, CodeSpans: codeSpans, FileLinks: links}, nil
 	}
-	text, icon, codeSpans := editor.ExtractMarkdownTextAndCodeSpans(content)
+	text, icon, codeSpans := editor.ExtractMarkdownWithLinks(content, links.add)
 	if hasFrontmatterHeader(content) {
 		if fm, _, hasFM, _ := database.SplitFrontmatter(content); hasFM && fm != nil && !fm.IsEmpty() {
 			if fmText := extractFrontmatterSearchText(fm); fmText != "" {
@@ -118,7 +138,7 @@ func extractText(name, content string) (search.Extracted, error) {
 			}
 		}
 	}
-	return search.Extracted{Text: text, Icon: icon, CodeSpans: codeSpans}, nil
+	return search.Extracted{Text: text, Icon: icon, CodeSpans: codeSpans, FileLinks: links}, nil
 }
 
 func hasFrontmatterHeader(s string) bool {
@@ -174,6 +194,7 @@ func extractLargeMarkdownFile(fullPath string) (search.Extracted, error) {
 	r := bufio.NewReaderSize(f, 64<<10)
 	var b strings.Builder
 	var codeSpans [][2]int
+	var links documentLinks
 	addSpan := func(start, end int) {
 		if end <= start {
 			return
@@ -340,6 +361,7 @@ func extractLargeMarkdownFile(fullPath string) (search.Extracted, error) {
 					if len(tr) >= 4 && strings.HasPrefix(tr, "$$") && strings.HasSuffix(tr, "$$") {
 						addSpan(start, start+emittedLen)
 					} else {
+						editor.VisitMarkdownLineLinks(cleaned[:emittedLen], func(a, z int, href string) { links.add(start+a, start+z, href) })
 						for _, sp := range inlineCodeByteSpans(cleaned) {
 							a := min(emittedLen, sp[0])
 							z := min(emittedLen, sp[1])
@@ -367,8 +389,12 @@ func extractLargeMarkdownFile(fullPath string) (search.Extracted, error) {
 	}
 	raw := b.String()
 	text := strings.TrimSpace(raw)
+	leadTrim := len(raw) - len(strings.TrimLeftFunc(raw, unicode.IsSpace))
+	for i := range links {
+		links[i].Start -= leadTrim
+		links[i].End -= leadTrim
+	}
 	if len(codeSpans) > 0 {
-		leadTrim := len(raw) - len(strings.TrimLeftFunc(raw, unicode.IsSpace))
 		var adjusted [][2]int
 		for _, sp := range codeSpans {
 			a := max(0, sp[0]-leadTrim)
@@ -385,7 +411,7 @@ func extractLargeMarkdownFile(fullPath string) (search.Extracted, error) {
 		}
 		codeSpans = adjusted
 	}
-	return search.Extracted{Text: text, Icon: icon, CodeSpans: codeSpans}, nil
+	return search.Extracted{Text: text, Icon: icon, CodeSpans: codeSpans, FileLinks: links}, nil
 }
 
 func stripLargeQuotePrefixes(line string) (int, string) {
@@ -668,6 +694,15 @@ func (d *document) plainText() string {
 	return text
 }
 
+func (d *document) searchLive() search.Live {
+	text, spans := d.plainTextAndCodeSpans()
+	links := d.plainLinks
+	if d.sourceHasPendingEdits() {
+		links = d.sourcePlainLinks
+	}
+	return search.Live{Space: d.space.ID, Path: d.rel, Text: text, CodeSpans: spans, FileLinks: links}
+}
+
 func (d *document) plainTextAndCodeSpans() (string, [][2]int) {
 	if d.isPDF() {
 		if !d.plainKnown {
@@ -713,13 +748,17 @@ func (d *document) plainTextAndCodeSpans() (string, [][2]int) {
 	}
 	if d.sourceHasPendingEdits() {
 		if !d.sourcePlainKnown || d.sourcePlainVer != d.sourceVersion {
-			text, _, spans := editor.ExtractMarkdownTextAndCodeSpans(d.preview)
+			var links documentLinks
+			text, _, spans := editor.ExtractMarkdownWithLinks(d.preview, links.add)
+			d.sourcePlainLinks = links
 			d.sourcePlain, d.sourcePlainCodeSpans, d.sourcePlainVer, d.sourcePlainKnown = text, spans, d.sourceVersion, true
 		}
 		return d.sourcePlain, d.sourcePlainCodeSpans
 	}
 	if rev := d.ed.Revision(); !d.plainKnown || rev != d.plainRev {
-		text, spans := d.ed.Doc.PlainTextAndCodeSpans()
+		var links documentLinks
+		text, spans := d.ed.Doc.PlainTextWithLinks(links.add)
+		d.plainLinks = links
 		d.plain, d.plainCodeSpans, d.plainRev, d.plainKnown = text, spans, rev, true
 	}
 	return d.plain, d.plainCodeSpans
@@ -917,8 +956,7 @@ func (a *App) liveIndex() *search.Index {
 	live := make([]search.Live, 0, len(docs))
 	for _, d := range docs {
 		s.liveDocs[d] = liveStamp{docSearchRevision(d), place{d.space.ID, d.rel}}
-		text, spans := d.plainTextAndCodeSpans()
-		live = append(live, search.Live{Space: d.space.ID, Path: d.rel, Text: text, CodeSpans: spans})
+		live = append(live, d.searchLive())
 	}
 	s.overlay, s.overlayReady = s.index.WithLive(live), true
 	s.liveRevision++

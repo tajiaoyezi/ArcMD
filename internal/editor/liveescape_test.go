@@ -29,6 +29,13 @@ func TestLiveMarkdownEscape(t *testing.T) {
 		{`\-- \...`, `-- ...`},
 		{`\$x\$`, `$x$`},
 		{`😀 \*x\*`, `😀 *x*`},
+		{`\\`, `\`},
+		{`\\\\`, `\\`},
+		{`\\\*`, `\*`},
+		{"\\`", "`"},
+		{`\|`, `|`},
+		{`\^`, `^`},
+		{"😀 \\`a\\` \\| \\^ \\*", "😀 `a` | ^ *"},
 	} {
 		t.Run(tc.typed, func(t *testing.T) {
 			for _, noPair := range []bool{false, true} {
@@ -113,7 +120,9 @@ func TestLiveEscapeProtectedContexts(t *testing.T) {
 	for _, src := range []string{
 		`C:\Users\Alice\.config\_notes`, `\\server\share`, `\d+\w`, `\alpha`,
 		`\(a\_b\)`, `\[a\_b\]`, `$a\_b$`, `$\frac{a\_b}{c}$`,
-		`https://example.com/a\*b`,
+		`https://example.com/a\*b`, `https://example.com/\|\^`,
+		`C:\work\^notes\file`, `路径 \\服务器\共享\^notes`, `\\?\C:\work`,
+		`$a\|b\^c\\d$`, `\(x\|y\^z\)`, `\[x\|y\^z\]`,
 	} {
 		t.Run(src, func(t *testing.T) {
 			e, tt := newTester("")
@@ -252,7 +261,7 @@ func TestLiveEscapeSnapshot(t *testing.T) {
 	focus(e, tt)
 	e.SetSelection(e.Len(), e.Len())
 	for _, tc := range []struct{ name, keys string }{
-		{"pending", `  \`}, {"complete", `*示例\*`}, {"revisit", ""},
+		{"pending", "  \\\\  \\`  \\|  \\^  \\"}, {"complete", `*示例\*`}, {"revisit", ""},
 	} {
 		typeKeys(tt, tc.keys)
 		if tc.name == "revisit" {
@@ -270,5 +279,131 @@ func TestLiveEscapeSnapshot(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestLiveEscapeRetry(t *testing.T) {
+	for _, ch := range []string{"#", "*", "$", "\\", "`", "|", "^"} {
+		for _, sep := range []string{" ", "\n"} {
+			name := "space"
+			if sep == "\n" {
+				name = "enter"
+			}
+			t.Run(ch+"/"+name, func(t *testing.T) {
+				e, tt := newTester("")
+				focus(e, tt)
+				src := "\\" + ch
+				typeKeys(tt, src)
+				tt.Key(0, ui.KeyBackspace)
+				if e.Text() != src {
+					t.Fatalf("Backspace restored %q, want %q", e.Text(), src)
+				}
+				if sep == " " {
+					tt.Type(" ")
+				} else {
+					tt.Key(0, ui.KeyEnter)
+				}
+				want := ch + sep
+				if e.Text() != want || e.Caret != 2 || e.Anchor != e.Caret || e.Doc.Blocks[0].Kind != "paragraph" {
+					t.Fatalf("retry got %q at %d, want %q in prose", e.Text(), e.Caret, want)
+				}
+				if ch == "$" && !e.Doc.Blocks[0].Runs[0].Style.NoMath {
+					t.Fatal("retry lost literal dollar")
+				}
+				tt.Key(ui.Cmd, ui.KeyZ)
+				if e.Text() != src || e.Caret != 2 {
+					t.Fatalf("undo retry got %q at %d", e.Text(), e.Caret)
+				}
+				tt.Key(ui.Cmd|ui.Shift, ui.KeyZ)
+				if e.Text() != want {
+					t.Fatalf("redo retry got %q", e.Text())
+				}
+			})
+		}
+	}
+}
+
+func TestLiveEscapeRetryOnlyImmediatelyAfterRollback(t *testing.T) {
+	e, tt := newTester("")
+	focus(e, tt)
+	tt.Type(`\*`)
+	tt.Type(" ")
+	typeKeys(tt, `😀\#`)
+	tt.Key(0, ui.KeyBackspace)
+	tt.Key(0, ui.KeyLeft)
+	tt.Key(0, ui.KeyRight)
+	tt.Type(" ")
+	if e.Text() != `\* 😀\# ` {
+		t.Fatalf("unrelated text reinterpreted: %q", e.Text())
+	}
+}
+
+func TestLiveEscapeTableAndFence(t *testing.T) {
+	e, tt := newTester("")
+	focus(e, tt)
+	typeKeys(tt, `| a\|b | c |`)
+	tt.Key(0, ui.KeyEnter)
+	b := e.Doc.Blocks[0]
+	if b.Kind != "table" || len(b.Children[0].Children) != 2 || b.Children[0].Children[0].Text() != "a|b" {
+		t.Fatalf("escaped pipe split the header: %+v", b)
+	}
+	e, tt = newTester("")
+	focus(e, tt)
+	typeKeys(tt, `| a\\| b |`)
+	tt.Key(0, ui.KeyEnter)
+	b = e.Doc.Blocks[0]
+	if b.Kind != "table" || len(b.Children[0].Children) != 2 || b.Children[0].Children[0].Text() != `a\` {
+		t.Fatalf("literal slash swallowed a column delimiter: %+v", b)
+	}
+	for _, src := range []string{"\\| a | b |", "\\`\\`\\`go"} {
+		e, tt := newTester("")
+		focus(e, tt)
+		typeKeys(tt, src)
+		tt.Key(0, ui.KeyEnter)
+		if e.Doc.Blocks[0].Kind != "paragraph" || e.Doc.Blocks[0].Text() != strings.ReplaceAll(src, "\\", "") {
+			t.Fatalf("escaped prefix became %s %q", e.Doc.Blocks[0].Kind, e.Text())
+		}
+	}
+}
+
+func TestLiveEscapeRetryInProse(t *testing.T) {
+	e, tt := newTester("")
+	focus(e, tt)
+	typeKeys(tt, "说明😀\\`")
+	tt.Key(0, ui.KeyBackspace)
+	tt.Type(" ")
+	typeKeys(tt, "\\| \\^ `code` \\$5 and $x$")
+	if got := e.Text(); got != "说明😀` | ^ code $5 and $x$" {
+		t.Fatalf("typing after retry: %q", got)
+	}
+	checkBackslashExport(t, e.Committed(), "说明😀\\` | ^ `code` \\$5 and $x$\n")
+}
+
+func TestLiveEscapeBackslashEndsPendingHint(t *testing.T) {
+	e, tt := newTester("")
+	focus(e, tt)
+	typeKeys(tt, `\\`)
+	if e.showingEscape() || e.escapeHint(e.Doc.Blocks[0]) != 0 {
+		t.Fatal("consumed slash is still pending")
+	}
+	checkBackslashExport(t, e.Committed(), "\\\\\n")
+	tt.Type("*")
+	if e.Text() != `\*` {
+		t.Fatalf("consumed slash escaped the next character: %q", e.Text())
+	}
+}
+
+func TestLiveEscapeRetryInCell(t *testing.T) {
+	e, tt := newTester("| A | B |\n| --- | --- |\n| a | b |")
+	focus(e, tt)
+	table := e.Doc.Blocks[0]
+	first := table.Children[0].Children[0]
+	e.Engine.FocusBlock(first.ID)
+	e.SetSelection(e.Caret+1, e.Caret+1)
+	typeKeys(tt, `\|`)
+	tt.Key(0, ui.KeyBackspace)
+	tt.Key(0, ui.KeyEnter)
+	if first.Text() != "A|" || e.LeafAt(e.Caret).Block.ID != table.Children[1].Children[0].ID {
+		t.Fatalf("cell retry got %q, caret %d", first.Text(), e.Caret)
 	}
 }

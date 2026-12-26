@@ -106,7 +106,7 @@ func (a *App) boardWikiNames(d *document, q string) []string {
 	items := a.wikiSuggestFor(d, q)
 	out := make([]string, 0, len(items))
 	for _, it := range items {
-		out = append(out, it.Name)
+		out = append(out, it.LinkTarget())
 	}
 	return out
 }
@@ -115,12 +115,16 @@ func (a *App) openWikiFromBoard(d *document, name string, split bool) {
 	if d == nil {
 		return
 	}
-	if sp, rel, ok := a.findNamedFrom(d.space.ID, name); ok {
+	if sp, rel, ok := a.findWiki(d.space.ID, d.rel, name); ok {
 		if split {
 			a.openSplit(sp, rel, false, false)
 		} else {
 			a.navigateInPane(d, func() { a.openAnywhere(sp.ID, rel) })
 		}
+		return
+	}
+	if strings.ContainsAny(name, `/\`) {
+		a.notify("找不到文档「%s」。", name)
 		return
 	}
 	// Create missing note beside the whiteboard and optionally open in split.
@@ -173,7 +177,7 @@ func (a *App) linkedMentionsFor(d *document, services *ui.Context) ([]string, bo
 	// The scan can outlive a space change. Copy just the data needed to
 	// enumerate its documents and resolve external file registrations.
 	sources := make([]space.Space, 0, len(a.state.Spaces))
-	for _, sp := range a.spacesActiveFirst() {
+	for _, sp := range a.state.Spaces {
 		order := maps.Clone(sp.Order)
 		for dir, names := range order {
 			order[dir] = slices.Clone(names)
@@ -201,39 +205,90 @@ func (a *App) linkedMentionsFor(d *document, services *ui.Context) ([]string, bo
 }
 
 func scanBoardMentions(ix *search.Index, board place, sources []space.Space) []string {
-	var out []string
-	seen := map[string]bool{}
-	add := func(name string) {
-		if !seen[name] {
-			seen[name] = true
-			out = append(out, name)
-		}
+	// Preserve source identity until the final conversion to the whiteboard's
+	// string-based link menu. Two sources with one title need distinct targets.
+	pages := wiki.Catalog{}
+	type sourceDoc struct {
+		sp  *space.Space
+		rel string
 	}
-	title, base := vault.Title(board.rel), path.Base(board.rel)
-	for _, h := range ix.Backlinks(title, search.Live{Space: board.space, Path: board.rel}, nil) {
-		add(vault.Title(h.Path))
-	}
-	// Include Markdown embeds, even on a cold start before indexing finishes.
+	var docs []sourceDoc
 	for i := range sources {
 		sp := &sources[i]
 		nodes, _ := readTree(sp)
 		visitDocNodes(nodes, func(n *vault.Node) bool {
-			if !vault.IsMarkdown(n.Path) && !strings.EqualFold(path.Ext(n.Path), ".arcmd") {
-				return true
-			}
-			text, ok := ix.TextOf(sp.ID, n.Path)
-			if !ok {
-				var err error
-				text, err = readFile(sp, n.Path)
-				if err != nil {
-					return true
-				}
-			}
-			if strings.Contains(text, base) || strings.Contains(text, "[["+title) {
-				add(n.Title())
+			pages.Add(wiki.Page{Space: sp.ID, Path: n.Path, Title: n.Title()})
+			if vault.IsMarkdown(n.Path) || strings.EqualFold(path.Ext(n.Path), ".arcmd") {
+				docs = append(docs, sourceDoc{sp, n.Path})
 			}
 			return true
 		})
+	}
+	var out []string
+	seen := map[place]bool{}
+	add := func(src place) {
+		if seen[src] || src == board {
+			return
+		}
+		seen[src] = true
+		p := wiki.Page{Space: src.space, Path: src.rel, Title: vault.Title(src.rel)}
+		target := p.Title
+		if group := pages.Candidates(p.Title); len(group) > 1 {
+			target = p.Reference(group, board.space, board.rel)
+		}
+		out = append(out, target)
+	}
+	// The tree may already contain a namesake that the current index
+	// has not loaded yet. Include its identity in the title tie-break.
+	title := vault.Title(board.rel)
+	var missing []search.Live
+	for _, p := range pages.Candidates(title) {
+		if !ix.Has(p.Space, p.Path) {
+			missing = append(missing, search.Live{Space: p.Space, Path: p.Path})
+		}
+	}
+	for _, h := range ix.WithLive(missing).Backlinks(title, search.Live{Space: board.space, Path: board.rel}, nil) {
+		add(place{h.Space, h.Path})
+	}
+	// Cold indexes still need to resolve links. A substring match would
+	// mistake [[Mapping]] or inline code for a link to [[Map]].
+	for _, d := range docs {
+		src := place{d.sp.ID, d.rel}
+		if seen[src] {
+			continue
+		}
+		text, indexed := ix.TextOf(src.space, src.rel)
+		if !indexed {
+			raw, err := readFile(d.sp, src.rel)
+			if err != nil {
+				continue
+			}
+			text = raw
+			for _, l := range wiki.MarkdownLinks(text) {
+				if dest, ok := pages.Resolve(src.space, src.rel, l.Target); ok && dest.Space == board.space && dest.Path == board.rel {
+					add(src)
+					break
+				}
+			}
+		}
+		if seen[src] || src.space != board.space || !strings.Contains(text, path.Base(board.rel)) {
+			continue
+		}
+		// Preserve the separate Markdown image-embed lookup.
+		var doc *model.Document
+		if strings.EqualFold(path.Ext(src.rel), ".arcmd") && !indexed {
+			doc, _ = model.Decode(text)
+		} else if strings.Contains(text, "![") {
+			doc = editor.ImportMarkdown(text)
+		}
+		if doc != nil {
+			doc.MapImages(func(url string) string {
+				if dest, ok := pages.Resolve(src.space, src.rel, unescapeImagePath(url)); ok && dest.Space == board.space && dest.Path == board.rel {
+					add(src)
+				}
+				return url
+			})
+		}
 	}
 	return out
 }
@@ -670,7 +725,12 @@ func (a *App) boardDropDocCard(paneDoc *document, localX, localY float32, srcSpa
 	if a.split != nil {
 		ly -= 36
 	}
-	paneDoc.board.InsertDocCardAt(localX, max(20, ly), title, short)
+	target := title
+	if group := a.wikiCandidates(title); len(group) > 1 {
+		p := wiki.Page{Space: srcSpaceID, Path: srcRel, Title: title}
+		target = p.Reference(group, paneDoc.space.ID, paneDoc.rel)
+	}
+	paneDoc.board.InsertDocCardAt(localX, max(20, ly), target, short)
 }
 
 func (a *App) exportWhiteboardPDF(d *document, printing bool) {

@@ -27,7 +27,7 @@ func (e *Editor) spaced(text string, at int) string {
 	}
 	prev, _ := utf8.DecodeLastRuneInString(before)
 	next, _ := utf8.DecodeRuneInString(text)
-	if (han(prev) && latin(next) || latin(prev) && han(next)) && !inUnclosedInlineCode(leaf, at) {
+	if (han(prev) && latin(next) || latin(prev) && han(next)) && !e.inUnclosedInlineCode(leaf, at) {
 		return " " + text
 	}
 	return text

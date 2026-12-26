@@ -244,6 +244,21 @@ file lookup uses the existing go-text fontscan dependency in a background task.
 HTML and DOCX exports retain the selected font names; their reader supplies fonts
 that are not embedded in those formats.
 
+### Wiki links and backlinks
+
+`internal/wiki.Resolve` uses the same destination rules for navigation,
+previews and backlinks. A bare `[[Report]]` prefers the source Space, then
+saved Space order, with ties broken by lexical path. `[[B/Report]]` looks
+beside the source first and then from the Space root. `[[/B/Report]]`
+starts at that root. Completion shows each candidate's Space and directory.
+It can insert `[[//<space-id>/B/Report]]` to distinguish another Space.
+Only known document paths are eligible. Only missing bare names may create
+a document.
+
+The search index stores local Markdown link destinations alongside the byte
+ranges of their visible labels. Backlinks resolve them relative to the
+source file, including unsaved edits. Images and external URLs are excluded.
+
 ### Note section transclusion
 
 Standalone `![[note#heading]]` paragraphs reuse the atomic image-block model,

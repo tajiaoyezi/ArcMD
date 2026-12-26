@@ -17,6 +17,14 @@ import (
 // where it is.
 type WikiItem struct {
 	Name, Hint string
+	Target     string // Explicit destination when the display name is ambiguous.
+}
+
+func (it WikiItem) LinkTarget() string {
+	if it.Target != "" {
+		return it.Target
+	}
+	return it.Name
 }
 
 // wikiState is the completion list of a [[link]] being typed: start is the
@@ -245,10 +253,10 @@ func (e *Editor) watchWiki(suggest func(string) []WikiItem, suggestHeadings func
 		case !heading && suggest != nil:
 			w.items = suggest(typed)
 		}
-		if t := strings.TrimSpace(typed); t != "" && !heading && !embed && suggest != nil {
+		if t := strings.TrimSpace(typed); t != "" && !strings.ContainsAny(t, `/\`) && !heading && !embed && suggest != nil {
 			exact := false
 			for _, it := range w.items {
-				exact = exact || wiki.Same(it.Name, t)
+				exact = exact || wiki.Same(it.Name, t) || wiki.Same(it.LinkTarget(), t)
 			}
 			if !exact {
 				w.items = append(w.items, WikiItem{Name: t, Hint: i18n.T("新建文档")})
@@ -275,12 +283,12 @@ func (e *Editor) completeWiki(it WikiItem) {
 	leaf := e.Engine.LeafAt(e.Caret)
 	text := leaf.Block.Text()
 	after := text[document.ByteOffset(text, e.Caret-leaf.Start):]
-	end, insert := e.Caret, it.Name+"]]"
+	end, insert := e.Caret, it.LinkTarget()+"]]"
 	keepInside := false
 	if w.embed && strings.HasPrefix(after, "]]") {
 		// Keep the caret inside the auto-paired brackets so typing "#"
 		// continues the embed.
-		insert = it.Name
+		insert = it.LinkTarget()
 	} else if w.embed && !w.heading {
 		// When auto-pairing is off, close the brackets and place the caret
 		// before "]]" so typing "#" opens heading suggestions immediately.
@@ -290,14 +298,14 @@ func (e *Editor) completeWiki(it WikiItem) {
 	}
 	e.ReplaceText(&ui.TextInputRange{Start: from, End: end}, insert)
 	if keepInside {
-		pos := from + document.Len(it.Name)
+		pos := from + document.Len(it.LinkTarget())
 		e.SetSelection(pos, pos)
 	}
 	w.open, w.items, w.typed = false, nil, ""
-	w.dismissed, w.dismissedRaw = w.start, it.Name
+	w.dismissed, w.dismissedRaw = w.start, it.LinkTarget()
 	w.dismissSticky = false
 	if w.heading {
-		w.dismissedRaw = w.target + "#" + it.Name
+		w.dismissedRaw = w.target + "#" + it.LinkTarget()
 	}
 }
 
@@ -376,7 +384,7 @@ func (e *Editor) wikiMenu(surface ui.Element) {
 					for i, it := range w.items {
 						selected := i == w.index
 						isNew := it.Hint == i18n.T("新建文档")
-						row := ui.ButtonBase().Key("wiki-row:"+it.Name+it.Hint).Style(mygostyle.Height(rowH), mygostyle.Padding(0, 10), mygostyle.Gap(9), mygostyle.Radius(contextRowRadius), mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.Align(mygostyle.Center)).KeepFocus().Label(label(it))
+						row := ui.ButtonBase().Key("wiki-row:"+it.LinkTarget()+it.Hint).Style(mygostyle.Height(rowH), mygostyle.Padding(0, 10), mygostyle.Gap(9), mygostyle.Radius(contextRowRadius), mygostyle.Cursor(mygostyle.CursorPointer), mygostyle.Align(mygostyle.Center)).KeepFocus().Label(label(it))
 						fg, ic, mut := pal.text, pal.muted, pal.muted
 						if isNew {
 							ic = pal.accent

@@ -14,9 +14,9 @@ import (
 
 const (
 	cacheMagic          = "ARCMSCH\x01"
-	cacheVersion uint32 = 4
+	cacheVersion uint32 = 5
 	cacheHeadLen        = len(cacheMagic) + 4 + 8 + 4 // magic(8) + ver(4) + gen(8) + count(4)
-	cacheMinRec         = 4*4 + 4 + 4 + 4 + 20 + 4    // 4 strs + linksCount + tagsCount + codeSpansCount + size/mod + textLen
+	cacheMinRec         = 4*4 + 4*4 + 20 + 4          // 4 strs + 4 collection counts + size/mod + textLen
 )
 
 // inlineTextBudget caps how many bytes of extracted document text an Index
@@ -290,19 +290,10 @@ func (cw *cacheWriter) writeSpanSlice(spans [][2]int) error {
 // are streamed directly from src without allocating a Go string.
 func (cw *cacheWriter) writeEntry(e *entry, text string, src *cacheReader) (textOff int64, textLen uint32, err error) {
 	if e == nil {
-		for range 4 {
-			if err := cw.writeStr(""); err != nil {
+		for range 8 {
+			if err := cw.writeU32(0); err != nil {
 				return 0, 0, err
 			}
-		}
-		if err := cw.writeU32(0); err != nil {
-			return 0, 0, err
-		}
-		if err := cw.writeU32(0); err != nil {
-			return 0, 0, err
-		}
-		if err := cw.writeU32(0); err != nil {
-			return 0, 0, err
 		}
 		if err := cw.writeU64(0); err != nil {
 			return 0, 0, err
@@ -335,6 +326,20 @@ func (cw *cacheWriter) writeEntry(e *entry, text string, src *cacheReader) (text
 	}
 	if err := cw.writeSpanSlice(e.codeSpans); err != nil {
 		return 0, 0, err
+	}
+	if err := cw.writeU32(uint32(len(e.fileLinks))); err != nil {
+		return 0, 0, err
+	}
+	for _, link := range e.fileLinks {
+		if err := cw.writeStr(link.Path); err != nil {
+			return 0, 0, err
+		}
+		if err := cw.writeU32(uint32(link.Start)); err != nil {
+			return 0, 0, err
+		}
+		if err := cw.writeU32(uint32(link.End)); err != nil {
+			return 0, 0, err
+		}
 	}
 	if err := cw.writeU64(uint64(e.size)); err != nil {
 		return 0, 0, err
@@ -628,10 +633,7 @@ func LoadCache(path string) (*Index, error) {
 	}
 
 	diskMode := size > inlineTextBudget
-	ix := &Index{
-		entries: make(map[key]*entry, count),
-		order:   make([]key, 0, count),
-	}
+	ix := newIndex(int(count))
 	if diskMode {
 		ix.cachePath = path
 		ix.cacheGen = gen
@@ -644,6 +646,21 @@ func LoadCache(path string) (*Index, error) {
 		links, ok5 := readStrSlice()
 		tags, ok6 := readStrSlice()
 		codeSpans, ok7 := readSpanSlice()
+		if !readInto(fixedBuf[:4]) {
+			return nil, errInvalidCache
+		}
+		n := binary.LittleEndian.Uint32(fixedBuf[:4])
+		if uint64(n)*12 > uint64(size-read) {
+			return nil, errInvalidCache
+		}
+		var files []FileLink
+		for range n {
+			dest, ok := readStr()
+			if !ok || !readInto(fixedBuf[:8]) {
+				return nil, errInvalidCache
+			}
+			files = append(files, FileLink{Path: dest, Start: int(binary.LittleEndian.Uint32(fixedBuf[:4])), End: int(binary.LittleEndian.Uint32(fixedBuf[4:8]))})
+		}
 		okMeta := readInto(fixedBuf[:20])
 		if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 || !ok7 || !okMeta {
 			return nil, errInvalidCache
@@ -655,6 +672,11 @@ func LoadCache(path string) (*Index, error) {
 			return nil, errInvalidCache
 		}
 		textLen := binary.LittleEndian.Uint32(fixedBuf[:4])
+		for _, l := range files {
+			if l.Start < 0 || l.End <= l.Start || l.End > int(textLen) {
+				return nil, errInvalidCache
+			}
+		}
 		if int64(textLen) > size-read {
 			return nil, errInvalidCache
 		}
@@ -693,6 +715,7 @@ func LoadCache(path string) (*Index, error) {
 			links:      links,
 			tags:       tags,
 			codeSpans:  codeSpans,
+			fileLinks:  files,
 			diskBacked: diskMode,
 			metaReady:  true,
 			textOff:    textOff,

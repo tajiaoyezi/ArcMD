@@ -63,7 +63,7 @@ func ImportMarkdown(source string) *document.Document {
 // indexing without building a Markdown AST, allocating unique block IDs, or
 // retaining ImportSource.
 func ExtractMarkdownText(source string) (text, icon string) {
-	text, icon, _ = extractMarkdownPlainWithSpans(source)
+	text, icon, _ = ExtractMarkdownWithLinks(source, nil)
 	return text, icon
 }
 
@@ -71,7 +71,7 @@ func ExtractMarkdownText(source string) (text, icon string) {
 // sorted [start, end) byte intervals covering code blocks, math blocks, inline
 // code spans, and <pre>/<code>/<kbd> elements.
 func ExtractMarkdownTextAndCodeSpans(source string) (text, icon string, codeSpans [][2]int) {
-	return extractMarkdownPlainWithSpans(source)
+	return ExtractMarkdownWithLinks(source, nil)
 }
 
 type rawSpan struct {
@@ -223,6 +223,9 @@ func parseMarkdownSourceMode(source string, forSearch, captureSpans bool) parsed
 					}
 				}
 				b.Runs, b.Comments = importResolvedInlines(in, raw, inSrc, document.Style{}, "\u2028")
+				if !forSearch && strings.Contains(raw, `\`) {
+					b.MarkdownEscapes = importEscapeOffsets(raw, b.Text())
+				}
 				// ATX content omits trailing whitespace and optional closing hashes.
 				// Keep the full source span, and restore only editable whitespace.
 				if node.Kind == parser.Heading && parseText[node.Start] == '#' && parsed.LineCount(index) == 1 {

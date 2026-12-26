@@ -19,6 +19,7 @@ type selectionDrag struct {
 }
 
 func (e *Editor) startTextSelection(ev canvasinput.Event, at int) {
+	e.cellTabSelection = ui.TextInputRange{}
 	e.blurStage = blurIdle
 	e.dragging, e.reveal, e.vertical = true, false, false
 	startCellID := ""

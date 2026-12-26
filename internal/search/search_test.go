@@ -648,3 +648,75 @@ func TestCodeSpansExcludeCodeTagsAndLinksButKeepFullTextSearch(t *testing.T) {
 		t.Fatalf("WithLive Backlinks = %+v, want 0", bl)
 	}
 }
+
+func TestScopedBacklinksDiskCache(t *testing.T) {
+	prev := inlineTextBudget
+	inlineTextBudget = 1
+	t.Cleanup(func() { inlineTextBudget = prev })
+	first, second := t.TempDir(), t.TempDir()
+	write(t, first, "Note.md", "First")
+	write(t, second, "Note.md", "Second")
+	write(t, first, "Local.md", "[[Note]] [[//second/Note]]")
+	write(t, first, "Plain.md", "local")
+	roots := []Root{{Space: "first", Path: first}, {Space: "second", Path: second}}
+	cache := filepath.Join(t.TempDir(), "cache.bin")
+	extract := func(name, body string) (Extracted, error) {
+		ex := Extracted{Text: body}
+		if name == "Plain.md" {
+			ex.FileLinks = []FileLink{{Path: "Note.md", Start: 0, End: 5}}
+		}
+		return ex, nil
+	}
+	check := func(ix *Index) {
+		t.Helper()
+		for i, space := range []string{"first", "second"} {
+			hits := ix.Backlinks("Note", Live{Space: space, Path: "Note.md"}, nil)
+			if len(hits) != 2-i || hits[0].Count != 1 || hits[0].Path != "Local.md" || i == 0 && hits[1].Path != "Plain.md" {
+				t.Fatalf("%s: %+v", space, hits)
+			}
+		}
+	}
+	ix, _ := RefreshToCache(nil, roots, cache, extract, nil)
+	check(ix)
+	fromDisk, err := LoadCache(cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(fromDisk)
+	write(t, second, "Extra.md", "Extra")
+	refreshed, _ := RefreshToCache(fromDisk, roots, cache, extract, nil)
+	check(refreshed)
+}
+
+// Multiple views (including background board scans) share an immutable
+// index but can have different unsaved namesakes.
+func TestBacklinkCandidateIsolation(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "Z/Note.md", "original")
+	write(t, dir, "From.md", "[[Note]] [[Other]]")
+	write(t, dir, "Other.md", "other")
+	roots := []Root{{Space: "s", Path: dir}}
+	var files plain
+	ix := Refresh(nil, roots, files.extract)
+	original := Live{Space: "s", Path: "Z/Note.md"}
+	earlier := Live{Space: "s", Path: "A/Note.md"}
+	other := Live{Space: "s", Path: "Other.md"}
+	check := func(t *testing.T, idx *Index, dest Live, n int) {
+		t.Helper()
+		if hits := idx.Backlinks(vault.Title(dest.Path), dest, nil); len(hits) != n {
+			t.Errorf("%s: hits %v, want %d", dest.Path, hits, n)
+		}
+	}
+	check(t, ix, original, 1)
+	over := ix.WithLive([]Live{earlier})
+	check(t, over, original, 0)
+	check(t, over, earlier, 1)
+	check(t, ix, original, 1)
+	check(t, ix, other, 1)
+	check(t, ix, original, 1)
+	write(t, dir, earlier.Path, "new")
+	updated := Refresh(ix, roots, files.extract)
+	check(t, updated, original, 0)
+	check(t, updated, earlier, 1)
+	check(t, ix, original, 1)
+}

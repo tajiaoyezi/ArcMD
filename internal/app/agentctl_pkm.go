@@ -922,9 +922,7 @@ type spaceDocIndex struct {
 	sp       *space.Space
 	allPaths []string
 	mdPaths  []string
-	byTitle  map[string]string
-	byNoExt  map[string]string
-	byPath   map[string]string
+	pages    wiki.Catalog
 }
 
 func buildSpaceDocIndex(sp *space.Space) *spaceDocIndex {
@@ -933,45 +931,33 @@ func buildSpaceDocIndex(sp *space.Space) *spaceDocIndex {
 	idx := &spaceDocIndex{
 		sp:       sp,
 		allPaths: all,
-		byTitle:  make(map[string]string, len(all)),
-		byNoExt:  make(map[string]string, len(all)),
-		byPath:   make(map[string]string, len(all)),
+		pages:    wiki.Catalog{},
 	}
 	for _, p := range all {
 		if docKind(p) == "markdown" {
 			md = append(md, p)
 		}
-		lowP := strings.ToLower(p)
-		if _, ok := idx.byPath[lowP]; !ok {
-			idx.byPath[lowP] = p
-		}
-		noExt := strings.ToLower(strings.TrimSuffix(p, vault.FileExt(p)))
-		if _, ok := idx.byNoExt[noExt]; !ok {
-			idx.byNoExt[noExt] = p
-		}
-		title := strings.ToLower(strings.TrimSpace(vault.Title(p)))
-		if _, ok := idx.byTitle[title]; !ok {
-			idx.byTitle[title] = p
-		}
+		idx.pages.Add(wiki.Page{Space: sp.ID, Path: p, Title: vault.Title(p)})
 	}
 	idx.mdPaths = md
 	return idx
 }
 
 func (idx *spaceDocIndex) resolve(fromRel, target string, isEmbed bool) (resolved string, exists bool) {
-	t := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(target), `\`, "/"), "/")
+	// CLI input historically accepts Windows separators. Embeds retain
+	// their root-first lookup, independent of bare wikilink title ranking.
+	target = strings.ReplaceAll(strings.TrimSpace(target), `\`, "/")
+	t := strings.TrimPrefix(target, "/")
 	if t == "" {
 		return "", false
 	}
-	low := strings.ToLower(t)
-	if p, ok := idx.byPath[low]; ok {
-		return p, true
+	if isEmbed && !strings.HasPrefix(target, "/") {
+		if p, ok := idx.pages.Resolve(idx.sp.ID, fromRel, "/"+target); ok {
+			return p.Path, true
+		}
 	}
-	if p, ok := idx.byNoExt[low]; ok {
-		return p, true
-	}
-	if p, ok := idx.byTitle[low]; ok {
-		return p, true
+	if p, ok := idx.pages.Resolve(idx.sp.ID, fromRel, target); ok {
+		return p.Path, true
 	}
 	if isEmbed && idx.sp != nil {
 		if full, err := resolveSpaceImage(idx.sp, fromRel, t); err == nil {
@@ -1056,24 +1042,23 @@ func (a *App) ctlLinksBacklinks(raw []byte) (any, error) {
 		lines := splitNormalizedLines(src)
 		seenLine := map[int]bool{}
 		for _, ref := range extractWikiRefsFromSource(src) {
-			resolved, ok := idx.resolve(docPath, ref.Target, ref.Embed)
-			if !ok || resolved != rel {
-				continue
+			if resolved, ok := idx.resolve(docPath, ref.Target, ref.Embed); ok && resolved == rel {
+				seenLine[ref.Line] = true
 			}
-			if seenLine[ref.Line] {
-				continue
-			}
-			seenLine[ref.Line] = true
-			snippet := ""
-			if ref.Line >= 1 && ref.Line <= len(lines) {
-				snippet = strings.TrimSpace(lines[ref.Line-1])
-			}
-			backlinks = append(backlinks, backlinkItem{
-				Path:    docPath,
-				Title:   vault.Title(docPath),
-				Line:    ref.Line,
-				Snippet: snippet,
+		}
+		if !sp.IsExternal() && strings.Contains(src, "](") {
+			walkMarkdownBodyLines(src, func(lineNum int, line, _ string) {
+				editor.VisitMarkdownLineLinks(line, func(_, _ int, href string) {
+					if dest, _, ok := (&document{space: sp, rel: docPath}).resolveLink(href); ok && dest == rel {
+						seenLine[lineNum] = true
+					}
+				})
 			})
+		}
+		for i, line := range lines {
+			if seenLine[i+1] {
+				backlinks = append(backlinks, backlinkItem{Path: docPath, Title: vault.Title(docPath), Line: i + 1, Snippet: strings.TrimSpace(line)})
+			}
 		}
 	}
 	return map[string]any{

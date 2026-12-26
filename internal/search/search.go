@@ -7,9 +7,11 @@ package search
 
 import (
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -38,22 +40,39 @@ type Extract func(name, content string) (Extracted, error)
 // falls back to reading content via vault.Read and calling Extract.
 type ExtractFile func(name, fullPath string, size int64) (ex Extracted, handled bool, err error)
 
+// FileLink points at a local document. Start and End delimit its visible
+// label in indexed text (byte offsets). A leading slash anchors Path.
+type FileLink struct {
+	Path       string
+	Start, End int
+}
+
+func (l FileLink) destination(source string) string {
+	if strings.HasPrefix(l.Path, "/") {
+		return path.Clean(l.Path[1:])
+	}
+	return path.Join(path.Dir(source), l.Path)
+}
+
 // Extracted is what the index keeps of a document: its plain text, its
 // page icon (an emoji or ""), and optional [start, end) byte intervals for
 // code/math spans excluded from #tag and [[link]] matching.
 type Extracted struct {
 	Text, Icon string
 	CodeSpans  [][2]int
+	FileLinks  []FileLink
 }
 
 type key struct{ space, path string }
 
 type liveEntry struct {
+	fileLinks []FileLink
 	text      string
 	codeSpans [][2]int
 }
 
 type entry struct {
+	fileLinks  []FileLink
 	file       string
 	text       string
 	icon       string
@@ -72,13 +91,23 @@ type entry struct {
 
 // Index is a snapshot of the documents' text. The zero value is empty.
 type Index struct {
-	entries   map[key]*entry
-	order     []key             // spaces in the order given, then by path
-	overlay   map[key]liveEntry // optional live text overrides sharing immutable entries
-	extra     []key             // live keys not present in entries
-	cachePath string            // disk cache file backing entries with diskBacked==true
-	cacheGen  uint64            // header generation matching cachePath
-	totalText int64             // total plain-text bytes across entries
+	// Shared only by overlays of this immutable list of paths.
+	lastCandidates *atomic.Pointer[backlinkCandidates]
+	entries        map[key]*entry
+	order          []key             // spaces in the order given, then by path
+	overlay        map[key]liveEntry // optional live text overrides sharing immutable entries
+	extra          []key             // live keys not present in entries
+	cachePath      string            // disk cache file backing entries with diskBacked==true
+	cacheGen       uint64            // header generation matching cachePath
+	totalText      int64             // total plain-text bytes across entries
+}
+
+func newIndex(capacity int) *Index {
+	return &Index{
+		entries:        make(map[key]*entry, capacity),
+		order:          make([]key, 0, capacity),
+		lastCandidates: new(atomic.Pointer[backlinkCandidates]),
+	}
 }
 
 func relevantCodeSpans(text string, spans [][2]int) [][2]int {
@@ -116,15 +145,6 @@ func extractEntryMeta(text string, codeSpans [][2]int) (links, tags []string) {
 	return links, tags
 }
 
-func entryHasLink(links []string, name string) bool {
-	for _, target := range links {
-		if wiki.Same(target, name) {
-			return true
-		}
-	}
-	return false
-}
-
 func entryHasTag(tags []string, tagLower string) bool {
 	for _, t := range tags {
 		name := strings.ToLower(t)
@@ -155,6 +175,7 @@ func (d rootDoc) entryMetadata(ex Extracted) *entry {
 		links:     links,
 		tags:      tags,
 		codeSpans: spans,
+		fileLinks: ex.FileLinks,
 		metaReady: true,
 		textLen:   uint32(len(ex.Text)),
 		size:      d.size,
@@ -278,10 +299,7 @@ func RefreshChangedWithFile(prev *Index, roots []Root, extract Extract, extractF
 	if docsMatchPrev(prev, docs) {
 		return prev, false
 	}
-	next := &Index{
-		entries: make(map[key]*entry, len(docs)),
-		order:   make([]key, 0, len(docs)),
-	}
+	next := newIndex(len(docs))
 	var prevReader *cacheReader
 	if prev != nil && prev.cachePath != "" {
 		if cr := openCacheReader(prev.cachePath, prev.cacheGen); cr != nil {
@@ -361,10 +379,7 @@ func RefreshToCache(prev *Index, roots []Root, cachePath string, extract Extract
 		prevReader = openCacheReader(prev.cachePath, prev.cacheGen)
 	}
 
-	next := &Index{
-		entries: make(map[key]*entry, len(docs)),
-		order:   make([]key, 0, len(docs)),
-	}
+	next := newIndex(len(docs))
 	spilled := false
 	spillExisting := func() {
 		if spilled {
@@ -398,6 +413,7 @@ func RefreshToCache(prev *Index, roots []Root, cachePath string, extract Extract
 					links:     links,
 					tags:      tags,
 					codeSpans: codeSpans,
+					fileLinks: old.fileLinks,
 					metaReady: true,
 					textOff:   off,
 					textLen:   n,
@@ -518,6 +534,7 @@ type Hit struct {
 type Live struct {
 	Space, Path, Text string
 	CodeSpans         [][2]int
+	FileLinks         []FileLink
 }
 
 // Worth reports whether a query is long enough to search text for: two
@@ -1033,29 +1050,98 @@ func (ix *Index) CodeSpansOf(space, path string) [][2]int {
 	return nil
 }
 
-// Backlinks are the documents linking to the document named name with a
-// [[name]], but for the one at self (its own space and path). Each hit's
-// snippet is the line of the first link, Match the link in it.
+// The footer usually refreshes for the same document on each edit.
+// Retain just one group of namesakes. Replacing the index also replaces
+// the cache. Live-only paths are always evaluated outside this cache.
+type backlinkCandidates struct {
+	name, filename string
+	pages          []wiki.Page
+}
+
+func (ix *Index) backlinkPages(name, filename string, self Live, live *Live) []wiki.Page {
+	var pages []wiki.Page
+	add := func(k key) {
+		title, base := vault.Title(k.path), path.Base(k.path)
+		if wiki.Same(title, name) || wiki.Same(title, filename) || wiki.Same(base, name) || wiki.Same(base, filename) {
+			pages = append(pages, wiki.Page{Space: k.space, Path: k.path, Title: title})
+		}
+	}
+	if ix != nil {
+		var cached *backlinkCandidates
+		if ix.lastCandidates != nil {
+			cached = ix.lastCandidates.Load()
+		}
+		if cached != nil && cached.name == name && cached.filename == filename {
+			pages = cached.pages
+		} else {
+			for _, k := range ix.order {
+				add(k)
+			}
+			if ix.lastCandidates != nil {
+				// Appending live pages must never write into the shared array.
+				pages = slices.Clip(pages)
+				ix.lastCandidates.Store(&backlinkCandidates{name, filename, pages})
+			}
+		}
+		for _, k := range ix.extra {
+			add(k)
+		}
+	}
+	if !ix.Has(self.Space, self.Path) {
+		add(key{self.Space, self.Path})
+	}
+	if live != nil && !ix.Has(live.Space, live.Path) {
+		add(key{live.Space, live.Path})
+	}
+	return pages
+}
+
+// Backlinks resolves each reference from its own source. The filename
+// prefilter keeps unrelated disk-backed entries out of the text scan.
 func (ix *Index) Backlinks(name string, self Live, live *Live) []Hit {
 	var hits []Hit
-	scanText := func(space, path, text string, codeSpans [][2]int) {
-		if space == self.Space && path == self.Path || !strings.Contains(text, "[[") {
+	filename := path.Base(self.Path)
+	matchesTarget := func(target string) bool {
+		base := path.Base(target)
+		return wiki.Same(base, name) || wiki.Same(base, filename)
+	}
+	pages := ix.backlinkPages(name, filename, self, live)
+	scanText := func(space, rel, text string, codeSpans [][2]int, files []FileLink) {
+		if space == self.Space && rel == self.Path {
 			return
 		}
-		count, first, n := 0, -1, 0
-		for _, l := range wiki.LinksExcluding(text, codeSpans) {
-			if wiki.Same(l.Target, name) {
-				if first < 0 {
-					first, n = utf8.RuneCountInString(text[:l.Start]), utf8.RuneCountInString(text[l.Start:l.End])
+		count, first, end := 0, -1, 0
+		record := func(a, z int) {
+			if a < 0 || z <= a || z > len(text) {
+				return
+			}
+			if first < 0 || a < first {
+				first, end = a, z
+			}
+			count++
+		}
+		if space == self.Space {
+			for _, f := range files {
+				if f.destination(rel) == self.Path {
+					record(f.Start, f.End)
 				}
-				count++
+			}
+		}
+		if strings.Contains(text, "[[") {
+			for _, l := range wiki.LinksExcluding(text, codeSpans) {
+				if !matchesTarget(l.Target) {
+					continue
+				}
+				if p, ok := wiki.Resolve(pages, space, rel, l.Target); ok && p.Space == self.Space && p.Path == self.Path {
+					record(l.Start, l.End)
+				}
 			}
 		}
 		if count == 0 {
 			return
 		}
-		snippet, match := snip(text, first, n)
-		hits = append(hits, Hit{Space: space, Path: path, Count: count, Snippet: snippet, Match: match})
+		snippet, match := snip(text, utf8.RuneCountInString(text[:first]), utf8.RuneCountInString(text[first:end]))
+		hits = append(hits, Hit{Space: space, Path: rel, Count: count, Snippet: snippet, Match: match})
 	}
 
 	seenLive := false
@@ -1069,18 +1155,22 @@ func (ix *Index) Backlinks(name string, self Live, live *Live) []Hit {
 			}
 			if live != nil && live.Space == e.space && live.Path == e.path {
 				seenLive = true
-				scanText(e.space, e.path, live.Text, live.CodeSpans)
+				scanText(e.space, e.path, live.Text, live.CodeSpans, live.FileLinks)
 				continue
 			}
 			if over, ok := ix.overlay[k]; ok {
-				scanText(e.space, e.path, over.text, over.codeSpans)
+				scanText(e.space, e.path, over.text, over.codeSpans, over.fileLinks)
 				continue
 			}
 			if e.space == self.Space && e.path == self.Path {
 				continue
 			}
-			if e.metaReady {
-				if !entryHasLink(e.links, name) {
+			if e.metaReady && (len(e.links) == 0 || !slices.ContainsFunc(e.links, matchesTarget)) {
+				if e.space != self.Space || len(e.fileLinks) == 0 {
+					continue
+				}
+				matchesFile := func(l FileLink) bool { return path.Base(l.Path) == filename && l.destination(e.path) == self.Path }
+				if !slices.ContainsFunc(e.fileLinks, matchesFile) {
 					continue
 				}
 			}
@@ -1089,24 +1179,24 @@ func (ix *Index) Backlinks(name string, self Live, live *Live) []Hit {
 					cr = openCacheReader(ix.cachePath, ix.cacheGen)
 				}
 				if txt, ok := cr.readString(e.textOff, e.textLen); ok {
-					scanText(e.space, e.path, txt, e.codeSpans)
+					scanText(e.space, e.path, txt, e.codeSpans, e.fileLinks)
 				}
 				continue
 			}
-			scanText(e.space, e.path, e.text, e.codeSpans)
+			scanText(e.space, e.path, e.text, e.codeSpans, e.fileLinks)
 		}
 		for _, k := range ix.extra {
 			if live != nil && live.Space == k.space && live.Path == k.path {
 				seenLive = true
-				scanText(k.space, k.path, live.Text, live.CodeSpans)
+				scanText(k.space, k.path, live.Text, live.CodeSpans, live.FileLinks)
 				continue
 			}
 			over := ix.overlay[k]
-			scanText(k.space, k.path, over.text, over.codeSpans)
+			scanText(k.space, k.path, over.text, over.codeSpans, over.fileLinks)
 		}
 	}
 	if live != nil && !seenLive {
-		scanText(live.Space, live.Path, live.Text, live.CodeSpans)
+		scanText(live.Space, live.Path, live.Text, live.CodeSpans, live.FileLinks)
 	}
 	return hits
 }
@@ -1282,6 +1372,7 @@ func (ix *Index) WithLive(live []Live) *Index {
 	if ix != nil {
 		next.entries = ix.entries
 		next.order = ix.order
+		next.lastCandidates = ix.lastCandidates
 		next.cachePath = ix.cachePath
 		next.cacheGen = ix.cacheGen
 		next.totalText = ix.totalText
@@ -1302,6 +1393,7 @@ func (ix *Index) WithLive(live []Live) *Index {
 		next.overlay[k] = liveEntry{
 			text:      d.Text,
 			codeSpans: relevantCodeSpans(d.Text, d.CodeSpans),
+			fileLinks: d.FileLinks,
 		}
 	}
 	return next

@@ -129,7 +129,7 @@ func (e *Editor) watchComplete(now time.Time, emoji func(string) []EmojiItem, do
 			m.items = mentionDates(now, typed)
 			if docs != nil && typed != "" {
 				for _, d := range docs(typed) {
-					m.items = append(m.items, completeItem{label: d.Name, hint: d.Hint, insert: "[[" + d.Name + "]]"})
+					m.items = append(m.items, completeItem{label: d.Name, hint: d.Hint, insert: "[[" + d.LinkTarget() + "]]"})
 					if len(m.items) >= 8 {
 						break
 					}

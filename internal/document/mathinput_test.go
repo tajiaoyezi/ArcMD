@@ -262,3 +262,28 @@ func TestDisplayMathAutoformatSingleLineAndInvariants(t *testing.T) {
 		}
 	}
 }
+
+func TestEnterWithEscapes(t *testing.T) {
+	for _, tc := range []struct {
+		src     string
+		literal int
+	}{
+		{"  | a | b |", 2},
+		{"  ```go", 3},
+	} {
+		e := textEngine(tc.src)
+		e.SetSelection(Len(tc.src), Len(tc.src))
+		e.EnterWithEscapes(false, []int{tc.literal})
+		if b := e.Doc.Blocks[0]; b.Kind != "paragraph" || b.Text() != tc.src || len(e.Doc.Blocks) != 2 {
+			t.Fatalf("literal prefix %q became %s %q", tc.src, b.Kind, b.Text())
+		}
+	}
+	const raw = "| 中文|😀 | b |"
+	e := textEngine(raw)
+	e.SetSelection(Len(raw), Len(raw))
+	e.EnterWithEscapes(false, []int{len("| 中文")})
+	b := e.Doc.Blocks[0]
+	if b.Kind != "table" || len(b.Children[0].Children) != 2 || b.Children[0].Children[0].Text() != "中文|😀" {
+		t.Fatalf("escaped pipe split the header: %+v", b)
+	}
+}

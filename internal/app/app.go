@@ -2236,6 +2236,11 @@ func (a *App) movedImpl(sp *space.Space, from, to string, refreshTree, relinkSec
 	}
 	a.followDatabases(sp, sp, root, moves)
 	a.relinkWhiteboardEmbed(sp, from, to)
+	if !vault.IsDocument(from) {
+		a.relinkDoc(sp, from, to, nil)
+	} else if len(moves) > 1 && !sp.IsExternal() {
+		a.relinkDoc(sp, moves[1].From, moves[1].To, nil)
+	}
 	if relinkSections {
 		a.relinkNoteSectionFiles(noteSectionMove{sp, sp, from, to}, false)
 		if len(moves) > 1 {
@@ -2263,6 +2268,7 @@ func (a *App) followRenamed(sp *space.Space, from, to string) {
 		}
 	}
 	a.state.Renamed(sp.ID, from, to)
+	delete(a.pageTrees, sp.ID)
 	if a.dragGrab.active && a.dragGrab.space == sp.ID && a.dragGrab.rel == from {
 		a.dragGrab.rel = to
 	}

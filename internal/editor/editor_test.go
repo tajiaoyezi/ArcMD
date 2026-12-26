@@ -143,7 +143,7 @@ func TestTableCellInputAndNavigation(t *testing.T) {
 	tt.Key(0, ui.KeyTab)
 	tt.Type("x")
 	table := e.Doc.Blocks[0]
-	if table.Children[1].Children[0].Text() != "中文" || table.Children[1].Children[1].Text() != "x2" {
+	if table.Children[1].Children[0].Text() != "中文" || table.Children[1].Children[1].Text() != "x" {
 		t.Fatal("table edit")
 	}
 	tt.Key(0, ui.KeyTab)
@@ -155,6 +155,90 @@ func TestTableCellInputAndNavigation(t *testing.T) {
 		t.Fatal("row undo")
 	}
 }
+
+func TestTableTabSelectionBar(t *testing.T) {
+	e, tt := newTester("| 姓名 | 城市 | 职业 |\n|---|---|---|\n| 张三 | 北京 | 作者 |")
+	focus(e, tt)
+	cells := e.Doc.Leaves()
+	city := cells[4]
+	e.SetSelection(cells[3].End, cells[3].End)
+	tt.Frame()
+	checkBar := func(want bool) {
+		t.Helper()
+		tt.Frame()
+		if _, visible := tt.Find("加粗"); visible != want {
+			t.Fatalf("format bar visible = %v, want %v", visible, want)
+		}
+	}
+	tt.Key(0, ui.KeyTab)
+	checkBar(false)
+	bounds, _ := tt.Find("文档")
+	point := func(at int) ui.Point {
+		r, _, ok := e.BoundsForRange(ui.TextInputRange{Start: at, End: at})
+		if !ok {
+			t.Fatal("missing cell caret")
+		}
+		return ui.Point{X: bounds.X + r.X + 1, Y: bounds.Y + r.Y + r.H/2}
+	}
+	start, end := point(city.Start), point(city.End)
+	tt.Press(start, 0)
+	tt.MoveTo(end)
+	checkBar(false)
+	if e.SelectedText() != "北京" {
+		t.Fatalf("drag selected %q", e.SelectedText())
+	}
+	tt.Release(end)
+	checkBar(true)
+	tt.Key(ui.Shift, ui.KeyTab)
+	checkBar(false)
+	if e.SelectedText() != "张三" {
+		t.Fatalf("Shift+Tab selected %q", e.SelectedText())
+	}
+	tt.Key(ui.Cmd, ui.KeyB)
+	checkBar(false)
+	if !e.Doc.Leaves()[3].Block.Runs[0].Style.Bold {
+		t.Fatal("bold shortcut did not format the Tab selection")
+	}
+}
+
+func TestTableTabTextSelection(t *testing.T) {
+	e, tt := newTester("| 姓名 | 城市 | 职业 |\n|---|---|---|\n| 张三 | 北京 |  |")
+	focus(e, tt)
+	cells := e.Doc.Leaves()
+	name, city, empty := cells[3], cells[4], cells[5]
+	e.SetSelection(name.End, name.End)
+	tt.Frame()
+	check := func(start, end int) {
+		t.Helper()
+		tt.Frame()
+		if e.Anchor != start || e.Caret != end || e.tableCellSel.ok {
+			t.Fatalf("selection = %d..%d, cell mode = %v, want text %d..%d", e.Anchor, e.Caret, e.tableCellSel.ok, start, end)
+		}
+	}
+	tt.Key(0, ui.KeyTab)
+	check(city.Start, city.End)
+	tt.Key(0, ui.KeyTab)
+	check(empty.Start, empty.Start)
+	tt.Key(ui.Shift, ui.KeyTab)
+	check(city.Start, city.End)
+	tt.Key(0, ui.KeyLeft)
+	check(city.Start, city.Start)
+	tt.Key(0, ui.KeyLeft)
+	check(name.End, name.End)
+	tt.Key(0, ui.KeyRight)
+	check(city.Start, city.Start)
+	tt.Key(ui.Shift, ui.KeyTab)
+	check(name.Start, name.End)
+	tt.Key(0, ui.KeyRight)
+	check(name.End, name.End)
+	tt.Key(0, ui.KeyTab)
+	tt.Type("上海")
+	tt.Key(ui.Cmd, ui.KeyZ)
+	if got := e.Doc.Leaves()[4].Block.Text(); got != "北京" {
+		t.Fatalf("undo replacement = %q", got)
+	}
+}
+
 func TestLayoutCachesUnchangedBlocks(t *testing.T) {
 	e, tt := newTester("# Title\n\nFirst\n\nSecond\n\nThird")
 	old := e.rows[0].layout

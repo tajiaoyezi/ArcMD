@@ -541,6 +541,27 @@ type bodyMenuRowOpts struct {
 	checked  bool
 }
 
+// Header switches belong to the edge under the pointer. A text selection
+// can keep the caret elsewhere, and a merged cell can span both edges.
+func (e *Editor) tableHeaderMenuItems(id string) (row, col bool) {
+	if e.tableSel.ok {
+		return false, false
+	}
+	if e.Anchor != e.Caret && e.Engine.LeafAt(e.Anchor).Block != e.Engine.LeafAt(e.Caret).Block {
+		return false, false
+	}
+	d, ok := e.tableDecoration(id)
+	if !ok || len(d.rows) < 2 || len(d.cols) < 2 {
+		return false, false
+	}
+	x := e.pointer.X
+	y := e.headerPoint(x, e.pointer.Y)
+	if x < d.cols[0] || x >= d.cols[len(d.cols)-1] || y < d.rows[0] || y >= d.rows[len(d.rows)-1] {
+		return false, false
+	}
+	return y < d.rows[1], x < d.cols[1]
+}
+
 func (e *Editor) bodyContextMenu(surface ui.Element, o Options, read func() string, write func(string)) {
 	c := ui.Current()
 	open := ui.NewSignal(false)
@@ -1061,18 +1082,23 @@ func (e *Editor) bodyContextMenu(surface ui.Element, o Options, read func() stri
 						e.SelectTableCell(tableID, cellID)
 						e.Focus()
 					})
-					hdrItem, _ := menuRowOpts(m.Item(), iconTableHeader, i18n.T("标题行"), bodyMenuRowOpts{checked: document.TableHasHeader(table)})
-					hdrItem.OnClick(func() {
-						e.Engine.SetTableHeader(tableID, table.NoHeader)
-						e.sync()
-						e.Focus()
-					})
-					hdrColItem, _ := menuRowOpts(m.Item(), iconTableHeaderCol, i18n.T("标题列"), bodyMenuRowOpts{checked: document.TableHasHeaderCol(table)})
-					hdrColItem.OnClick(func() {
-						e.Engine.SetTableHeaderCol(tableID, !table.HeaderCol)
-						e.sync()
-						e.Focus()
-					})
+					showRow, showCol := e.tableHeaderMenuItems(tableID)
+					if showRow {
+						hdrItem, _ := menuRowOpts(m.Item(), iconTableHeader, i18n.T("标题行"), bodyMenuRowOpts{checked: document.TableHasHeader(table)})
+						hdrItem.OnClick(func() {
+							e.Engine.SetTableHeader(tableID, table.NoHeader)
+							e.sync()
+							e.Focus()
+						})
+					}
+					if showCol {
+						hdrColItem, _ := menuRowOpts(m.Item(), iconTableHeaderCol, i18n.T("标题列"), bodyMenuRowOpts{checked: document.TableHasHeaderCol(table)})
+						hdrColItem.OnClick(func() {
+							e.Engine.SetTableHeaderCol(tableID, !table.HeaderCol)
+							e.sync()
+							e.Focus()
+						})
+					}
 					curStyle := document.NormalizeTableStyle(table.TableStyle)
 					submenu(tableStyleIcon(curStyle), i18n.T("表格样式"), func(sm *ui.MenuParts) {
 						for _, item := range tableStyleItems() {

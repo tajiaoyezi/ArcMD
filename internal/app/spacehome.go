@@ -2900,15 +2900,15 @@ func buildSpaceHomeData(sp *space.Space, ix *search.Index, now time.Time, captur
 		return strings.Compare(x.Path, y.Path)
 	})
 
-	existingTitles := make(map[string]bool, len(stats))
+	pages := wiki.Catalog{}
 	for id, rel := range ix.Paths {
 		if id != sp.ID {
-			existingTitles[strings.ToLower(vault.Title(rel))] = true
+			pages.Add(wiki.Page{Space: id, Path: rel, Title: vault.Title(rel)})
 		}
 	}
 	var dbPrefixes []string
 	for _, st := range stats {
-		existingTitles[strings.ToLower(st.Title())] = true
+		pages.Add(wiki.Page{Space: sp.ID, Path: st.Path, Title: st.Title()})
 		if vault.IsDatabase(st.Path) {
 			if mdir := strings.TrimSuffix(st.Path, vault.ExtDatabase); mdir != "" && !sp.IsPinned(mdir) {
 				dbPrefixes = append(dbPrefixes, mdir+"/")
@@ -2933,10 +2933,11 @@ func buildSpaceHomeData(sp *space.Space, ix *search.Index, now time.Time, captur
 	docLinks := make([]int, len(stats))
 	for i, st := range stats {
 		txt, ok := ix.TextOf(sp.ID, st.Path)
+		spans := ix.CodeSpansOf(sp.ID, st.Path)
 		if !ok && i < 8 && st.Size < 256<<10 && !vault.IsPDF(st.Path) && !vault.IsBook(st.Path) && !vault.IsMDZ(st.Path) {
 			if raw, err := vault.Read(sp.Root, st.Path); err == nil {
 				ex, _ := extractText(st.Path, raw)
-				txt = ex.Text
+				txt, spans = ex.Text, ex.CodeSpans
 			}
 		}
 		w := countHomeWords(txt)
@@ -2950,16 +2951,18 @@ func buildSpaceHomeData(sp *space.Space, ix *search.Index, now time.Time, captur
 		}
 
 		if strings.Contains(txt, "[[") {
-			links := wiki.Links(txt)
+			links := wiki.LinksExcluding(txt, spans)
 			docLinks[i] = len(links)
 			out.totalLinks += len(links)
 			for _, l := range links {
 				target := strings.TrimSpace(l.Target)
-				if target == "" {
+				// This popover only offers creation of bare names. Never
+				// turn a path (including an unresolved one) into a filename.
+				if target == "" || strings.ContainsAny(target, `/\`) {
 					continue
 				}
 				low := strings.ToLower(target)
-				if !existingTitles[low] && !unlinkedSeen[low] {
+				if _, found := pages.Resolve(sp.ID, st.Path, target); !found && !unlinkedSeen[low] {
 					// Wiki names and already-lowercase map keys are slices
 					// of txt. Keep neither tied to the full disk-backed page.
 					name := strings.Clone(target)

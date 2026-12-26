@@ -141,6 +141,11 @@ func (a *App) resolveNoteTarget(source *document, target string) (*space.Space, 
 			}
 		}
 	}
+	if strings.HasPrefix(target, "//") {
+		if sp, rel, found := a.findWiki(source.space.ID, source.rel, target); found && isNoteSectionDocument(rel) {
+			return remember(sp, rel)
+		}
+	}
 	if !strings.Contains(target, "/") {
 		name := noteLookupName(target)
 		if sp, rel, found := a.findNamedFrom(source.space.ID, name); found && isNoteSectionDocument(rel) {

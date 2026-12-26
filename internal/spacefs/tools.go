@@ -439,13 +439,10 @@ func (f *FS) Links(rel string) (string, error) {
 		return "", err
 	}
 	text := strings.Join(p.Lines, "\n")
-	resolve := func(name string) string {
-		for _, d := range docs {
-			if wiki.Same(vault.Title(d.Path), name) {
-				return d.Path
-			}
-		}
-		return ""
+	// Only the pages visible to this space's read-only view may resolve.
+	pages := wiki.Catalog{}
+	for _, d := range docs {
+		pages.Add(wiki.Page{Path: d.Path, Title: vault.Title(d.Path)})
 	}
 	var b strings.Builder
 	b.WriteString("Links from this document:\n")
@@ -458,8 +455,8 @@ func (f *FS) Links(rel string) (string, error) {
 		}
 		seen[key] = true
 		out++
-		if to := resolve(l.Target); to != "" {
-			fmt.Fprintf(&b, "  [[%s]] → %s\n", l.Target, to)
+		if to, ok := pages.Resolve("", rel, l.Target); ok {
+			fmt.Fprintf(&b, "  [[%s]] → %s\n", l.Target, to.Path)
 		} else {
 			fmt.Fprintf(&b, "  [[%s]] (no such document yet)\n", l.Target)
 		}
@@ -468,7 +465,6 @@ func (f *FS) Links(rel string) (string, error) {
 		b.WriteString("  (none)\n")
 	}
 	b.WriteString("Documents linking here:\n")
-	name := vault.Title(rel)
 	in := 0
 	for _, d := range docs {
 		if d.Path == rel {
@@ -480,7 +476,7 @@ func (f *FS) Links(rel string) (string, error) {
 		}
 		qText := strings.Join(q.Lines, "\n")
 		for _, l := range wiki.MarkdownLinks(qText) {
-			if wiki.Same(l.Target, name) {
+			if to, ok := pages.Resolve("", d.Path, l.Target); ok && to.Path == rel {
 				lineIdx := strings.Count(qText[:l.Start], "\n")
 				fmt.Fprintf(&b, "  %s:%d:%s\n", d.Path, lineIdx+1, clip(q.Lines[lineIdx], regexp.MustCompile(regexp.QuoteMeta("[["))))
 				in++

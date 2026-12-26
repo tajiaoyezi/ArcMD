@@ -813,7 +813,16 @@ func (e *Editor) popups(surface ui.Element) {
 
 func (e *Editor) cellTab(back bool) bool {
 	leaf := e.Engine.LeafAt(e.Caret)
-	if leaf.Block.Kind != "cell" {
+	table, _, _, ok := e.Engine.CellAt(leaf.Block.ID)
+	if !ok {
+		return false
+	}
+	inTable := func(id string) bool {
+		owner, _, _, ok := e.Engine.CellAt(id)
+		return ok && owner == table
+	}
+	// Mixed selections use paragraph indentation in either direction.
+	if e.Anchor != e.Caret && !inTable(e.Engine.LeafAt(e.Anchor).Block.ID) {
 		return false
 	}
 	cells := e.Doc.Leaves()
@@ -825,16 +834,18 @@ func (e *Editor) cellTab(back bool) bool {
 		if back {
 			next = i - 1
 		}
-		if next >= 0 && next < len(cells) && cells[next].Owner == leaf.Owner {
-			e.SetSelection(cells[next].Start, cells[next].Start)
+		if next >= 0 && next < len(cells) && inTable(cells[next].Block.ID) {
+			e.SetSelection(cells[next].Start, cells[next].End)
+			e.cellTabSelection = e.Selection().Range
 			e.reveal = true
 			return true
 		}
-		if !back {
+		if !back && !e.ReadOnly {
 			e.Engine.ResizeTable(true, 1)
 			cells = e.Doc.Leaves()
-			if i+1 < len(cells) {
+			if i+1 < len(cells) && inTable(cells[i+1].Block.ID) {
 				e.SetSelection(cells[i+1].Start, cells[i+1].Start)
+				e.reveal = true
 			}
 		}
 		return true
