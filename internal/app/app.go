@@ -185,6 +185,9 @@ type App struct {
 	// selfWrites remembers the files ArcMD just wrote, so its own asset
 	// writes do not trigger attachment relinking.
 	selfWrites map[string]time.Time
+	// selfMoves remembers the moves that ArcMD just followed, so their watch
+	// events do not have it follow them again.
+	selfMoves map[selfMove]time.Time
 	// attachmentRelinks keeps at most one background scan per space active.
 	attachmentRelinks map[string]*attachmentRelink
 	// history is the documents shown, as a browser's; at is the one
@@ -2221,6 +2224,7 @@ func (a *App) movedImpl(sp *space.Space, from, to string, refreshTree, relinkSec
 	}
 	a.followRenamed(sp, from, to)
 	linked := false
+	a.markSelfMove(sp, from, to)
 	if len(moves) > 0 {
 		var records vault.Moved
 		var went bool
@@ -2228,6 +2232,7 @@ func (a *App) movedImpl(sp *space.Space, from, to string, refreshTree, relinkSec
 			moves = append(moves, records)
 			if !sp.IsExternal() {
 				a.followRenamed(sp, records.From, records.To)
+				a.markSelfMove(sp, records.From, records.To)
 			}
 		}
 	}

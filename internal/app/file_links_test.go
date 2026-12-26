@@ -461,3 +461,32 @@ func TestLinksInMarkdownHasThoseOfTheDocument(t *testing.T) {
 		}
 	}
 }
+
+// The watcher tells of the moves that ArcMD made itself, too. The links are
+// about the new place by then.
+func TestLinksOfAMovedFolderFollowOnce(t *testing.T) {
+	a, tt := newTestApp(t)
+	writePage(t, a, "目录.md", "# 目录\n")
+	writePage(t, a, "归档/目录.md", "# 归档的目录\n")
+	writePage(t, a, "归档/素材/甲.md", "# 甲\n\n[目录](../../目录.md) [归档](../目录.md)\n")
+	settle(tt)
+	id := a.state.ActiveSpace().ID
+	a.moveInto("归档/素材", "")
+	settle(tt)
+	inFile(t, a, "素材/甲.md", "[目录](../目录.md) [归档](../归档/目录.md)")
+	a.filesChanged(id, []mygo.FileEvent{{Op: mygo.FileRename, OldPath: "归档/素材", Path: "素材"}})
+	settle(tt)
+	inFile(t, a, "素材/甲.md", "[目录](../目录.md) [归档](../归档/目录.md)")
+
+	// Another program makes the same move later on.
+	a.moveInto("素材", "归档")
+	settle(tt)
+	a.filesChanged(id, []mygo.FileEvent{{Op: mygo.FileRename, OldPath: "素材", Path: "归档/素材"}})
+	settle(tt)
+	if err := os.Rename(filepath.Join(root(a), "归档", "素材"), filepath.Join(root(a), "素材")); err != nil {
+		t.Fatal(err)
+	}
+	a.filesChanged(id, []mygo.FileEvent{{Op: mygo.FileRename, OldPath: "归档/素材", Path: "素材"}})
+	settle(tt)
+	inFile(t, a, "素材/甲.md", "[目录](../目录.md) [归档](../归档/目录.md)")
+}

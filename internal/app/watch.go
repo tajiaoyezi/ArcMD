@@ -305,7 +305,11 @@ func (a *App) filesChanged(id string, events []mygo.FileEvent) {
 			}
 		}
 		if e.Op == mygo.FileRename && e.OldPath != "" && !strings.HasPrefix(path.Base(e.OldPath), ".") {
-			a.moved(sp, e.OldPath, e.Path)
+			from, to := filepath.ToSlash(e.OldPath), filepath.ToSlash(e.Path)
+			if !a.movedItself(sp, from, to) {
+				a.moved(sp, from, to)
+				a.movedItself(sp, from, to) // no other event is about this one
+			}
 		}
 		if e.Op == mygo.FileRemove && !sp.IsExternal() && vault.IsDocument(e.Path) {
 			removed = append(removed, e.Path)

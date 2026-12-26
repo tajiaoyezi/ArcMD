@@ -1015,6 +1015,35 @@ func (a *App) wroteRecently(full string) bool {
 	return ok && time.Since(at) < 15*time.Second
 }
 
+// selfMove is a file or folder of a space that went from one path to another.
+type selfMove struct{ space, from, to string }
+
+// markSelfMove remembers a move that ArcMD followed. The links are about the
+// new place then, and would go wrong when read as those of the old one.
+func (a *App) markSelfMove(sp *space.Space, from, to string) {
+	if sp.IsExternal() || from == to {
+		return
+	}
+	for m, at := range a.selfMoves {
+		if time.Since(at) > time.Minute {
+			delete(a.selfMoves, m)
+		}
+	}
+	if a.selfMoves == nil {
+		a.selfMoves = map[selfMove]time.Time{}
+	}
+	a.selfMoves[selfMove{sp.ID, from, to}] = time.Now()
+}
+
+// movedItself reports whether a watch event is about a move that ArcMD followed
+// a moment ago, and forgets the move: the next one like it is another.
+func (a *App) movedItself(sp *space.Space, from, to string) bool {
+	m := selfMove{sp.ID, from, to}
+	at, ok := a.selfMoves[m]
+	delete(a.selfMoves, m)
+	return ok && time.Since(at) < 15*time.Second
+}
+
 func (a *App) pruneSelfWrites() {
 	for p, at := range a.selfWrites {
 		if time.Since(at) > time.Minute {
