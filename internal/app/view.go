@@ -309,7 +309,7 @@ func (a *App) windowContents(c *ui.Context, lookRev *ui.Signal[uint64]) {
 	a.docxExportView()
 	a.pluginDialogs()
 	a.modalView(func() bool { return a.gitPanel.remote.open }, a.gitRemoteModalView)
-	a.modalView(func() bool { return a.unsaved.open }, a.unsavedPromptView)
+	a.unsavedModal(func() bool { return true })
 	a.modalView(func() bool { return a.qa.historyDeleteID != "" }, a.qaHistoryDeleteModal)
 	a.modalView(func() bool { return a.dbPeek.open && a.dbPeek.mode == dbview.OpenCenterPeek }, a.databasePeekModal)
 	a.modalView(func() bool { return a.tour.open }, a.tourView)

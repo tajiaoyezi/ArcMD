@@ -114,6 +114,9 @@ func (a *App) moveAcross(fromID, rel, toID, dir string) string {
 	if src == nil || dst == nil || src == dst {
 		return ""
 	}
+	if !a.confirmFollow(src, dst, []string{rel}, func() { a.moveAcross(fromID, rel, toID, dir) }) {
+		return ""
+	}
 	now, ok := a.flushFor(src, rel)
 	if !ok {
 		return ""
@@ -137,9 +140,7 @@ func (a *App) moveAcross(fromID, rel, toID, dir string) string {
 	if a.doc != nil && a.state.IsFavorite(a.doc.space.ID, a.doc.rel) {
 		follow = false
 	}
-	if session := a.sessions[fromID]; session != nil && session.doc != nil && session.doc.space == dst {
-		session.doc = nil
-	}
+	a.leftBehind(fromID, dst)
 	delete(a.pageTrees, fromID)
 	delete(a.pageTrees, toID)
 	a.refreshTree()

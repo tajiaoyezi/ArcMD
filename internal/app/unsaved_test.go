@@ -11,6 +11,7 @@ import (
 
 	"github.com/Ciao1019/ArcMD/internal/space"
 	"github.com/Ciao1019/ArcMD/internal/trashbin"
+	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -726,6 +727,136 @@ func TestMovingADatabaseWhoseRecordHasEdits(t *testing.T) {
 			saved := strings.Contains(string(text), "unsaved text")
 			if !strings.Contains(d.text(), "unsaved text") || saved == d.hasUnsavedChanges() || !saved && how != "to another name" {
 				t.Errorf("saved %v, to be saved %v; the editor has %q", saved, d.hasUnsavedChanges(), d.text())
+			}
+		})
+	}
+}
+
+// Without autosave a document goes to another space, and the window with it.
+// It takes the place of the one that space was left with, whose text is only
+// in its editor: the user is asked about that first.
+func TestMovingADocumentToASpaceLeftWithEdits(t *testing.T) {
+	for how, move := range map[string]func(a *App, from, to string){
+		"one": func(a *App, from, to string) { a.moveAcross(from, "Journal/Ideas.md", to, "") },
+		"several": func(a *App, from, to string) {
+			a.moveGroupAcross(from, []string{"Welcome.md", "Journal/Ideas.md"}, to, "")
+		},
+	} {
+		for _, answer := range []string{"取消", "保存", "不保存"} {
+			t.Run(how+" "+answer, func(t *testing.T) {
+				a, tt := newTestApp(t)
+				a.prefs.NoAutosave = true
+				home := a.state.ActiveSpace()
+				work := a.state.Add("Work", t.TempDir())
+				writeSpaceFiles(t, work, map[string]string{"Plan.md": "# Plan\n", "Next.md": "# Next\n"})
+				a.switchSpace(work.ID)
+				a.open("Plan.md")
+				settle(tt)
+				draft := a.doc
+				caretAtEnd(a, tt)
+				tt.Type(" unsaved text")
+				a.switchSpace(home.ID)
+				a.open("Journal/Ideas.md")
+				settle(tt)
+
+				move(a, home.ID, work.ID)
+				settle(tt)
+				if !a.unsaved.open || !tt.HasText("保存对「Plan」的修改吗？") || exists(work, "Ideas.md") {
+					t.Fatalf("nothing is asked about the text: %q", tt.Texts())
+				}
+				if err := tt.Click(answer); err != nil {
+					t.Fatal(err)
+				}
+				settle(tt)
+				text, err := vault.Read(work.Root, "Plan.md")
+				if saved := strings.Contains(text, "unsaved text"); err != nil || saved != (answer == "保存") {
+					t.Fatalf("saved %v: %q, %v", saved, text, err)
+				}
+				if answer == "取消" {
+					if a.state.ActiveSpace() != home || a.residentDocument(work.ID, "Plan.md") != draft || !draft.hasUnsavedChanges() || exists(work, "Ideas.md") {
+						t.Fatal("it did not stay as it was")
+					}
+					return
+				}
+				if a.state.ActiveSpace() != work || a.doc == nil || a.doc.rel != "Ideas.md" {
+					t.Fatal("the window did not go along")
+				}
+				a.open("Next.md")
+				settle(tt)
+				if a.unsaved.open || a.doc.rel != "Next.md" {
+					t.Fatal("asked again")
+				}
+			})
+		}
+	}
+}
+
+// A favorite with unsaved text shows in a space that it is not from. Another
+// document of that space goes to where the favorite is.
+func TestMovingADocumentToTheSpaceOfAFavoriteWithEdits(t *testing.T) {
+	a, tt := newTestApp(t)
+	a.prefs.NoAutosave = true
+	home := a.state.ActiveSpace()
+	work := a.state.Add("Work", t.TempDir())
+	writeSpaceFiles(t, work, map[string]string{"Plan.md": "# Plan\n"})
+	a.toggleFavorite(work, "Plan.md")
+	a.openFavorite(space.Favorite{Space: work.ID, Path: "Plan.md"})
+	settle(tt)
+	draft := a.doc
+	caretAtEnd(a, tt)
+	tt.Type(" unsaved text")
+	a.switchSpace(work.ID)
+	settle(tt)
+	if a.moveAcross(home.ID, "Journal/Ideas.md", work.ID, "") == "" {
+		t.Fatal("not moved")
+	}
+	a.switchSpace(home.ID)
+	settle(tt)
+	if a.doc != draft || !draft.hasUnsavedChanges() {
+		t.Fatalf("the text is gone: %q", tt.Texts())
+	}
+}
+
+// The answer about one document leads to the question about another, which
+// names that one and is about it.
+func TestTwoQuestionsAboutUnsavedText(t *testing.T) {
+	for _, answer := range []string{"保存", "不保存"} {
+		t.Run(answer, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			a.prefs.NoAutosave = true
+			home := a.state.ActiveSpace()
+			work := a.state.Add("Work", t.TempDir())
+			writeSpaceFiles(t, work, map[string]string{"Plan.md": "# Plan\n"})
+			a.open("Welcome.md")
+			settle(tt)
+			caretAtEnd(a, tt)
+			tt.Type(" home text")
+			a.openAnywhere(work.ID, "Plan.md")
+			settle(tt)
+			caretAtEnd(a, tt)
+			tt.Type(" work text")
+			settle(tt)
+
+			a.openSystemFile(filepath.Join(home.Root, "Journal", "Ideas.md"))
+			settle(tt)
+			if !tt.HasText("保存对「Plan」的修改吗？") {
+				t.Fatalf("nothing is asked: %q", tt.Texts())
+			}
+			if err := tt.Click(answer); err != nil {
+				t.Fatal(err)
+			}
+			settle(tt)
+			if !tt.HasText("保存对「Welcome」的修改吗？") || tt.HasText("保存对「Plan」的修改吗？") {
+				t.Fatalf("the second question is %q", tt.Texts())
+			}
+			if err := tt.Click("保存"); err != nil {
+				t.Fatal(err)
+			}
+			settle(tt)
+			plan, _ := vault.Read(work.Root, "Plan.md")
+			welcome, _ := vault.Read(home.Root, "Welcome.md")
+			if strings.Contains(plan, "work text") != (answer == "保存") || !strings.Contains(welcome, "home text") || a.unsaved.open {
+				t.Errorf("the files have %q and %q, asked again %v", plan, welcome, a.unsaved.open)
 			}
 		})
 	}
