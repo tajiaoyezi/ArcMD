@@ -85,7 +85,7 @@ var gitShots = []gitShot{
 	{"remote", newGitDemo, func(d *gitDemo) { d.named(); d.show(); d.a.openGitRemoteModal(); d.settle(); d.click("访问令牌") }},
 	{"remotessh", newGitDemo, func(d *gitDemo) { d.named(); d.show(); d.a.openGitRemoteModal(); d.settle(); d.click("SSH 密钥") }},
 	{"failed", newGitDemo, func(d *gitDemo) {
-		d.must(spacegit.SetRemote(d.root, "origin", filepath.Join(d.bare, "gone")))
+		d.remoteAt(filepath.Join(d.bare, "gone"))
 		d.show()
 		d.a.gitPush()
 		d.tt.Advance(time.Second)
@@ -120,7 +120,7 @@ var gitShots = []gitShot{
 	{"badgeconf", newGitDemo, func(d *gitDemo) { d.conflict(); d.a.closeGitPanel(); d.settle() }},
 	{"badgebusy", newGitDemo, func(d *gitDemo) { d.show(); d.stuck(); d.a.gitPush(); d.a.closeGitPanel(); d.settle() }},
 	{"badgefailed", newGitDemo, func(d *gitDemo) {
-		d.must(spacegit.SetRemote(d.root, "origin", filepath.Join(d.bare, "gone")))
+		d.remoteAt(filepath.Join(d.bare, "gone"))
 		d.show()
 		d.a.gitPush()
 		d.tt.Advance(time.Second)
