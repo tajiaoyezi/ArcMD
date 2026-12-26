@@ -446,6 +446,23 @@ func TestReviewInPanesFocusAndWindows(t *testing.T) {
 	}
 }
 
+func TestReviewChangesLanguage(t *testing.T) {
+	d := newDocDemo(t)
+	t.Cleanup(func() { i18n.SetLanguage("zh-Hans") })
+	d.a.gitReview(docDemoKinds, "")
+	d.settle()
+	d.has("页面图标", "封面")
+	d.review().step(2)
+	at := d.review().at
+	d.a.prefs.Language = "en"
+	d.a.applyLanguage()
+	d.settle()
+	d.has("Page icon", "Cover")
+	if d.tt.HasText("页面图标") || d.review().at != at {
+		t.Fatal(d.review().at, d.tt.Texts())
+	}
+}
+
 func TestReviewOfOtherKinds(t *testing.T) {
 	d := newDocDemo(t)
 	d.a.gitReview(docDemoKinds, "")

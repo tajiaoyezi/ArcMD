@@ -47,6 +47,8 @@ func shallowPair(t *testing.T, versions ...string) (bare, a, b string) {
 	realGit(t, a, "push", "-q", "origin", "HEAD:main")
 	realGit(t, bare, "repack", "-adbq")
 	realGit(t, dir, "clone", "-q", "--depth", "1", "file://"+filepath.ToSlash(bare), b)
+	// go-git takes the drive in such an address for a server.
+	realGit(t, b, "remote", "set-url", "origin", bare)
 	return bare, a, b
 }
 

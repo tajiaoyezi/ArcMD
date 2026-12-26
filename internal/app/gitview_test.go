@@ -248,6 +248,28 @@ func TestGitCommitWithNoteAndPush(t *testing.T) {
 	})
 }
 
+// Without animations the note is there in full at once, and takes the keys
+// just the same.
+func TestGitNoteTakesTheKeys(t *testing.T) {
+	for _, still := range []bool{false, true} {
+		bothPlaces(t, func(t *testing.T, d *gitDemo) {
+			d.tt.SetReduceMotion(still)
+			d.changes(1)
+			d.show()
+			d.must(d.tt.Click("提交说明"))
+			d.tt.Type("标题")
+			d.click("添加备注")
+			d.tt.Type("第一行")
+			d.tt.Key(0, ui.KeyEnter)
+			d.tt.Type("第二行")
+			d.settle()
+			if p := &d.a.gitPanel; p.commitMsg != "标题" || p.commitBody != "第一行\n第二行" {
+				t.Fatalf("still=%v: the message is %q and the note %q", still, p.commitMsg, p.commitBody)
+			}
+		})
+	}
+}
+
 func TestGitNoteCanBeTakenAway(t *testing.T) {
 	d := newGitDemo(t)
 	d.changes(1)

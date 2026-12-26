@@ -199,11 +199,21 @@ func overSSH(ctx context.Context, address string) (via transport.ProxyOptions, d
 type cutTransport struct{ transport.Transport }
 
 func (t cutTransport) NewUploadPackSession(at *transport.Endpoint, auth transport.AuthMethod) (transport.UploadPackSession, error) {
+	if at.Protocol == "file" {
+		shareConsole()
+	}
 	s, err := t.Transport.NewUploadPackSession(at, auth)
 	if err != nil {
 		return nil, err
 	}
 	return &cutSession{UploadPackSession: s}, nil
+}
+
+func (t cutTransport) NewReceivePackSession(at *transport.Endpoint, auth transport.AuthMethod) (transport.ReceivePackSession, error) {
+	if at.Protocol == "file" {
+		shareConsole()
+	}
+	return t.Transport.NewReceivePackSession(at, auth)
 }
 
 type cutSession struct {

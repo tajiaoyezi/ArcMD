@@ -2808,12 +2808,16 @@ func (a *App) applyLanguage() {
 	if tag == "" {
 		tag = a.systemLanguage
 	}
+	was := i18n.Language()
 	i18n.SetLanguage(tag)
 	templates.English = i18n.English()
 	templates.Traditional = i18n.Traditional()
 	if a.state != nil {
 		if sp := a.state.Get(space.ExternalID); sp != nil {
 			sp.Name = i18n.T("外部空间")
+		}
+		if i18n.Language() != was {
+			a.translateReviews()
 		}
 	}
 	if p := &a.gitPanel; p.commits != nil && p.commits.filled {

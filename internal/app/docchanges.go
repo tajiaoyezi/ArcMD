@@ -821,6 +821,17 @@ func (r *docReview) unfoldAll() {
 	r.gen++
 }
 
+// translateReviews has the pages of changes say in the language of now what
+// changed: a comparison is made with its words.
+func (a *App) translateReviews() {
+	for _, r := range a.reviews() {
+		if r.cmp != nil {
+			r.cmp = nil
+			r.unfoldAll()
+		}
+	}
+}
+
 // picture is a picture of the page: the folder's, or one a version has.
 func (r *docReview) picture(url string, probe bool) editor.ImageResource {
 	old := r.oldOnly[url]

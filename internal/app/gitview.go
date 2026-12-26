@@ -1279,9 +1279,13 @@ func (v *gitView) message(line, tall func() bool) {
 					}
 					return shown.Get()
 				})
-				if !ui.Untrack(func() bool { return shown.Get() == 1 }) {
-					note.Focus(ui.FocusOptions{PreventScroll: true})
-				}
+				ui.Effect(func() {
+					a.watchModel()
+					if p.noteFocus {
+						p.noteFocus = false
+						note.Focus(ui.FocusOptions{PreventScroll: true})
+					}
+				})
 			})
 		})
 		ui.Box().Style(s.Grow(func() float32 { return b2f(tall()) })) // the buttons stay at the bottom
@@ -1294,6 +1298,7 @@ func (v *gitView) message(line, tall func() bool) {
 				}
 				a.button("git-note-toggle", label, sbtnGhost, false).OnClick(func() {
 					p.noteOpen = !p.noteOpen
+					p.noteFocus = p.noteOpen
 					if !p.noteOpen {
 						p.commitBody = ""
 						p.message.Focus(ui.FocusOptions{PreventScroll: true})

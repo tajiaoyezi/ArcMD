@@ -179,6 +179,7 @@ type gitPanelState struct {
 
 	commitMsg, commitBody string
 	noteOpen              bool
+	noteFocus             bool // the note takes the keys
 	pushAfter             bool // committing also pushes
 	drafts                map[string]gitDraft
 	allFiles, allMerged   bool   // the lists show all their files
