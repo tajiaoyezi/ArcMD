@@ -278,8 +278,10 @@ func TestLinkDefinitionsStayWhenAPageIsEdited(t *testing.T) {
 	edit := func(old, new string) func(*document.Document) {
 		return func(doc *document.Document) {
 			for _, b := range doc.Blocks {
-				for i := range b.Runs {
-					b.Runs[i].Text = strings.ReplaceAll(b.Runs[i].Text, old, new)
+				for _, b := range append([]*document.Block{b}, b.Children...) {
+					for i := range b.Runs {
+						b.Runs[i].Text = strings.ReplaceAll(b.Runs[i].Text, old, new)
+					}
 				}
 			}
 		}
@@ -304,6 +306,20 @@ func TestLinkDefinitionsStayWhenAPageIsEdited(t *testing.T) {
 		{"lines of Windows", "# Page\r\n\r\nSee [plan].\r\n\r\n" + docs + "\r\n" + plan + "\r\n", edit("Page", "My page"),
 			"# My page\r\n\r\nSee [plan].\r\n\r\n" + docs + "\r\n" + plan + "\r\n"},
 		{"in code", "# Page\n\n```\n" + plan + "\n```\n", edit("Page", "My page"), "# My page\n\n```\n" + plan + "\n```\n"},
+		{"between two lists", "# Page\n\n- See [plan]\n- Two\n\n" + plan + "\n" + note + "\n\n1. One\n\nEnd\n", edit("End", "The end"),
+			"# Page\n\n- See [plan]\n- Two\n\n" + plan + "\n" + note + "\n\n1. One\n\nThe end\n"},
+		{"ahead of a list whose first item changes", "# Page\n\n" + plan + "\n\n1. One\n2. [plan]\n\nEnd\n", edit("One", "1"),
+			"# Page\n\n1. 1\n2. [plan](../plan.md)\n\n" + plan + "\n\nEnd\n"},
+		{"in an item that changes", "# Page\n\n1. See [plan].\n\n   " + plan + "\n\n2. And [plan].\n\nThen [plan].\n", edit("See", "Read"),
+			"# Page\n\n1. Read [plan](../plan.md).\n2. And [plan](../plan.md).\n\n" + plan + "\n\nThen [plan].\n"},
+		{"in an item that stays", "# Page\n\n1. See [plan].\n\n   " + plan + "\n\n2. And [plan].\n\nEnd\n", edit("End", "The end"),
+			"# Page\n\n1. See [plan].\n\n   " + plan + "\n\n2. And [plan].\n\nThe end\n"},
+		{"in a quote that changes", "# Page\n\n> See [plan].\n>\n> " + docs + "\n> " + plan + "\n\nThen [plan].\n", edit("See", "Read"),
+			"# Page\n\n> Read [plan](../plan.md).\n\n" + docs + "\n" + plan + "\n\nThen [plan].\n"},
+		{"in a quote that stays", "# Page\n\n> See [plan].\n>\n> " + plan + "\n\nThen [plan].\n", edit("Page", "My page"),
+			"# My page\n\n> See [plan].\n\n" + plan + "\n\nThen [plan].\n"},
+		{"in a list in a quote that changes", "> One\n>\n> - See [plan].\n>\n>   " + plan + "\n> - Two\n\nThen [plan].\n", edit("One", "1"),
+			"> 1\n> \n> - See [plan](../plan.md).\n> - Two\n\n" + plan + "\n\nThen [plan].\n"},
 		{"nothing else", plan + "\n", edit("plan", "x"), ""},
 	} {
 		doc := ImportMarkdown(c.source)

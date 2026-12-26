@@ -29,13 +29,17 @@ type importedChunk struct {
 	isEmptyPara bool
 }
 
-// linkDefinitions are the link reference definitions between two top-level
-// blocks, or ahead of the first one or behind the last one. They are no blocks:
-// "[docs]: https://…" shows nowhere.
+// linkDefinitions are link reference definitions that stand together, between
+// two blocks, or ahead of the first one or behind the last one. They are no
+// blocks: "[docs]: https://…" shows nowhere.
 type linkDefinitions struct {
 	at   int // in the body
 	text string
 }
+
+// containerMarks are what the lines of a quote and of an item of a list begin
+// with.
+var containerMarks = regexp.MustCompile(`(?m)\A[ \t]*(?:[-+*]|\d+[.)])[ \t]+|^[ \t>]+`)
 
 type parsedMarkdown struct {
 	doc            *document.Document
@@ -604,42 +608,58 @@ func parseMarkdownSourceMode(source string, forSearch, captureSpans bool) parsed
 	return parsedMarkdown{doc: result, rawFrontmatter: rawFM, bodyOffset: bodyOffset, chunks: chunks, definitions: definitions, blockSpans: blockSpans}
 }
 
-// findLinkDefinitions returns the link reference definitions that stand among
-// the top-level blocks of text.
+// findLinkDefinitions returns the link reference definitions of text: those
+// among the top-level blocks, and those in the items of its lists and in its
+// quotes, which go when that list or quote is written anew.
 func findLinkDefinitions(parsed *parser.Document, text string, bracketEdits []int) []linkDefinitions {
 	if !strings.Contains(text, "]:") {
 		return nil
 	}
 	var found []linkDefinitions
-	look := func(from, to int) {
+	look := func(from, to int, contained bool) {
 		if from >= to || !strings.Contains(text[from:to], "]:") {
 			return
 		}
+		own := NormalizeLineEndings(text[from:to], LineEndingLF)
 		gap := parser.New(arcmdMarkdownExtensions)
-		gap.Set(text[from:to])
+		gap.Set(own)
+		if contained && gap.Block(0).Next > 1 {
+			own = containerMarks.ReplaceAllString(own, "")
+			gap.Set(own)
+		}
 		// The end of a block may leave out how it is closed, so what is behind it
 		// can begin with that.
+		end := 0
 		for i := range gap.Children(0) {
-			end := from + gap.Block(i).End
-			if n := strings.IndexByte(text[end:to], '\n'); n >= 0 && text[end-1] != '\n' {
+			end = gap.Block(i).End
+			if n := strings.IndexByte(own[end:], '\n'); n >= 0 && own[end-1] != '\n' {
 				end += n + 1
+			}
+		}
+		if own = strings.Trim(own[end:], " \t\n"); strings.HasPrefix(own, "[") {
+			found = append(found, linkDefinitions{at: from + strings.LastIndex(text[from:to], "]:"), text: own})
+		}
+	}
+	var within func(parent, from, to int)
+	within = func(parent, from, to int) {
+		contained := parent != 0
+		for i := range parsed.Children(parent) {
+			b := parsed.Block(i)
+			start, end := mapBracketGuardOrigOffset(b.Start, bracketEdits), mapBracketGuardOrigOffset(b.End, bracketEdits)
+			look(from, start, contained)
+			contained = parent != 0
+			switch b.Kind {
+			case parser.List, parser.Item, parser.Quote:
+				within(i, start, end)
+				contained = true // the parser ends them ahead of definitions at their end
+			case parser.Heading:
+				end = extendSetextUnderline(text, end)
 			}
 			from = end
 		}
-		if own := strings.Trim(text[from:to], " \t\r\n"); strings.HasPrefix(own, "[") {
-			found = append(found, linkDefinitions{at: from + strings.Index(text[from:to], own), text: NormalizeLineEndings(own, LineEndingLF)})
-		}
+		look(from, to, contained)
 	}
-	end := 0
-	for i := range parsed.Children(0) {
-		b := parsed.Block(i)
-		look(end, mapBracketGuardOrigOffset(b.Start, bracketEdits))
-		end = mapBracketGuardOrigOffset(b.End, bracketEdits)
-		if b.Kind == parser.Heading {
-			end = extendSetextUnderline(text, end)
-		}
-	}
-	look(end, len(text))
+	within(0, 0, len(text))
 	return found
 }
 
@@ -3687,7 +3707,7 @@ func exportWithSourceChunks(doc *document.Document, orig parsedMarkdown, buckets
 				}
 			case it.chunkIdx >= 0 && items[idx-1].chunkIdx >= 0 && it.chunkIdx == items[idx-1].chunkIdx+1 && orig.chunks[it.chunkIdx].sepBefore != "":
 				body.WriteString(orig.chunks[it.chunkIdx].sepBefore)
-			case items[idx-1].isList && it.isList:
+			case items[idx-1].isList && it.isList && (it.chunkIdx < 0 || ahead[it.chunkIdx] == ""):
 				body.WriteByte('\n')
 			default:
 				body.WriteString("\n\n")
