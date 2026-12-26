@@ -379,6 +379,7 @@ func (a *App) applySpaceFolderRelocation(spaceID, dir string) bool {
 		return false
 	}
 	if pathsReferToSameDir(sp.Root, clean) {
+		a.folderChosenAgain(sp)
 		a.refreshSpaceFolder(sp, true)
 		return true
 	}
@@ -399,6 +400,7 @@ func (a *App) applySpaceFolderRelocation(spaceID, dir string) bool {
 	for _, d := range spaceDocs {
 		a.replaceReferences(d, nil)
 	}
+	a.beforeFolderChange(sp)
 	sp.Root = clean
 	if !sp.ExternalHistory && !a.isManagedSpaceRoot(clean) {
 		if _, statErr := os.Stat(filepath.Join(clean, filepath.FromSlash(history.Dir))); errors.Is(statErr, os.ErrNotExist) {
