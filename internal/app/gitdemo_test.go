@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -135,7 +136,7 @@ func (d *gitDemo) start(name string, build func()) {
 	}
 	d.putUnder(d.root, made[0])
 	d.putUnder(d.bare, made[1])
-	d.must(spacegit.SetRemote(d.root, "origin", d.bare))
+	d.remoteAt(d.bare)
 }
 
 // filesUnder reads every file in dir. A folder has no content.
@@ -344,7 +345,17 @@ func (d *gitDemo) at(title string) string {
 }
 
 // named gives the remote an address that is the same in every run.
-func (d *gitDemo) named() { d.must(spacegit.SetRemote(d.root, "origin", gitDemoURL)) }
+func (d *gitDemo) named() { d.remoteAt(gitDemoURL) }
+
+// remoteAt has the remote be elsewhere. It is no other one, so what is known of
+// its branches stays.
+func (d *gitDemo) remoteAt(url string) {
+	file := filepath.Join(d.root, ".git", "config")
+	text, err := os.ReadFile(file)
+	d.must(err)
+	at := regexp.MustCompile(`(?m)^(\s*url = ).*$`)
+	d.must(os.WriteFile(file, at.ReplaceAll(text, []byte("${1}"+filepath.ToSlash(url))), 0o644))
+}
 
 // spot returns the middle of the button or field in the panel with a name,
 // which is translated when it is one of the interface's.
