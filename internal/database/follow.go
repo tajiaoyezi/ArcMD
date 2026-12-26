@@ -585,10 +585,10 @@ func joinRefs(changes []map[string]string) map[string]string {
 	return refs
 }
 
-// LinkTitle is the title of the row that ref, a value of the relation prop,
-// leads to by an ID of NewID, or "" if it does not.
+// LinkTitle is the title of the record that ref, a value of the relation prop,
+// leads to by its path or by an ID of NewID, or "" if it does neither.
 func (s *Store) LinkTitle(prop Property, ref string) string {
-	if prop.Type != PropRelation || len(ref) != 24 || strings.Trim(ref, "0123456789abcdef") != "" {
+	if prop.Type != PropRelation {
 		return ""
 	}
 	target := ""
@@ -604,8 +604,14 @@ func (s *Store) LinkTitle(prop Property, ref string) string {
 	}
 	titles = map[string]string{}
 	if _, records, err := s.ResolveTargetDatabase(target); err == nil {
-		for _, r := range titlesOf(records) {
-			titles[r.id] = r.title
+		for _, r := range records {
+			switch {
+			case r == nil:
+			case r.Path != "":
+				titles[RecordLinkRef(r)] = r.Title
+			case len(r.ID) == 24 && strings.Trim(r.ID, "0123456789abcdef") == "":
+				titles[r.ID] = r.Title
+			}
 		}
 	}
 	s.cacheMu.Lock()

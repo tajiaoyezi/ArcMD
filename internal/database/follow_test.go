@@ -646,3 +646,24 @@ func TestLinksToRowsOfOneTitle(t *testing.T) {
 	}
 	wantLinks(t, "second unlinked", s, "prev", []string{"c"}, nil, nil)
 }
+
+// The file of a record can have another name than the record, as that of a new
+// one does once it gets a title.
+func TestTitleOfALinkedFile(t *testing.T) {
+	root, prop := t.TempDir(), linked("release", "Releases.db.md", "")
+	raw, err := EncodeDatabaseMarkdown(NewDefault("Releases", SourceConfig{Type: SourceFolder}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rel, text := range map[string]string{"Releases.db.md": raw, "Releases/New.md": "# 1.0\n"} {
+		if err := vault.Write(root, rel, text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tasks := NewStore(root, "Tasks.db.md", NewDefault("Tasks", SourceConfig{Type: SourceInline}))
+	for ref, want := range map[string]string{"Releases/New": "1.0", "Releases/Gone": ""} {
+		if got := tasks.LinkTitle(prop, ref); got != want {
+			t.Errorf("the title of %q is %q, want %q", ref, got, want)
+		}
+	}
+}
