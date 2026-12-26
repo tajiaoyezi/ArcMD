@@ -339,13 +339,14 @@ func (b *Board) linkedDocsPopover(anchor ui.Element, wb WhiteboardStyle, t *ui.T
 
 func (b *Board) paintEmptyPrompt(p *ui.Painter, rect ui.Rect, wb WhiteboardStyle, t *ui.Theme) {
 	msg := i18n.T("从工具栏选择图形或直接拖拽绘制，双击任意处输入文字，支持 [[文档]] 双链")
+	width := max(120, rect.W-64)
 	tl := textlayout.ShapeRichTextWith(
 		[]ui.Span{{Text: msg, Style: s.FontSize(13)}},
 		s.Of(s.Font("system-ui"), s.FontSize(13)),
-		ui.TextShape{Width: max(120, rect.W-64), Align: s.Center},
+		ui.TextShape{Width: width, Align: s.Center},
 	)
-	tw, th := tl.Size()
-	tl.Draw(p, rect.X+(rect.W-tw)/2, rect.Y+(rect.H-th)/2, t.TextMuted.Alpha(0.75))
+	_, th := tl.Size()
+	tl.Draw(p, rect.X+(rect.W-width)/2, rect.Y+(rect.H-th)/2, t.TextMuted.Alpha(0.75))
 }
 
 func (b *Board) readOnlyChip(wb WhiteboardStyle, o BoardOptions) {

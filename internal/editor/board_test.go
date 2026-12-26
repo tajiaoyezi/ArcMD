@@ -504,6 +504,29 @@ func TestConvertMermaidToWhiteboard(t *testing.T) {
 	}
 }
 
+func TestEmptyBoardHintIsCentered(t *testing.T) {
+	board := NewBoard(whiteboard.NewScene())
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		BoardView(board, BoardOptions{Theme: c.Theme()})
+	}, 1100, 760)
+	tt.Frame()
+	tt.Frame()
+	img := tt.Image()
+	size := img.Bounds()
+	left, right := size.Max.X, 0
+	for y := size.Dy()/2 - 8; y < size.Dy()/2+8; y++ {
+		for x := range size.Dx() {
+			if r, _, _, _ := img.At(x, y).RGBA(); r>>8 < 180 {
+				left, right = min(left, x), max(right, x)
+			}
+		}
+	}
+	if right == 0 || max(left-(size.Dx()-1-right), size.Dx()-1-right-left) > 8 {
+		t.Fatalf("the hint goes from %d to %d of %d", left, right, size.Dx())
+	}
+}
+
 func TestLaserPointerAndLibraryDrawer(t *testing.T) {
 	scene := whiteboard.NewScene()
 	board := NewBoard(scene)
