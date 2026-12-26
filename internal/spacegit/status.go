@@ -228,6 +228,7 @@ func Status(root string) (RepoSnapshot, error) {
 	}
 	unlock := lockRepo(root)
 	defer unlock()
+	_ = tellDisk(root, false) // ArcMD did not do so at first
 	repo, wt, err := openTree(root)
 	if err != nil {
 		return RepoSnapshot{}, err

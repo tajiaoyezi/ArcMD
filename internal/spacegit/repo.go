@@ -5,6 +5,7 @@ package spacegit
 import (
 	"bytes"
 	"cmp"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -308,12 +310,74 @@ func Init(root string) error {
 	}); err != nil {
 		return fmt.Errorf("git init: %w", err)
 	}
-	if err := firstCommit(root); err != nil {
+	err := tellDisk(root, true)
+	if err == nil {
+		err = firstCommit(root)
+	}
+	if err != nil {
 		// Half a repository would count as one and could not be started again.
 		_ = os.RemoveAll(filepath.Join(root, ".git"))
 		return err
 	}
 	return nil
+}
+
+// tellDisk writes into the configuration what the disk of the repository at root
+// can do, as `git init` does and go-git does not. Git on Windows would take a
+// note whose name got another case for a second one, and a script for changed.
+// In a repository that is not new, what somebody has set stays, there or for
+// all repositories, and so does all of one that `git init` made.
+func tellDisk(root string, isNew bool) error {
+	dir := commonDir(root)
+	file := filepath.Join(dir, "config")
+	known, users := map[string]string{}, map[string]string{}
+	readSettings(root, file, 0, func(key, value string) { known[key] = value })
+	// git init always sets core.fileMode. Without any setting, the file cannot be
+	// read.
+	if known["core.filemode"] != "" || len(known) == 0 {
+		return nil
+	}
+	if !isNew {
+		userSettings(root, func(key, value string) { users[key] = value })
+	}
+	// It is there from now on, so that this is done only once.
+	modes := users["core.filemode"]
+	if modes == "" {
+		modes = strconv.FormatBool(keepsModes(file))
+	}
+	lines := "\tfilemode = " + modes + "\n"
+	unset := func(key string) bool { return known[key] == "" && users[key] == "" }
+	link := filepath.Join(dir, "link-"+rand.Text())
+	if os.Symlink("config", link) != nil && unset("core.symlinks") {
+		lines += "\tsymlinks = false\n"
+	}
+	_ = os.Remove(link)
+	if _, err := os.Stat(filepath.Join(dir, "CoNfIg")); err == nil && unset("core.ignorecase") {
+		lines += "\tignorecase = true\n"
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	const core = "[core]\n"
+	text := string(raw)
+	if at := strings.Index("\n"+text, "\n"+core); at >= 0 {
+		text = text[:at] + core + lines + text[at+len(core):]
+	} else {
+		text = strings.TrimSuffix(text, "\n") + "\n" + core + lines
+	}
+	return fsutil.WriteFileAtomic(file, []byte(text), 0o644)
+}
+
+// keepsModes tells whether the disk of file, which nobody can run, keeps who may
+// run a file.
+func keepsModes(file string) bool {
+	was, err := os.Lstat(file)
+	if err != nil || was.Mode()&0o100 != 0 || os.Chmod(file, was.Mode()|0o100) != nil {
+		return false
+	}
+	now, err := os.Lstat(file)
+	return err == nil && now.Mode() != was.Mode() && os.Chmod(file, was.Mode()) == nil
 }
 
 func firstCommit(root string) error {
