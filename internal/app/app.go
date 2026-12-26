@@ -2240,7 +2240,9 @@ func (a *App) movedImpl(sp *space.Space, from, to string, refreshTree, relinkSec
 		a.renameTreeInPlace(sp, from, to)
 	}
 	a.followDatabases(sp, sp, root, moves)
-	a.relinkWhiteboardEmbed(sp, from, to)
+	if vault.IsPDF(from) || vault.IsBook(from) || vault.IsWhiteboard(from) {
+		a.relinkShown(sp, root, moves)
+	}
 	if !vault.IsDocument(from) {
 		a.relinkDoc(sp, from, to, nil, !relinkSections)
 	} else if len(moves) > 1 && !sp.IsExternal() {

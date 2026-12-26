@@ -461,7 +461,9 @@ func (a *App) copyWithResources(src *space.Space, rel string, dst *space.Space, 
 			}
 		}
 		sameDir := src.ID == dst.ID && targetDir == srcDir && !usesPerDocAssets
+		copied := newMovedFiles(src, sourceRoot, dst, dst.Root, vault.Moves{{From: sourcePath, To: copiedTo}})
 		if !sameDir {
+			copies := map[string]string{} // of files that stay in the other space
 			for old := range d.urls {
 				if _, _, section := wiki.ParseSectionRef(old); section {
 					if src.ID != dst.ID || targetDir != srcDir {
@@ -473,7 +475,10 @@ func (a *App) copyWithResources(src *space.Space, rel string, dst *space.Space, 
 				if vault.IsWhiteboard(oldBase) || vault.IsPDF(oldBase) || vault.IsBook(oldBase) {
 					clean := strings.TrimPrefix(path.Clean(unescapeImagePath(oldBase)), "/")
 					if !underAssetsOrAttachmentFolder(clean, attachmentFolder(src), srcAssetsName) {
-						continue
+						if next, ok := copied.image(sourcePath+d.rel[len(rel):], target, old); ok {
+							d.urls[old] = next
+							continue
+						}
 					}
 				}
 				file, resolveErr := resolveSpaceImage(src, d.rel, oldBase)
@@ -501,15 +506,18 @@ func (a *App) copyWithResources(src *space.Space, rel string, dst *space.Space, 
 					newURL = docRelativeURL(targetDir, asset)
 					coverURL = escapeImagePath(asset)
 				default:
-					var made string
+					var fileRel, made string
 					var copyErr error
-					_, made, newURL, coverURL, copyErr = copyDocAssetForRelocate(src, dst, d.rel, targetDir, target, oldBase, asset, data)
+					fileRel, made, newURL, coverURL, copyErr = copyDocAssetForRelocate(src, dst, d.rel, targetDir, target, oldBase, asset, data)
 					if copyErr != nil {
 						return "", copyErr
 					}
 					if made != "" {
 						created = append(created, made)
 						a.markSelfWrite(made)
+					}
+					if src.ID != dst.ID {
+						copies[asset] = fileRel
 					}
 				}
 				if hasFrag {
@@ -523,7 +531,11 @@ func (a *App) copyWithResources(src *space.Space, rel string, dst *space.Space, 
 				}
 			}
 			d.followLinks(target, src.ID == dst.ID, func(file string) (string, bool) {
-				return vault.Moves{{From: rel, To: copiedTo}}.Path(file)
+				if now, ok := (vault.Moves{{From: rel, To: copiedTo}}).Path(file); ok {
+					return now, true
+				}
+				now, ok := copies[file]
+				return now, ok
 			})
 		}
 		text, idMap, rewriteErr := copyDocumentText(target, d.original, d.urls, coverURLs)
@@ -724,6 +736,7 @@ func copyDocumentText(rel, text string, urls, coverURLs map[string]string) (stri
 		}
 		doc := editor.ImportMarkdown(text)
 		mapCopyURLs(doc)
+		doc.ImportSource = editor.RelocateSource(doc.ImportSource, urls, urls)
 		if err := doc.Validate(); err != nil {
 			return "", nil, err
 		}

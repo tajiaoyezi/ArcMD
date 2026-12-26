@@ -91,6 +91,44 @@ func TestRenameKeepsWhatStandsBesideLinks(t *testing.T) {
 	}
 }
 
+// Text elsewhere in the page can look like the beginning of code or of a tag.
+func TestLinksNearOddTextKeepWhatStandsBesideThem(t *testing.T) {
+	const beside = "[计划](计划.md \"2026 年的计划\")，见 <a id=\"目录\"></a>这里。\n\n" +
+		"<table>\n<caption>各部门的计划</caption>\n<tr><td><a href=\"计划.md\">计划</a></td><td><ul><li>一</li><li>二</li></ul></td></tr>\n</table>\n\n"
+	for name, odd := range map[string][2]string{
+		"less":     {"当 n<max 时继续。", "> 引用一段。"},
+		"math":     {"$$\na<b\n$$", "<!-- 备注 -->"},
+		"backtick": {"键盘上的 ` 键。", "再按一次 ` 键。"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			page := func(plan string) string {
+				return "# 索引\n\n" + odd[0] + "\n\n" + strings.ReplaceAll(beside, "计划.md", plan) + odd[1] + "\n"
+			}
+			writePage(t, a, "计划.md", "# 计划\n")
+			writePage(t, a, "存档/旧.md", "# 旧\n")
+			writePage(t, a, "索引.md", page("计划.md"))
+			settle(tt)
+			renameTo(a, tt, "计划.md", "目标")
+			if got, want := mustRead(t, root(a), "索引.md"), page("目标.md"); got != want {
+				t.Errorf("after the rename it is\n%s\nwant\n%s", got, want)
+			}
+			a.placeEntry("索引.md", "存档", 0)
+			settle(tt)
+			if got, want := mustRead(t, root(a), "存档/索引.md"), page("../目标.md"); got != want {
+				t.Errorf("after the move it is\n%s\nwant\n%s", got, want)
+			}
+			if err := tt.Click("撤销"); err != nil {
+				t.Fatal(err)
+			}
+			settle(tt)
+			if got, want := mustRead(t, root(a), "索引.md"), page("目标.md"); got != want {
+				t.Errorf("after the move was undone it is\n%s\nwant\n%s", got, want)
+			}
+		})
+	}
+}
+
 func TestMoveAndBackKeepsWhatStandsBesideLinks(t *testing.T) {
 	a, tt := newTestApp(t)
 	writePage(t, a, "计划.md", "# 计划\n")
@@ -254,6 +292,26 @@ func TestLinksOfACopiedDocument(t *testing.T) {
 	settle(tt)
 	inFile(t, a, to, "[周报](../周报.md)")
 	inFile(t, a, "计划.md", "[周报](周报.md)")
+}
+
+func TestCopyKeepsWhatStandsBesideLinks(t *testing.T) {
+	a, tt := newTestApp(t)
+	page := strings.NewReplacer("\ufeff", "", "\r\n", "\n", "[[计划]]", "计划").Replace(besideLinks)
+	writePage(t, a, "计划.md", "# 计划\n")
+	writePage(t, a, "存档/旧.md", "# 旧\n")
+	writePage(t, a, "索引.md", page)
+	settle(tt)
+	sp := a.state.ActiveSpace()
+	a.copyEntries(sp, []string{"索引.md"})
+	a.pasteInto(sp, "存档", "")
+	settle(tt)
+	want := strings.NewReplacer("](计划.md", "](../计划.md", "\"计划.md\"", "\"../计划.md\"", "]: 计划.md", "]: ../计划.md").Replace(page)
+	if got := mustRead(t, root(a), "存档/索引.md"); got != want {
+		t.Errorf("the copy is\n%s\nwant\n%s", got, want)
+	}
+	if got := mustRead(t, root(a), "索引.md"); got != page {
+		t.Errorf("the original is\n%s", got)
+	}
 }
 
 // A locked document is not written, and one that is open keeps its text.
