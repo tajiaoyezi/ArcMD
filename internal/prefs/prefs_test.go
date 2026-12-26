@@ -145,6 +145,42 @@ func TestFontAndPageWidth(t *testing.T) {
 	if got.Font != "" || got.Page != "" || got.BodyFamily() != "" || got.Column() != 0 || got.FullWidth() {
 		t.Fatal("unknown choices fall back to the defaults")
 	}
+	got.Page = "narrow"
+	got.FontSize = 20
+	if got.Column() != 640 || got.EffectiveColumnWidth() != 800 {
+		t.Fatalf("narrow 20px column = (%v, %v); want (640, 800)", got.Column(), got.EffectiveColumnWidth())
+	}
+}
+
+func TestAutoSpaceModeAndTypographyPrefs(t *testing.T) {
+	store := Store{Path: filepath.Join(t.TempDir(), "prefs.json")}
+	p, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.EffectiveAutoSpaceMode() != AutoSpaceVisual || !p.VisualAutoSpace() || p.InsertsAutoSpace() || !p.SmartWrap() || p.ParagraphIndent {
+		t.Fatalf("unexpected defaults: %+v", p)
+	}
+
+	// Legacy {"version":1,"autoSpace":true} upgrades seamlessly to insert mode.
+	if err := os.WriteFile(store.Path, []byte(`{"version":1,"autoSpace":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := store.Load()
+	if err != nil || legacy.EffectiveAutoSpaceMode() != AutoSpaceInsert || !legacy.InsertsAutoSpace() || legacy.VisualAutoSpace() {
+		t.Fatalf("legacy autoSpace migration failed: %+v, err=%v", legacy, err)
+	}
+
+	legacy.SetAutoSpaceMode(AutoSpaceOff)
+	legacy.NoSmartWrap = true
+	legacy.ParagraphIndent = true
+	if err := store.Save(legacy); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := store.Load()
+	if err != nil || reloaded.EffectiveAutoSpaceMode() != AutoSpaceOff || reloaded.VisualAutoSpace() || reloaded.InsertsAutoSpace() || reloaded.SmartWrap() || !reloaded.ParagraphIndent {
+		t.Fatalf("typography prefs round-trip failed: %+v, err=%v", reloaded, err)
+	}
 }
 
 func TestLoadUnknownAIProtocol(t *testing.T) {

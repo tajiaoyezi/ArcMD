@@ -942,11 +942,33 @@ func pageStyleWith(dark bool, cfg *prefs.StyleConfig) editor.Page {
 	if cfg == nil {
 		return p
 	}
+	if cfg.BodyWeight > 0 {
+		p.BodyWeight = cfg.BodyWeight
+	}
 	if cfg.BoldWeight > 0 {
 		p.BoldWeight = cfg.BoldWeight
 	}
 	if cfg.HeadingWeight > 0 {
 		p.HeadingWeight = cfg.HeadingWeight
+	}
+	if cfg.LatinWeight > 0 {
+		p.LatinWeight = cfg.LatinWeight
+	}
+	if cfg.LetterSpacing != 0 {
+		p.LetterSpacing = cfg.LetterSpacing
+	}
+	if cfg.HeadingLetterSpacing != 0 {
+		p.HeadingLetterSpacing = cfg.HeadingLetterSpacing
+	}
+	if cfg.LatinScale > 0 {
+		p.LatinScale = cfg.LatinScale
+	}
+	if cfg.InlineCodeScale > 0 {
+		p.InlineCodeScale = cfg.InlineCodeScale
+	}
+	if cfg.ParagraphIndent != nil {
+		v := *cfg.ParagraphIndent
+		p.ParagraphIndent = &v
 	}
 	if cfg.TableAlign != "" {
 		p.TableAlign = cfg.TableAlign

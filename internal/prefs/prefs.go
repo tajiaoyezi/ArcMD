@@ -81,6 +81,16 @@ const (
 	AssistantScrollManual AssistantScrollMode = "manual"
 )
 
+// AutoSpace modes controlling spacing between Chinese and Latin letters/digits.
+const (
+	AutoSpaceVisual = "visual"
+	AutoSpaceInsert = "insert"
+	AutoSpaceOff    = "off"
+)
+
+// AutoSpaceModes lists the selectable CJK–Latin spacing modes in display order.
+var AutoSpaceModes = []string{AutoSpaceVisual, AutoSpaceInsert, AutoSpaceOff}
+
 // Prefs are the preferences.
 type Prefs struct {
 	Version             int                 `json:"version"`
@@ -106,7 +116,12 @@ type Prefs struct {
 	ToolbarItems       []string     `json:"toolbarItems,omitempty"`
 	InlineColorPresets ColorPresets `json:"inlineColorPresets,omitempty"` // User presets by slot.
 	// AutoSpace puts a space between Chinese and Latin text as it is typed.
-	AutoSpace bool `json:"autoSpace,omitempty"`
+	// AutoSpaceMode selects "visual" (lossless render-time gap, default),
+	// "insert" (insert ASCII space on typing), or "off".
+	AutoSpace       bool   `json:"autoSpace,omitempty"`
+	AutoSpaceMode   string `json:"autoSpaceMode,omitempty"`
+	NoSmartWrap     bool   `json:"noSmartWrap,omitempty"`
+	ParagraphIndent bool   `json:"paragraphIndent,omitempty"`
 	// CopyPlainText strips Markdown formatting and omits external HTML/Markdown
 	// pasteboard formats on standard copy while keeping ArcMD's internal
 	// fragment format for in-app rich paste.
@@ -583,16 +598,87 @@ func cleanFontFamily(name string) string {
 	return strings.TrimSpace(name)
 }
 
-// Column is the width of the text column: 680 narrow, 1040 wide, 0 for
-// the standard 820 (FullWidth takes precedence when Page is "full").
+// Column is the base width of the text column at 16px body type: 640 narrow
+// (~40 Han characters, 40ic), 1040 wide, 0 for the standard 820 (FullWidth
+// takes precedence when Page is "full"). The editor scales this width with
+// FontSize / 16 so characters per line stay steady across type sizes.
 func (p *Prefs) Column() float32 {
 	switch p.Page {
 	case "narrow":
-		return 680
+		return 640
 	case "wide":
 		return 1040
 	}
 	return 0
+}
+
+// EffectiveColumnWidth returns the active prose column width in DIPs scaled by
+// ReadingSize() / 16, or 0 when FullWidth() is active.
+func (p *Prefs) EffectiveColumnWidth() float32 {
+	if p.FullWidth() {
+		return 0
+	}
+	base := p.Column()
+	if base <= 0 {
+		base = 820
+	}
+	return base * (p.ReadingSize() / 16)
+}
+
+// EffectiveAutoSpaceMode resolves AutoSpaceMode with legacy AutoSpace fallback,
+// defaulting to AutoSpaceVisual (lossless render-time CJK–Latin spacing).
+func (p *Prefs) EffectiveAutoSpaceMode() string {
+	if p == nil {
+		return AutoSpaceVisual
+	}
+	switch p.AutoSpaceMode {
+	case AutoSpaceInsert:
+		return AutoSpaceInsert
+	case AutoSpaceOff:
+		return AutoSpaceOff
+	case AutoSpaceVisual:
+		return AutoSpaceVisual
+	}
+	if p.AutoSpace {
+		return AutoSpaceInsert
+	}
+	return AutoSpaceVisual
+}
+
+// SetAutoSpaceMode updates both AutoSpaceMode and the legacy AutoSpace flag.
+func (p *Prefs) SetAutoSpaceMode(mode string) {
+	if p == nil {
+		return
+	}
+	switch mode {
+	case AutoSpaceInsert:
+		p.AutoSpace = true
+		p.AutoSpaceMode = AutoSpaceInsert
+	case AutoSpaceOff:
+		p.AutoSpace = false
+		p.AutoSpaceMode = AutoSpaceOff
+	default:
+		p.AutoSpace = false
+		p.AutoSpaceMode = ""
+	}
+}
+
+// InsertsAutoSpace reports whether typing inserts a literal ASCII space between
+// Chinese and Latin letters or digits.
+func (p *Prefs) InsertsAutoSpace() bool {
+	return p.EffectiveAutoSpaceMode() == AutoSpaceInsert
+}
+
+// VisualAutoSpace reports whether layout renders a lossless visual gap between
+// adjacent Chinese and Latin letters or digits.
+func (p *Prefs) VisualAutoSpace() bool {
+	return p.EffectiveAutoSpaceMode() == AutoSpaceVisual
+}
+
+// SmartWrap reports whether non-active blocks, read-only views, and PDF exports
+// use balanced heading wraps and runt-free paragraph wraps.
+func (p *Prefs) SmartWrap() bool {
+	return p == nil || !p.NoSmartWrap
 }
 
 // FullWidth reports whether the reader chose to span the full editor viewport.
@@ -747,6 +833,17 @@ func (p *Prefs) normalize() {
 	}
 	if p.LineEnding != "lf" && p.LineEnding != "crlf" {
 		p.LineEnding = ""
+	}
+	switch p.EffectiveAutoSpaceMode() {
+	case AutoSpaceInsert:
+		p.AutoSpace = true
+		p.AutoSpaceMode = AutoSpaceInsert
+	case AutoSpaceOff:
+		p.AutoSpace = false
+		p.AutoSpaceMode = AutoSpaceOff
+	default:
+		p.AutoSpace = false
+		p.AutoSpaceMode = ""
 	}
 	if p.CloseBehavior != CloseBehaviorTray && p.CloseBehavior != CloseBehaviorQuit {
 		p.CloseBehavior = ""

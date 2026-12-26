@@ -1,8 +1,6 @@
 <div align="center">
 
-<img src="docs/images/readme/logo-horizontal.png" width="400" alt="ArcMD logo">
-
-**Arc 风格的本地 Markdown 编辑器 — 纯 Go 原生构建，无 Electron / WebView。**
+<img src="docs/images/readme/intro-zh-CN.svg" width="840" alt="ArcMD — Arc 风格的本地 Markdown 编辑器">
 
 简体中文 · [English](README.en.md) · [官网](https://arcmd.wl.do/) · [CLI 文档](https://arcmd.wl.do/cli/) · [路线图](https://github.com/Ciao1019/ArcMD/issues/80)
 
@@ -30,10 +28,6 @@
 <br>
 
 https://github.com/user-attachments/assets/3054c150-eaed-4c51-ad8c-69cd7e30afee
-
-> **致敬与起源**
->
-> The Browser Company 宣布 Arc 步入维护模式的那天，我们不舍得那些竖向侧栏、多彩 Space、全局收藏与安静克制的呼吸感。于是用纯 Go 与 [MyGo](https://github.com/egoist/mygo) Native UI，在本地文档编辑的世界里把它延续下去——献给相信「软件应该有审美与触感」的创作者。
 
 <table>
   <tr>

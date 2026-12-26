@@ -17,12 +17,14 @@ import (
 type Font struct {
 	Family, Features string
 	Size, LineHeight float32
+	LetterSpacing    float32
 	Weight           int
 	Italic           bool
 }
 
 func (f Font) Style() style.Attr {
 	return style.Of(style.Font(f.Family), style.FontSize(f.Size), style.LineHeight(f.LineHeight),
+		style.LetterSpacing(f.LetterSpacing),
 		style.FontWeight(style.Weight(f.Weight)), style.Italic(f.Italic), style.FontFeatures(f.Features))
 }
 

@@ -10,12 +10,13 @@ import (
 )
 
 type uiTextCacheKey struct {
-	text     string
-	family   string
-	features string
-	size     float32
-	weight   int
-	italic   bool
+	text          string
+	family        string
+	features      string
+	size          float32
+	letterSpacing float32
+	weight        int
+	italic        bool
 }
 
 type cachedCodeLines struct {
@@ -32,12 +33,13 @@ func (e *Editor) codeFamily() string {
 
 func (e *Editor) cachedTextLayout(text string, font textlayout.Font) *textlayout.TextLayout {
 	key := uiTextCacheKey{
-		text:     text,
-		family:   font.Family,
-		features: font.Features,
-		size:     font.Size,
-		weight:   font.Weight,
-		italic:   font.Italic,
+		text:          text,
+		family:        font.Family,
+		features:      font.Features,
+		size:          font.Size,
+		letterSpacing: font.LetterSpacing,
+		weight:        font.Weight,
+		italic:        font.Italic,
 	}
 	if e.uiTextCache == nil {
 		e.uiTextCache = make(map[uiTextCacheKey]*textlayout.TextLayout, 64)

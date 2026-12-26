@@ -316,8 +316,12 @@ func writePPr(buf *bytes.Buffer, p paraProps) {
 		}
 		buf.WriteString(`/>`)
 	}
-	if p.align == "left" || p.align == "center" || p.align == "right" || p.align == "both" {
-		fmt.Fprintf(buf, `<w:jc w:val="%s"/>`, p.align)
+	jc := p.align
+	if jc == "justify" {
+		jc = "both"
+	}
+	if jc == "left" || jc == "center" || jc == "right" || jc == "both" {
+		fmt.Fprintf(buf, `<w:jc w:val="%s"/>`, jc)
 	}
 	if p.hasOutlineLvl {
 		fmt.Fprintf(buf, `<w:outlineLvl w:val="%d"/>`, p.outlineLvl)

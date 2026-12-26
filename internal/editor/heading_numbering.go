@@ -67,7 +67,7 @@ func headingNumberInset(number string, headingSize float32) float32 {
 }
 
 func headingNumberFont(headingSize float32) textlayout.Font {
-	return textlayout.Font{Family: "monospace", Size: headingSize * 0.85, Weight: 500}
+	return textlayout.Font{Family: "monospace", Features: "tnum", Size: headingSize * 0.85, Weight: 500}
 }
 
 func headingNumberPosition(r row, number string) (x, baseline float32) {

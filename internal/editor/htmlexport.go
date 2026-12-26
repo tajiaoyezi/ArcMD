@@ -516,7 +516,7 @@ func exportHTML(doc *document.Document, theme *HTMLTheme) string {
 				body = "[" + html.EscapeString(b.NoteLabel) + "] " + body
 			}
 			var styles []string
-			if (b.Align == "center" || b.Align == "right") && tag != "pre" {
+			if (b.Align == "center" || b.Align == "right" || b.Align == "justify") && tag != "pre" {
 				styles = append(styles, "text-align:"+b.Align)
 			}
 			if b.Kind == "heading" && theme != nil && theme.Light.Page.HeadingWeight > 0 {

@@ -784,7 +784,31 @@ func (a *App) settingsGeneral(pal settingsLook) {
 		a.savePrefs()
 	})
 	settingsDivider(pal)
-	settingsToggleRow(pal, "auto-space", i18n.T("中英文之间自动加空格"), i18n.T("输入时在汉字与英文字母、数字之间加一个空格；代码与公式不受影响。"), &a.prefs.AutoSpace, a.savePrefs)
+	autoSpaceAt := 0
+	for i, m := range prefs.AutoSpaceModes {
+		if m == a.prefs.EffectiveAutoSpaceMode() {
+			autoSpaceAt = i
+			break
+		}
+	}
+	ui.Row().Key("auto-space").Style(style.Padding(14, 0), style.Gap(12), style.Align(style.Center)).Children(func() {
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2.5)).Children(func() {
+			ui.Text(i18n.T("中英文之间自动留白")).Style(style.FontSize(13.5), style.FontWeight(500), style.TextColor(pal.text))
+			ui.Text(i18n.T("自动拉开汉字与英文字母、数字的混排间距；视觉留白不修改 Markdown 原文。")).Style(style.FontSize(12), style.LineHeight(1.45), style.TextColor(pal.muted))
+		})
+		settingsSegmented(pal, "choice", i18n.T("中英文之间自动留白"), &autoSpaceAt, i18n.T("视觉留白"), i18n.T("写入空格"), i18n.T("不留白")).OnChange(func() {
+			a.prefs.SetAutoSpaceMode(prefs.AutoSpaceModes[autoSpaceAt])
+			a.savePrefs()
+		})
+	})
+	settingsDivider(pal)
+	smartWrap := a.prefs.SmartWrap()
+	settingsToggleRow(pal, "smart-wrap", i18n.T("智能断行优化"), i18n.T("标题自动均衡各行长度，正文避免末行孤字；正在输入的段落保持稳定不跳行。"), &smartWrap, func() {
+		a.prefs.NoSmartWrap = !smartWrap
+		a.savePrefs()
+	})
+	settingsDivider(pal)
+	settingsToggleRow(pal, "paragraph-indent", i18n.T("正文首行缩进"), i18n.T("普通正文段落首行自动缩进两个汉字宽度，不修改 Markdown 原文。"), &a.prefs.ParagraphIndent, a.savePrefs)
 	settingsDivider(pal)
 	settingsToggleRow(pal, "copy-plain-text", i18n.T("默认复制去除 Markdown 格式"), i18n.T("常规复制到其他应用时去除列表符号、标题与样式标记；在 ArcMD 内粘贴仍保留格式。"), &a.prefs.CopyPlainText, a.savePrefs)
 	settingsDivider(pal)
@@ -1010,6 +1034,12 @@ func (a *App) settingsAppearance(pal settingsLook) {
 	size := a.prefs.ReadingSize()
 	line := a.prefs.ReadingLine()
 
+	latinOpt := textlayout.LatinStyle{
+		Family: latinFamily,
+		Scale:  textlayout.OpticalLatinScale(latinFamily, a.latinXHeightRatio(), samplePage.LatinScale),
+		Weight: samplePage.LatinWeight,
+	}
+
 	ui.Box().Key("appearance-preview-well").Style(style.Margin(12, 0, 8, 0), style.Padding(10), style.Radius(12), style.Background(pal.wellBg), style.BorderWidth(1), style.BorderColor(pal.wellRim)).Children(func() {
 		ui.Column().Key("appearance-sample").Style(style.Padding(14, 16), style.Gap(5), style.Radius(8.5), style.Background(sampleTheme.Background), style.BorderWidth(1), style.BorderColor(sampleTheme.Border), style.Shadow(style.BoxShadow{X: 0, Y: 2, Blur: 8, Spread: -2, Color: pal.sheetShadow})).Children(func() {
 			ui.Row().Style(style.Align(style.Center)).Children(func() {
@@ -1018,10 +1048,10 @@ func (a *App) settingsAppearance(pal settingsLook) {
 					ui.Textf("%.2g px · %.2g", size, line).Style(style.FontSize(10.5), style.FontWeight(500), style.TextColor(sampleTheme.TextMuted), style.NoWrap(true))
 				})
 			})
-			ui.Spans(textlayout.SplitLatinText(i18n.T("留一点空白"), latinFamily)).
+			ui.Spans(textlayout.SplitLatinTextWith(i18n.T("留一点空白"), size*1.25, latinOpt)).
 				Style(style.Font(family), style.FontSize(size*1.25), style.FontWeight(style.Weight(samplePage.HeadingFontWeight())), style.TextColor(sampleHeading))
-			ui.Spans(textlayout.SplitLatinText(i18n.T("写作可以很简单。打开一页，记下此刻的想法，让文字慢慢成为自己的形状。Quiet words, written slowly."), latinFamily)).
-				Style(style.Font(family), style.FontSize(size), style.LineHeight(line), style.TextColor(sampleTheme.Text))
+			ui.Spans(textlayout.SplitLatinTextWith(i18n.T("写作可以很简单。打开一页，记下此刻的想法，让文字慢慢成为自己的形状。Quiet words, written slowly."), size, latinOpt)).
+				Style(style.Font(family), style.FontSize(size), style.FontWeight(style.Weight(samplePage.BodyFontWeight())), style.LineHeight(line), style.TextColor(sampleTheme.Text))
 			ui.Text(`const idea = "写下你的想法";`).Style(style.Font(a.prefs.CodeFamily()), style.FontSize(12.5), style.TextColor(sampleTheme.Text),
 				style.Padding(7, 9), style.Radius(6), style.Background(samplePage.CodeFill), style.SingleLine(true)).Label(i18n.T("代码字体预览"))
 		})
@@ -1199,7 +1229,7 @@ func (a *App) settingsAppearance(pal settingsLook) {
 	ui.Row().Key("style-config-row").Style(style.Padding(14, 0), style.Gap(12), style.Align(style.Center)).Children(func() {
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2.5)).Children(func() {
 			ui.Text(i18n.T("自定义样式配置 (style.json)")).Style(style.FontSize(13.5), style.FontWeight(500), style.TextColor(pal.text))
-			ui.Text(i18n.T("配置浅色与深色纸面配色、标题与粗体字重、表格对齐及高亮颜色，保存后自动生效。")).Style(style.FontSize(12), style.LineHeight(1.45), style.TextColor(pal.muted))
+			ui.Text(i18n.T("配置纸面配色、正文字重（如 450）、字距、西文缩放、表格对齐及高亮颜色，保存后自动生效。")).Style(style.FontSize(12), style.LineHeight(1.45), style.TextColor(pal.muted))
 		})
 		ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			settingsBtn(pal, "reload-style", i18n.T("重新载入样式配置"), sbtnSecondary, false).OnClick(func() {

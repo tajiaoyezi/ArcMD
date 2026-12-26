@@ -21,6 +21,7 @@ import (
 	model "github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
+	"github.com/Ciao1019/ArcMD/internal/prefs"
 	"github.com/Ciao1019/ArcMD/internal/whiteboard"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -1319,4 +1320,17 @@ func TestReviewShowsTheWhiteboardOfAVersion(t *testing.T) {
 	d.a.refreshTree()
 	d.a.gitReview("画图.md", "")
 	shows(5)
+}
+
+// The page of what changed breaks its lines where the document does.
+func TestChangesPageTakesTheTypographySettings(t *testing.T) {
+	a, _ := newTestApp(t)
+	o := a.readingOptions(false)
+	if o.NoVisualAutoSpace || o.NoSmartWrap || o.ParagraphIndent {
+		t.Fatalf("unexpected defaults: %v %v %v", o.NoVisualAutoSpace, o.NoSmartWrap, o.ParagraphIndent)
+	}
+	a.prefs.AutoSpaceMode, a.prefs.NoSmartWrap, a.prefs.ParagraphIndent = prefs.AutoSpaceOff, true, true
+	if o = a.readingOptions(false); !o.NoVisualAutoSpace || !o.NoSmartWrap || !o.ParagraphIndent {
+		t.Fatalf("the settings did not reach the page: %v %v %v", o.NoVisualAutoSpace, o.NoSmartWrap, o.ParagraphIndent)
+	}
 }

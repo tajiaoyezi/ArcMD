@@ -892,7 +892,7 @@ func (a *App) cardBodyPreview(t *ui.Theme, c cards.Card, size, line float32, ink
 			slack := min(float32(max(0, maxLines-1))*4, size*line*0.65)
 			maxH = float32(maxLines)*size*line + slack
 		}
-		options := editor.Options{Theme: &pt, FontSize: size, LineHeight: line, FontFamily: a.prefs.BodyBaseFamily(), LatinFontFamily: a.prefs.BodyLatinFamily(), CodeFontFamily: a.prefs.CodeFamily(), FontRevision: a.fonts.revision,
+		options := editor.Options{Theme: &pt, FontSize: size, LineHeight: line, FontFamily: a.prefs.BodyBaseFamily(), LatinFontFamily: a.prefs.BodyLatinFamily(), LatinXHeightRatio: a.latinXHeightRatio(), CodeFontFamily: a.prefs.CodeFamily(), FontRevision: a.fonts.revision, NoVisualAutoSpace: !a.prefs.VisualAutoSpace(), NoSmartWrap: !a.prefs.SmartWrap(),
 			LoadImage: func(url string) editor.ImageResource {
 				if data, staged := preview.draftAssets[url]; staged {
 					return decodeImageBytes(data, true)
@@ -917,7 +917,7 @@ func (a *App) cardBodyPreview(t *ui.Theme, c cards.Card, size, line float32, ink
 	if len(doc.Blocks) == 0 {
 		return
 	}
-	options := editor.Options{Theme: t, FontSize: size, LineHeight: line, FontFamily: a.prefs.BodyBaseFamily(), LatinFontFamily: a.prefs.BodyLatinFamily(), CodeFontFamily: a.prefs.CodeFamily(), FontRevision: a.fonts.revision,
+	options := editor.Options{Theme: t, FontSize: size, LineHeight: line, FontFamily: a.prefs.BodyBaseFamily(), LatinFontFamily: a.prefs.BodyLatinFamily(), LatinXHeightRatio: a.latinXHeightRatio(), CodeFontFamily: a.prefs.CodeFamily(), FontRevision: a.fonts.revision, NoVisualAutoSpace: !a.prefs.VisualAutoSpace(), NoSmartWrap: !a.prefs.SmartWrap(),
 		LoadImage: func(url string) editor.ImageResource {
 			if data, staged := preview.draftAssets[url]; staged {
 				return decodeImageBytes(data, true)

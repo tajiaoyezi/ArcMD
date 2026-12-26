@@ -1047,7 +1047,11 @@ func blockSideMenuHeight(b *document.Block, sub string) float32 {
 	}
 	h := float32(80)
 	if b.Kind != "code" && b.Kind != "callout" && b.Kind != "rule" && b.Kind != "table" && b.Kind != "columns" {
-		h += 111
+		if b.Kind == "image" {
+			h += 111
+		} else {
+			h += 143
+		}
 	}
 	return h
 }
@@ -1260,9 +1264,17 @@ func (e *Editor) blockMenu(surface ui.Element) {
 								if b.Kind != "code" && b.Kind != "callout" && b.Kind != "rule" && b.Kind != "table" && b.Kind != "columns" {
 									isCompactCard := e.compactCardEmbedAt(b)
 									pairedCard := isCompactCard && e.isCompactCardInPair(id)
-									for _, a := range []struct{ key, label, value string }{{"al-l", i18n.T("左对齐"), "left"}, {"al-c", i18n.T("居中对齐"), "center"}, {"al-r", i18n.T("右对齐"), "right"}} {
+									alignItems := []struct{ key, label, value string }{
+										{"al-l", i18n.T("左对齐"), "left"},
+										{"al-c", i18n.T("居中对齐"), "center"},
+										{"al-r", i18n.T("右对齐"), "right"},
+									}
+									if b.Kind != "image" {
+										alignItems = append(alignItems, struct{ key, label, value string }{"al-j", i18n.T("两端对齐"), "justify"})
+									}
+									for _, a := range alignItems {
 										on := !pairedCard && (b.Align == a.value || a.value == "left" && b.Align == "")
-										icon := map[string]*ui.SVG{"left": iconAlignLeft, "center": iconAlignCenter, "right": iconAlignRight}[a.value]
+										icon := map[string]*ui.SVG{"left": iconAlignLeft, "center": iconAlignCenter, "right": iconAlignRight, "justify": iconAlignJustify}[a.value]
 										e.glassMenuRow(a.key, icon, mygostyle.Color{}, a.label, "", glassRowOpts{checked: on}, pal).OnClick(func() {
 											if isCompactCard {
 												act(func() { e.SetCardEmbedAlign(id, a.value) })()
@@ -1475,12 +1487,20 @@ func (e *Editor) selectionBar(surface ui.Element) {
 				}
 			})
 			sep()
-			align := map[string]*ui.SVG{"center": iconAlignCenter, "right": iconAlignRight}[leaf.Block.Align]
+			align := map[string]*ui.SVG{"center": iconAlignCenter, "right": iconAlignRight, "justify": iconAlignJustify}[leaf.Block.Align]
 			if align == nil {
 				align = iconAlignLeft
 			}
 			drop("float:align", i18n.T("对齐方式"), align, &e.selAlignOpen, func(m *PopupMenu) {
-				for _, a := range []struct{ name, value string }{{i18n.T("左对齐"), "left"}, {i18n.T("居中对齐"), "center"}, {i18n.T("右对齐"), "right"}} {
+				alignOpts := []struct{ name, value string }{
+					{i18n.T("左对齐"), "left"},
+					{i18n.T("居中对齐"), "center"},
+					{i18n.T("右对齐"), "right"},
+				}
+				if leaf.Block.Kind != "cell" && leaf.Block.Kind != "image" {
+					alignOpts = append(alignOpts, struct{ name, value string }{i18n.T("两端对齐"), "justify"})
+				}
+				for _, a := range alignOpts {
 					GlassChoiceItem(m, a.name, leaf.Block.Align == a.value || a.value == "left" && leaf.Block.Align == "").OnClick(func() {
 						e.Engine.Align(a.value)
 						e.Focus()

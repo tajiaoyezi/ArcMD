@@ -1959,7 +1959,7 @@ func parseBlockAlignExplicit(n *html.Node) (string, bool) {
 		a = strings.ToLower(strings.TrimSpace(parseCSSProps(attr(n, "style"))["text-align"]))
 	}
 	switch a {
-	case "center", "right":
+	case "center", "right", "justify":
 		return a, true
 	case "left":
 		return "", true

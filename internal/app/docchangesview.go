@@ -222,20 +222,24 @@ func (a *App) watchStores(d *document, editors func() []*editor.Editor) {
 // readingOptions are how the user reads documents: fonts, sizes and keys.
 func (a *App) readingOptions(dark bool) editor.Options {
 	return editor.Options{
-		FontSize:        a.prefs.ReadingSize(),
-		LineHeight:      a.prefs.ReadingLine(),
-		FontFamily:      a.prefs.BodyBaseFamily(),
-		LatinFontFamily: a.prefs.BodyLatinFamily(),
-		CodeFontFamily:  a.prefs.CodeFamily(),
-		FontRevision:    a.fonts.revision,
-		CopyPlainText:   a.prefs.CopyPlainText,
-		CodeNoWrap:      a.prefs.CodeNoWrap,
-		CodeMaxHeight:   a.prefs.CodeMaxHeight,
-		ImageMaxHeight:  a.prefs.ImageMaxHeight,
-		Theme:           a.documentTheme(dark),
-		Page:            a.pageStyle(dark),
-		Bindings:        a.editorBindings(),
-		Reserved:        a.reservedKeys(),
+		FontSize:          a.prefs.ReadingSize(),
+		LineHeight:        a.prefs.ReadingLine(),
+		FontFamily:        a.prefs.BodyBaseFamily(),
+		LatinFontFamily:   a.prefs.BodyLatinFamily(),
+		LatinXHeightRatio: a.latinXHeightRatio(),
+		CodeFontFamily:    a.prefs.CodeFamily(),
+		FontRevision:      a.fonts.revision,
+		NoVisualAutoSpace: !a.prefs.VisualAutoSpace(),
+		NoSmartWrap:       !a.prefs.SmartWrap(),
+		ParagraphIndent:   a.prefs.ParagraphIndent,
+		CopyPlainText:     a.prefs.CopyPlainText,
+		CodeNoWrap:        a.prefs.CodeNoWrap,
+		CodeMaxHeight:     a.prefs.CodeMaxHeight,
+		ImageMaxHeight:    a.prefs.ImageMaxHeight,
+		Theme:             a.documentTheme(dark),
+		Page:              a.pageStyle(dark),
+		Bindings:          a.editorBindings(),
+		Reserved:          a.reservedKeys(),
 	}
 }
 

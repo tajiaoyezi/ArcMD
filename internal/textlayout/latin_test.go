@@ -168,3 +168,33 @@ func TestSplitLatinSpansPreservesExplicitFontsAndPaddedBadges(t *testing.T) {
 		t.Fatalf("expected hugging highlight background: ready=%v hugs=%v", l.bgReady, l.bgHugs)
 	}
 }
+
+func TestOpticalLatinScaleAndSplitLatinSpansWith(t *testing.T) {
+	newsScale := OpticalLatinScale(`"Newsreader", system-ui`, 0, 0)
+	if newsScale <= 1.08 || newsScale > 1.12 {
+		t.Fatalf("Newsreader optical scale = %v; want in (1.08, 1.12]", newsScale)
+	}
+	if sfScale := OpticalLatinScale(`"SF Pro Text", system-ui`, 0, 0); sfScale != 1 {
+		t.Fatalf("SF Pro optical scale = %v; want 1", sfScale)
+	}
+	if explicit := OpticalLatinScale(`"Newsreader", system-ui`, 0.44, 1.05); explicit != 1.05 {
+		t.Fatalf("explicit override = %v; want 1.05", explicit)
+	}
+
+	boldStyle := style.Of(style.FontWeight(600))
+	spans := SplitLatinSpansWith([]ui.Span{
+		{Text: "导出PNG文件"},
+		{Text: "Bold", Style: boldStyle},
+	}, 16, LatinStyle{Family: `"Newsreader", system-ui`, Scale: 1.1, Weight: 450})
+	if len(spans) != 4 {
+		t.Fatalf("got %d spans, want 4", len(spans))
+	}
+	mid := style.Resolve(spans[1].Style)
+	if spans[1].Text != "PNG" || mid.FontSize() != 17.6 || int(mid.FontWeight()) != 450 {
+		t.Fatalf("PNG span = (%q, size=%v, weight=%v)", spans[1].Text, mid.FontSize(), mid.FontWeight())
+	}
+	bRes := style.Resolve(spans[3].Style)
+	if bRes.FontSize() != 17.6 || int(bRes.FontWeight()) != 600 {
+		t.Fatalf("Bold span = (size=%v, weight=%v); want (17.6, 600)", bRes.FontSize(), bRes.FontWeight())
+	}
+}

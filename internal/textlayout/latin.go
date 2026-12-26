@@ -1,6 +1,7 @@
 package textlayout
 
 import (
+	"strings"
 	"unicode"
 	"unicode/utf8"
 
@@ -172,14 +173,138 @@ func SplitLatinSegments(text string) []LatinSegment {
 	return out
 }
 
+// LatinStyle configures font isolation and optical size/weight calibration for
+// Latin runs embedded inside primary (typically CJK) prose.
+type LatinStyle struct {
+	Family string
+	Scale  float32
+	Weight int
+}
+
+// targetXHeightRatio is the balanced x-height / em target (~0.525em, matching
+// SF Pro / Helvetica / CJK visual density) used when optically aligning a
+// dedicated Latin typeface with CJK prose.
+const targetXHeightRatio = 0.525
+
+// knownXHeightRatios maps normalized Latin typeface family names to their
+// lowercase x-height / em ratios so system and popular editorial fonts get
+// optical x-height alignment without scanning system font files on the UI thread.
+var knownXHeightRatios = map[string]float32{
+	"newsreader":                 0.444,
+	"halant":                     0.456,
+	"eb garamond":                0.426,
+	"garamond":                   0.425,
+	"adobe garamond pro":         0.425,
+	"cormorant garamond":         0.415,
+	"baskerville":                0.446,
+	"libre baskerville":          0.485,
+	"times":                      0.448,
+	"times new roman":            0.448,
+	"hoefler text":               0.456,
+	"palatino":                   0.468,
+	"palatino linotype":          0.468,
+	"book antiqua":               0.468,
+	"charter":                    0.482,
+	"bitstream charter":          0.482,
+	"iowan old style":            0.478,
+	"georgia":                    0.481,
+	"source serif 4":             0.478,
+	"source serif pro":           0.478,
+	"noto serif":                 0.482,
+	"lora":                       0.490,
+	"literata":                   0.495,
+	"crimson text":               0.445,
+	"crimson pro":                0.450,
+	"spectral":                   0.465,
+	"playfair display":           0.475,
+	"tiempos text":               0.485,
+	"signifier":                  0.475,
+	"atkinson hyperlegible":      0.494,
+	"atkinson hyperlegible next": 0.494,
+	"merriweather":               0.518,
+	"ibm plex serif":             0.518,
+	"ibm plex sans":              0.525,
+	"sf pro":                     0.525,
+	"sf pro text":                0.525,
+	"helvetica":                  0.523,
+	"helvetica neue":             0.523,
+	"arial":                      0.519,
+	"segoe ui":                   0.530,
+	"roboto":                     0.528,
+	"geist":                      0.530,
+	"inter":                      0.545,
+	"inter variable":             0.545,
+	"verdana":                    0.545,
+}
+
+// LookupLatinXHeightRatio extracts the first concrete family name from a CSS-like
+// font-family list and returns its known x-height / em ratio, or 0 if unknown.
+func LookupLatinXHeightRatio(familyList string) float32 {
+	for part := range strings.SplitSeq(familyList, ",") {
+		name := strings.ToLower(strings.Trim(strings.TrimSpace(part), `"'`))
+		if name == "" || name == "system-ui" || name == "serif" || name == "sans-serif" || name == "monospace" {
+			continue
+		}
+		if ratio, ok := knownXHeightRatios[name]; ok {
+			return ratio
+		}
+	}
+	return 0
+}
+
+// OpticalLatinScale computes a gentle font-size multiplier ([0.98, 1.12]) that
+// aligns a Latin typeface's x-height with CJK prose. An explicit override > 0
+// always wins; unknown fonts return 1.
+func OpticalLatinScale(familyList string, measuredXHeightRatio, explicitScale float32) float32 {
+	if explicitScale > 0 {
+		return explicitScale
+	}
+	ratio := measuredXHeightRatio
+	if ratio <= 0 {
+		ratio = LookupLatinXHeightRatio(familyList)
+	}
+	if ratio <= 0 {
+		return 1
+	}
+	scale := targetXHeightRatio / ratio
+	if scale > 0.985 && scale < 1.015 {
+		return 1
+	}
+	return max(0.98, min(1.12, scale))
+}
+
 // SplitLatinSpans applies latinFamily only to Latin/ASCII/digit segments of
 // spans that do not already declare a custom Font (leaving inline code, <kbd>,
 // and inline objects untouched). Spans carrying horizontal Padding (such as
 // #tag pills) are never split mid-pill: they use latinFamily only when their
 // entire text is Latin.
 func SplitLatinSpans(spans []ui.Span, latinFamily string) []ui.Span {
-	if latinFamily == "" || len(spans) == 0 {
+	return SplitLatinSpansWith(spans, 0, LatinStyle{Family: latinFamily})
+}
+
+// SplitLatinSpansWith isolates Latin/ASCII/digit runs onto opt.Family and
+// optionally applies optical font-size scaling (relative to each span's size or
+// baseSize) and a base weight override on unbolded prose runs.
+func SplitLatinSpansWith(spans []ui.Span, baseSize float32, opt LatinStyle) []ui.Span {
+	if opt.Family == "" || len(spans) == 0 {
 		return spans
+	}
+	applyLatin := func(st style.Attr, hasPadX bool) style.Attr {
+		res := style.Resolve(st)
+		out := style.Of(st, style.Font(opt.Family))
+		if !hasPadX && opt.Scale > 0 && opt.Scale != 1 {
+			sz := res.FontSize()
+			if sz <= 0 {
+				sz = baseSize
+			}
+			if sz > 0 {
+				out = style.Of(out, style.FontSize(sz*opt.Scale))
+			}
+		}
+		if !hasPadX && opt.Weight > 0 && res.FontWeight() == 0 {
+			out = style.Of(out, style.FontWeight(style.Weight(opt.Weight)))
+		}
+		return out
 	}
 	var out []ui.Span
 	for i, sp := range spans {
@@ -220,7 +345,7 @@ func SplitLatinSpans(spans []ui.Span, latinFamily string) []ui.Span {
 			out = append(out, spans[:i]...)
 		}
 		if len(segs) == 1 {
-			sp.Style = style.Of(sp.Style, style.Font(latinFamily))
+			sp.Style = applyLatin(sp.Style, hasPadX)
 			out = append(out, sp)
 			continue
 		}
@@ -228,7 +353,7 @@ func SplitLatinSpans(spans []ui.Span, latinFamily string) []ui.Span {
 			piece := sp
 			piece.Text = sp.Text[seg.Start:seg.End]
 			if seg.Latin {
-				piece.Style = style.Of(piece.Style, style.Font(latinFamily))
+				piece.Style = applyLatin(piece.Style, false)
 			}
 			out = append(out, piece)
 		}
@@ -243,4 +368,9 @@ func SplitLatinSpans(spans []ui.Span, latinFamily string) []ui.Span {
 // segments override the font to latinFamily.
 func SplitLatinText(text, latinFamily string) []ui.Span {
 	return SplitLatinSpans([]ui.Span{{Text: text}}, latinFamily)
+}
+
+// SplitLatinTextWith splits plain text into ui.Spans with optical size/weight calibration.
+func SplitLatinTextWith(text string, baseSize float32, opt LatinStyle) []ui.Span {
+	return SplitLatinSpansWith([]ui.Span{{Text: text}}, baseSize, opt)
 }

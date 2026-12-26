@@ -52,6 +52,10 @@ func TestEvalCalcBefore(t *testing.T) {
 		{name: "multi-arg function", before: "max(3, 9, 4) + min(2, 5)", wantOK: true, wantExpr: "max(3, 9, 4) + min(2, 5)", wantRes: "11"},
 		{name: "pi constant", before: "round(2*pi)", wantOK: true, wantExpr: "round(2*pi)", wantRes: "6"},
 		{name: "date with explicit equals still calculates", before: "2026-04-16=", wantOK: true, wantExpr: "2026-04-16", wantRes: "2006", wantHasEq: true},
+		{name: "implicit multiplication by pi", before: "2pi", wantOK: true, wantExpr: "2pi", wantRes: "6.28318530718"},
+		{name: "times e", before: "2*e", wantOK: true, wantExpr: "2*e", wantRes: "5.43656365692"},
+		{name: "implicit multiplication by e in a sum", before: "1+2e", wantOK: true, wantExpr: "1+2e", wantRes: "6.43656365692"},
+		{name: "implicit multiplication by e with equals", before: "2e=", wantOK: true, wantExpr: "2e", wantRes: "5.43656365692", wantHasEq: true},
 
 		// False-positive guards
 		{name: "plain number", before: "42", wantOK: false},
@@ -69,6 +73,11 @@ func TestEvalCalcBefore(t *testing.T) {
 		{name: "unbalanced paren", before: "(1+2", wantOK: false},
 		{name: "division by zero", before: "10/0", wantOK: false},
 		{name: "sqrt negative", before: "sqrt(-4)", wantOK: false},
+		{name: "label ending in e", before: "条目2e", wantOK: false},
+		{name: "label ending in e after a hyphen", before: "型号-2e", wantOK: false},
+		{name: "label ending in e in English prose", before: "Room 12e", wantOK: false},
+		{name: "label ending in capital E", before: "3E", wantOK: false},
+		{name: "number and the first letter of a word", before: "I need 2 e", wantOK: false},
 	}
 
 	for _, tc := range cases {
@@ -264,6 +273,19 @@ func TestInlineCalcFlow(t *testing.T) {
 		tt.Frame()
 		if got := tbl.Children[1].Children[1].Text(); got != "12+34=46" {
 			t.Fatalf("cell(1,1) text = %q, want 12+34=46", got)
+		}
+	})
+
+	t.Run("Tab after a label ending in e indents the list item", func(t *testing.T) {
+		e, tt := calcTester("- 条目1\n- ")
+		focus(e, tt)
+		e.SetSelection(e.Len(), e.Len())
+		tt.Type("条目2e")
+		tt.Frame()
+		tt.Key(0, ui.KeyTab)
+		tt.Frame()
+		if item := e.Doc.Blocks[1]; item.Text() != "条目2e" || item.Indent != 1 {
+			t.Fatalf("after Tab got %q with indent %d, want %q with indent 1", item.Text(), item.Indent, "条目2e")
 		}
 	})
 

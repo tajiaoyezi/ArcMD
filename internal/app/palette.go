@@ -508,11 +508,26 @@ func (a *App) appendCommands(out []action) []action {
 			cmd(i18n.T("重置小海狸位置"), "", a.resetPetPosition)
 		}
 	}
-	space := i18n.T("开启中英文自动加空格")
-	if a.prefs.AutoSpace {
-		space = i18n.T("关闭中英文自动加空格")
+	curSpaceMode := a.prefs.EffectiveAutoSpaceMode()
+	if curSpaceMode != prefs.AutoSpaceVisual {
+		cmd(i18n.T("中英文留白：视觉留白"), "", func() { a.prefs.SetAutoSpaceMode(prefs.AutoSpaceVisual); a.savePrefs() })
 	}
-	cmd(space, "", func() { a.prefs.AutoSpace = !a.prefs.AutoSpace; a.savePrefs() })
+	if curSpaceMode != prefs.AutoSpaceInsert {
+		cmd(i18n.T("中英文留白：写入空格"), "", func() { a.prefs.SetAutoSpaceMode(prefs.AutoSpaceInsert); a.savePrefs() })
+	}
+	if curSpaceMode != prefs.AutoSpaceOff {
+		cmd(i18n.T("关闭中英文自动留白"), "", func() { a.prefs.SetAutoSpaceMode(prefs.AutoSpaceOff); a.savePrefs() })
+	}
+	smartWrapCmd := i18n.T("开启智能断行优化")
+	if a.prefs.SmartWrap() {
+		smartWrapCmd = i18n.T("关闭智能断行优化")
+	}
+	cmd(smartWrapCmd, "", func() { a.prefs.NoSmartWrap = !a.prefs.NoSmartWrap; a.savePrefs() })
+	indentCmd := i18n.T("开启正文首行缩进")
+	if a.prefs.ParagraphIndent {
+		indentCmd = i18n.T("关闭正文首行缩进")
+	}
+	cmd(indentCmd, "", func() { a.prefs.ParagraphIndent = !a.prefs.ParagraphIndent; a.savePrefs() })
 	copyPlain := i18n.T("开启默认复制去除 Markdown 格式")
 	if a.prefs.CopyPlainText {
 		copyPlain = i18n.T("关闭默认复制去除 Markdown 格式")

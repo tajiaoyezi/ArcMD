@@ -3513,7 +3513,7 @@ func isPlainEmptyParagraph(b *document.Block) bool {
 		b.Text() == "" &&
 		!hasInlineImageRun(b.Runs) &&
 		len(b.Comments) == 0 &&
-		normCellAlign(b.Align) == "" &&
+		normProseAlign(b.Align) == "" &&
 		b.Indent == 0 &&
 		b.Background == "" &&
 		len(b.Children) == 0
@@ -4414,6 +4414,13 @@ func exportImageMarkdown(b *document.Block, align string) string {
 		return formatAlignedBlockHTML("p", align, b.Indent, "", img.String())
 	}
 	return img.String()
+}
+
+func normProseAlign(a string) string {
+	if a == "center" || a == "right" || a == "justify" {
+		return a
+	}
+	return ""
 }
 
 func normCellAlign(a string) string {
@@ -5928,7 +5935,10 @@ func normBlockAlignForCompare(kind, align string) string {
 		}
 		return ""
 	}
-	return normCellAlign(align)
+	if kind == "cell" {
+		return normCellAlign(align)
+	}
+	return normProseAlign(align)
 }
 
 func sameBlockSemantics(a, b *document.Block) bool {

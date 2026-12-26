@@ -33,13 +33,20 @@ type RGBA8 struct {
 // StyleConfig configures custom document typography, table alignment, and
 // light/dark paper color overrides loaded from style.json.
 type StyleConfig struct {
-	BoldWeight        int          `json:"boldWeight,omitempty"`
-	HeadingWeight     int          `json:"headingWeight,omitempty"`
-	TableAlign        string       `json:"tableAlign,omitempty"`
-	TableHeaderAlign  string       `json:"tableHeaderAlign,omitempty"`
-	TableHeaderWeight int          `json:"tableHeaderWeight,omitempty"`
-	Light             StylePalette `json:"light,omitzero"`
-	Dark              StylePalette `json:"dark,omitzero"`
+	BodyWeight           int          `json:"bodyWeight,omitempty"`
+	BoldWeight           int          `json:"boldWeight,omitempty"`
+	HeadingWeight        int          `json:"headingWeight,omitempty"`
+	LatinWeight          int          `json:"latinWeight,omitempty"`
+	LetterSpacing        float32      `json:"letterSpacing,omitempty"`
+	HeadingLetterSpacing float32      `json:"headingLetterSpacing,omitempty"`
+	LatinScale           float32      `json:"latinScale,omitempty"`
+	InlineCodeScale      float32      `json:"inlineCodeScale,omitempty"`
+	ParagraphIndent      *bool        `json:"paragraphIndent,omitempty"`
+	TableAlign           string       `json:"tableAlign,omitempty"`
+	TableHeaderAlign     string       `json:"tableHeaderAlign,omitempty"`
+	TableHeaderWeight    int          `json:"tableHeaderWeight,omitempty"`
+	Light                StylePalette `json:"light,omitzero"`
+	Dark                 StylePalette `json:"dark,omitzero"`
 }
 
 // StylePalette holds optional color overrides for either light or dark paper.
@@ -261,13 +268,31 @@ func ParseStyle(data []byte) (*StyleConfig, error) {
 		return nil, fmt.Errorf("style: %w", err)
 	}
 	var err error
+	if cfg.BodyWeight, err = sanitizeWeightMin("bodyWeight", cfg.BodyWeight, 300); err != nil {
+		return nil, err
+	}
 	if cfg.BoldWeight, err = sanitizeWeight("boldWeight", cfg.BoldWeight); err != nil {
 		return nil, err
 	}
 	if cfg.HeadingWeight, err = sanitizeWeight("headingWeight", cfg.HeadingWeight); err != nil {
 		return nil, err
 	}
+	if cfg.LatinWeight, err = sanitizeWeightMin("latinWeight", cfg.LatinWeight, 300); err != nil {
+		return nil, err
+	}
 	if cfg.TableHeaderWeight, err = sanitizeWeight("tableHeaderWeight", cfg.TableHeaderWeight); err != nil {
+		return nil, err
+	}
+	if err := validateTracking("letterSpacing", cfg.LetterSpacing); err != nil {
+		return nil, err
+	}
+	if err := validateTracking("headingLetterSpacing", cfg.HeadingLetterSpacing); err != nil {
+		return nil, err
+	}
+	if err := validateScale("latinScale", cfg.LatinScale, 0.75, 1.35); err != nil {
+		return nil, err
+	}
+	if err := validateScale("inlineCodeScale", cfg.InlineCodeScale, 0.65, 1.15); err != nil {
 		return nil, err
 	}
 	if err := validateAlign("tableAlign", cfg.TableAlign); err != nil {
@@ -286,19 +311,40 @@ func ParseStyle(data []byte) (*StyleConfig, error) {
 }
 
 func sanitizeWeight(field string, w int) (int, error) {
+	return sanitizeWeightMin(field, w, 400)
+}
+
+func sanitizeWeightMin(field string, w, lo int) (int, error) {
 	if w < 0 {
 		return 0, fmt.Errorf("style: invalid %s %d: weight must not be negative", field, w)
 	}
 	if w == 0 {
 		return 0, nil
 	}
-	if w < 400 {
-		return 400, nil
+	if w < lo {
+		return lo, nil
 	}
 	if w > 900 {
 		return 900, nil
 	}
 	return w, nil
+}
+
+func validateTracking(field string, em float32) error {
+	if math.IsNaN(float64(em)) || math.IsInf(float64(em), 0) || em < -0.15 || em > 0.30 {
+		return fmt.Errorf("style: invalid %s %v: must be between -0.15 and 0.30 em", field, em)
+	}
+	return nil
+}
+
+func validateScale(field string, scale, lo, hi float32) error {
+	if scale == 0 {
+		return nil
+	}
+	if math.IsNaN(float64(scale)) || math.IsInf(float64(scale), 0) || scale < lo || scale > hi {
+		return fmt.Errorf("style: invalid %s %v: must be between %.2f and %.2f", field, scale, lo, hi)
+	}
+	return nil
 }
 
 func validateAlign(field, align string) error {
@@ -412,8 +458,10 @@ func DefaultStyleTemplateJSON() []byte {
     "quoteBar": ""
   }`
 	return []byte(`{
+  "bodyWeight": 400,
   "boldWeight": 600,
   "headingWeight": 400,
+  "inlineCodeScale": 0.875,
   "tableAlign": "left",
   "tableHeaderAlign": "left",
   "light": ` + palette + `,
@@ -596,11 +644,33 @@ func MergeStyleConfig(base, override *StyleConfig) *StyleConfig {
 }
 
 func applyStyleConfig(dst, src *StyleConfig) {
+	if src.BodyWeight != 0 {
+		dst.BodyWeight = src.BodyWeight
+	}
 	if src.BoldWeight != 0 {
 		dst.BoldWeight = src.BoldWeight
 	}
 	if src.HeadingWeight != 0 {
 		dst.HeadingWeight = src.HeadingWeight
+	}
+	if src.LatinWeight != 0 {
+		dst.LatinWeight = src.LatinWeight
+	}
+	if src.LetterSpacing != 0 {
+		dst.LetterSpacing = src.LetterSpacing
+	}
+	if src.HeadingLetterSpacing != 0 {
+		dst.HeadingLetterSpacing = src.HeadingLetterSpacing
+	}
+	if src.LatinScale != 0 {
+		dst.LatinScale = src.LatinScale
+	}
+	if src.InlineCodeScale != 0 {
+		dst.InlineCodeScale = src.InlineCodeScale
+	}
+	if src.ParagraphIndent != nil {
+		v := *src.ParagraphIndent
+		dst.ParagraphIndent = &v
 	}
 	if src.TableAlign != "" {
 		dst.TableAlign = src.TableAlign

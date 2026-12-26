@@ -63,6 +63,7 @@ func fontStamp(f textlayout.Font) uint64 {
 	h = fnvMixString(h, f.Features)
 	h = fnvMixUint32(h, math.Float32bits(f.Size))
 	h = fnvMixUint32(h, math.Float32bits(f.LineHeight))
+	h = fnvMixUint32(h, math.Float32bits(f.LetterSpacing))
 	h = fnvMixUint64(h, uint64(f.Weight))
 	if f.Italic {
 		h = fnvMixByte(h, 1)
@@ -742,7 +743,14 @@ func (e *Editor) blockMetrics(b *document.Block, w float32, header bool) blockMe
 		baseSize = e.readingSize
 	}
 	m := blockMetric{
-		font:   textlayout.Font{Family: bodyFamily(e.fontFamily), Size: baseSize * z, LineHeight: 26.0 / 16},
+		font: textlayout.Font{
+			Family:        bodyFamily(e.fontFamily),
+			Features:      "chws",
+			Size:          baseSize * z,
+			LineHeight:    26.0 / 16,
+			LetterSpacing: e.page.LetterSpacing * baseSize * z,
+			Weight:        e.page.BodyFontWeight(),
+		},
 		bottom: 8 * z,
 		gap:    8 * z,
 	}
@@ -754,6 +762,8 @@ func (e *Editor) blockMetrics(b *document.Block, w float32, header bool) blockMe
 	}
 	if b.Kind == "cell" {
 		m.font.Size, m.font.LineHeight = 14*z, 22.0/14
+		m.font.Features = "tnum, chws"
+		m.font.LetterSpacing = 0
 		if e.mapTablePreview {
 			m.font.Size, m.font.LineHeight = mapCellFont, 1.25
 			m.bottom, m.gap = 0, 0
@@ -763,6 +773,9 @@ func (e *Editor) blockMetrics(b *document.Block, w float32, header bool) blockMe
 	case "heading":
 		level := min(6, max(1, b.Level))
 		m.font.Weight = e.page.HeadingFontWeight()
+		m.font.Features = "chws"
+		m.font.LetterSpacing = 0
+		isPageTitle := false
 		if e.compactCardMode() {
 			sz, lh, top, bot := compactCardHeadingMetrics(level)
 			m.font.Size = sz * z
@@ -795,14 +808,29 @@ func (e *Editor) blockMetrics(b *document.Block, w float32, header bool) blockMe
 					// A level-1 first heading is the page title: 34 on 55.25.
 					m.font.Size, m.font.LineHeight = 34*z, 55.25/34
 					m.bottom = 22 * z
+					isPageTitle = true
 				}
+			}
+		}
+		if e.page.HeadingLetterSpacing != 0 {
+			m.font.LetterSpacing = e.page.HeadingLetterSpacing * m.font.Size
+		} else if !e.compactCardMode() {
+			switch {
+			case isPageTitle:
+				m.font.LetterSpacing = -0.022 * m.font.Size
+			case level == 1:
+				m.font.LetterSpacing = -0.018 * m.font.Size
+			case level == 2:
+				m.font.LetterSpacing = -0.014 * m.font.Size
+			case level == 3:
+				m.font.LetterSpacing = -0.008 * m.font.Size
 			}
 		}
 		if number := e.layoutInputs.headingNumbers[b.ID]; number != "" {
 			m.left = headingNumberInset(number, m.font.Size)
 		}
 	case "code", "raw", "math":
-		m.font.Family, m.font.Size, m.font.LineHeight = e.codeFamily(), 14*z, 22.0/14
+		m.font = textlayout.Font{Family: e.codeFamily(), Size: 14 * z, LineHeight: 22.0 / 14}
 		m.gap = 8 * z
 		m.left, m.right, m.top, m.bottom = 20*z, 20*z, 16*z, 16*z+m.gap
 		if b.Kind == "code" {
@@ -860,12 +888,45 @@ func (e *Editor) blockShapeKey(b *document.Block, font textlayout.Font, header b
 	}
 	lang := ""
 	latin := ""
+	latinScale := float32(1)
+	latinWeight := 0
 	if b.Kind == "code" {
 		lang = b.Language
 	} else if b.Kind != "raw" && b.Kind != "math" {
 		latin = e.latinFontFamily
+		if latin != "" {
+			latinScale = e.effectiveLatinScale()
+			latinWeight = e.page.LatinWeight
+		}
 	}
-	return shapeStyle{font: font, latinFontFamily: latin, align: e.effectiveBlockAlign(b, header), kind: b.Kind, language: lang, revealed: revealed, notes: e.noteKey(), checked: b.Checked, header: header, noWrap: e.isCodeNoWrap(b), escapeHint: e.escapeHint(b), escapeLine: e.blockEscapeLine(b)}
+	align := e.effectiveBlockAlign(b, header)
+	smartWrap := !e.noSmartWrap && !e.cardDigest && !e.mapTablePreview &&
+		(e.ReadOnly || e.printing || b.ID != e.typingBlockID) &&
+		(b.Kind == "heading" || b.Kind == "paragraph" || b.Kind == "quote" || b.Kind == "bullet" || b.Kind == "numbered" || b.Kind == "task" || b.Kind == "footnote")
+	var indent float32
+	if e.paragraphIndentEnabled() && !e.cardDigest && !e.compactCardMode() && b.Kind == "paragraph" && !header && (align == "" || align == "left" || align == "justify") {
+		indent = font.Size * 2
+	}
+	return shapeStyle{
+		font:            font,
+		latinFontFamily: latin,
+		latinScale:      latinScale,
+		latinWeight:     latinWeight,
+		inlineCodeScale: e.inlineCodeScale(),
+		indent:          indent,
+		align:           align,
+		kind:            b.Kind,
+		language:        lang,
+		revealed:        revealed,
+		notes:           e.noteKey(),
+		checked:         b.Checked,
+		header:          header,
+		noWrap:          e.isCodeNoWrap(b),
+		visualAutoSpace: !e.noVisualAutoSpace && !e.mapTablePreview,
+		smartWrap:       smartWrap,
+		escapeHint:      e.escapeHint(b),
+		escapeLine:      e.blockEscapeLine(b),
+	}
 }
 
 func (e *Editor) blockSpans(b *document.Block, font textlayout.Font, header bool, theme *ui.Theme) []ui.Span {
@@ -928,7 +989,7 @@ func (e *Editor) blockSpans(b *document.Block, font textlayout.Font, header bool
 			attrs = append(attrs, mygostyle.FontWeight(mygostyle.Weight(weight)), mygostyle.TextColor(pg.InlineText))
 		}
 		if style.Code {
-			attrs = append(attrs, mygostyle.Font(e.codeFamily()), mygostyle.FontSize(font.Size*.875), mygostyle.Background(pg.InlineFill), mygostyle.Radius(4), mygostyle.TextColor(pg.InlineText))
+			attrs = append(attrs, mygostyle.Font(e.codeFamily()), mygostyle.FontSize(font.Size*e.inlineCodeScale()), mygostyle.Background(pg.InlineFill), mygostyle.Radius(4), mygostyle.TextColor(pg.InlineText))
 		}
 		if style.Link != "" {
 			attrs = append(attrs, mygostyle.TextColor(theme.Accent), mygostyle.Underline(style.Underline), mygostyle.DecorationColor(theme.Accent.Alpha(.35)))
@@ -979,9 +1040,13 @@ func (e *Editor) blockSpans(b *document.Block, font textlayout.Font, header bool
 	}
 	if b.Kind != "math" && b.Kind != "raw" {
 		if e.latinFontFamily != "" {
-			spans = textlayout.SplitLatinSpans(spans, e.latinFontFamily)
+			spans = textlayout.SplitLatinSpansWith(spans, font.Size, textlayout.LatinStyle{
+				Family: e.latinFontFamily,
+				Scale:  e.effectiveLatinScale(),
+				Weight: pg.LatinWeight,
+			})
 		}
-		spans = padDecoratedSpans(spans, b.Runs, font.Size)
+		spans = padBlockSpans(spans, b, font.Size, !e.noVisualAutoSpace && !e.mapTablePreview)
 	}
 	if len(spans) == 0 {
 		spans = []ui.Span{{Text: ""}}
@@ -995,21 +1060,91 @@ func (e *Editor) shapeBlock(b *document.Block, key shapeStyle, shapeWidth float3
 	align := mygostyle.Start
 	if key.align == "center" {
 		align = mygostyle.Center
-	}
-	if key.align == "right" {
+	} else if key.align == "right" {
 		align = mygostyle.End
 	}
 	layoutWidth := shapeWidth
 	if key.noWrap {
 		layoutWidth = 0
 	}
+	ts := ui.TextShape{
+		Width:   layoutWidth,
+		Align:   align,
+		Justify: key.align == "justify",
+		Indent:  key.indent,
+	}
+	if key.smartWrap && layoutWidth > 0 {
+		if b.Kind == "heading" {
+			ts.Balance = true
+		} else {
+			ts.Pretty = true
+		}
+	}
 	return cachedShape{
 		key:      key,
 		runs:     slices.Clone(b.Runs),
 		width:    shapeWidth,
-		layout:   e.shapeInline(b, spans, font, ui.TextShape{Width: layoutWidth, Align: align}),
+		layout:   e.shapeInline(b, spans, font, ts),
 		lastUsed: e.nextCacheClock(),
 	}
+}
+
+func isRightPaddedFullwidthPunct(r rune) bool {
+	switch r {
+	case '。', '，', '、', '；', '：', '．', '」', '』', '》', '〉', '）', '】', '〕', '〗':
+		return true
+	}
+	return false
+}
+
+func isLeftPaddedFullwidthPunct(r rune) bool {
+	switch r {
+	case '「', '『', '《', '〈', '（', '【', '〔', '〖':
+		return true
+	}
+	return false
+}
+
+// opticalRowShift compensates the half-em trailing or leading whitespace built
+// into fullwidth East Asian punctuation on single-line centered headings and
+// paragraphs so the visible ink sits on the visual centerline.
+func (e *Editor) opticalRowShift(b *document.Block, header bool, fontSize, shapeWidth float32, laid *textLayout) float32 {
+	if b == nil || laid == nil || fontSize <= 0 || shapeWidth <= 0 || literalBlock(b.Kind) {
+		return 0
+	}
+	if e.effectiveBlockAlign(b, header) != "center" {
+		return 0
+	}
+	lines := laid.Lines()
+	if len(lines) != 1 {
+		return 0
+	}
+	trimmed := strings.TrimSpace(b.Text())
+	if trimmed == "" {
+		return 0
+	}
+	var first, last rune
+	for i, r := range trimmed {
+		if i == 0 {
+			first = r
+		}
+		last = r
+	}
+	var rightBlank, leftBlank float32
+	if isRightPaddedFullwidthPunct(last) {
+		rightBlank = 0.5 * fontSize
+	}
+	if isLeftPaddedFullwidthPunct(first) {
+		leftBlank = 0.5 * fontSize
+	}
+	shift := (rightBlank - leftBlank) * 0.5
+	if shift == 0 {
+		return 0
+	}
+	ln := lines[0]
+	lo := -ln.Rect.X
+	hi := max(0, shapeWidth-(ln.Rect.X+ln.Rect.W))
+	return max(lo, min(hi, shift))
 }
 
 func (e *Editor) recordExactHeight(id string, width, height float32, font textlayout.Font, runs []document.Run) {
@@ -1097,7 +1232,7 @@ func (e *Editor) estimateBlockHeight(b *document.Block, font textlayout.Font, sh
 		size := font.Size
 		mono := baseMono || run.Style.Code
 		if run.Style.Code {
-			size *= 0.875
+			size *= e.inlineCodeScale()
 		} else if run.Style.Kbd && run.Style.Script == "" {
 			size *= 0.84
 		} else if run.Style.Script != "" {
@@ -1504,6 +1639,7 @@ func (e *Editor) materializeRows(targets []int, theme *ui.Theme) int {
 			e.cache[b.ID] = cached
 		}
 		r.layout = cached.layout
+		r.x = r.rect.X + m.left + e.opticalRowShift(b, r.tableHeader, m.font.Size, m.shapeWidth, cached.layout)
 		if cached.layout != nil && cached.layout.hasImages {
 			e.hasLayoutImages = true
 		}

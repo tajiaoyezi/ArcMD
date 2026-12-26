@@ -173,10 +173,21 @@ func (e *Editor) moreMenu() {
 			})
 		})
 		GlassSubmenuItem(m, iconParagraph, i18n.T("段落"), func(sub *PopupMenu) {
-			for _, a := range []struct {
+			alignOpts := []struct {
 				icon        *ui.SVG
 				name, value string
-			}{{iconAlignLeft, i18n.T("左对齐"), "left"}, {iconAlignCenter, i18n.T("居中"), "center"}, {iconAlignRight, i18n.T("右对齐"), "right"}} {
+			}{
+				{iconAlignLeft, i18n.T("左对齐"), "left"},
+				{iconAlignCenter, i18n.T("居中"), "center"},
+				{iconAlignRight, i18n.T("右对齐"), "right"},
+			}
+			if leaf.Block.Kind != "cell" && leaf.Block.Kind != "image" {
+				alignOpts = append(alignOpts, struct {
+					icon        *ui.SVG
+					name, value string
+				}{iconAlignJustify, i18n.T("两端对齐"), "justify"})
+			}
+			for _, a := range alignOpts {
 				on := leaf.Block.Align == a.value || a.value == "left" && leaf.Block.Align == ""
 				GlassCheckMenuItem(sub, a.icon, a.name, on).OnClick(func() {
 					e.Engine.Align(a.value)

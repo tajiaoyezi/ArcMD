@@ -159,6 +159,45 @@ func padDecoratedSpans(spans []ui.Span, runs []document.Run, size float32) []ui.
 	return applySpanGaps(spans, runs, decoratedGaps(runs, size))
 }
 
+func padBlockSpans(spans []ui.Span, b *document.Block, size float32, visualAutoSpace bool) []ui.Span {
+	if b == nil {
+		return spans
+	}
+	gaps := decoratedGaps(b.Runs, size)
+	if visualAutoSpace {
+		gaps = mergeTextGaps(gaps, visualAutoSpaceGaps(b, size))
+	}
+	return applySpanGaps(spans, b.Runs, gaps)
+}
+
+func mergeTextGaps(a, b []textGap) []textGap {
+	if len(b) == 0 {
+		return a
+	}
+	if len(a) == 0 {
+		return b
+	}
+	out := make([]textGap, 0, len(a)+len(b))
+	i, j := 0, 0
+	for i < len(a) && j < len(b) {
+		switch {
+		case a[i].at < b[j].at:
+			out = append(out, a[i])
+			i++
+		case b[j].at < a[i].at:
+			out = append(out, b[j])
+			j++
+		default:
+			out = append(out, textGap{at: a[i].at, pad: max(a[i].pad, b[j].pad)})
+			i++
+			j++
+		}
+	}
+	out = append(out, a[i:]...)
+	out = append(out, b[j:]...)
+	return out
+}
+
 func padAnnotations(spans []ui.Span, runs []document.Run, size float32) []ui.Span {
 	return padDecoratedSpans(spans, runs, size)
 }
@@ -304,6 +343,35 @@ func trailingPadAt(runs []document.Run, end int, size float32) float32 {
 	return boundaryPadEm(annotationRuns(runs), kbdRuns(runs), total, end) * size
 }
 
+func (e *Editor) trailingPadAtBlock(b *document.Block, end int, size float32) float32 {
+	if b == nil {
+		return 0
+	}
+	pad := trailingPadAt(b.Runs, end, size)
+	if !e.noVisualAutoSpace {
+		pad = max(pad, visualAutoSpacePadAt(b, end, size))
+	}
+	return pad
+}
+
+func spanHasHorizontalPadAt(spans []ui.Span, from, to int) bool {
+	at := 0
+	for _, sp := range spans {
+		n := document.Len(sp.Text)
+		end := at + n
+		if to > at && from < end && sp.Style != (mygostyle.Attr{}) {
+			pad := mygostyle.Resolve(sp.Style).Padding()
+			if pad.IsSet() && (pad.Left > 0 || pad.Right > 0) && to < end {
+				// Splitting strictly inside a padded pill (such as #中文React)
+				// would duplicate its horizontal capsule padding.
+				return true
+			}
+		}
+		at = end
+	}
+	return false
+}
+
 func applySpanGaps(spans []ui.Span, runs []document.Run, gaps []textGap) []ui.Span {
 	if len(gaps) == 0 {
 		return spans
@@ -323,6 +391,9 @@ func applySpanGaps(spans []ui.Span, runs []document.Run, gaps []textGap) []ui.Sp
 			continue
 		}
 		from := g.at - document.Len(string(r))
+		if spanHasHorizontalPadAt(spans, from, g.at) {
+			continue
+		}
 		mid := sliceSpans(spans, from, g.at)
 		for k := range mid {
 			mid[k].Style = mygostyle.Of(mid[k].Style, mygostyle.LetterSpacing(mygostyle.Resolve(mid[k].Style).LetterSpacing()+g.pad))
@@ -358,13 +429,13 @@ func annotationRuns(runs []document.Run) []annotationRun {
 }
 
 // annotationLineRects is shared by painting and by tight map-node measurement.
-func annotationLineRects(r row, run annotationRun, look annotationLook, size float32) []ui.Rect {
+func (e *Editor) annotationLineRects(r row, run annotationRun, look annotationLook, size float32) []ui.Rect {
 	_ = look
 	rects := r.layout.SelectionRects(ui.TextInputRange{Start: run.start, End: run.end})
 	if k := len(rects) - 1; k >= 0 {
 		// The last character's spacing is the gap after the text, not
 		// the text: the box pads both sides itself.
-		rects[k].W -= trailingPadAt(r.leaf.Block.Runs, run.end, size)
+		rects[k].W -= e.trailingPadAtBlock(r.leaf.Block, run.end, size)
 	}
 	return rects
 }
@@ -390,7 +461,7 @@ func (e *Editor) paintAnnotations(p *ui.Painter, bounds ui.Rect, r row, under bo
 		}
 		progress := e.revealProgress(p, r.leaf.Start+run.start, r.leaf.Start+run.end)
 		color := e.annotationColor(run.variant, run.color)
-		rects := annotationLineRects(r, run, look, size)
+		rects := e.annotationLineRects(r, run, look, size)
 		for i, rect := range rects {
 			if rect.W < 1 {
 				continue

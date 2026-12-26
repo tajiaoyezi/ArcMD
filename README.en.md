@@ -1,8 +1,6 @@
 <div align="center">
 
-<img src="docs/images/readme/logo-horizontal.png" width="400" alt="ArcMD logo">
-
-**A local Markdown editor inspired by Arc — built natively in pure Go, with no Electron or WebView.**
+<img src="docs/images/readme/intro-en.svg" width="840" alt="ArcMD — A local Markdown editor inspired by Arc">
 
 [简体中文](README.md) · English · [Website](https://arcmd.wl.do/en/) · [CLI Docs](https://arcmd.wl.do/en/cli/) · [Roadmap](https://github.com/Ciao1019/ArcMD/issues/80)
 
@@ -30,10 +28,6 @@
 <br>
 
 https://github.com/user-attachments/assets/3054c150-eaed-4c51-ad8c-69cd7e30afee
-
-> **Tribute & Origin**
->
-> When Arc entered maintenance mode, we couldn't let go of its vertical sidebar, vibrant Spaces, effortless Favorites, and calm breathing canvas — so we carried that craft into local Markdown with pure Go and [MyGo](https://github.com/egoist/mygo) Native UI. For everyone who believes software should have taste and touch.
 
 <table>
   <tr>

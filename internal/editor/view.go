@@ -36,10 +36,14 @@ type layoutPageKey struct {
 	fullWidth                     bool
 	fontFamily                    string
 	latinFontFamily               string
+	latinXHeightRatio             float32
 	codeFontFamily                string
 	fontRevision                  uint64
 	noteKey                       string
 	codeNoWrap                    bool
+	noVisualAutoSpace             bool
+	noSmartWrap                   bool
+	paragraphIndent               bool
 	codeMaxHeight, imageMaxHeight float32
 	compactMargins                bool
 	hideHeader                    bool
@@ -53,6 +57,7 @@ func sameLayoutPageKey(a, b layoutPageKey) bool {
 		a.lineHeight == b.lineHeight &&
 		a.fontFamily == b.fontFamily &&
 		a.latinFontFamily == b.latinFontFamily &&
+		a.latinXHeightRatio == b.latinXHeightRatio &&
 		a.codeFontFamily == b.codeFontFamily &&
 		a.fontRevision == b.fontRevision &&
 		a.column == b.column &&
@@ -60,6 +65,9 @@ func sameLayoutPageKey(a, b layoutPageKey) bool {
 		a.fullWidth == b.fullWidth &&
 		a.noteKey == b.noteKey &&
 		a.codeNoWrap == b.codeNoWrap &&
+		a.noVisualAutoSpace == b.noVisualAutoSpace &&
+		a.noSmartWrap == b.noSmartWrap &&
+		a.paragraphIndent == b.paragraphIndent &&
 		a.codeMaxHeight == b.codeMaxHeight &&
 		a.imageMaxHeight == b.imageMaxHeight &&
 		a.compactMargins == b.compactMargins &&
@@ -448,6 +456,12 @@ type Editor struct {
 	imageMaxHeight              float32
 	codeExpanded                map[string]bool
 	imageExpanded               map[string]bool
+	noVisualAutoSpace           bool
+	noSmartWrap                 bool
+	paragraphIndent             bool
+	latinXHeightRatio           float32
+	typingBlockID               string
+	laidTypingBlock             string
 	codeScrollY                 map[string]float32
 	imageScrollY                map[string]float32
 	codeVBarDrag, imageVBarDrag string
@@ -869,8 +883,11 @@ type shapeStyle struct {
 	escapeLine                             escapeLine
 	font                                   textlayout.Font
 	latinFontFamily                        string
+	latinScale, inlineCodeScale, indent    float32
+	latinWeight                            int
 	align, kind, language, revealed, notes string
 	checked, header, noWrap                bool
+	visualAutoSpace, smartWrap             bool
 }
 
 type cachedShape struct {
@@ -933,9 +950,10 @@ type Options struct {
 	OnActivity func(InputActivity)
 	// Column is the text column's width, 0 for 820. FullWidth spans the full
 	// viewport width, keeping only the side gutters. Code keeps its monospace.
-	FontFamily      string
-	LatinFontFamily string
-	CodeFontFamily  string
+	FontFamily        string
+	LatinFontFamily   string
+	LatinXHeightRatio float32
+	CodeFontFamily    string
 	// FontRevision changes when the host registers or removes a font face.
 	FontRevision uint64
 	// PDFBodyFont, PDFBodyLatinFont and PDFCodeFont identify faces registered
@@ -1011,8 +1029,14 @@ type Options struct {
 	// after a colon, the best first.
 	EmojiSuggest func(typed string) []EmojiItem
 	// AutoSpace puts a space between Chinese and Latin letters or digits
-	// as they are typed next to each other.
-	AutoSpace bool
+	// as they are typed next to each other. NoVisualAutoSpace disables the
+	// lossless render-time CJK–Latin gap (enabled by default). NoSmartWrap
+	// disables balanced heading wraps and runt-free paragraph wraps;
+	// ParagraphIndent indents the first line of body paragraphs by 2em.
+	AutoSpace         bool
+	NoVisualAutoSpace bool
+	NoSmartWrap       bool
+	ParagraphIndent   bool
 	// CopyPlainText puts stripped plain text (without Markdown syntax) on the
 	// clipboard during standard copy and omits external HTML/Markdown formats
 	// so external apps paste plain text while ArcMD keeps fragmentFormat for
@@ -1295,6 +1319,7 @@ func (e *Editor) ReplaceText(r *ui.TextInputRange, text string) {
 	e.promoteNoteSection()
 	e.reveal, e.vertical = true, false
 	leaf := e.Engine.LeafAt(e.Caret)
+	e.typingBlockID = leaf.Block.ID
 	if typedEscape && !runDisallowsInlineToken(e.CurrentStyle()) {
 		e.startEscape(leaf)
 	}
@@ -1364,6 +1389,9 @@ func (e *Editor) SetMarkedText(r *ui.TextInputRange, text string, selected ui.Te
 		e.pairRevision = e.Revision()
 	}
 	e.reveal = true
+	if leaf := e.Engine.LeafAt(e.Caret); leaf.Block != nil {
+		e.typingBlockID = leaf.Block.ID
+	}
 	if text != "" {
 		e.emitActivity(ActivityType)
 	}
@@ -1392,6 +1420,8 @@ func View(e *Editor, o Options) ui.Element {
 		o = mount.options
 		e.asyncPDF = o.AsyncPDF && !c.Instant()
 		e.noAutoPair, e.autoSpace, e.copyPlainText, e.codeNoWrap = o.NoAutoPair, o.AutoSpace, o.CopyPlainText, o.CodeNoWrap
+		e.noVisualAutoSpace, e.noSmartWrap, e.paragraphIndent = o.NoVisualAutoSpace, o.NoSmartWrap, o.ParagraphIndent
+		e.latinXHeightRatio = o.LatinXHeightRatio
 		e.decodePastedURLs = o.DecodePastedURLs
 		e.noCodeAutoFormat = o.NoCodeAutoFormat
 		e.codeMaxHeight, e.imageMaxHeight = o.CodeMaxHeight, o.ImageMaxHeight
@@ -2422,35 +2452,48 @@ func (e *Editor) layout(o Options) {
 	e.loadRawImage = o.LoadRawImage
 	e.readingSize, e.readingLine, e.fontFamily = o.FontSize, o.LineHeight, o.FontFamily
 	e.latinFontFamily = o.LatinFontFamily
+	e.latinXHeightRatio = o.LatinXHeightRatio
 	e.codeFontFamily = o.CodeFontFamily
 	e.fontRevision = o.FontRevision
+	e.noVisualAutoSpace, e.noSmartWrap, e.paragraphIndent = o.NoVisualAutoSpace, o.NoSmartWrap, o.ParagraphIndent
 	e.compactMargins, e.hideHeader = o.CompactMargins, o.HideHeader
 	e.pdfBodyFont, e.pdfBodyLatinFont, e.pdfCodeFont = o.PDFBodyFont, o.PDFBodyLatinFont, o.PDFCodeFont
 	e.staticPreview = o.StaticPreviewHeight > 0
 	e.pageZoom = clampPageZoom(o.Zoom)
+	if e.typingBlockID != "" {
+		if e.ReadOnly || e.printing || !e.focused || e.Engine.LeafAt(e.Caret).Block == nil || e.Engine.LeafAt(e.Caret).Block.ID != e.typingBlockID {
+			e.typingBlockID = ""
+		}
+	}
 	z := e.zoomFactor()
 	e.setSlots(o.Slots)
-	defer func() { e.laidInline, e.laidEscape = e.inlineEditing, e.showingEscape() }()
+	defer func() {
+		e.laidInline, e.laidEscape, e.laidTypingBlock = e.inlineEditing, e.showingEscape(), e.typingBlockID
+	}()
 	pageKey := layoutPageKey{
-		has:             true,
-		page:            e.page,
-		fontSize:        o.FontSize,
-		lineHeight:      o.LineHeight,
-		fontFamily:      o.FontFamily,
-		latinFontFamily: o.LatinFontFamily,
-		codeFontFamily:  o.CodeFontFamily,
-		fontRevision:    o.FontRevision,
-		column:          o.Column,
-		zoom:            z,
-		fullWidth:       o.FullWidth,
-		noteKey:         e.noteKey(),
-		codeNoWrap:      e.codeNoWrap,
-		codeMaxHeight:   o.CodeMaxHeight,
-		imageMaxHeight:  o.ImageMaxHeight,
-		compactMargins:  o.CompactMargins,
-		hideHeader:      o.HideHeader,
-		cardDigest:      e.cardDigest,
-		cardExpanded:    e.cardExpanded,
+		has:               true,
+		page:              e.page,
+		fontSize:          o.FontSize,
+		lineHeight:        o.LineHeight,
+		fontFamily:        o.FontFamily,
+		latinFontFamily:   o.LatinFontFamily,
+		latinXHeightRatio: o.LatinXHeightRatio,
+		codeFontFamily:    o.CodeFontFamily,
+		fontRevision:      o.FontRevision,
+		column:            o.Column,
+		zoom:              z,
+		fullWidth:         o.FullWidth,
+		noteKey:           e.noteKey(),
+		codeNoWrap:        e.codeNoWrap,
+		noVisualAutoSpace: o.NoVisualAutoSpace,
+		noSmartWrap:       o.NoSmartWrap,
+		paragraphIndent:   o.ParagraphIndent,
+		codeMaxHeight:     o.CodeMaxHeight,
+		imageMaxHeight:    o.ImageMaxHeight,
+		compactMargins:    o.CompactMargins,
+		hideHeader:        o.HideHeader,
+		cardDigest:        e.cardDigest,
+		cardExpanded:      e.cardExpanded,
 	}
 	finishResize := e.resizePending && (!o.Resizing || e.resizeBatch)
 	refreshResize := e.resizePending && e.resizeScroll != e.Scroll.Y()
@@ -2493,20 +2536,22 @@ func (e *Editor) layout(o Options) {
 		headerSlotH = e.headerSlotH
 	}
 	same := !finishResize && !refreshResize && !embedStale && e.ready && e.width == o.Width && e.cacheTheme == *o.Theme && pageSame && e.laidFM == fmKey && e.laidHeaderSlotH == headerSlotH && e.laidMath == e.mathEditing && e.laidMermaid == e.mermaidEditing && e.laidBoard == e.boardEditing && e.laidModalBoard == e.boardModalID && e.laidPDF == e.pdfBrowsing && e.laidModalPDF == e.pdfModalID && e.laidBook == e.bookBrowsing && e.laidModalBook == e.bookModalID && e.laidFindKey == findKey && e.laidInline == e.inlineEditing && maps.Equal(e.laidNotes, e.changes.Notes) && e.layoutInputs.own == e.changes.Numbers
+	sameTyping := e.laidTypingBlock == e.typingBlockID
+	canRelayoutTyping := sameTyping || e.laidTypingBlock == ""
 	line := e.activeEscapeLine()
 	if line != e.laidEscapeLine {
 		same = false
 		e.laidEscapeLine = line
 	}
-	if same && slotsSame && e.cacheRevision == e.Revision() && e.laidEscape == e.showingEscape() {
+	if same && slotsSame && sameTyping && e.cacheRevision == e.Revision() && e.laidEscape == e.showingEscape() {
 		return
 	}
-	if same && slotsHeightsOnly && e.cacheRevision == e.Revision() && e.laidEscape == e.showingEscape() {
+	if same && slotsHeightsOnly && sameTyping && e.cacheRevision == e.Revision() && e.laidEscape == e.showingEscape() {
 		if e.relayoutSlots(o) {
 			return
 		}
 	}
-	if same && slotsSame && e.relayoutText(o) {
+	if same && slotsSame && canRelayoutTyping && e.relayoutText(o) {
 		e.cacheRevision = e.Revision()
 		return
 	}
@@ -2552,7 +2597,11 @@ func (e *Editor) layout(o Options) {
 	// or FullWidth spans the viewport keeping only the side gutters.
 	// Zooming in grows the column proportionally up to the viewport width
 	// so enlarged headings, tables and code remain spacious without overflowing.
-	e.column = columnWidth(o.Column)
+	baseSize := float32(16)
+	if o.FontSize >= 12 && o.FontSize <= 28 {
+		baseSize = o.FontSize
+	}
+	e.column = columnWidth(o.Column) * (baseSize / 16)
 	if !o.FullWidth && z > 1 {
 		e.column *= z
 	}
@@ -2858,6 +2907,14 @@ func (e *Editor) layout(o Options) {
 		outlineDigest = fnvMixString(outlineDigest, inputs.headingNumbers[item.id])
 		outlineDigest = fnvMixUint64(outlineDigest, uint64(item.level))
 	}
+	if len(e.bookmarks.marks) > 0 {
+		for _, b := range e.Doc.Blocks {
+			if _, marked := e.bookmarks.marks[b.ID]; marked {
+				outlineDigest = fnvMixString(outlineDigest, b.ID)
+				outlineDigest = fnvMixString(outlineDigest, b.Text())
+			}
+		}
+	}
 	if !e.outlineState.hasDigest || e.outlineState.digest != outlineDigest {
 		e.outlineState.digest = outlineDigest
 		e.outlineState.hasDigest = true
@@ -2966,30 +3023,34 @@ func (e *Editor) blockHandleY(y float32, r row) float32 {
 
 func (e *Editor) layoutOptions() Options {
 	return Options{
-		Theme:            &e.cacheTheme,
-		Page:             e.page,
-		Width:            e.width,
-		FontSize:         e.readingSize,
-		LineHeight:       e.readingLine,
-		Zoom:             e.pageZoom,
-		FontFamily:       e.fontFamily,
-		LatinFontFamily:  e.latinFontFamily,
-		CodeFontFamily:   e.codeFontFamily,
-		FontRevision:     e.fontRevision,
-		PDFBodyFont:      e.pdfBodyFont,
-		PDFBodyLatinFont: e.pdfBodyLatinFont,
-		PDFCodeFont:      e.pdfCodeFont,
-		Column:           e.laidPage.column,
-		FullWidth:        e.laidPage.fullWidth,
-		CodeNoWrap:       e.codeNoWrap,
-		CodeMaxHeight:    e.codeMaxHeight,
-		ImageMaxHeight:   e.imageMaxHeight,
-		LoadImage:        e.loadImage,
-		ProbeImage:       e.probeImage,
-		LoadRawImage:     e.loadRawImage,
-		LoadWhiteboard:   e.loadWhiteboard,
-		LoadNoteSection:  e.loadNoteSection,
-		Slots:            e.slots,
+		Theme:             &e.cacheTheme,
+		Page:              e.page,
+		Width:             e.width,
+		FontSize:          e.readingSize,
+		LineHeight:        e.readingLine,
+		Zoom:              e.pageZoom,
+		FontFamily:        e.fontFamily,
+		LatinFontFamily:   e.latinFontFamily,
+		LatinXHeightRatio: e.latinXHeightRatio,
+		CodeFontFamily:    e.codeFontFamily,
+		FontRevision:      e.fontRevision,
+		PDFBodyFont:       e.pdfBodyFont,
+		PDFBodyLatinFont:  e.pdfBodyLatinFont,
+		PDFCodeFont:       e.pdfCodeFont,
+		Column:            e.laidPage.column,
+		FullWidth:         e.laidPage.fullWidth,
+		CodeNoWrap:        e.codeNoWrap,
+		NoVisualAutoSpace: e.noVisualAutoSpace,
+		NoSmartWrap:       e.noSmartWrap,
+		ParagraphIndent:   e.paragraphIndent,
+		CodeMaxHeight:     e.codeMaxHeight,
+		ImageMaxHeight:    e.imageMaxHeight,
+		LoadImage:         e.loadImage,
+		ProbeImage:        e.probeImage,
+		LoadRawImage:      e.loadRawImage,
+		LoadWhiteboard:    e.loadWhiteboard,
+		LoadNoteSection:   e.loadNoteSection,
+		Slots:             e.slots,
 	}
 }
 
@@ -3185,7 +3246,8 @@ func (e *Editor) blockLayouter(o Options, leafOf func(string) document.Leaf, hid
 		}
 		_, h = laid.Size()
 		h = max(h, font.Size*font.LineHeight)
-		row := row{leafRevision: e.Revision(), leaf: leaf, layout: laid, rect: ui.Rect{X: x, Y: y, W: w}, x: x + left, y: y + top, number: number, size: font.Size, tableHeader: header, quoteItem: quoteItem}
+		rowX := x + left + e.opticalRowShift(b, header, font.Size, shapeWidth, laid)
+		row := row{leafRevision: e.Revision(), leaf: leaf, layout: laid, rect: ui.Rect{X: x, Y: y, W: w}, x: rowX, y: y + top, number: number, size: font.Size, tableHeader: header, quoteItem: quoteItem}
 		if laid != nil && laid.hasImages {
 			e.hasLayoutImages = true
 		}
@@ -5269,7 +5331,7 @@ func (e *Editor) paintKeycaps(p *ui.Painter, bounds ui.Rect, r row) {
 	for _, kr := range runs {
 		rects := r.layout.SelectionRects(ui.TextInputRange{Start: kr.start, End: kr.end})
 		if k := len(rects) - 1; k >= 0 && kr.trimLast {
-			rects[k].W -= trailingPadAt(r.leaf.Block.Runs, kr.end, size)
+			rects[k].W -= e.trailingPadAtBlock(r.leaf.Block, kr.end, size)
 		}
 		for _, rect := range rects {
 			if rect.W < 1 || rect.H <= 0 {

@@ -837,7 +837,7 @@ func mapAnnotationBounds(ed *Editor, ink ui.Rect) ui.Rect {
 			if !ok {
 				continue
 			}
-			for _, line := range annotationLineRects(r, run, look, r.size) {
+			for _, line := range ed.annotationLineRects(r, run, look, r.size) {
 				if line.W < 1 {
 					continue
 				}

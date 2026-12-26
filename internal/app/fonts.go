@@ -200,3 +200,15 @@ func (a *App) removeFontAsset(id string) {
 	a.fonts.revision++
 	a.savePrefs()
 }
+
+func (a *App) latinXHeightRatio() float32 {
+	if a == nil || a.prefs == nil || a.prefs.LatinFontFamily == "" {
+		return 0
+	}
+	for _, asset := range a.fonts.assets {
+		if r := asset.XHeightRatioFor(a.prefs.LatinFontFamily); r > 0 {
+			return r
+		}
+	}
+	return 0
+}
