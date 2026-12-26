@@ -109,51 +109,24 @@ func (d *movingDocument) followLinks(to string, sameSpace bool, moved func(rel s
 	}
 }
 
-// relinkedFiles returns what the addresses of links become in the document
-// that is now at rel and was at source, both in sp, after from went to to.
-func relinkedFiles(sp *space.Space, source, rel, from, to string, links []string) map[string]string {
-	urls := map[string]string{}
-	for _, raw := range links {
-		target, ok := localLink(source, raw)
-		if !ok {
-			continue
-		}
-		rest, went := strings.CutPrefix(target, from)
-		if went = went && (rest == "" || rest[0] == '/'); !went && len(target) >= len(from) && strings.EqualFold(target[:len(from)], from) {
-			// Where case does not matter, the link led there all the same.
-			rest = target[len(from):]
-			_, other := existingFile(sp.Root, target)
-			went = !other && (rest == "" || rest[0] == '/')
-		}
-		if went {
-			target = to + rest
-		} else if source == rel {
-			continue
-		}
-		next := linkTo(rel, raw, target)
-		if next == raw {
-			continue
-		}
-		if _, ok := existingFile(sp.Root, target); ok {
-			urls[raw] = next
-		}
-	}
-	return urls
-}
-
-// linkURLs are the addresses that d links to, with those that were typed in
-// its source and are not in the document yet.
-func (d *document) linkURLs() []string {
-	links := d.ed.LinkURLs()
+// fileURLs are the addresses of the links and of the pictures of d, with those
+// that were typed in its source and are not in the document yet.
+func (d *document) fileURLs() (links, images []string) {
+	links, images = d.ed.LinkURLs(), d.ed.ImageURLs()
 	if d.sourceHasPendingEdits() {
-		editor.ImportMarkdown(d.preview).MapLinks(func(raw string) string {
-			if !slices.Contains(links, raw) {
-				links = append(links, raw)
+		add := func(urls *[]string) func(string) string {
+			return func(raw string) string {
+				if !slices.Contains(*urls, raw) {
+					*urls = append(*urls, raw)
+				}
+				return raw
 			}
-			return raw
-		})
+		}
+		typed := editor.ImportMarkdown(d.preview)
+		typed.MapLinks(add(&links))
+		typed.MapImages(add(&images))
 	}
-	return links
+	return links, images
 }
 
 var linkStart = regexp.MustCompile(`(?i)\]\(|\]:|\bhref\s*=`)
@@ -169,6 +142,26 @@ func linksInMarkdown(text string) (links []string) {
 		}
 	}
 	return links
+}
+
+var (
+	pictureStart = regexp.MustCompile(`(?im)\bsrc\s*=\s*|^cover[ \t]*:[ \t]*`)
+	// A picture can have spaces in its address, without more ado.
+	spacedPicture = regexp.MustCompile(`!\[[^\n]*\]\([ \t]*[^\s()<]+[ \t]+[^\s"']`)
+)
+
+// imagesInMarkdown returns the addresses that pictures in text may have other
+// than those that linksInMarkdown finds.
+func imagesInMarkdown(text string) (images []string) {
+	for _, at := range pictureStart.FindAllStringIndex(text, -1) {
+		line, _, _ := strings.Cut(text[at[1]:], "\n")
+		raw := html.UnescapeString(linkAddress(line))
+		if text[at[0]]|0x20 == 'c' {
+			raw = strings.Trim(strings.TrimSpace(line), `"'`)
+		}
+		images = append(images, raw)
+	}
+	return images
 }
 
 // linkAddress returns the address that s begins with, as Markdown or an HTML

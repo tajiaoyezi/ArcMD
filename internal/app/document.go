@@ -3198,6 +3198,30 @@ func localImageFile(root, rel, url string) (string, error) {
 	return filepath.Join(filepath.Dir(file), filepath.FromSlash(norm)), nil
 }
 
+// bareNameCandidates lists where the file may be that the document at docRel
+// names by no more than name, ahead of everywhere else.
+func bareNameCandidates(sp *space.Space, docRel, name string) []string {
+	docDir := path.Dir(filepath.ToSlash(docRel))
+	aname := attachmentAssetsName(sp)
+	cands := []string{
+		path.Join(docDir, vault.DocAssetsDirName(docRel), name),
+	}
+	if subRel := vault.DocSubdirAssetsRel(docRel, aname); subRel != "" {
+		cands = append(cands, path.Join(subRel, name))
+	}
+	cands = append(cands,
+		path.Join(docDir, aname, name),
+		path.Join(aname, name),
+	)
+	if aname != "assets" {
+		cands = append(cands,
+			path.Join(docDir, "assets", name),
+			path.Join("assets", name),
+		)
+	}
+	return cands
+}
+
 func lookupSpaceFallbackImage(sp *space.Space, root, docRel, url, decoded string) (string, bool) {
 	if hasParentSegment(decoded) {
 		if matches := attachmentMatches(sp, root, docRel, url); len(matches) > 0 {
@@ -3218,25 +3242,7 @@ func lookupSpaceFallbackImage(sp *space.Space, root, docRel, url, decoded string
 		}
 	}
 	if !strings.Contains(decoded, "/") {
-		docDir := path.Dir(filepath.ToSlash(docRel))
-		aname := attachmentAssetsName(sp)
-		cands := []string{
-			path.Join(docDir, vault.DocAssetsDirName(docRel), decoded),
-		}
-		if subRel := vault.DocSubdirAssetsRel(docRel, aname); subRel != "" {
-			cands = append(cands, path.Join(subRel, decoded))
-		}
-		cands = append(cands,
-			path.Join(docDir, aname, decoded),
-			path.Join(aname, decoded),
-		)
-		if aname != "assets" {
-			cands = append(cands,
-				path.Join(docDir, "assets", decoded),
-				path.Join("assets", decoded),
-			)
-		}
-		for _, candRel := range cands {
+		for _, candRel := range bareNameCandidates(sp, docRel, decoded) {
 			if cand, rErr := vault.Resolve(root, candRel); rErr == nil {
 				if info, stErr := os.Stat(cand); stErr == nil && !info.IsDir() {
 					return cand, true

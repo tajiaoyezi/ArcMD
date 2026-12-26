@@ -538,15 +538,8 @@ func attachmentMatches(sp *space.Space, root, docRel, url string) []string {
 	if decoded == "" || path.IsAbs(decoded) || strings.ContainsAny(decoded, `:`+"\x00") {
 		return nil
 	}
-	clean := path.Clean(decoded)
-	if clean == ".." || strings.HasPrefix(clean, "../") {
-		clean = path.Clean(path.Join(path.Dir(filepath.ToSlash(docRel)), decoded))
-	}
-	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
-		return nil
-	}
-	base := path.Base(clean)
-	if base == "." || base == "/" || base == "" {
+	candidates := attachmentCandidates(sp, docRel, decoded)
+	if len(candidates) == 0 {
 		return nil
 	}
 	var matches []string
@@ -559,22 +552,39 @@ func attachmentMatches(sp *space.Space, root, docRel, url string) []string {
 			matches = append(matches, rel)
 		}
 	}
-	add(path.Join(folder, clean))
-	if folder != "." && strings.HasPrefix(clean, folder+"/") {
-		add(path.Join(folder, strings.TrimPrefix(clean, folder+"/")))
-	}
-	add(path.Join(folder, base))
-	if seg, rest, ok := strings.Cut(clean, "/"); ok && vault.IsAssetsDirNameWith(seg, attachmentAssetsName(sp)) {
-		add(path.Join(folder, rest))
+	for _, rel := range candidates {
+		add(rel)
 	}
 	if len(matches) > 0 {
 		return matches
 	}
 	// The file sits deeper in the attachment folder: match it by name.
-	for _, rel := range findInAttachmentFolder(root, folder, base) {
+	for _, rel := range findInAttachmentFolder(root, folder, path.Base(path.Clean(decoded))) {
 		add(rel)
 	}
 	return matches
+}
+
+// attachmentCandidates lists where in the attachment folder of sp the file may
+// be that the document at docRel names decoded.
+func attachmentCandidates(sp *space.Space, docRel, decoded string) []string {
+	folder := attachmentFolder(sp)
+	clean := path.Clean(decoded)
+	if clean == ".." || strings.HasPrefix(clean, "../") {
+		clean = path.Clean(path.Join(path.Dir(filepath.ToSlash(docRel)), decoded))
+	}
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+		return nil
+	}
+	candidates := []string{path.Join(folder, clean)}
+	if folder != "." && strings.HasPrefix(clean, folder+"/") {
+		candidates = append(candidates, path.Join(folder, strings.TrimPrefix(clean, folder+"/")))
+	}
+	candidates = append(candidates, path.Join(folder, path.Base(clean)))
+	if seg, rest, ok := strings.Cut(clean, "/"); ok && vault.IsAssetsDirNameWith(seg, attachmentAssetsName(sp)) {
+		candidates = append(candidates, path.Join(folder, rest))
+	}
+	return candidates
 }
 
 // findInAttachmentFolder lists the files named name anywhere under folder,
