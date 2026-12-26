@@ -672,13 +672,7 @@ func TestNewRecordInTheGroupOfATwoWayRelation(t *testing.T) {
 				}
 			}, more)
 			openAt(t, a, tt, "Tasks.db.md")
-			add := ""
-			for _, x := range tt.AccessAll() {
-				if x.Role == ui.RoleButton && strings.HasPrefix(x.Name, "在此分组新建") && strings.Contains(x.Name, "Goals/g") {
-					add = x.Name
-				}
-			}
-			b, ok := tt.AccessByRole(ui.RoleButton, add)
+			b, ok := tt.AccessByRole(ui.RoleButton, "在此分组新建: G")
 			if !ok {
 				t.Fatalf("no group: %q", tt.Texts())
 			}
