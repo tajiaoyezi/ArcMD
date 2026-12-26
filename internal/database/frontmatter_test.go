@@ -284,3 +284,25 @@ func TestRelationsToNamesWithSigns(t *testing.T) {
 		t.Errorf("the links lead to %q", got)
 	}
 }
+
+// An entered link is what the record reads from its document afterwards.
+func TestEnteredLinkReadsLikeItsDocument(t *testing.T) {
+	prop := Property{ID: "p", Key: "goals", Type: PropRelation}
+	for entered, want := range map[string]string{
+		"[[Goals/h]]":               "Goals/h",
+		" [[Goals/h|H]] ":           "Goals/h",
+		"[[Goals/h#Aim]]":           "Goals/h",
+		"[[Goals/h#Aim|H]]":         "Goals/h",
+		"[[[x] done]]":              "[x] done",
+		"Goals/h":                   "Goals/h",
+		"Sprint #1":                 "Sprint #1",
+		"[[Goals/g]], [[Goals/h]]":  "[[Goals/g]], [[Goals/h]]",
+		"see [[Goals/h]] and so on": "see [[Goals/h]] and so on",
+	} {
+		for _, v := range []Value{ListValue(entered), TextValue(entered)} {
+			if got := CoerceValue(prop, v).List; !slices.Equal(got, []string{want}) {
+				t.Errorf("%q is %q, not %q", entered, got, want)
+			}
+		}
+	}
+}
