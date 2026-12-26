@@ -93,9 +93,11 @@ func (v *gitView) repo() bool { v.a.watchModel(); return v.p.snap.IsRepo }
 func (v *gitView) below() bool { v.a.watchModel(); return v.a.sideBelow() }
 
 // slim reports whether the panel below the document is too narrow for the
-// files and the message side by side.
+// files and the message side by side, or too low for that while the last line
+// tells what went wrong.
 func (v *gitView) slim() bool {
-	return v.f.area()-v.f.left()-v.f.base() <= sideWide
+	v.a.watchModel()
+	return v.f.area()-v.f.left()-v.f.base() <= sideWide || v.f.geometry().h < 270 && v.a.gitFoot().tone == gitFootFailed
 }
 
 // card makes a part of the panel: a box that stays, for the layout to place,
