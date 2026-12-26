@@ -1074,11 +1074,11 @@ func TestMergeReadAgainKeepsWhatWasDecided(t *testing.T) {
 		head, more = "# 发布计划\n\n", "别的程序加的一段。\n\n"
 		rest, last = "第一段。\n\n第二段。\n\n第三段。\n\n", "十月第三周开始灰度。\n"
 		mine, them = "本机加的一段。\n\n", "云端加的一段。\n\n"
-		changed    = "十月第四周开始灰度。\n"
+		changed    = "十月第四周开始灰度。\n\n先给内部用户。\n"
 	)
 	for _, c := range []struct{ name, base, local, remote string }{
 		{"both added a paragraph", head + rest + last, head + rest + mine + last, head + rest + them + last},
-		{"one added a paragraph over what the other one changed", head + rest + last, head + rest + mine + last, head + rest + changed},
+		{"one added a paragraph over what the other one made two of", head + rest + last, head + rest + mine + last, head + rest + changed},
 		{"the other way round", head + rest + last, head + rest + changed, head + rest + them + last},
 		{"without a text before", "", head + rest + mine + last, head + rest + them + last},
 	} {
