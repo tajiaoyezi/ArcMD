@@ -196,6 +196,7 @@ type docMerge struct {
 	open   bool
 	came   bool // another page showed before
 	begun  bool // both sides show, and not only the text as it was
+	saving bool // what was decided is saved, and Git takes it now
 	ended  bool // it is saved, and what tells of the merge goes away
 
 	*mergeText // nil while one side is taken whole
@@ -818,6 +819,9 @@ func (m *docMerge) placeOf(p *mergePlace) editor.Place {
 
 // choose takes a text for p, or with chooseNone has the user choose again.
 func (m *docMerge) choose(p *mergePlace, choice mergeChoice) {
+	if m.saving {
+		return // it would be in no file
+	}
 	wrote := m.writing != nil
 	m.writing, m.failed = nil, ""
 	m.decide(p, choice)
@@ -910,6 +914,9 @@ func (a *App) after(ms float32, fn func()) {
 
 // undo takes back a change that was taken without asking, or takes it again.
 func (m *docMerge) undo(auto *mergeAuto, undone bool) {
+	if m.saving {
+		return
+	}
 	auto.undone = undone
 	m.put()
 	m.a.modelChanged()
@@ -1544,6 +1551,7 @@ func (m *docMerge) tellGit(resolve func(root string) ([]spacegit.MergeConflict, 
 		left []spacegit.MergeConflict
 		err  error
 	}
+	m.saving = true
 	fails := func(err error, away bool) {
 		m.failed = gitWhy(err)
 		if m.whole != nil {
@@ -1557,6 +1565,7 @@ func (m *docMerge) tellGit(resolve func(root string) ([]spacegit.MergeConflict, 
 		left, err := resolve(root)
 		return result{left, err}
 	}, func(r result, d gitData) {
+		m.saving = false
 		if r.err == nil {
 			m.settled(len(r.left))
 		}
@@ -1578,6 +1587,7 @@ func (m *docMerge) tellGit(resolve func(root string) ([]spacegit.MergeConflict, 
 		}
 		a.modelChanged()
 	}, func(r result) { // while another space shows
+		m.saving = false
 		if r.err != nil {
 			fails(r.err, true)
 			return

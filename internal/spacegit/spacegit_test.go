@@ -314,11 +314,16 @@ func TestPullOfNativeDocuments(t *testing.T) {
 		"words beside new paragraphs": {
 			base: page(one, two), local: page(block("one", "paragraph", words("One."), bold("Mine.")), two),
 			remote: page(block("above", "paragraph", words("Above.")), one, block("below", "paragraph", words("Below.")), two),
+			merged: page(block("above", "paragraph", words("Above.")), block("one", "paragraph", words("One."), bold("Mine.")), block("below", "paragraph", words("Below.")), two),
 		},
 		"words beside a divider": {
 			base:   page(task, code, block("last", "task", words("Last."))),
 			local:  page(block("above", "paragraph", words("Above.")), task, block("rule", "rule", words("")), code, block("last", "task", words("Last."))),
 			remote: page(block("task", "task", words("Task."), bold("Theirs.")), code, block("last", "task", words("Last."))),
+			merged: page(block("above", "paragraph", words("Above.")), block("task", "task", words("Task."), bold("Theirs.")), block("rule", "rule", words("")), code, block("last", "task", words("Last."))),
+		},
+		"a block that both moved": {
+			base: page(one, two, three, task, code), local: page(two, one, three, task, code), remote: page(two, three, task, one, code),
 		},
 		"blocks apart": {
 			base: page(one, two, three), local: page(block("one", "paragraph", words("One, mine.")), two, three), remote: page(one, two, block("three", "paragraph", words("Three, theirs."))),

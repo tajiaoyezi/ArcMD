@@ -1,6 +1,7 @@
 package merge
 
 import (
+	"cmp"
 	"maps"
 	"slices"
 	"strings"
@@ -60,7 +61,7 @@ func NewSession(baseText, localText, remoteText string) *Session {
 	}
 
 	texts := [3]passage{newPassage(base[b:]), newPassage(local[l:]), newPassage(remote[r:])}
-	b2l, b2r := matchLines(texts[0].keys, texts[1].keys), matchLines(texts[0].keys, texts[2].keys)
+	b2l, b2r := matchLines(texts[0], texts[1]), matchLines(texts[0], texts[2])
 
 	// When no prior baseline exists (e.g. two devices independently created the
 	// same filename before their first sync), synthesize common LCS lines of
@@ -74,13 +75,15 @@ func NewSession(baseText, localText, remoteText string) *Session {
 		base = append(base, texts[0].lines...)
 	}
 
+	setApart(texts[0].lines, texts[1].lines, texts[2].lines, b2l, b2r)
+	setApart(texts[0].lines, texts[2].lines, texts[1].lines, b2r, b2l)
 	chunks, yaml := alignLines(texts[0], texts[1], texts[2], b2l, b2r), alignProperties(base[:b], local[:l], remote[:r])
 	if apart {
 		leaveOpen(chunks)
 		leaveOpen(yaml)
 	}
-	tie(chunks)
-	chunks = append(yaml, chunks...)
+	askTwice(chunks)
+	chunks = append(yaml, keepWhole(chunks)...)
 	left := 0
 	for i := range chunks {
 		chunks[i].LeftStart = left
@@ -142,6 +145,85 @@ func newPassage(lines []string) passage {
 		}
 	}
 	return p
+}
+
+// setApart keeps what one side wrote or deleted above a paragraph apart from the
+// paragraph itself, where the other side changed or deleted that one: the empty
+// lines between them, which are matched with those above, are matched with those
+// below. Where the other side wrote something there too, they stay: that is the
+// same place. And so is what one side wrote below a paragraph that is gone on
+// the other side, whatever stands there instead.
+func setApart(base, side, other []string, b2s, b2o []int) {
+	blank := func(l string) bool { return strings.TrimSpace(l) == "" }
+	// more reports whether the other side has more paragraphs (1) in the place of
+	// those from line from to line to, as many (0), or fewer (-1).
+	more := func(from, to int) int {
+		first, last := 0, len(other)
+		if from > 0 {
+			first = b2o[from-1] + 1
+		}
+		if to < len(base) {
+			last = b2o[to]
+		}
+		return cmp.Compare(len(paragraphs(other, first, last)), len(paragraphs(base, from, to)))
+	}
+	for i := 0; i < len(base); i++ {
+		from := i
+		for i < len(base) && blank(base[i]) && b2s[i] >= 0 && b2o[i] >= 0 && (i == from || b2s[i] == b2s[i-1]+1 && b2o[i] == b2o[i-1]+1) {
+			i++
+		}
+		n := i - from
+		if n == 0 || i == len(base) || blank(base[i]) {
+			continue
+		}
+		at := b2s[i-1] + 1 // in side
+		if next := b2s[i]; next > at && !blank(side[at]) {
+			// It wrote something between two paragraphs.
+			above := from
+			for above > 0 && b2o[above-1] < 0 {
+				above--
+			}
+			end := i
+			for end < len(base) && b2o[end] < 0 {
+				end++
+			}
+			switch {
+			case above < from && more(above, from) < 0:
+				for k := from; k < i; k++ {
+					b2o[k] = -1
+				}
+			case end > i && next-n >= at && slices.Equal(side[next-n:next], base[from:i]) && (more(i, end) == 0 || b2o[i-1]+1 == endOf(b2o, end, len(other))):
+				for k := from; k < i; k++ {
+					b2s[k] = next - (i - k)
+				}
+			}
+			continue
+		}
+		below := i // the paragraph below what it deleted
+		for below < len(base) && b2s[below] < 0 {
+			below++
+		}
+		if below == i || below == len(base) || b2s[below] != at || b2o[below] >= 0 || b2o[below-1] < 0 || below-n < i || !slices.Equal(base[below-n:below], base[from:i]) {
+			continue
+		}
+		end := below
+		for end < len(base) && b2o[end] < 0 {
+			end++
+		}
+		if more(below, end) == 0 {
+			for k := range n {
+				b2s[below-n+k], b2s[from+k] = b2s[from+k], -1
+			}
+		}
+	}
+}
+
+// endOf is where line i of the base stands on a side with n lines.
+func endOf(b2o []int, i, n int) int {
+	if i < len(b2o) {
+		return b2o[i]
+	}
+	return n
 }
 
 // alignLines aligns three versions at the lines that all of them have: line i
@@ -237,20 +319,17 @@ func (s *Session) ResultText() string {
 	return JoinLines(lines, s.TrailingNewline)
 }
 
-// matchLines returns a mapping from each index in a to that of the same line in
+// matchText returns a mapping from each index in a to that of the same line in
 // b, or -1. A line that stands more than once, or that says nothing, does not
 // tell which of them it is. It is matched next to one that is certain, and
 // between paragraphs that are versions of each other. Anywhere else a paragraph
 // that one side changed would be taken for the one above it, and be lost.
-func matchLines(a, b []string) []int {
-	count := func(lines []string) map[string]int {
-		n := make(map[string]int, len(lines))
-		for _, line := range lines {
-			n[line]++
-		}
-		return n
-	}
-	inA, inB := count(a), count(b)
+//
+// Where a line could go on from the certain one above it as well as from the one
+// below, it is the one above that counts, on both sides: what they write in the
+// same place is only seen to be there when they are matched in the same way.
+func matchText(a, b []string) []int {
+	inA, inB := countOf(a), countOf(b)
 	m := matchAnchors(a, b)
 	i, j := 0, 0
 	for k := 0; k <= len(a); k++ {
@@ -260,23 +339,54 @@ func matchLines(a, b []string) []int {
 				continue
 			}
 		}
-		from, to := i, k // without the lines that go on from the certain ones
-		for from < to && m[from] == j+from-i {
+		// What goes on from the certain lines is certain, too, if it is a whole
+		// paragraph on both sides or on neither.
+		from, to := i, k
+		at := func(n int) int { return j + n - i }   // in b, counted from above
+		up := func(n int) int { return l - (k - n) } // and from below
+		for from < k && at(from) < l && a[from] == b[at(from)] {
 			from++
 		}
-		for from < to && m[to-1] == l-(k-to)-1 {
+		for from > i && parted(a, from) != parted(b, at(from)) {
+			from--
+		}
+		for to > from && up(to) > at(from) && a[to-1] == b[up(to)-1] {
 			to--
 		}
-		if slices.ContainsFunc(m[from:to], func(at int) bool { return at >= 0 }) {
-			for n, at := range matchBetween(a[i:k], b[j:l], i > 0, k < len(a)) {
-				if m[i+n] = -1; at >= 0 {
-					m[i+n] = j + at
+		for to < k && parted(a, to) != parted(b, up(to)) {
+			to++
+		}
+		some := slices.ContainsFunc(m[from:to], func(at int) bool { return at >= 0 })
+		for n := i; n < from; n++ {
+			m[n] = at(n)
+		}
+		for n := to; n < k; n++ {
+			m[n] = up(n)
+		}
+		if some {
+			for n, is := range matchBetween(a[from:to], b[at(from):up(to)], from > 0 && !parted(a, from), to < len(a) && !parted(a, to)) {
+				if m[from+n] = -1; is >= 0 {
+					m[from+n] = at(from) + is
 				}
 			}
 		}
 		i, j = k+1, l+1
 	}
 	return m
+}
+
+// countOf is how often each line stands in lines.
+func countOf(lines []string) map[string]int {
+	n := make(map[string]int, len(lines))
+	for _, line := range lines {
+		n[line]++
+	}
+	return n
+}
+
+// parted reports whether no paragraph goes on from the line before n to line n.
+func parted(lines []string, n int) bool {
+	return n == 0 || n == len(lines) || strings.TrimSpace(lines[n-1]) == "" || strings.TrimSpace(lines[n]) == ""
 }
 
 // saysNothing reports whether a line, by its key, is an empty one, or only
@@ -286,8 +396,9 @@ func saysNothing(key string) bool {
 		!strings.ContainsFunc(key, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
 }
 
-// matchBetween is matchLines for what stands between two lines that are certain,
-// or below the last or above the first of them.
+// matchBetween is matchText for what stands between two lines that are certain, or
+// below the last or above the first of them. With above, or below, a paragraph
+// goes on from there.
 func matchBetween(a, b []string, above, below bool) []int {
 	m := make([]int, len(a))
 	for i := range m {
@@ -358,9 +469,9 @@ func versions(a, b []string, x, y []LineRange, above, below bool) (pairs [][2]in
 		if above && i == 0 && j == 0 && x[0].From == 0 && y[0].From == 0 || below && i == len(x)-1 && j == len(y)-1 && x[i].To == len(a) && y[j].To == len(b) {
 			return true
 		}
-		const around, least = 8, 0.4 // how far to look, and what is another paragraph
+		const around = 8 // how far to look
 		own := likeness(inA[i], inB[j])
-		if own < least {
+		if own < sameLeast {
 			return false
 		}
 		for k := max(0, j-around); k < min(len(y), j+around+1); k++ {
@@ -536,17 +647,26 @@ func matchAnchors(a, b []string) []int {
 		return m
 	}
 
-	// Any line with text counts more than all blank ones: otherwise what one
-	// side added above a paragraph meets what the other one added below it.
-	text := int32(min(len(ma), len(mb)) + 1)
-	dp := make([][]int32, len(ma)+1)
+	// A line that stands there once counts more than all others, one that says
+	// something more than those that do not, and any of these more than all blank
+	// ones: otherwise what one side added above a paragraph meets what the other
+	// one added below it.
+	more := int64(min(len(ma), len(mb)) + 1)
+	inA, inB := countOf(ma), countOf(mb)
+	dp := make([][]int64, len(ma)+1)
 	for i := range dp {
-		dp[i] = make([]int32, len(mb)+1)
+		dp[i] = make([]int64, len(mb)+1)
 	}
 	for i := len(ma) - 1; i >= 0; i-- {
-		weight := text
-		if strings.TrimSpace(ma[i]) == "" {
+		weight := more
+		switch line := ma[i]; {
+		case strings.TrimSpace(line) == "":
 			weight = 1
+		case saysNothing(line):
+		case inA[line] == 1 && inB[line] == 1:
+			weight = more * more * more
+		default:
+			weight = more * more
 		}
 		for j := len(mb) - 1; j >= 0; j-- {
 			if ma[i] == mb[j] {
@@ -622,7 +742,7 @@ func uniqueAnchors(a, b []string) [][2]int {
 
 // common is what a and b both have, and which lines of them that is.
 func common(a, b passage) (out passage, inA, inB []int) {
-	for i, j := range matchLines(a.keys, b.keys) {
+	for i, j := range matchLines(a, b) {
 		if j >= 0 {
 			out.lines, out.keys = append(out.lines, a.lines[i]), append(out.keys, a.keys[i])
 			inA, inB = append(inA, i), append(inB, j)

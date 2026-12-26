@@ -40,11 +40,15 @@ func MergeTexts(base, local, remote string) (_, _, _ string, ok bool) {
 		return "", local, remote, false
 	}
 	apart := base == ""
+	giveKeys(was, here, there)
 	if apart && !fit(here, there) {
 		return "", local, remote, false
 	}
 	said := [3]string{was.Description, here.Description, there.Description}
 	numbers := [3]map[numbered]string{numbersIn(was), numbersIn(here), numbersIn(there)}
+	if !apart {
+		keepColumns(was, here, there)
+	}
 	merger{apart: apart}.databases(was, here, there)
 	renumber([3]*Database{was, here, there}, numbers)
 	texts := [3]string{base, local, remote}
@@ -60,6 +64,106 @@ func MergeTexts(base, local, remote string) (_, _, _ string, ok bool) {
 		texts[i] = withSchema(withPage(text, &Database{}), withCommas(oneLineValues(schema), true))
 	}
 	return withSpanOf(texts[0], local, snapshotSpan), texts[1], withSpanOf(texts[2], local, snapshotSpan), true
+}
+
+// giveKeys gives a column another key that has the one of a column of the other
+// side, which both of them made from the same name. The one that both began with
+// keeps it, and else the one with the first id, so it does not matter which
+// device merges.
+func giveKeys(was, here, there *Database) {
+	all := &Database{Properties: slices.Concat(was.Properties, here.Properties, there.Properties)}
+	of := map[string]string{} // the column that has a key
+	for _, p := range was.Properties {
+		of[p.Key] = p.ID
+	}
+	added := slices.DeleteFunc(slices.Concat(here.Properties, there.Properties), func(p Property) bool {
+		had, _ := was.PropertyByID(p.ID)
+		return had != nil
+	})
+	slices.SortStableFunc(added, func(a, b Property) int { return strings.Compare(a.ID, b.ID) })
+	for _, p := range added {
+		if id, taken := of[p.Key]; !taken || id == p.ID {
+			of[p.Key] = p.ID
+			continue
+		}
+		key := UniquePropertyKey(all, p.Key)
+		all.Properties = append(all.Properties, Property{Key: key})
+		for _, db := range []*Database{here, there} {
+			if in, _ := db.PropertyByID(p.ID); in != nil && in.Key == p.Key {
+				in.Key = key
+			}
+		}
+	}
+}
+
+// keepColumns leaves a column to the user that one side deleted, when the other
+// one wrote values in it. All three versions have its values, and what the views
+// say about it, as the side that kept it has them: that goes with the column
+// when it is left out.
+func keepColumns(was, here, there *Database) {
+	for _, sides := range [][2]*Database{{here, there}, {there, here}} {
+		without, with := sides[0], sides[1]
+		for i := range was.Properties {
+			p := &was.Properties[i]
+			gone, _ := without.PropertyByID(p.ID)
+			kept, _ := with.PropertyByID(p.ID)
+			if gone != nil || kept == nil {
+				continue
+			}
+			before, now := propsOf(was), propsOf(with)
+			if reflect.DeepEqual(*p, *kept) {
+				if p.Type == PropUniqueID || !slices.ContainsFunc(slices.Collect(maps.Keys(now)), func(item string) bool {
+					value := now[item][p.ID]
+					return !value.IsEmpty() && !reflect.DeepEqual(value, before[item][p.ID])
+				}) {
+					continue
+				}
+				p.Width = kept.Width + 1 // it counts as changed
+			}
+			for _, db := range []*Database{without, was} {
+				for item, props := range propsOf(db) {
+					value, ok := now[item][p.ID]
+					if now[item] == nil {
+						value, ok = before[item][p.ID]
+					}
+					if ok {
+						props[p.ID] = value.Clone()
+					} else {
+						delete(props, p.ID)
+					}
+				}
+				for _, v := range with.Views {
+					in, _ := db.ViewByID(v.ID)
+					at := slices.IndexFunc(v.Properties, func(p ViewProperty) bool { return p.PropertyID == kept.ID })
+					if in == nil || at < 0 {
+						continue
+					}
+					in.Properties = slices.DeleteFunc(in.Properties, func(p ViewProperty) bool { return p.PropertyID == kept.ID })
+					in.Properties = slices.Insert(in.Properties, min(at, len(in.Properties)), v.Properties[at])
+				}
+			}
+		}
+	}
+}
+
+// propsOf are the values of the records and of the templates in db.
+func propsOf(db *Database) map[string]map[string]Value {
+	out := map[string]map[string]Value{}
+	for _, r := range db.InlineRows {
+		if r != nil {
+			if r.Props == nil {
+				r.Props = map[string]Value{}
+			}
+			out["record "+r.ID] = r.Props
+		}
+	}
+	for i := range db.Templates {
+		if db.Templates[i].Props == nil {
+			db.Templates[i].Props = map[string]Value{}
+		}
+		out["template "+db.Templates[i].ID] = db.Templates[i].Props
+	}
+	return out
 }
 
 // numbered is a record and a column of numbers.
