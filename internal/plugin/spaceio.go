@@ -9,9 +9,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/fsutil"
@@ -457,8 +459,32 @@ func (e errLink) Error() string {
 	return fmt.Sprintf(i18n.T("「%s」换成了链接，同步读不到它指向的文件，所以停了下来，云端的文件没有动。请把原来的文件或文件夹放回来，再同步一次。"), e.rel)
 }
 
+// errHeld is why a file could not be read or written on Windows: another
+// program has it open.
+type errHeld struct {
+	rel string
+	err error
+}
+
+func (e errHeld) Error() string {
+	return fmt.Sprintf(i18n.T("不能读写「%s」，它可能正被别的程序使用。请关掉那个程序，再试一次。"), e.rel)
+}
+
+func (e errHeld) Unwrap() error { return e.err }
+
+// tellHeld has err name the file at rel in plain words when another program
+// has it open. What the system says is in English, with the whole path in it.
+func tellHeld(err *error, rel string) {
+	const sharing, locked = syscall.Errno(32), syscall.Errno(33)
+	var code syscall.Errno
+	if runtime.GOOS == "windows" && errors.As(*err, &code) && (code == sharing || code == locked || errors.Is(code, fs.ErrPermission)) {
+		*err = errHeld{rel, *err}
+	}
+}
+
 // ReadFile reads one sync-eligible file inside spaceID and returns its bytes and metadata.
-func (f *FolderSpaces) ReadFile(spaceID, rel string) ([]byte, SpaceFileMeta, error) {
+func (f *FolderSpaces) ReadFile(spaceID, rel string) (_ []byte, _ SpaceFileMeta, err error) {
+	defer tellHeld(&err, rel)
 	sp, err := f.space(spaceID)
 	if err != nil {
 		return nil, SpaceFileMeta{}, err
@@ -498,7 +524,8 @@ func (f *FolderSpaces) ReadFile(spaceID, rel string) ([]byte, SpaceFileMeta, err
 
 // WriteFile writes data to rel atomically if it matches expectedSHA256 (empty means new file)
 // and has no unsaved editor edits.
-func (f *FolderSpaces) WriteFile(spaceID, rel string, data []byte, expectedSHA256 string, modTimeUnixNano int64) (SpaceFileMeta, error) {
+func (f *FolderSpaces) WriteFile(spaceID, rel string, data []byte, expectedSHA256 string, modTimeUnixNano int64) (_ SpaceFileMeta, err error) {
+	defer tellHeld(&err, rel)
 	sp, err := f.space(spaceID)
 	if err != nil {
 		return SpaceFileMeta{}, err
@@ -619,7 +646,8 @@ func (f *FolderSpaces) WriteConflict(spaceID, rel string, data []byte) (SpaceFil
 }
 
 // DeleteFile verifies expectedSHA256 and moves rel to ArcMD's trash via TrashFunc.
-func (f *FolderSpaces) DeleteFile(spaceID, rel, expectedSHA256 string) error {
+func (f *FolderSpaces) DeleteFile(spaceID, rel, expectedSHA256 string) (err error) {
+	defer tellHeld(&err, rel)
 	sp, err := f.space(spaceID)
 	if err != nil {
 		return err

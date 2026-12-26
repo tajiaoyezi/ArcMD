@@ -3728,6 +3728,7 @@ var en = map[string]string{
 	"有一个分支的记录损坏了，读不出它停在哪个提交，可能是断电造成的。请先用别的 Git 程序修复。":     "The record of a branch is damaged, perhaps by a power cut, so its commit can't be found. Repair it with another Git program first.",
 	"现在不在任何分支上。请先新建一个分支，再推送或拉取。":                          "The current version is on no branch. Create a branch before you push or pull.",
 	"不能改写「%s」，它可能正被别的程序使用。请关掉那个程序，再试一次。":                  "“%s” can't be written. Another program may be using it. Close that program and try again.",
+	"不能读写「%s」，它可能正被别的程序使用。请关掉那个程序，再试一次。":                  "“%s” can't be read or written. Another program may be using it. Close that program and try again.",
 	"现在不在任何分支上":               "On no branch",
 	"不在分支上":                   "No branch",
 	"新建一个分支，就可以推送和拉取了":        "Create a branch to push and pull",
