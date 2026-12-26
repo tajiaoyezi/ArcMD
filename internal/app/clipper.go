@@ -689,6 +689,9 @@ func (a *App) ctlClipSave(raw []byte) (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := liveDoc.refusesControl(); err != nil {
+			return nil, err
+		}
 		vals, vErr := coerceRecordFields(st, p.Fields)
 		if vErr != nil {
 			return nil, vErr

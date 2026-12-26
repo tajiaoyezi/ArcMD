@@ -2208,6 +2208,10 @@ func (a *App) ctlHistoryRestore(raw []byte) (any, error) {
 		return nil, err
 	}
 
+	if err := a.documentForControl(sp, rel).refusesControl(); err != nil {
+		return nil, err
+	}
+
 	// Snapshot current state before restoring so no data is ever lost.
 	if cur, cErr := a.readCurrentTextForHistory(sp, rel); cErr == nil && cur != "" {
 		_ = history.Retain(histRoot, rel, cur, time.Now())
@@ -2230,7 +2234,7 @@ func (a *App) ctlHistoryRestore(raw []byte) (any, error) {
 		}
 		if res := a.residentDocument(sp.ID, rel); res != nil && res.isWhiteboard() && res.loadErr == nil {
 			res.board.ReplaceScene(scene.Clone(), true)
-			if err := res.write(true); err != nil {
+			if err := res.saveForControl(); err != nil {
 				return nil, err
 			}
 		} else {
@@ -2247,11 +2251,7 @@ func (a *App) ctlHistoryRestore(raw []byte) (any, error) {
 			return nil, err
 		}
 		if res := a.residentDocument(sp.ID, rel); res != nil && res.isDatabase() && res.loadErr == nil {
-			reloaded := openDatabaseDocument(sp, rel, rawTarget)
-			if reloaded.loadErr == nil {
-				res.dbView = reloaded.dbView
-				res.diskText = rawTarget
-			}
+			a.withDocument(res, func() { a.replaceDoc(rawTarget) })
 		}
 		a.noteExternalWrite(sp, rel)
 	default:
