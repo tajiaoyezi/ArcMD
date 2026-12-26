@@ -18,7 +18,8 @@ type historyStep struct {
 	gone    []string // the records that the blocked step deleted
 	undo    func(s *Store) []string
 	redo    func(s *Store) []string
-	moved   int // the moves in History before the step
+	rows    []string // the rows that come back when the step is undone
+	moved   int      // the moves in History before the step
 	// took is what Store.takeOverAgain changed when the step was last undone or
 	// done again, with the moves in History before that. The next time takes it
 	// back.
@@ -34,6 +35,9 @@ type History struct {
 	seq     uint64
 	moved   []followedMove
 	since   int // the moves before the step being undone or redone
+	// known has what is in the database by its name of now while a step is undone
+	// or redone, see run.
+	known map[string]bool
 }
 
 // followedMove is a move and the path that the database had before it.
@@ -148,6 +152,7 @@ func (h *History) run(s *Store, change func(s *Store) []string, moved int) []str
 		return change(s)
 	}
 	known := map[string]bool{}
+	h.known = known
 	note := func(name string) string {
 		known[name] = true
 		return name
@@ -160,7 +165,7 @@ func (h *History) run(s *Store, change func(s *Store) []string, moved int) []str
 
 	h.since = moved
 	paths := change(s)
-	h.since = len(h.moved)
+	h.since, h.known = len(h.moved), nil
 
 	now := func(name func(Moved, string) string) func(string) string {
 		return func(ref string) string {
@@ -196,4 +201,19 @@ func (h *History) now(id string) string {
 		id = m.path(id)
 	}
 	return id
+}
+
+// linksNow are links of the relation prop, which the step being undone or
+// redone has from before the moves but the first since, by their names now.
+func (h *History) linksNow(prop string, links []string, since int) []string {
+	links = slices.Clone(links)
+	for i := range links {
+		for _, m := range h.moved[max(h.since, since):] {
+			links[i] = m.recordOf(prop, links[i])
+		}
+		if h.known != nil {
+			h.known[prop+"\x00"+links[i]] = true
+		}
+	}
+	return links
 }

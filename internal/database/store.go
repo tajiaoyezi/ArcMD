@@ -552,6 +552,8 @@ type cellDelta struct {
 	path     string
 	schema   bool // the property changed: the record shows it, its document may stay
 	fill     bool // undoing it leaves the other side alone, which had its links before
+	auto     bool // see RelationDelta.Auto
+	since    int  // the moves in History that the links know, if more than those before the step
 	isTitle  bool
 	oldTitle string
 	newTitle string
@@ -775,18 +777,12 @@ func (s *Store) isInlineLocked() bool {
 func (s *Store) applyCellDeltasLocked(deltas []cellDelta, redo bool) []string {
 	var paths []string
 	seenPath := map[string]bool{}
-	var iter []cellDelta
-	if redo {
-		iter = deltas
-	} else {
-		iter = make([]cellDelta, len(deltas))
-		for i := range deltas {
-			iter[i] = deltas[len(deltas)-1-i]
-		}
-	}
-
 	var titles []rowTitle
-	for _, d := range iter {
+	for i := range deltas {
+		d := &deltas[i]
+		if !redo {
+			d = &deltas[len(deltas)-1-i]
+		}
 		if !d.isTitle {
 			s.followRowsLocked(titles)
 			titles = nil
@@ -805,8 +801,11 @@ func (s *Store) applyCellDeltasLocked(deltas []cellDelta, redo bool) []string {
 		if rec.Props == nil {
 			rec.Props = make(map[string]Value)
 		}
-		if prop := s.propMap[d.propID]; !d.schema && !d.fill && prop.Relation != nil && prop.Relation.SyncedPropID != "" {
-			s.relinked = append(s.relinked, relinkedCell{rec: rec, propID: d.propID, was: slices.Clone(rec.Props[d.propID].List)})
+		if !d.schema && s.propMap[d.propID].goesBothWays() {
+			if !d.fill {
+				s.relinked = append(s.relinked, relinkedCell{rec: rec, propID: d.propID, was: slices.Clone(rec.Props[d.propID].List), auto: d.auto})
+			}
+			s.relinkLocked(d, rec.Props[d.propID].List, redo)
 		}
 		if d.isTitle {
 			if redo {
@@ -857,6 +856,39 @@ func (s *Store) applyCellDeltasLocked(deltas []cellDelta, redo bool) []string {
 		}
 	}
 	return paths
+}
+
+// relinkLocked makes d, a change of a two-way relation that holds links now,
+// what undoing it or doing it again changes, and what the next time takes back.
+// Links that came or went without a step, as those of a record that is deleted
+// or restored do, stay as they are.
+func (s *Store) relinkLocked(d *cellDelta, links []string, redo bool) {
+	d.oldVal.List = s.history.linksNow(d.propID, d.oldVal.List, d.since)
+	d.newVal.List = s.history.linksNow(d.propID, d.newVal.List, d.since)
+	d.since = len(s.history.moved)
+	from, to := d.oldVal.List, d.newVal.List
+	if !redo {
+		from, to = to, from
+	}
+	if slices.Equal(links, from) {
+		return
+	}
+	add, remove := diffStringSets(from, to)
+	in := func(list []string) func(string) bool {
+		return func(link string) bool {
+			return slices.ContainsFunc(list, func(x string) bool { return strings.EqualFold(x, link) })
+		}
+	}
+	add = slices.DeleteFunc(add, in(links))
+	to = slices.DeleteFunc(slices.Clone(links), in(remove))
+	if len(add) > 0 && s.propMap[d.propID].Relation.LimitOne {
+		to = nil
+	}
+	d.oldVal, d.newVal = ListValue(links...), ListValue(append(to, add...)...)
+	if !redo {
+		d.oldVal, d.newVal = d.newVal, d.oldVal
+	}
+	d.hadOld = !d.oldVal.IsEmpty()
 }
 
 // --- Record Lifecycle ---
@@ -1101,6 +1133,7 @@ func (s *Store) DeleteRecord(recordID string) (backingPath string, err error) {
 		s.followRowsLocked(titles)
 		s.history.push(historyStep{
 			label: "delete record",
+			rows:  []string{recordID},
 			undo: func(st *Store) []string {
 				pos := min(idx, len(st.db.InlineRows))
 				titles, back := st.rowTitlesLocked(), removed.Clone()
@@ -1976,15 +2009,18 @@ func (s *Store) UndoBlockedMessage() string {
 func (s *Store) Undo() ([]string, bool) {
 	s.mu.Lock()
 	paths, ok := s.history.undo(s)
+	var rows []string
 	if ok {
 		if len(paths) == 0 && len(s.refused) > 0 {
 			s.history.pos++ // the step stays for when its records can change again
 		} else {
-			paths = append(paths, s.takeOverAgain(&s.history.entries[s.history.pos])...)
+			step := &s.history.entries[s.history.pos]
+			paths, rows = append(paths, s.takeOverAgain(step)...), step.rows
 		}
 		s.bumpRevisionLocked()
 	}
 	s.unlockAndSync()
+	s.LinkBack(rows...)
 	return paths, ok
 }
 
