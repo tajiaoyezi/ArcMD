@@ -145,7 +145,7 @@ func evalCalcBefore(before string) (calcMatch, bool) {
 			continue
 		}
 		sub := tokens[i:]
-		if !hasEquals && isStandalonePercentTokens(sub) {
+		if !hasEquals && (isStandalonePercentTokens(sub) || isNumberAndETokens(sub)) {
 			continue
 		}
 		val, ops, ok := parseCalcTokens(sub)
@@ -327,6 +327,17 @@ func isStandalonePercentTokens(tokens []calcToken) bool {
 		return true
 	}
 	return false
+}
+
+// isNumberAndETokens reports whether tokens are only a number, signed or not,
+// and the letter e, as in "条目2e" or "Room 12e". That is far more often a label,
+// or the start of a word as in "2 eggs", than a multiple of Euler's number.
+func isNumberAndETokens(tokens []calcToken) bool {
+	if len(tokens) > 0 && (tokens[0].kind == tokPlus || tokens[0].kind == tokMinus) {
+		tokens = tokens[1:]
+	}
+	return len(tokens) == 2 && tokens[0].kind == tokNumber &&
+		tokens[1].kind == tokIdent && tokens[1].text == "e"
 }
 
 func isCalcFuncName(name string) bool {
