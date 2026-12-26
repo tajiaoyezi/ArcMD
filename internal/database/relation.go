@@ -1086,36 +1086,55 @@ func (s *Store) matcherLocked() func(link string) *Record {
 // for more than one link then.
 func (s *Store) sharedLocked(edits []CellEdit) func(rec *Record, prop string, links []string) bool {
 	match := s.matcherLocked()
+	type cell struct {
+		id, prop string
+	}
+	edited := map[cell][]string{}
+	for _, ed := range edits {
+		edited[cell{ed.RecordID, ed.PropID}] = ed.Value.List
+	}
+	// oneSided are the records with a link in prop that is not returned, by the
+	// record it leads to.
+	oneSided := func(prop, back string) map[*Record][]*Record {
+		returned := map[*Record]map[*Record]bool{}
+		from := map[*Record][]*Record{}
+		for _, rec := range s.records {
+			if rec == nil {
+				continue
+			}
+			for _, link := range rec.Props[prop].List {
+				to := match(link)
+				if to == nil {
+					continue
+				}
+				if returned[to] == nil {
+					returned[to] = map[*Record]bool{}
+					links, ok := edited[cell{to.ID, back}]
+					if !ok {
+						links = to.Props[back].List
+					}
+					for _, link := range links {
+						returned[to][match(link)] = true
+					}
+				}
+				if !returned[to][rec] {
+					from[to] = append(from[to], rec)
+				}
+			}
+		}
+		return from
+	}
 	known := map[string]map[*Record][]*Record{}
 	return func(rec *Record, prop string, links []string) bool {
 		rel := s.propMap[prop].Relation
 		if !s.isSelfTargetLocked(rel.TargetDB) {
 			return true
 		}
-		from, ok := known[prop]
-		if !ok {
-			from = map[*Record][]*Record{}
-			for _, r := range s.records {
-				if r != nil {
-					for _, link := range r.Props[prop].List {
-						from[match(link)] = append(from[match(link)], r)
-					}
-				}
-			}
-			known[prop] = from
+		if known[prop] == nil {
+			known[prop] = oneSided(prop, rel.SyncedPropID)
 		}
 		return slices.ContainsFunc(links, func(link string) bool {
-			to := match(link)
-			if to == nil {
-				return false
-			}
-			back := to.Props[rel.SyncedPropID].List
-			if at := slices.IndexFunc(edits, func(ed CellEdit) bool { return ed.RecordID == to.ID && ed.PropID == rel.SyncedPropID }); at >= 0 {
-				back = edits[at].Value.List
-			}
-			return slices.ContainsFunc(from[to], func(r *Record) bool {
-				return r != rec && !slices.ContainsFunc(back, func(link string) bool { return match(link) == r })
-			})
+			return slices.ContainsFunc(known[prop][match(link)], func(r *Record) bool { return r != rec })
 		})
 	}
 }

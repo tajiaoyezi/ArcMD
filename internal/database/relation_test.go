@@ -1,8 +1,10 @@
 package database
 
 import (
+	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/vault"
 )
@@ -281,5 +283,38 @@ func TestDropFormerLinksOfOtherLetters(t *testing.T) {
 			want = want[:1]
 		}
 		wantLinks(t, title, s, "next", nil, want, nil)
+	}
+}
+
+// The row that many others have as their parent is deleted, and that is undone:
+// the links come back at once, however many there are.
+func TestUndoOfADeletedParentOfManyRows(t *testing.T) {
+	db := NewDefault("Tasks", SourceConfig{Type: SourceInline})
+	db.Properties = append(db.Properties, linked("parent", "Tasks.db.md", "children"), linked("children", "Tasks.db.md", "parent"))
+	var names []string
+	for i := range 2000 {
+		row := &Record{ID: fmt.Sprintf("%024d", i), Title: fmt.Sprintf("Task %d", i), Props: map[string]Value{}}
+		if i > 0 {
+			row.Props["parent"] = ListValue("Task 0")
+			names = append(names, row.Title)
+		}
+		db.InlineRows = append(db.InlineRows, row)
+	}
+	db.InlineRows[0].Props["children"] = ListValue(names...)
+	s := NewStore(t.TempDir(), "Tasks.db.md", db)
+	parents, children := links(s, "parent"), links(s, "children")
+	if _, err := s.DeleteRecord(s.Records()[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := links(s, "parent"); slices.ContainsFunc(got, func(l []string) bool { return len(l) > 0 }) {
+		t.Fatal("a row still has the parent that was deleted")
+	}
+	start := time.Now()
+	s.Undo()
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("undo took %v", took)
+	}
+	if !slices.EqualFunc(links(s, "parent"), parents, slices.Equal) || !slices.EqualFunc(links(s, "children"), children, slices.Equal) {
+		t.Error("the links are not what they were")
 	}
 }
