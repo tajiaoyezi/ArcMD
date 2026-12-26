@@ -174,9 +174,10 @@ func Read(root, rel string, v Version) (string, error) {
 
 // Record takes a version of the document at rel holding content, at now.
 // A content the last version already holds is not taken again; one within
-// Gap of the last version replaces it, unless keep is set, as for the
-// version a document had before this session first changed it. The oldest
-// versions beyond Keep go.
+// Gap of the last version replaces it. With keep it stays instead, also when
+// the last version holds it already: content is about to be replaced, as by
+// an older version, or by the first change of a session. Versions beyond
+// Keep go, see thin.
 func Record(root, rel, content string, now time.Time, keep bool) error {
 	dir, err := folder(root, rel)
 	if err != nil {
@@ -189,7 +190,16 @@ func Record(root, rel, content string, now time.Time, keep bool) error {
 	if len(versions) > 0 {
 		last := versions[0]
 		if old, err := Read(root, rel, last); err == nil && old == content {
+			if keep && !last.Kept {
+				base, _ := snapshotStem(last.File)
+				return os.Rename(filepath.Join(dir, last.File), filepath.Join(dir, base+"~"+strings.TrimPrefix(last.File, base)))
+			}
 			return nil
+		}
+		if keep && now.Sub(last.Time) < time.Millisecond {
+			// The file came to hold content after the last version, even if
+			// what wrote it gave it an earlier time.
+			now = last.Time.Add(time.Millisecond)
 		}
 		if !keep && !last.Kept && now.Sub(last.Time) < Gap && !last.Time.After(now) {
 			if err := os.Remove(filepath.Join(dir, last.File)); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -233,19 +243,33 @@ func Record(root, rel, content string, now time.Time, keep bool) error {
 	if err := fsutil.WriteFileAtomic(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
 		return err
 	}
-	unkeptAllowed := Keep
-	if !keep {
-		unkeptAllowed = Keep - 1
+	if len(versions) < Keep {
+		return nil
 	}
-	unkeptSeen := 0
-	for _, v := range versions {
-		if v.Kept || v.Label != "" {
-			continue
+	return thin(root, rel, dir)
+}
+
+// thin removes versions until Keep are left, not counting milestones. The
+// newest half is left alone. Of the others, first those go that are within Gap
+// of both their neighbours, as many short sessions leave them, so that the
+// versions of earlier days last. Then the oldest go.
+func thin(root, rel, dir string) error {
+	versions, err := List(root, rel)
+	if err != nil {
+		return err
+	}
+	versions = slices.DeleteFunc(versions, func(v Version) bool { return v.Label != "" })
+	for len(versions) > Keep {
+		goes := len(versions) - 1
+		for i := goes - 1; i >= Keep/2; i-- {
+			at := versions[i].Time
+			if versions[i-1].Time.Sub(at) < Gap && at.Sub(versions[i+1].Time) < Gap {
+				goes = i
+				break
+			}
 		}
-		unkeptSeen++
-		if unkeptSeen > unkeptAllowed {
-			_ = os.Remove(filepath.Join(dir, v.File))
-		}
+		_ = os.Remove(filepath.Join(dir, versions[goes].File))
+		versions = slices.Delete(versions, goes, goes+1)
 	}
 	return nil
 }
@@ -254,23 +278,7 @@ func Record(root, rel, content string, now time.Time, keep bool) error {
 // stays. When the last version holds it already, that one stays, also when
 // another follows within Gap.
 func Retain(root, rel, content string, now time.Time) error {
-	versions, err := List(root, rel)
-	if err != nil {
-		return err
-	}
-	if len(versions) == 0 || versions[0].Kept {
-		return Record(root, rel, content, now, true)
-	}
-	last := versions[0].File
-	if old, err := Read(root, rel, versions[0]); err != nil || old != content {
-		return Record(root, rel, content, now, true)
-	}
-	dir, err := folder(root, rel)
-	if err != nil {
-		return err
-	}
-	base, _ := snapshotStem(last)
-	return os.Rename(filepath.Join(dir, last), filepath.Join(dir, base+"~"+strings.TrimPrefix(last, base)))
+	return Record(root, rel, content, now, true)
 }
 
 // SetLabel names an existing version as a milestone (or clears its label when

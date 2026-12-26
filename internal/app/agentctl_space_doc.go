@@ -1442,6 +1442,7 @@ func (a *App) commitMarkdownForControl(sp *space.Space, rel, nextText string) er
 			return err
 		}
 		res.ed.UnmarkText()
+		_ = res.retain()
 		res.syncSourceToModel()
 		wasRO := res.ed.ReadOnly
 		res.ed.ReadOnly = false
@@ -1467,7 +1468,7 @@ func (a *App) commitMarkdownForControl(sp *space.Space, rel, nextText string) er
 		nextText = editor.NormalizeLineEndings(nextText, targetLE)
 	}
 	if !sp.IsExternal() && prevDisk != "" {
-		_ = history.Record(a.historyRoot(sp), rel, prevDisk, time.Now().Add(-time.Second), true)
+		_ = history.Retain(a.historyRoot(sp), rel, prevDisk, time.Now().Add(-time.Second))
 	}
 	root, name, err := fileLocation(sp, rel)
 	if err != nil {

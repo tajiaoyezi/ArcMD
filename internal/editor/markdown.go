@@ -23,9 +23,10 @@ import (
 
 type importedChunk struct {
 	from, to    int
-	start       int // in the body, where raw begins
+	start       int    // in the body, where raw begins
+	indent      string // ahead of raw on its first line
 	raw         string
-	sepBefore   string
+	sepBefore   string // without indent
 	isEmptyPara bool
 }
 
@@ -146,6 +147,13 @@ func parseMarkdownSourceMode(source string, forSearch, captureSpans bool) parsed
 	}
 	var tailItem document.ListPlacement
 	explicitLeft := make(map[*document.Block]bool)
+	linkDefinitionLines := sync.OnceValue(func() string {
+		var lines strings.Builder
+		for _, def := range linkDefinitionLine.FindAllStringSubmatch(parseText, -1) {
+			lines.WriteString(def[1] + "\n")
+		}
+		return lines.String()
+	})
 
 	var blocks func(int, string, int) []*document.Block
 	blocks = func(parent int, context string, indent int) []*document.Block {
@@ -450,6 +458,7 @@ func parseMarkdownSourceMode(source string, forSearch, captureSpans bool) parsed
 				b.Runs = []document.Run{{Text: ""}}
 			case parser.Table:
 				b.Kind, b.Runs = "table", nil
+				cols := len(node.Align)
 				for row := range parsed.Children(index) {
 					tr := &document.Block{ID: nextID(), Kind: "row"}
 					if blockSpans != nil {
@@ -486,7 +495,18 @@ func parseMarkdownSourceMode(source string, forSearch, captureSpans bool) parsed
 						tr.Children = append(tr.Children, td)
 						col++
 					}
+					for _, extra := range cellsBeyond(parsed, row, len(node.Align), linkDefinitionLines) {
+						td := &document.Block{ID: nextID(), Kind: "cell", Runs: extra.runs, Comments: extra.comments}
+						recordSpan(td, extra.start, extra.end)
+						tr.Children = append(tr.Children, td)
+					}
+					cols = max(cols, len(tr.Children))
 					b.Children = append(b.Children, tr)
+				}
+				for _, tr := range b.Children {
+					for len(tr.Children) < cols {
+						tr.Children = append(tr.Children, &document.Block{ID: nextID(), Kind: "cell", Runs: []document.Run{{Text: ""}}})
+					}
 				}
 			case parser.MathBlock:
 				if parsed.Block(parent).Kind == parser.Item && index == parent+1 {
@@ -817,6 +837,10 @@ func buildStructuredBlocks(blocks []*document.Block, spans []rawSpan, text strin
 			raw := strings.TrimRight(text[s:e], "\r\n")
 			if raw != "" {
 				var sepBefore string
+				indent := text[len(strings.TrimRight(text[:s], " \t")):s]
+				if before := text[:s-len(indent)]; before != "" && !strings.HasSuffix(before, "\n") {
+					indent = ""
+				}
 				if !sawFirstChunk {
 					sawFirstChunk = true
 					if len(outBlocks) == 0 && s > 0 {
@@ -856,7 +880,7 @@ func buildStructuredBlocks(blocks []*document.Block, spans []rawSpan, text strin
 								chunks = append(chunks, importedChunk{from: idx, to: idx + 1, isEmptyPara: true})
 							}
 						} else {
-							sepBefore = NormalizeLineEndings(gap, LineEndingLF)
+							sepBefore = NormalizeLineEndings(strings.TrimSuffix(gap, indent), LineEndingLF)
 						}
 					}
 				}
@@ -866,7 +890,7 @@ func buildStructuredBlocks(blocks []*document.Block, spans []rawSpan, text strin
 				if toIdx-fromIdx == 1 && isPlainEmptyParagraph(outBlocks[fromIdx]) {
 					outBlocks[fromIdx].RawSpacer = true
 				}
-				chunks = append(chunks, importedChunk{from: fromIdx, to: toIdx, start: s, raw: raw, sepBefore: sepBefore})
+				chunks = append(chunks, importedChunk{from: fromIdx, to: toIdx, start: s, indent: indent, raw: raw, sepBefore: sepBefore})
 				prevEnd = s + len(raw)
 				prevChunkEndOut = toIdx
 				i = j + 1
@@ -2475,6 +2499,61 @@ func rewriteImageDestinations(raw string) (string, bool) {
 	return out.String(), true
 }
 
+// extraCell is a cell of a table's row that is beyond the header.
+type extraCell struct {
+	runs       []document.Run
+	comments   []document.InlineComment
+	start, end int
+}
+
+// linkDefinitionLine is a line that defines what a link refers to.
+var linkDefinitionLine = regexp.MustCompile(`(?m)^[ \t>]*(\[[^\]\n]+\]:.*)$`)
+
+// cellsBeyond returns the cells of a table's row that are beyond its columns,
+// up to the last one that has something. Markdown has a row show no more than
+// the header has, but then what the user cannot see would go from the file
+// with the first edit of the table. The parser leaves them out, so the row is
+// read again below a header that is wide enough, with the link definitions.
+func cellsBeyond(parsed *parser.Document, row, columns int, definitions func() string) []extraCell {
+	start := parsed.Block(row).Start
+	line, _, _ := strings.Cut(parsed.Source()[start:], "\n")
+	inner := strings.TrimPrefix(strings.TrimSpace(strings.ReplaceAll(line, `\|`, "")), "|")
+	n := strings.Count(strings.TrimSuffix(inner, "|"), "|") + 1
+	if n <= columns {
+		return nil
+	}
+	head := strings.Repeat("| ", n) + "|\n" + strings.Repeat("|-", n) + "|\n"
+	source := head + line
+	if strings.Contains(line, "]") {
+		source += "\n\n" + definitions()
+	}
+	wide := parser.New(arcmdMarkdownExtensions)
+	wide.Set(source)
+	var cells []extraCell
+	last := 0
+	for table := range wide.Children(0) {
+		for r := range wide.Children(table) {
+			if wide.Block(r).Header {
+				continue
+			}
+			col := 0
+			for c := range wide.Children(r) {
+				if col++; col <= columns {
+					continue
+				}
+				cell := wide.Block(c)
+				runs, comments := importBlockInlines(wide, c, document.Style{}, "\n")
+				cells = append(cells, extraCell{runs, comments, start + cell.Start - len(head), start + cell.End - len(head)})
+				if cell.End > cell.Start {
+					last = len(cells)
+				}
+			}
+		}
+		break
+	}
+	return cells[:last]
+}
+
 // importBlockInlines imports a block's inline AST after local image and math rescue.
 func importBlockInlines(parsed *parser.Document, index int, base document.Style, hardBreak string) ([]document.Run, []document.InlineComment) {
 	in, raw, inSrc := rescuedBlockInlines(parsed, index)
@@ -3540,10 +3619,11 @@ func exportWithSourceChunks(doc *document.Document, orig parsedMarkdown, buckets
 	numberedDelim := map[int]byte{}
 	listCols := map[int]int{}
 	lastMatchedChunk := -1
+	hang := 0 // see hangingIndent
 
 	for i := 0; i < len(blocks); {
 		plainEmpty := isPlainEmptyParagraph(blocks[i])
-		matched := -1
+		matched, matchedText := -1, ""
 		h := blockSemanticHash(blocks[i])
 		bucket := buckets[h]
 		start := cursors[h]
@@ -3619,7 +3699,15 @@ func exportWithSourceChunks(doc *document.Document, orig parsedMarkdown, buckets
 						break
 					}
 				}
-				matched = ci
+				text, ok := ch.indent+ch.raw, true
+				if hang > 0 { // unless it is below the same text as in the source
+					if above := items[len(items)-1]; above.chunkIdx < 0 || above.chunkIdx != ci-1 || above.text != orig.chunks[ci-1].indent+orig.chunks[ci-1].raw {
+						text, ok = ch.below(hang, blocks[i:i+spanLen])
+					}
+				}
+				if ok {
+					matched, matchedText = ci, text
+				}
 				break
 			}
 		}
@@ -3658,7 +3746,8 @@ func exportWithSourceChunks(doc *document.Document, orig parsedMarkdown, buckets
 					advanceListState(blocks[bi], numberedSeq, listCols, numberedDelim)
 				}
 			}
-			items = append(items, emittedItem{text: ch.raw, isList: isList, chunkIdx: matched})
+			items = append(items, emittedItem{text: matchedText, isList: isList, chunkIdx: matched})
+			hang = hangingIndent(hang, blocks[i], matchedText)
 			i += spanLen
 			continue
 		}
@@ -3672,6 +3761,7 @@ func exportWithSourceChunks(doc *document.Document, orig parsedMarkdown, buckets
 		}
 		text, consumed, isList := renderSingleMarkdownItem(blocks, i, numberedSeq, listCols, numberedDelim)
 		items = append(items, emittedItem{text: text, isList: isList, chunkIdx: -1})
+		hang = hangingIndent(hang, blocks[i], text)
 		i += consumed
 	}
 
@@ -3730,6 +3820,49 @@ func exportWithSourceChunks(doc *document.Document, orig parsedMarkdown, buckets
 	}
 	body.WriteString(last)
 	return formatExportedMarkdown(fm, body.String(), trailingBlank, trailingEmpty, 0)
+}
+
+// below is the Markdown of the chunk, which stands for blocks, below what hang
+// is of. When its own indentation would make it a part of that, it goes
+// without, unless it is something else then, as code is.
+func (ch *importedChunk) below(hang int, blocks []*document.Block) (string, bool) {
+	if len(strings.ReplaceAll(ch.indent, "\t", "    ")) < hang {
+		return ch.indent + ch.raw, true
+	}
+	if b := blocks[0]; !isMarkdownListKind(b.Kind) && b.MapList == nil && b.Kind != "code" {
+		return ch.raw, true
+	}
+	text := strings.ReplaceAll(ch.raw, "\n"+ch.indent, "\n")
+	return text, sameBlockSliceSemantics(ImportMarkdown(text).Blocks, blocks)
+}
+
+// hangingIndent is how far a line below text, which is the Markdown of b, has
+// to be indented to belong to the list or the footnote that is there, and 0
+// where none is. above is the same for what is above text.
+func hangingIndent(above int, b *document.Block, text string) int {
+	if b.Kind == "footnote" {
+		return 4
+	}
+	if !isMarkdownListKind(b.Kind) && b.ListNesting() == 0 && b.MapList == nil || strings.HasPrefix(text, "<") {
+		return 0
+	}
+	for line := range strings.SplitSeq(text, "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		item := listItemStart.FindStringSubmatchIndex(line)
+		if item == nil || above > 0 && item[3] >= above {
+			continue
+		}
+		above = len(line)
+		if n := strings.IndexAny(line[item[3]:], " \t"); n >= 0 {
+			above = item[3] + n
+		}
+		if text := item[6]; text > above && text <= above+4 {
+			above = text
+		} else {
+			above++
+		}
+	}
+	return above
 }
 
 // MarkdownPart is the Markdown of one top-level block, a toggle's with the
@@ -4563,10 +4696,10 @@ func chooseOuterMarkdownMark(runs []document.Run, i int) (kind, val string, end 
 }
 
 func renderMarkdownRunSlice(runs []document.Run, before, after rune) string {
-	return renderMarkdownRuns(runs, before, after, false)
+	return renderMarkdownRuns(runs, before, after, false, false)
 }
 
-func renderMarkdownRuns(runs []document.Run, before, after rune, inKbd bool) string {
+func renderMarkdownRuns(runs []document.Run, before, after rune, inKbd, inLink bool) string {
 	var out strings.Builder
 	prev := before
 	escapeCrossHL := runsHaveCrossHighlightLiteral(runs)
@@ -4575,7 +4708,7 @@ func renderMarkdownRuns(runs []document.Run, before, after rune, inKbd bool) str
 		r := runs[i]
 		kind, val, j := chooseOuterMarkdownMark(runs, i)
 		if kind == "" {
-			leaf := formatMarkdownLeafRun(r, inKbd, escapeCrossHL, escapeStrike)
+			leaf := formatMarkdownLeafRun(r, inKbd, inLink, escapeCrossHL, escapeStrike)
 			out.WriteString(leaf)
 			if lr := lastRuneOfString(leaf); lr != 0 {
 				prev = lr
@@ -4607,7 +4740,7 @@ func renderMarkdownRuns(runs []document.Run, before, after rune, inKbd bool) str
 		case "strike":
 			innerPrev, innerNext = '~', '~'
 		}
-		inner := renderMarkdownRuns(sub, innerPrev, innerNext, inKbd || kind == "kbd")
+		inner := renderMarkdownRuns(sub, innerPrev, innerNext, inKbd || kind == "kbd", inLink || kind == "link")
 		var chunk string
 		switch kind {
 		case "link":
@@ -4730,10 +4863,10 @@ func runsHaveLiteralStrike(runs []document.Run) bool {
 	return false
 }
 
-func formatMarkdownLeafRun(run document.Run, skipWiki, forceEscapeHL, escapeStrike bool) string {
+func formatMarkdownLeafRun(run document.Run, skipWiki, inLink, forceEscapeHL, escapeStrike bool) string {
 	if run.IsImage() {
 		if !validImportedImageSrc(run.Image.URL) {
-			return escapePlainSegment(run.Image.Alt, skipWiki, forceEscapeHL)
+			return escapePlainSegment(run.Image.Alt, skipWiki, inLink, forceEscapeHL)
 		}
 		if run.Image.Width > 0 || run.Image.Height > 0 {
 			return formatMarkdownHTMLImgTag(run.Image)
@@ -4757,7 +4890,7 @@ func formatMarkdownLeafRun(run document.Run, skipWiki, forceEscapeHL, escapeStri
 	}
 	var escaped strings.Builder
 	writePlain := func(s string) {
-		text := escapePlainSegment(s, skipWiki, forceEscapeHL)
+		text := escapePlainSegment(s, skipWiki, inLink, forceEscapeHL)
 		if escapeStrike {
 			// As for underscores, keep ranges such as 20~25 readable.
 			start := 0
@@ -4789,18 +4922,27 @@ func formatMarkdownLeafRun(run document.Run, skipWiki, forceEscapeHL, escapeStri
 	return text
 }
 
-func escapePlainSegment(s string, skipWiki, forceEscapeHL bool) string {
+func escapePlainSegment(s string, skipWiki, inLink, forceEscapeHL bool) string {
+	escape := func(s string) string {
+		s = escapeMarkdownPlainOpt(s, forceEscapeHL)
+		if inLink {
+			// The text of a link ends with the first ] that has no [, and
+			// those are escaped. After one of them \] would end a formula.
+			s = strings.ReplaceAll(s, "]", "&#93;")
+		}
+		return s
+	}
 	if skipWiki {
-		return escapeMarkdownPlainOpt(s, forceEscapeHL)
+		return escape(s)
 	}
 	links := wiki.Links(s)
 	if len(links) == 0 {
-		return escapeMarkdownPlainOpt(s, forceEscapeHL)
+		return escape(s)
 	}
 	var b strings.Builder
 	pos := 0
 	for _, l := range links {
-		b.WriteString(escapeMarkdownPlainOpt(s[pos:l.Start], forceEscapeHL))
+		b.WriteString(escape(s[pos:l.Start]))
 		b.WriteString("[[")
 		b.WriteString(escapeWikiInner(s[l.Start+2:l.End-2], forceEscapeHL))
 		b.WriteString("]]")
@@ -4811,7 +4953,7 @@ func escapePlainSegment(s string, skipWiki, forceEscapeHL bool) string {
 			pos++
 		}
 	}
-	b.WriteString(escapeMarkdownPlainOpt(s[pos:], forceEscapeHL))
+	b.WriteString(escape(s[pos:]))
 	return b.String()
 }
 

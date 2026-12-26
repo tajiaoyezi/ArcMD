@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -224,6 +225,113 @@ func TestAgentKeepsWhatAnotherProgramWrote(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// An agent replaces what the user wrote a moment ago, which is saved, while the
+// document is open and after it was closed. The user's stays a version, no
+// matter how often the agent writes.
+func TestAgentKeepsWhatTheUserJustWrote(t *testing.T) {
+	const board, db = "Board.excalidraw.svg", "Tasks.db.md"
+	element := map[string]any{"id": "agent", "type": "rectangle", "x": 500, "y": 100, "text": "fromagent"}
+	for _, c := range []struct {
+		rel, action string
+		params      map[string]any
+	}{
+		{"Note.md", "doc.create", map[string]any{"overwrite": true, "content": "fromagent"}},
+		{"Note.arcmd", "doc.create", map[string]any{"overwrite": true, "content": "fromagent"}},
+		{board, "whiteboard.write", map[string]any{"elements": []any{element}}},
+		{db, "database.schema", map[string]any{"op": "create", "title": "fromagent", "overwrite": true}},
+	} {
+		for _, open := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, open %v", c.rel, open), func(t *testing.T) {
+				a, tt := newTestApp(t)
+				sp := a.state.ActiveSpace()
+				switch c.rel {
+				case board:
+					text, err := encodeWhiteboardFile(board, whiteboard.NewScene())
+					if err != nil {
+						t.Fatal(err)
+					}
+					writeSpaceFiles(t, sp, map[string]string{board: text})
+				case db:
+					writeSpaceFiles(t, sp, map[string]string{db: encodedDatabase(t, "", database.NewDefault("Tasks", database.SourceConfig{Type: database.SourceFolder}))})
+				default:
+					if err := writeNative(sp.Root, c.rel, "# Note\n\nOne\n"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				a.refreshTree()
+				a.open(c.rel)
+				settle(tt)
+				switch d := a.doc; {
+				case d.isWhiteboard():
+					scene := whiteboard.NewScene()
+					note := whiteboard.NewElement(whiteboard.KindNote, 100, 100, 220, 130)
+					note.Text = "mine"
+					scene.Elements = append(scene.Elements, note)
+					d.board.ReplaceScene(scene, true)
+				case d.isDatabase():
+					if err := d.dbView.Store.AddProperty(database.Property{ID: "p_mine", Key: "mine", Name: "mine", Type: database.PropText}); err != nil {
+						t.Fatal(err)
+					}
+				default:
+					caretAtEnd(a, tt)
+					tt.Type(" mine")
+				}
+				tt.Key(ui.Cmd, ui.KeyS)
+				settle(tt)
+				if now, _ := vault.Read(sp.Root, c.rel); !strings.Contains(now, "mine") {
+					t.Fatalf("not saved: %q", now)
+				}
+				if !open {
+					a.open("Welcome.md")
+					settle(tt)
+				}
+				params := map[string]any{"path": c.rel}
+				for k, v := range c.params {
+					params[k] = v
+				}
+				for range 2 {
+					if _, err := askWindow(t, a, c.action, params); err != nil {
+						t.Fatal(err)
+					}
+					settle(tt)
+				}
+				if now, _ := vault.Read(sp.Root, c.rel); strings.Contains(now, "mine") || !strings.Contains(now, "fromagent") {
+					t.Fatalf("the file has %q", now)
+				}
+				if n := versionsWith(t, a, sp, c.rel, "mine"); n != 1 {
+					t.Errorf("%d versions have what the user wrote", n)
+				}
+			})
+		}
+	}
+}
+
+// A version can be asked for by the name it was listed with, also when it came
+// to stay since.
+func TestAgentRestoresTheVersionItListed(t *testing.T) {
+	a, tt := newTestApp(t)
+	sp := a.state.ActiveSpace()
+	a.open("Welcome.md")
+	caretAtEnd(a, tt)
+	tt.Type(" mine")
+	saveSettle(tt)
+	listed, err := history.List(a.historyRoot(sp), "Welcome.md")
+	if err != nil || len(listed) == 0 {
+		t.Fatal(listed, err)
+	}
+	for _, text := range []string{"one", "two"} {
+		if _, err := askWindow(t, a, "doc.create", map[string]any{"path": "Welcome.md", "overwrite": true, "content": text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := askWindow(t, a, "history.restore", map[string]any{"path": "Welcome.md", "version": listed[0].File}); err != nil {
+		t.Fatal(err)
+	}
+	if now, _ := vault.Read(sp.Root, "Welcome.md"); !strings.Contains(now, "mine") {
+		t.Errorf("the file has %q", now)
 	}
 }
 

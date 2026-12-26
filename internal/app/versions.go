@@ -71,6 +71,23 @@ func (d *document) recordVersion(before string) {
 	_ = history.Record(root, d.rel, d.diskText, time.Now(), false)
 }
 
+// retain keeps what the document is by now as a version, as something else is
+// about to take its place.
+func (d *document) retain() error {
+	if d.historyOff {
+		return nil
+	}
+	d.waitAsyncSave()
+	text, err := d.diskText, error(nil)
+	if d.dirty() {
+		text, err = d.fileText()
+	}
+	if err != nil {
+		return err
+	}
+	return history.Retain(d.historyBase(), d.rel, text, time.Now())
+}
+
 // fullPath is the document's file.
 func (d *document) fullPath() string {
 	p, _ := resolveFile(d.space, d.rel)
@@ -199,6 +216,18 @@ func (a *App) restoreVersion() {
 			a.notify("保存 %s 失败。%v", a.doc.title(), err)
 		}
 	}
+	var db *document
+	if v.dbText != "" && a.doc.isDatabase() {
+		if db = openDatabaseDocument(a.doc.space, a.doc.rel, v.dbText); db.loadErr != nil {
+			a.notify("恢复版本失败。%v", db.loadErr)
+			return
+		}
+	}
+	// Undo goes when the document closes, and a database has none.
+	if err := a.doc.retain(); err != nil {
+		a.notify("恢复版本失败。%v", err)
+		return
+	}
 	if v.boardScene != nil && a.doc.isWhiteboard() {
 		a.doc.board.ReplaceScene(v.boardScene.Clone(), true)
 		a.doc.board.Focus()
@@ -206,22 +235,8 @@ func (a *App) restoreVersion() {
 		save("已恢复到 %s 的版本，可用 ⌘Z 撤销。")
 		return
 	}
-	if v.dbText != "" && a.doc.isDatabase() {
-		reloaded := openDatabaseDocument(a.doc.space, a.doc.rel, v.dbText)
-		if reloaded.loadErr != nil {
-			a.notify("恢复版本失败。%v", reloaded.loadErr)
-			return
-		}
-		// Nothing undoes this, so what the database is by now stays a version.
-		now := a.doc.diskText
-		if a.doc.hasUnsavedChanges() {
-			now = a.doc.text()
-		}
-		if err := history.Retain(a.historyRoot(a.doc.space), a.doc.rel, now, time.Now()); err != nil {
-			a.notify("恢复版本失败。%v", err)
-			return
-		}
-		a.doc.dbView = reloaded.dbView
+	if db != nil {
+		a.doc.dbView = db.dbView
 		a.doc.dbView.Focus()
 		a.doc.dbDirtySnapshot = true
 		v.open = false

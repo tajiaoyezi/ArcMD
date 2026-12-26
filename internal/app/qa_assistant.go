@@ -17,7 +17,6 @@ import (
 
 	"github.com/Ciao1019/ArcMD/internal/agent"
 	"github.com/Ciao1019/ArcMD/internal/fuzzy"
-	"github.com/Ciao1019/ArcMD/internal/history"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/prefs"
 	"github.com/Ciao1019/ArcMD/internal/space"
@@ -777,14 +776,10 @@ func isMutatingControlAction(action string, params json.RawMessage) bool {
 	}
 }
 
+// captureQABefore is what the action is about to change, for its card to undo.
+// The write itself keeps it as a version (commitMarkdownForControl).
 func (a *App) captureQABefore(spaceID, action string, params json.RawMessage) qaBeforeSnap {
 	snap := qaBeforeSnap{spaceID: spaceID}
-	recordHistory := func(sp *space.Space, rel, cur string) {
-		if sp != nil && !sp.IsExternal() && cur != "" {
-			_ = history.Record(a.historyRoot(sp), rel, cur, time.Now().Add(-time.Second), true)
-		}
-	}
-
 	switch strings.TrimSpace(action) {
 	case "doc.edit":
 		var p struct {
@@ -808,7 +803,6 @@ func (a *App) captureQABefore(spaceID, action string, params json.RawMessage) qa
 			snap.content = cur
 			snap.hasBefore = true
 			snap.existedBefore = true
-			recordHistory(sp, rel, cur)
 		}
 
 	case "prop.set", "prop.remove", "history.restore":
@@ -830,7 +824,6 @@ func (a *App) captureQABefore(spaceID, action string, params json.RawMessage) qa
 			snap.content = cur
 			snap.hasBefore = true
 			snap.existedBefore = true
-			recordHistory(sp, rel, cur)
 		}
 
 	case "tasks.update":
@@ -871,7 +864,6 @@ func (a *App) captureQABefore(spaceID, action string, params json.RawMessage) qa
 			snap.content = cur
 			snap.hasBefore = true
 			snap.existedBefore = true
-			recordHistory(sp, rel, cur)
 		}
 
 	case "daily.append", "daily.prepend":
@@ -893,7 +885,6 @@ func (a *App) captureQABefore(spaceID, action string, params json.RawMessage) qa
 				snap.content = cur
 				snap.hasBefore = true
 				snap.existedBefore = true
-				recordHistory(sp, rel, cur)
 			}
 		} else {
 			snap.createdNew = true
@@ -922,7 +913,6 @@ func (a *App) captureQABefore(spaceID, action string, params json.RawMessage) qa
 					snap.content = cur
 					snap.hasBefore = true
 					snap.existedBefore = true
-					recordHistory(sp, rel, cur)
 				}
 			} else {
 				snap.createdNew = true
@@ -945,7 +935,6 @@ func (a *App) captureQABefore(spaceID, action string, params json.RawMessage) qa
 					snap.content = cur
 					snap.hasBefore = true
 					snap.existedBefore = true
-					recordHistory(sp, clean, cur)
 				}
 			}
 		} else {
@@ -987,7 +976,6 @@ func (a *App) captureQABefore(spaceID, action string, params json.RawMessage) qa
 					snap.embedPath = embedRel
 					snap.embedBefore = cur
 					snap.hasEmbedBefore = true
-					recordHistory(sp, embedRel, cur)
 				}
 			}
 		}
@@ -1015,7 +1003,6 @@ func (a *App) captureQABefore(spaceID, action string, params json.RawMessage) qa
 					snap.embedPath = embedRel
 					snap.embedBefore = cur
 					snap.hasEmbedBefore = true
-					recordHistory(sp, embedRel, cur)
 				}
 			}
 		}

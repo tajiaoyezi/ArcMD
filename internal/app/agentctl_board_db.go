@@ -169,6 +169,7 @@ func (a *App) ctlWhiteboardWrite(raw []byte) (any, error) {
 		if err := res.refusesControl(); err != nil {
 			return nil, err
 		}
+		_ = res.retain()
 		res.board.ReplaceScene(scene.Clone(), true)
 		if err := res.saveForControl(); err != nil {
 			return nil, err
@@ -176,7 +177,7 @@ func (a *App) ctlWhiteboardWrite(raw []byte) (any, error) {
 	} else {
 		prevDisk, _ := readFile(sp, boardRel)
 		if prevDisk != "" {
-			_ = history.Record(a.historyRoot(sp), boardRel, prevDisk, time.Now().Add(-time.Second), true)
+			_ = history.Retain(a.historyRoot(sp), boardRel, prevDisk, time.Now().Add(-time.Second))
 		}
 		if err := vault.Write(sp.Root, boardRel, encoded); err != nil {
 			return nil, err
@@ -620,6 +621,7 @@ func (a *App) openDBStoreForControl(sp *space.Space, rel string) (st *database.S
 
 func (a *App) saveDBStoreForControl(sp *space.Space, rel string, st *database.Store, liveDoc *document) error {
 	if liveDoc != nil && liveDoc.isDatabase() {
+		_ = history.Retain(liveDoc.historyBase(), rel, liveDoc.diskText, time.Now())
 		liveDoc.dbDirtySnapshot = true
 		if err := liveDoc.saveForControl(); err != nil {
 			return err
@@ -633,7 +635,7 @@ func (a *App) saveDBStoreForControl(sp *space.Space, rel string, st *database.St
 	}
 	prevDisk, _ := readFile(sp, rel)
 	if !sp.IsExternal() && prevDisk != "" {
-		_ = history.Record(a.historyRoot(sp), rel, prevDisk, time.Now().Add(-time.Second), true)
+		_ = history.Retain(a.historyRoot(sp), rel, prevDisk, time.Now().Add(-time.Second))
 	}
 	if err := writeFile(sp, rel, md); err != nil {
 		return err
