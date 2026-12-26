@@ -87,6 +87,9 @@ type PullResult struct {
 	AutoMerged      bool
 	CommitHash      string
 	Conflicts       []MergeConflict
+	// Renumbered are records that got another number, as the other side gave
+	// theirs to one that was made earlier.
+	Renumbered []database.Renumbered
 	// NoBranch says that the remote has no branch to go with the current one.
 	// Others are those it has.
 	NoBranch bool
@@ -540,20 +543,39 @@ func mergeCommits(root string, repo *git.Repository, wt *git.Worktree, base map[
 		return PullResult{}, err
 	}
 	here, there := sameNames(base, mine, their)
-	var changes, runs []fileChange
-	var conflicts []MergeConflict
-	var tables []string
-	for _, rel := range allPaths(base, mine, their) {
-		b, l, r := base[rel], mine[rel], their[rel]
-		to, cf, err := mergeFile(repo, rel, b, l, r)
+	m := merged{repo: repo, base: base, mine: mine, their: their, files: map[string]object.TreeEntry{}, conflicts: map[string]*MergeConflict{}}
+	paths := allPaths(base, mine, their)
+	for _, rel := range paths {
+		to, cf, err := mergeFile(repo, rel, base[rel], mine[rel], their[rel])
 		if err != nil {
 			return PullResult{}, err
 		}
+		if !to.Hash.IsZero() {
+			m.files[rel] = to
+		}
 		if cf != nil {
 			cf.RemotePath = there[rel]
+			m.conflicts[rel] = cf
+		}
+	}
+	made := func(rel string) time.Time {
+		return cmp.Or(firstWith(repo, local.Hash, reachable(repo, root+"\x00upstream", []plumbing.Hash{theirs.Hash}), cmp.Or(here[rel], rel)),
+			firstWith(repo, theirs.Hash, reachable(repo, root+"\x00head", []plumbing.Hash{local.Hash}), cmp.Or(there[rel], rel)))
+	}
+	renumbered, renewed, err := m.numberApart(made)
+	if err != nil {
+		return PullResult{}, err
+	}
+
+	var changes, runs []fileChange
+	var conflicts []MergeConflict
+	var tables []string
+	for _, rel := range paths {
+		b, l, r, to, cf := base[rel], mine[rel], their[rel], m.files[rel], m.conflicts[rel]
+		if cf != nil {
 			conflicts = append(conflicts, *cf)
 		}
-		table := vault.IsDatabase(rel) && !l.Hash.IsZero() && !r.Hash.IsZero() && l.Hash != b.Hash && r.Hash != b.Hash && l.Hash != r.Hash
+		table := vault.IsDatabase(rel) && !l.Hash.IsZero() && !r.Hash.IsZero() && (l.Hash != b.Hash && r.Hash != b.Hash && l.Hash != r.Hash || renewed[rel])
 		if table {
 			tables = append(tables, rel)
 		}
@@ -604,23 +626,23 @@ func mergeCommits(root string, repo *git.Repository, wt *git.Worktree, base map[
 			undo()
 			return PullResult{}, err
 		}
-		return PullResult{Conflicts: conflicts}, nil
+		return PullResult{Conflicts: conflicts, Renumbered: renumbered}, nil
 	}
 
 	// All files merged cleanly: stage and create a two-parent merge commit.
 	refreshTables(root, repo, tables, all)
-	var made plumbing.Hash
+	var done plumbing.Hash
 	if err = indexChanges(repo, all); err == nil {
 		name, email := Author(root)
 		sig := &object.Signature{Name: name, Email: email, When: time.Now()}
-		made, err = writeCommit(repo, fmt.Sprintf("Merge %s into %s", from, branch), sig, []plumbing.Hash{local.Hash, theirs.Hash})
+		done, err = writeCommit(repo, fmt.Sprintf("Merge %s into %s", from, branch), sig, []plumbing.Hash{local.Hash, theirs.Hash})
 	}
 	if err != nil {
 		_ = repo.Storer.SetIndex(listed)
 		undo()
 		return PullResult{}, err
 	}
-	return PullResult{AutoMerged: true, CommitHash: made.String()}, nil
+	return PullResult{AutoMerged: true, CommitHash: done.String(), Renumbered: renumbered}, nil
 }
 
 // mergeFile merges the versions b, l and r of a file, that of the common commit

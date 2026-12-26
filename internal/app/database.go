@@ -443,6 +443,12 @@ func (a *App) flushDatabaseEditsToDocs(sp *space.Space, dbDoc *document, store *
 // enterEdits writes what was entered into a record into its open page, as
 // Store.FlushRecord does in the file of one that is not open.
 func (d *document) enterEdits(edits database.Edits) {
+	d.changeProperties(edits.Apply, edits.Title)
+}
+
+// changeProperties has change edit the frontmatter of an open page, and gives
+// the page another title unless that is "".
+func (d *document) changeProperties(change func(*database.FrontmatterDoc), title string) {
 	// The model lags behind the source shown, which is what gets saved.
 	d.syncSourceToModel()
 	before := d.ed.Version()
@@ -452,10 +458,10 @@ func (d *document) enterEdits(edits database.Edits) {
 	} else {
 		fm = &database.FrontmatterDoc{}
 	}
-	edits.Apply(fm)
+	change(fm)
 	d.ed.Engine.SetFrontmatter(fm.Format())
-	if edits.Title != "" {
-		d.enterTitle(edits.Title)
+	if title != "" {
+		d.enterTitle(title)
 	}
 	if d.source && d.ed.Version() != before {
 		d.refreshSourceFromModel()

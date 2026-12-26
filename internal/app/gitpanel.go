@@ -1284,14 +1284,17 @@ func (a *App) gitFinishMerge() {
 		n, by = p.pending.Count, p.pending.RemoteAuthor
 	}
 	a.gitCommit("", "", func() {
-		a.gitLater(420, func() { a.gitMergedToast(n, by) })
+		a.gitLater(420, func() { a.gitMergedToast(n, by, 0) })
 	}, func(spacegit.CommitNode) {})
 }
 
-func (a *App) gitMergedToast(n int, by string) {
+func (a *App) gitMergedToast(n int, by string, renumbered int) {
 	sub := ""
 	if n > 0 && by != "" {
 		sub = gitPlural("来自 %s 的 %d 个提交", by, n)
+	}
+	if renumbered > 0 {
+		sub = renumberedNotice(renumbered)
 	}
 	a.gitToast(i18n.T("合并完成，已经自动提交"), sub, i18n.T("推送"), a.gitPush)
 }
@@ -1491,13 +1494,15 @@ func (a *App) gitPull() {
 				by := gitPeople(people)
 				switch {
 				case r.AutoMerged:
-					a.gitMergedToast(r.count, by)
+					a.gitMergedToast(r.count, by, len(r.Renumbered))
 				case r.FastForwarded:
 					sub := ""
 					if by != "" {
 						sub = fmt.Sprintf(i18n.T("来自 %s"), by)
 					}
 					a.gitToast(gitPlural("已拉取 %d 个新提交", r.count), sub, "", nil)
+				case len(r.Renumbered) > 0:
+					a.gitToast(renumberedNotice(len(r.Renumbered)), "", "", nil)
 				}
 			})
 		}, func() { away(r) })
