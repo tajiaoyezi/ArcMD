@@ -156,3 +156,21 @@ func TestPullNumbersRecordsApartWithAConflict(t *testing.T) {
 		t.Errorf("something is left to commit: %+v, %v", snap.Changes, err)
 	}
 }
+
+// A record that the user locked keeps its number, whichever was made first.
+func TestPullKeepsTheNumberOfALockedRecord(t *testing.T) {
+	a, b := numberedPair(t)
+	addTask(t, b, "Theirs")
+	commitLater(t, b, 5)
+	push(t, b)
+	addTask(t, a, "Mine")
+	commitLater(t, a, 10)
+	got, err := Pull(t.Context(), a, RemoteConfig{Name: "origin"}, "Tasks/Mine.md")
+	must(t, err)
+	if len(got.Renumbered) != 1 {
+		t.Errorf("got %+v", got)
+	}
+	if now, want := numbersOf(t, a), "Mine T-2, One T-1, Theirs T-3"; now != want {
+		t.Errorf("the records are %s, want %s", now, want)
+	}
+}

@@ -6,9 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/Ciao1019/ArcMD/internal/fsutil"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
+	"github.com/Ciao1019/ArcMD/internal/plugin"
 	"github.com/Ciao1019/ArcMD/internal/space"
 )
 
@@ -132,6 +134,22 @@ func filesLastSynced(stateDir, spaceID, root string) (map[string]bool, error) {
 		return files, nil
 	}
 	return nil, errOtherFolder{}
+}
+
+// changedSince returns what tells the text a file had when the space was last
+// synced, if it changed since.
+func changedSince(stateDir, spaceID string) func(plugin.SpaceFileEntry) (string, bool) {
+	last := sync.OnceValue(func() persistedBaseline {
+		last, _ := readCloudBaseline(stateDir, spaceID)
+		return last
+	})
+	return func(file plugin.SpaceFileEntry) (string, bool) {
+		was, ok := last().Files[file.Path]
+		if !ok || was.LocalSize == file.Size && was.LocalModNano == file.ModTimeUnixNano {
+			return "", false
+		}
+		return lastSynced(stateDir, spaceID, file.Path, was)
+	}
 }
 
 // errOtherFolder is why a space is not synced whose folder is not the one that

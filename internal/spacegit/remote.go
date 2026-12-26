@@ -404,7 +404,8 @@ func Push(ctx context.Context, root string, cfg RemoteConfig) (PushResult, error
 // it computes the MergeBase and runs internal/merge 3-way merging per file.
 // Clean merges create a two-parent commit automatically; conflicting files are
 // persisted in .git/arcmd-merge.json and returned for interactive resolution.
-func Pull(ctx context.Context, root string, cfg RemoteConfig) (PullResult, error) {
+// Records that are locked keep their numbers.
+func Pull(ctx context.Context, root string, cfg RemoteConfig, locked ...string) (PullResult, error) {
 	if err := func() error {
 		defer lockRepo(root)()
 		repo, _, err := openClean(root)
@@ -431,11 +432,11 @@ func Pull(ctx context.Context, root string, cfg RemoteConfig) (PullResult, error
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return PullResult{}, ctx.Err()
 	}
-	return takeIn(root, repo, wt, remoteOr(cfg.Name))
+	return takeIn(root, repo, wt, remoteOr(cfg.Name), locked...)
 }
 
 // takeIn merges what was fetched from the remote into HEAD.
-func takeIn(root string, repo *git.Repository, wt *git.Worktree, remote string) (PullResult, error) {
+func takeIn(root string, repo *git.Repository, wt *git.Worktree, remote string, locked ...string) (PullResult, error) {
 	branch, err := currentBranch(repo)
 	if err != nil {
 		return PullResult{}, err
@@ -479,7 +480,7 @@ func takeIn(root string, repo *git.Repository, wt *git.Worktree, remote string) 
 	if err != nil {
 		return PullResult{}, err
 	}
-	return mergeCommits(root, repo, wt, base, local, theirs, remote+"/"+from, branch)
+	return mergeCommits(root, repo, wt, base, local, theirs, remote+"/"+from, branch, locked...)
 }
 
 // takeOver gives a repository without a commit the branch of the remote.
@@ -530,7 +531,7 @@ func remoteBranches(repo *git.Repository, remote string) []string {
 // mergeCommits brings what theirs, the commit at the end of from, changed
 // since base into the space, where local is the current version. Unless
 // something has to be decided it commits the result.
-func mergeCommits(root string, repo *git.Repository, wt *git.Worktree, base map[string]object.TreeEntry, local, theirs *object.Commit, from, branch string) (PullResult, error) {
+func mergeCommits(root string, repo *git.Repository, wt *git.Worktree, base map[string]object.TreeEntry, local, theirs *object.Commit, from, branch string, locked ...string) (PullResult, error) {
 	mine, err := commitFiles(repo, local.Hash)
 	if err != nil {
 		return PullResult{}, err
@@ -543,7 +544,7 @@ func mergeCommits(root string, repo *git.Repository, wt *git.Worktree, base map[
 		return PullResult{}, err
 	}
 	here, there := sameNames(base, mine, their)
-	m := merged{repo: repo, base: base, mine: mine, their: their, files: map[string]object.TreeEntry{}, conflicts: map[string]*MergeConflict{}}
+	m := merged{repo: repo, base: base, mine: mine, their: their, files: map[string]object.TreeEntry{}, conflicts: map[string]*MergeConflict{}, locked: locked}
 	paths := allPaths(base, mine, their)
 	for _, rel := range paths {
 		to, cf, err := mergeFile(repo, rel, base[rel], mine[rel], their[rel])
@@ -558,9 +559,10 @@ func mergeCommits(root string, repo *git.Repository, wt *git.Worktree, base map[
 			m.conflicts[rel] = cf
 		}
 	}
-	made := func(rel string) time.Time {
-		return cmp.Or(firstWith(repo, local.Hash, reachable(repo, root+"\x00upstream", []plumbing.Hash{theirs.Hash}), cmp.Or(here[rel], rel)),
-			firstWith(repo, theirs.Hash, reachable(repo, root+"\x00head", []plumbing.Hash{local.Hash}), cmp.Or(there[rel], rel)))
+	made := func(rels []string) map[string]time.Time {
+		when := firstWith(repo, theirs.Hash, reachable(repo, root+"\x00head", []plumbing.Hash{local.Hash}), rels, there)
+		maps.Copy(when, firstWith(repo, local.Hash, reachable(repo, root+"\x00upstream", []plumbing.Hash{theirs.Hash}), rels, here))
+		return when
 	}
 	renumbered, renewed, err := m.numberApart(made)
 	if err != nil {

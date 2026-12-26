@@ -2227,6 +2227,7 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 		if stateDir != "" {
 			id, root := sp.ID, sp.Root
 			snapshots[len(snapshots)-1].LastSynced = func() (map[string]bool, error) { return filesLastSynced(stateDir, id, root) }
+			snapshots[len(snapshots)-1].SyncedText = changedSince(stateDir, id)
 		}
 	}
 	dirty := map[plugin.SpaceFileKey]bool{}
@@ -2308,6 +2309,9 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 		}
 		showDiscovery := p.Manifest.ID == cloudSyncPluginID && cmdID == "test-connection" && a.cloudDiscoveryCurrent(discoveryGen)
 		if err != nil {
+			if isCloudSync { // what came before it broke off is not new to the next sync
+				a.numberApart(spaceSvc)
+			}
 			off := gone || a.enabledPluginVersion(p.Manifest) == nil
 			if !off {
 				st.err = err.Error()

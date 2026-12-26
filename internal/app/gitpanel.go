@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -1427,7 +1428,7 @@ func (a *App) gitPull() {
 		return
 	}
 	cfg, start := a.loadGitRemoteConfig(sp), a.gitClockNow()
-	head := p.snap.HeadHash
+	head, locked := p.snap.HeadHash, slices.Collect(maps.Keys(sp.ReadOnlyDocs))
 	type result struct {
 		spacegit.PullResult
 		count int
@@ -1436,7 +1437,7 @@ func (a *App) gitPull() {
 	}
 	away := func(r result) { a.gitFailedAway(sp, gitPulling, r.err, cfg) }
 	gitRun(a, gitPulling, func(ctx context.Context, root string) result {
-		res, err := spacegit.Pull(ctx, root, cfg)
+		res, err := spacegit.Pull(ctx, root, cfg, locked...)
 		r := result{PullResult: res, err: err}
 		if err == nil && res.CommitHash != "" {
 			r.count, _ = spacegit.CommitsAfter(root, head, res.CommitHash)

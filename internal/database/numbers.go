@@ -19,10 +19,11 @@ type Numbering struct {
 }
 
 // NumberingOf returns how text, the database at rel, numbers its records. ok is
-// false when it does not, or keeps them itself.
+// false when it does not, keeps them itself, or picks them by a tag: a path does
+// not tell what is a record then.
 func NumberingOf(rel, text string) (n Numbering, ok bool) {
 	db, err := DecodeDatabaseMarkdown(text)
-	if err != nil || db.Source.Type == SourceInline {
+	if err != nil || db.Source.Type == SourceInline || len(db.Source.TagFilter) > 0 {
 		return n, false
 	}
 	n = Numbering{
@@ -67,21 +68,27 @@ func numberIn(fm *FrontmatterDoc, p Property) string {
 	return CoerceValue(p, TextValue(v.Scalar)).Text
 }
 
-// Shared reports whether two of the records rels have the same number.
-func (n Numbering) Shared(rels []string, text func(rel string) string) bool {
-	seen := map[[2]string]bool{}
+// Shared returns those of the records rels that have a number together.
+func (n Numbering) Shared(rels []string, text func(rel string) string) []string {
+	with := map[[2]string][]string{}
 	for _, rel := range rels {
 		fm, _, _, _ := SplitFrontmatter(text(rel))
 		for _, p := range n.columns {
-			no := numberIn(fm, p)
-			if key := [2]string{p.ID, no}; no != "" && seen[key] {
-				return true
-			} else {
-				seen[key] = true
+			if no := numberIn(fm, p); no != "" {
+				key := [2]string{p.ID, no}
+				with[key] = append(with[key], rel)
 			}
 		}
 	}
-	return false
+	shared := map[string]bool{}
+	for _, rels := range with {
+		for _, rel := range rels {
+			if len(rels) > 1 {
+				shared[rel] = true
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(shared))
 }
 
 // Renumbered is a record that got other numbers.
