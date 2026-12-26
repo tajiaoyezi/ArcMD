@@ -855,7 +855,8 @@ func (v *sideView) foot(key string, order int, there func() bool, get func() git
 					if b.label == "" {
 						return
 					}
-					el := a.button("side-foot-button", b.label, sbtnSecondary, b.off).OnClick(func() { do(b.do) })
+					// Who writes goes on while a sync or a push is under way.
+					el := a.button("side-foot-button", b.label, sbtnSecondary, b.off).KeepFocus().OnClick(func() { do(b.do) })
 					if !named && (b.label != was.label || b.do != was.do) {
 						el.Style(fx.comes(0, 140, 4, 4))
 					}
