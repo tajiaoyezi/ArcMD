@@ -117,11 +117,14 @@ func (e *Editor) copySingleBlock(b *document.Block, write func(string)) {
 // boardOpens reports whether the board of the block id can be drawn on. One
 // that cannot be read keeps its card, which tells why: the first stroke on an
 // empty canvas would replace all that is on the board. One without a file gets
-// it with the first stroke.
+// it with the first stroke. A locked one could not be saved.
 func (e *Editor) boardOpens(id string) bool {
 	b := e.blockByID(id)
 	if b == nil {
 		return true
+	}
+	if isWhiteboardEmbed(b) && e.whiteboardLocked != nil && e.whiteboardLocked(b.URL) {
+		return false
 	}
 	var err error
 	if isWhiteboardEmbed(b) && e.loadWhiteboard != nil {

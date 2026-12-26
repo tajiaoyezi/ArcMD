@@ -304,3 +304,22 @@ func TestEmbeddedBoardWithoutAFile(t *testing.T) {
 		}
 	})
 }
+
+// A locked board does not open for drawing inside a document that is not
+// locked: what the user would draw could not be saved.
+func TestEmbeddedBoardThatIsLocked(t *testing.T) {
+	b := embedBoard(t, boardFile, boardFile, boardWith(t, "one"))
+	b.sp.SetReadOnly(boardFile, true)
+	if b.open() {
+		t.Error("a locked board opens")
+	}
+	if !b.tt.HasText("已锁定，解锁后才能修改。") {
+		t.Errorf("the user is not told: %q", b.tt.Texts())
+	}
+	b.sp.SetReadOnly(boardFile, false)
+	if !b.open() {
+		t.Fatal("the board does not open now that it is unlocked")
+	}
+	b.draw(40, nil)
+	b.want("one", "rectangle")
+}

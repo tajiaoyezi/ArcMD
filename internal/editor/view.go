@@ -353,6 +353,7 @@ type Editor struct {
 	loadWhiteboard           func(string) (*whiteboard.Scene, uint64, error)
 	createWhiteboard         func(*whiteboard.Scene) (string, error)
 	saveWhiteboard           func(string, *whiteboard.Scene, uint64) uint64
+	whiteboardLocked         func(string) bool
 	openWhiteboard           func(string, bool)
 	saveBlockAsWhiteboard    func(string, *whiteboard.Scene)
 	boardWikiSuggest         func(string) []string
@@ -1101,6 +1102,7 @@ type Options struct {
 	// board that scene was drawn on, and returns the new one, or 0 if scene is
 	// not saved, which the user is told.
 	LoadWhiteboard        func(url string) (*whiteboard.Scene, uint64, error)
+	WhiteboardLocked      func(url string) bool // whether it is locked, which the user is told
 	CreateWhiteboard      func(scene *whiteboard.Scene) (url string, err error)
 	SaveWhiteboard        func(url string, scene *whiteboard.Scene, base uint64) uint64
 	OpenWhiteboard        func(url string, split bool)
@@ -1456,6 +1458,7 @@ func View(e *Editor, o Options) ui.Element {
 		e.directLinks, e.disableFind, e.hideReadOnlyNotice, e.hideFrontmatter, e.hideHeader, e.compactMargins = o.DirectLinks, o.DisableFind, o.HideReadOnlyNotice, o.HideFrontmatter, o.HideHeader, o.CompactMargins
 		e.readOnlyNotice, e.placeholder = o.ReadOnlyNotice, o.Placeholder
 		e.loadWhiteboard = o.LoadWhiteboard
+		e.whiteboardLocked = o.WhiteboardLocked
 		e.createWhiteboard = o.CreateWhiteboard
 		e.saveWhiteboard = o.SaveWhiteboard
 		e.openWhiteboard = o.OpenWhiteboard

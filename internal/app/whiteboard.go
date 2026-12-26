@@ -538,6 +538,20 @@ func newBoardPath(d *document, url string) string {
 	return rel
 }
 
+// whiteboardLockedFor reports whether the board that d shows at url is locked,
+// which the user is told.
+func (a *App) whiteboardLockedFor(d *document, url string) bool {
+	if d == nil || d.space == nil {
+		return false
+	}
+	sp, rel, exists := a.resolveWhiteboardRef(d, url)
+	if !exists || !sp.IsReadOnly(rel) {
+		return false
+	}
+	a.notify("「%s」已锁定，解锁后才能修改。", vault.Title(rel))
+	return true
+}
+
 // saveWhiteboardFor writes scene to the board that d shows at url and returns
 // its new revision. The user drew scene on the board as it was at the revision
 // base. The result is 0 if it could not be saved, which the user is told.
