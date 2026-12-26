@@ -1634,7 +1634,7 @@ func (m *docMerge) tellCloud() (kept bool) {
 					if kept {
 						_, kept = a.bin.Forget(item), false
 					}
-					a.notify("将 %s 移到废纸篓失败。%v", path.Base(copy), failed)
+					a.notify("将 %s 移到废纸篓失败。%v", path.Base(copy), saveProblem(failed))
 				}
 			}
 		}

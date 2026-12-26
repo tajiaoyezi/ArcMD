@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1569,6 +1570,24 @@ func TestGitWritingWhileADiscardIsAsked(t *testing.T) {
 				t.Fatalf("the document has %q", d.a.doc.text())
 			}
 		})
+	}
+}
+
+// A new file that another program has open stays, and the reason is told without
+// its path.
+func TestGitDiscardOfAFileInUse(t *testing.T) {
+	d := newGitDemo(t)
+	d.a.trashFile = func(p string) error { return &fs.PathError{Op: "remove", Path: p, Err: errors.New("busy")} }
+	d.changes(4)
+	d.show()
+	d.menu(gitDemoCheck)
+	d.press("放弃改动…")
+	d.must(d.tt.Click("放弃改动"))
+	if !d.soon("将 " + gitDemoCheck + " 移到废纸篓失败。busy") {
+		t.Errorf("told %q", d.tt.Texts())
+	}
+	if d.settle(); !d.exists(gitDemoCheck) || len(d.deleted()) != 0 {
+		t.Fatalf("the file is there: %v, and 最近删除 %+v", d.exists(gitDemoCheck), d.deleted())
 	}
 }
 

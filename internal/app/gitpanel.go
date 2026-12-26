@@ -1856,7 +1856,7 @@ func (d *gitData) dropGone(root string) {
 func (a *App) gitTrashFile(sp *space.Space, rel, full string) (trashbin.Item, bool) {
 	kept, ok, comment, err := a.keepDeletedChecked(sp.ID, sp.Name, sp.Root, rel)
 	if err != nil {
-		a.notify("将 %s 移到废纸篓失败。%v", path.Base(rel), err)
+		a.notify("将 %s 移到废纸篓失败。%v", path.Base(rel), saveProblem(err))
 		return kept, false
 	}
 	a.releasePDFHandles(sp, rel)
@@ -1869,7 +1869,7 @@ func (a *App) gitTrashFile(sp *space.Space, rel, full string) (trashbin.Item, bo
 		if comment != "" {
 			comments.DiscardTrashBackup(sp.Root, comment)
 		}
-		a.notify("将 %s 移到废纸篓失败。%v", path.Base(rel), err)
+		a.notify("将 %s 移到废纸篓失败。%v", path.Base(rel), saveProblem(err))
 		return kept, false
 	}
 	a.recordOSTrashPaths(&kept, ok, item, assets)

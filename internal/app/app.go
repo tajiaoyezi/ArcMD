@@ -509,9 +509,25 @@ func (a *App) trashItemResult(p string) (string, error) {
 	}
 	trashPath, err := mygo.Shell.TrashItemResult(p)
 	if errors.Is(err, errors.ErrUnsupported) {
-		return "", mygo.Shell.TrashItem(p)
+		err = mygo.Shell.TrashItem(p)
 	}
-	return trashPath, err
+	return trashPath, whyNotTrashed(p, err)
+}
+
+// whyNotTrashed returns why a file could not go to the trash. Windows does not
+// say that another program has the file open. Renaming a file to its own name
+// changes nothing, and is refused for that reason too.
+func whyNotTrashed(p string, err error) error {
+	if err == nil || runtime.GOOS != "windows" {
+		return err
+	}
+	if info, statErr := os.Lstat(p); statErr != nil || !info.Mode().IsRegular() {
+		return err
+	}
+	if busy := os.Rename(p, p); busy != nil {
+		return busy
+	}
+	return err
 }
 
 // New loads ArcMD's state, making the first space and its welcome
@@ -2565,7 +2581,7 @@ func (a *App) trash(rel string) {
 	}
 	kept, ok, commentArchID, kErr := a.keepDeletedChecked(sp.ID, sp.Name, sp.Root, rel)
 	if kErr != nil {
-		a.notify("将 %s 移到废纸篓失败：%v", path.Base(rel), kErr)
+		a.notify("将 %s 移到废纸篓失败。%v", path.Base(rel), saveProblem(kErr))
 		return
 	}
 	a.releasePDFHandles(sp, rel)
@@ -2578,7 +2594,7 @@ func (a *App) trash(rel string) {
 		if !sp.IsExternal() && commentArchID != "" {
 			comments.DiscardTrashBackup(sp.Root, commentArchID)
 		}
-		a.notify("将 %s 移到废纸篓失败。%v", path.Base(rel), err)
+		a.notify("将 %s 移到废纸篓失败。%v", path.Base(rel), saveProblem(err))
 		return
 	}
 	a.recordOSTrashPaths(&kept, ok, itemTrashPath, assetsTrashPath)

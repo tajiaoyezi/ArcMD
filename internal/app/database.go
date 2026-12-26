@@ -898,7 +898,7 @@ func (a *App) trashDatabaseBackingPath(sp *space.Space, rel string) (trashbin.It
 	rel = doc.relOr(rel)
 	p, err := resolveFile(sp, rel)
 	if err != nil {
-		a.notify("将 %s 移到废纸篓失败。%v", path.Base(rel), err)
+		a.notify("将 %s 移到废纸篓失败。%v", path.Base(rel), saveProblem(err))
 		return trashbin.Item{}, false, false
 	}
 	if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
@@ -910,7 +910,7 @@ func (a *App) trashDatabaseBackingPath(sp *space.Space, rel string) (trashbin.It
 	}
 	kept, ok, commentArchID, kErr := a.keepDeletedChecked(sp.ID, sp.Name, sp.Root, rel)
 	if kErr != nil {
-		a.notify("将 %s 移到废纸篓失败。%v", path.Base(rel), kErr)
+		a.notify("将 %s 移到废纸篓失败。%v", path.Base(rel), saveProblem(kErr))
 		return trashbin.Item{}, false, false
 	}
 	a.releasePDFHandles(sp, rel)
@@ -923,7 +923,7 @@ func (a *App) trashDatabaseBackingPath(sp *space.Space, rel string) (trashbin.It
 		if !sp.IsExternal() && commentArchID != "" {
 			comments.DiscardTrashBackup(sp.Root, commentArchID)
 		}
-		a.notify("将 %s 移到废纸篓失败。%v", path.Base(rel), err)
+		a.notify("将 %s 移到废纸篓失败。%v", path.Base(rel), saveProblem(err))
 		return trashbin.Item{}, false, false
 	}
 	a.recordOSTrashPaths(&kept, ok, itemTrashPath, assetsTrashPath)

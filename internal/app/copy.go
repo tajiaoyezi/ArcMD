@@ -320,7 +320,7 @@ func (a *App) trashCopied(targets []*place) {
 		}
 		kept, ok, commentArchID, kErr := a.keepDeletedChecked(sp.ID, sp.Name, sp.Root, t.rel)
 		if kErr != nil {
-			a.notify("将 %s 移到废纸篓失败。%v", path.Base(t.rel), kErr)
+			a.notify("将 %s 移到废纸篓失败。%v", path.Base(t.rel), saveProblem(kErr))
 			continue
 		}
 		itemTrashPath, assetsTrashPath, err := a.trashDocOrItemResult(sp, t.rel, p)
@@ -331,7 +331,7 @@ func (a *App) trashCopied(targets []*place) {
 			if !sp.IsExternal() && commentArchID != "" {
 				comments.DiscardTrashBackup(sp.Root, commentArchID)
 			}
-			a.notify("将 %s 移到废纸篓失败。%v", path.Base(t.rel), err)
+			a.notify("将 %s 移到废纸篓失败。%v", path.Base(t.rel), saveProblem(err))
 			continue
 		}
 		a.recordOSTrashPaths(&kept, ok, itemTrashPath, assetsTrashPath)
