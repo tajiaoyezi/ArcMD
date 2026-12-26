@@ -4003,4 +4003,8 @@ var zhHant = map[string]string{
 	// A locked document is a record of a database
 	"「%s」已锁定，解锁后才能修改。": "「%s」已鎖定，解鎖後才能修改。",
 	"%d 条记录已锁定，没有修改。":  "%d 條記錄已鎖定，沒有修改。",
+
+	// File-backed database record undo barriers
+	"新建记录无法撤销，请从行菜单移到废纸篓。":   "新增記錄無法復原，請從列選單移到垃圾桶。",
+	"删除记录无法在此撤销，请从「最近删除」恢复。": "刪除記錄無法在此復原，請從「最近刪除」恢復。",
 }

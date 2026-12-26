@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 )
 
@@ -1028,6 +1029,11 @@ func (s *Store) CreateRecord(title string, initialProps map[string]Value, body s
 	s.records = append(s.records, rec)
 	s.byID[rec.ID] = rec
 	s.byPath[rec.Path] = rec
+	// The links of the record can be undone, but not the file.
+	s.history.push(historyStep{
+		label:   "create record",
+		blocked: UndoBlockedCreateRecord,
+	})
 	if linked := s.linkBackLocked(s.takeLinksLocked(rec), takers); len(linked) > 0 {
 		s.history.push(historyStep{
 			label: "link new record",
@@ -1150,6 +1156,10 @@ func (s *Store) DeleteRecord(recordID string) (backingPath string, err error) {
 			}
 		}
 	}
+	s.history.push(historyStep{
+		label:   "delete record",
+		blocked: UndoBlockedDeleteRecord,
+	})
 	s.bumpRevisionLocked()
 	return backingPath, nil
 }
@@ -1928,6 +1938,22 @@ func (s *Store) commitViewsLocked(label string, nextViews []ViewConfig, nextActi
 		},
 	})
 	s.bumpRevisionLocked()
+}
+
+// UndoBlockedMessage returns a localized explanation when Undo is stopped at a
+// file-backed record creation or deletion barrier, or "" when not blocked.
+func (s *Store) UndoBlockedMessage() string {
+	s.mu.RLock()
+	kind := s.history.UndoBlocked()
+	s.mu.RUnlock()
+	switch kind {
+	case UndoBlockedCreateRecord:
+		return i18n.T("新建记录无法撤销，请从行菜单移到废纸篓。")
+	case UndoBlockedDeleteRecord:
+		return i18n.T("删除记录无法在此撤销，请从「最近删除」恢复。")
+	default:
+		return ""
+	}
 }
 
 // Undo reverts the most recent recorded database mutation and returns affected backing paths.

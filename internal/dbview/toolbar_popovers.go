@@ -27,158 +27,326 @@ func saveViewAndNotify(st *State, view database.ViewConfig, opts Options) {
 	}
 }
 
+func filterRuleUsesTextInput(rule database.FilterRule, prop database.Property) bool {
+	switch rule.Op {
+	case database.OpIsEmpty, database.OpIsNotEmpty, database.OpChecked, database.OpUnchecked,
+		database.OpDateWithin, database.OpStatusGroupIs, database.OpStatusGroupNot:
+		return false
+	}
+	if (prop.Type == database.PropSelect || prop.Type == database.PropStatus || prop.Type == database.PropMultiSelect) && len(prop.Options) > 0 {
+		return false
+	}
+	return true
+}
+
+func filterPopoverStructureKey(st *State) string {
+	db := st.Store.SchemaSnapshot()
+	if db == nil {
+		return ""
+	}
+	view := st.activeViewFrom(db)
+	if view == nil {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(view.ID)
+	b.WriteByte('\x00')
+	for _, p := range db.Properties {
+		b.WriteString(p.ID)
+		b.WriteByte('\x1f')
+		b.WriteString(p.Name)
+		b.WriteByte('\x1f')
+		b.WriteString(string(p.Type))
+		for _, opt := range p.Options {
+			b.WriteByte('\x1e')
+			b.WriteString(opt.Name)
+		}
+		b.WriteByte('\x00')
+	}
+	fg := view.Filter
+	if fg == nil {
+		b.WriteString("nil")
+		return b.String()
+	}
+	if fg.Conjunction == "or" {
+		b.WriteString("or")
+	} else {
+		b.WriteString("and")
+	}
+	fmt.Fprintf(&b, "|g=%d|", len(fg.Groups))
+	for _, r := range fg.Rules {
+		prop, propIdx := db.PropertyByID(r.PropertyID)
+		if (propIdx < 0 || prop == nil) && len(db.Properties) > 0 {
+			prop = &db.Properties[0]
+		}
+		if prop == nil {
+			continue
+		}
+		b.WriteString(r.ID)
+		b.WriteByte('\x1f')
+		b.WriteString(prop.ID)
+		b.WriteByte('\x1f')
+		b.WriteString(string(prop.Type))
+		b.WriteByte('\x1f')
+		b.WriteString(string(r.Op))
+		if !filterRuleUsesTextInput(r, *prop) {
+			b.WriteByte('\x1f')
+			b.WriteString(r.Value.PlainString())
+			for _, item := range r.Value.List {
+				b.WriteByte('\x1e')
+				b.WriteString(item)
+			}
+		}
+		b.WriteByte('\x00')
+	}
+	return b.String()
+}
+
+func parseFilterRuleDraft(propType database.PropertyType, draft string) (database.Value, bool) {
+	trimmed := strings.TrimSpace(draft)
+	switch propType {
+	case database.PropNumber:
+		if trimmed == "" {
+			return database.EmptyValue(), true
+		}
+		if n, err := strconv.ParseFloat(trimmed, 64); err == nil {
+			return database.NumberValue(n), true
+		}
+		return database.EmptyValue(), false
+	case database.PropDate, database.PropCreatedTime, database.PropEditedTime:
+		if trimmed == "" {
+			return database.EmptyValue(), true
+		}
+		if _, _, ok := database.ParseDateString(trimmed, time.UTC); ok {
+			return database.DateRangeValue(trimmed, "", false), true
+		}
+		return database.EmptyValue(), false
+	default:
+		return database.TextValue(draft), true
+	}
+}
+
 func filterPopover(
 	anchor ui.Element,
 	st *State,
-	view database.ViewConfig,
-	db *database.Database,
+	trackRev func(),
 	opts Options,
 	pal Palette,
 ) {
 	styledPopover("pop-filter", anchor, st.FilterOpen, pal, func() {
-		fg := view.Filter.Clone()
-		if fg == nil {
-			fg = &database.FilterGroup{Conjunction: "and"}
+		ui.OnCleanup(func() {
+			clear(st.FilterDrafts)
+		})
+		mutateFilter := func(fn func(view *database.ViewConfig, fg *database.FilterGroup) bool) {
+			cur := st.ActiveView()
+			if cur == nil {
+				return
+			}
+			fg := cur.Filter.Clone()
+			if fg == nil {
+				fg = &database.FilterGroup{Conjunction: "and"}
+			}
+			if !fn(cur, fg) {
+				return
+			}
+			if len(fg.Rules) == 0 && len(fg.Groups) == 0 {
+				cur.Filter = nil
+			} else {
+				cur.Filter = fg
+			}
+			saveViewAndNotify(st, *cur, opts)
 		}
 
-		ui.Column().Key("filter-box").Style(s.Width(470), s.Gap(8), s.Padding(6)).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-				ui.Text(i18n.T("筛选条件")).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(pal.Text))
-				ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
-					andBtn := ui.Button(i18n.T("满足全部 (AND)")).Key("fg-and").Style(s.Height(24), s.Padding(0, 8))
-					orBtn := ui.Button(i18n.T("满足任一 (OR)")).Key("fg-or").Style(s.Height(24), s.Padding(0, 8))
-					if fg.Conjunction != "or" {
-						andBtn.Style(s.Background(pal.AccentSoft)).Style(s.TextColor(pal.Accent))
-					} else {
-						orBtn.Style(s.Background(pal.AccentSoft)).Style(s.TextColor(pal.Accent))
-					}
-					andBtn.OnClick(func() {
-						if fg.Conjunction != "and" {
-							fg.Conjunction = "and"
-							view.Filter = fg
-							saveViewAndNotify(st, view, opts)
-						}
-					})
-					orBtn.OnClick(func() {
+		ui.DynamicOn(func() string {
+			trackRev()
+			return filterPopoverStructureKey(st)
+		}, func(string) {
+			db := st.Store.SchemaSnapshot()
+			if db == nil {
+				return
+			}
+			view := st.activeViewFrom(db)
+			if view == nil {
+				return
+			}
+			fg := view.Filter.Clone()
+			if fg == nil {
+				fg = &database.FilterGroup{Conjunction: "and"}
+			}
+
+			ui.Column().Key("filter-box").Style(s.Width(470), s.Gap(8), s.Padding(6)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+					ui.Text(i18n.T("筛选条件")).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(pal.Text))
+					ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+						andBtn := ui.Button(i18n.T("满足全部 (AND)")).Key("fg-and").Style(s.Height(24), s.Padding(0, 8))
+						orBtn := ui.Button(i18n.T("满足任一 (OR)")).Key("fg-or").Style(s.Height(24), s.Padding(0, 8))
 						if fg.Conjunction != "or" {
-							fg.Conjunction = "or"
-							view.Filter = fg
-							saveViewAndNotify(st, view, opts)
-						}
-					})
-				})
-			})
-
-			if len(fg.Rules) == 0 {
-				ui.Text(i18n.T("暂无筛选条件，点击下方按钮添加。")).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.Padding(4, 2))
-			}
-
-			for i := range fg.Rules {
-				idx := i
-				rule := &fg.Rules[idx]
-				prop, propIdx := db.PropertyByID(rule.PropertyID)
-				if (propIdx < 0 || prop == nil) && len(db.Properties) > 0 {
-					prop = &db.Properties[0]
-					rule.PropertyID = prop.ID
-				}
-				if prop == nil {
-					continue
-				}
-
-				ui.Row().Key("frule:"+rule.ID).Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-					// Property selector.
-					propBtn := ui.ButtonBase().Key("fprop").Style(s.Height(28), s.Padding(0, 8), s.Radius(6), s.Background(pal.Surface), s.Cursor(s.CursorPointer), s.Width(118), s.Align(s.Center)).
-						Role(ui.RoleMenuButton).Label(i18n.T("选择属性"))
-					propBtn.Children(func() {
-						ui.Icon(PropertyIcon(prop.Type)).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-						ui.Box().Style(s.Width(4))
-						ui.Text(prop.Name).Style(s.FontSize(12), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-					})
-					propBtn.PopoverMenuButton(func(m *ui.Menu) {
-						for _, candidate := range db.Properties {
-							cand := candidate
-							m.Item(cand.Name).Checked(cand.ID == prop.ID).OnClick(func() {
-								rule.PropertyID = cand.ID
-								rule.Op = defaultFilterOpFor(cand.Type)
-								rule.Value = database.EmptyValue()
-								delete(st.FilterDrafts, rule.ID)
-								view.Filter = fg
-								saveViewAndNotify(st, view, opts)
-							})
-						}
-					}, dbGlassMenuBtnOptions())
-
-					// Operator selector.
-					ops := filterOpsForType(prop.Type)
-					opBtn := ui.ButtonBase().Key("fop").Style(s.Height(28), s.Padding(0, 8), s.Radius(6), s.Background(pal.Surface), s.Cursor(s.CursorPointer), s.Width(118), s.Align(s.Center)).
-						Role(ui.RoleMenuButton).Label(i18n.T("选择条件"))
-					opBtn.Children(func() {
-						ui.Text(filterOpLabel(rule.Op)).Style(s.FontSize(12), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-						ui.Icon(iconChevronDown).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-					})
-					opBtn.PopoverMenuButton(func(m *ui.Menu) {
-						for _, op := range ops {
-							opChoice := op
-							m.Item(filterOpLabel(opChoice)).Checked(rule.Op == opChoice).OnClick(func() {
-								rule.Op = opChoice
-								if opChoice == database.OpDateWithin && rule.Value.Text == "" {
-									rule.Value = database.TextValue("today")
-								}
-								if (opChoice == database.OpStatusGroupIs || opChoice == database.OpStatusGroupNot) && rule.Value.Text == "" {
-									rule.Value = database.TextValue(string(database.StatusTodo))
-								}
-								view.Filter = fg
-								saveViewAndNotify(st, view, opts)
-							})
-						}
-					}, dbGlassMenuBtnOptions())
-
-					// Value input / picker.
-					filterRuleValueEditor(st, rule, *prop, func() {
-						view.Filter = fg
-						saveViewAndNotify(st, view, opts)
-					}, pal)
-
-					del := ui.Box().Key("fdel").Style(s.Width(24), s.Height(24)).Style(s.Radius(5), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
-						Role(ui.RoleButton).Label(i18n.T("删除条件"))
-					del.Style(s.Hover(s.Background(pal.RowHover)))
-					del.Children(func() {
-						ui.Icon(iconX).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-					})
-					del.OnClick(func() {
-						fg.Rules = slices.Delete(fg.Rules, idx, idx+1)
-						delete(st.FilterDrafts, rule.ID)
-						if len(fg.Rules) == 0 && len(fg.Groups) == 0 {
-							view.Filter = nil
+							andBtn.Style(s.Background(pal.AccentSoft)).Style(s.TextColor(pal.Accent))
 						} else {
-							view.Filter = fg
+							orBtn.Style(s.Background(pal.AccentSoft)).Style(s.TextColor(pal.Accent))
 						}
-						saveViewAndNotify(st, view, opts)
+						andBtn.OnClick(func() {
+							mutateFilter(func(_ *database.ViewConfig, cur *database.FilterGroup) bool {
+								if cur.Conjunction == "and" {
+									return false
+								}
+								cur.Conjunction = "and"
+								return true
+							})
+						})
+						orBtn.OnClick(func() {
+							mutateFilter(func(_ *database.ViewConfig, cur *database.FilterGroup) bool {
+								if cur.Conjunction == "or" {
+									return false
+								}
+								cur.Conjunction = "or"
+								return true
+							})
+						})
 					})
 				})
-			}
 
-			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Button("+ "+i18n.T("添加筛选条件")).Key("f-add").Style(s.Height(28), s.Padding(0, 10)).OnClick(func() {
-					if len(db.Properties) > 0 {
-						p0 := db.Properties[0]
-						fg.Rules = append(fg.Rules, database.FilterRule{
-							ID:         "fr_" + database.NewID()[:6],
-							PropertyID: p0.ID,
-							Op:         defaultFilterOpFor(p0.Type),
+				if len(fg.Rules) == 0 {
+					ui.Text(i18n.T("暂无筛选条件，点击下方按钮添加。")).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.Padding(4, 2))
+				}
+
+				for i := range fg.Rules {
+					rule := fg.Rules[i]
+					ruleID := rule.ID
+					prop, propIdx := db.PropertyByID(rule.PropertyID)
+					if (propIdx < 0 || prop == nil) && len(db.Properties) > 0 {
+						prop = &db.Properties[0]
+						rule.PropertyID = prop.ID
+					}
+					if prop == nil {
+						continue
+					}
+
+					ui.Row().Key("frule:"+ruleID).Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+						// Property selector.
+						propBtn := ui.ButtonBase().Key("fprop").Style(s.Height(28), s.Padding(0, 8), s.Radius(6), s.Background(pal.Surface), s.Cursor(s.CursorPointer), s.Width(118), s.Align(s.Center)).
+							Role(ui.RoleMenuButton).Label(i18n.T("选择属性"))
+						propBtn.Children(func() {
+							ui.Icon(PropertyIcon(prop.Type)).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+							ui.Box().Style(s.Width(4))
+							ui.Text(prop.Name).Style(s.FontSize(12), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 						})
-						view.Filter = fg
-						saveViewAndNotify(st, view, opts)
+						propBtn.PopoverMenuButton(func(m *ui.Menu) {
+							for _, candidate := range db.Properties {
+								cand := candidate
+								m.Item(cand.Name).Checked(cand.ID == prop.ID).OnClick(func() {
+									delete(st.FilterDrafts, ruleID)
+									mutateFilter(func(_ *database.ViewConfig, cur *database.FilterGroup) bool {
+										for j := range cur.Rules {
+											if cur.Rules[j].ID == ruleID {
+												cur.Rules[j].PropertyID = cand.ID
+												cur.Rules[j].Op = defaultFilterOpFor(cand.Type)
+												cur.Rules[j].Value = database.EmptyValue()
+												return true
+											}
+										}
+										return false
+									})
+								})
+							}
+						}, dbGlassMenuBtnOptions())
+
+						// Operator selector.
+						ops := filterOpsForType(prop.Type)
+						opBtn := ui.ButtonBase().Key("fop").Style(s.Height(28), s.Padding(0, 8), s.Radius(6), s.Background(pal.Surface), s.Cursor(s.CursorPointer), s.Width(118), s.Align(s.Center)).
+							Role(ui.RoleMenuButton).Label(i18n.T("选择条件"))
+						opBtn.Children(func() {
+							ui.Text(filterOpLabel(rule.Op)).Style(s.FontSize(12), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+							ui.Icon(iconChevronDown).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+						})
+						opBtn.PopoverMenuButton(func(m *ui.Menu) {
+							for _, op := range ops {
+								opChoice := op
+								m.Item(filterOpLabel(opChoice)).Checked(rule.Op == opChoice).OnClick(func() {
+									mutateFilter(func(_ *database.ViewConfig, cur *database.FilterGroup) bool {
+										for j := range cur.Rules {
+											if cur.Rules[j].ID == ruleID {
+												cur.Rules[j].Op = opChoice
+												if opChoice == database.OpDateWithin && cur.Rules[j].Value.Text == "" {
+													cur.Rules[j].Value = database.TextValue("today")
+												}
+												if (opChoice == database.OpStatusGroupIs || opChoice == database.OpStatusGroupNot) && cur.Rules[j].Value.Text == "" {
+													cur.Rules[j].Value = database.TextValue(string(database.StatusTodo))
+												}
+												return true
+											}
+										}
+										return false
+									})
+								})
+							}
+						}, dbGlassMenuBtnOptions())
+
+						// Value input / picker.
+						filterRuleValueEditor(st, trackRev, rule, *prop, func(nextVal database.Value) {
+							mutateFilter(func(_ *database.ViewConfig, cur *database.FilterGroup) bool {
+								for j := range cur.Rules {
+									if cur.Rules[j].ID == ruleID {
+										if cur.Rules[j].Value.Equal(nextVal) {
+											return false
+										}
+										cur.Rules[j].Value = nextVal.Clone()
+										return true
+									}
+								}
+								return false
+							})
+						}, pal)
+
+						del := ui.Box().Key("fdel").Style(s.Width(24), s.Height(24)).Style(s.Radius(5), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
+							Role(ui.RoleButton).Label(i18n.T("删除条件"))
+						del.Style(s.Hover(s.Background(pal.RowHover)))
+						del.Children(func() {
+							ui.Icon(iconX).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+						})
+						del.OnClick(func() {
+							delete(st.FilterDrafts, ruleID)
+							mutateFilter(func(_ *database.ViewConfig, cur *database.FilterGroup) bool {
+								for j := range cur.Rules {
+									if cur.Rules[j].ID == ruleID {
+										cur.Rules = slices.Delete(cur.Rules, j, j+1)
+										return true
+									}
+								}
+								return false
+							})
+						})
+					})
+				}
+
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Button("+ "+i18n.T("添加筛选条件")).Key("f-add").Style(s.Height(28), s.Padding(0, 10)).OnClick(func() {
+						curDB := st.Store.SchemaSnapshot()
+						if curDB == nil || len(curDB.Properties) == 0 {
+							return
+						}
+						p0 := curDB.Properties[0]
+						mutateFilter(func(_ *database.ViewConfig, cur *database.FilterGroup) bool {
+							cur.Rules = append(cur.Rules, database.FilterRule{
+								ID:         "fr_" + database.NewID()[:6],
+								PropertyID: p0.ID,
+								Op:         defaultFilterOpFor(p0.Type),
+							})
+							return true
+						})
+					})
+					ui.Spacer()
+					if len(fg.Rules) > 0 || len(fg.Groups) > 0 {
+						ui.Button(i18n.T("清空筛选")).Key("f-clear").Style(s.Height(28), s.Padding(0, 10)).OnClick(func() {
+							clear(st.FilterDrafts)
+							mutateFilter(func(_ *database.ViewConfig, cur *database.FilterGroup) bool {
+								cur.Rules = nil
+								cur.Groups = nil
+								return true
+							})
+						})
 					}
 				})
-				ui.Spacer()
-				if len(fg.Rules) > 0 || len(fg.Groups) > 0 {
-					ui.Button(i18n.T("清空筛选")).Key("f-clear").Style(s.Height(28), s.Padding(0, 10)).OnClick(func() {
-						clear(st.FilterDrafts)
-						view.Filter = nil
-						saveViewAndNotify(st, view, opts)
-					})
-				}
 			})
 		})
 	})
@@ -186,9 +354,10 @@ func filterPopover(
 
 func filterRuleValueEditor(
 	st *State,
-	rule *database.FilterRule,
+	trackRev func(),
+	rule database.FilterRule,
 	prop database.Property,
-	commit func(),
+	commit func(database.Value),
 	pal Palette,
 ) {
 	switch rule.Op {
@@ -229,8 +398,7 @@ func filterRuleValueEditor(
 			for _, ch := range choices {
 				choice := ch
 				m.Item(choice.label).Checked(rule.Value.Text == choice.tok).OnClick(func() {
-					rule.Value = database.TextValue(choice.tok)
-					commit()
+					commit(database.TextValue(choice.tok))
 				})
 			}
 		}, dbGlassMenuBtnOptions())
@@ -261,8 +429,7 @@ func filterRuleValueEditor(
 			for _, g := range groups {
 				grp := g
 				m.Item(grp.label).Checked(rule.Value.Text == string(grp.tok)).OnClick(func() {
-					rule.Value = database.TextValue(string(grp.tok))
-					commit()
+					commit(database.TextValue(string(grp.tok)))
 				})
 			}
 		}, dbGlassMenuBtnOptions())
@@ -287,49 +454,59 @@ func filterRuleValueEditor(
 				m.Item(name).Checked(selected).OnClick(func() {
 					if prop.Type == database.PropMultiSelect {
 						next := toggleStringInSlice(slices.Clone(rule.Value.List), name)
-						rule.Value = database.ListValue(next...)
+						commit(database.ListValue(next...))
 					} else {
-						rule.Value = database.TextValue(name)
+						commit(database.TextValue(name))
 					}
-					commit()
 				})
 			}
 		}, dbGlassMenuBtnOptions())
 		return
 	}
 
-	draft, ok := st.FilterDrafts[rule.ID]
+	ruleID := rule.ID
+	propType := prop.Type
+	initial, ok := st.FilterDrafts[ruleID]
 	if !ok {
-		draft = rule.Value.PlainString()
-		st.FilterDrafts[rule.ID] = draft
+		initial = rule.Value.PlainString()
+		st.FilterDrafts[ruleID] = initial
 	}
-	in := uimenu.TextInput(&draft)
-	in.
+	draftSig := ui.NewSignal(initial)
+	lastApplied := rule.Value.PlainString()
+	in := uimenu.BoundTextInput(draftSig)
+	in.Key("fval:"+ruleID).
 		Placeholder(i18n.T("输入值…")).Label(i18n.T("筛选值")).
 		Style(s.Grow(1), s.MinWidth(0), s.Height(28), s.Padding(2, 8), s.Radius(6), s.Background(pal.Surface), s.TextColor(pal.Text))
+
+	// Reflect external updates (such as Undo/Redo) into the bound input while
+	// leaving in-progress user drafts intact.
+	ui.Effect(func() {
+		trackRev()
+		curView := st.ActiveView()
+		if curView == nil || curView.Filter == nil {
+			return
+		}
+		for i := range curView.Filter.Rules {
+			if curView.Filter.Rules[i].ID == ruleID {
+				storeVal := curView.Filter.Rules[i].Value.PlainString()
+				if storeVal != lastApplied {
+					lastApplied = storeVal
+					st.FilterDrafts[ruleID] = storeVal
+					if draftSig.Peek() != storeVal {
+						draftSig.Set(storeVal)
+					}
+				}
+				return
+			}
+		}
+	})
+
 	saveDraft := func() {
-		st.FilterDrafts[rule.ID] = draft
-		trimmed := strings.TrimSpace(draft)
-		switch prop.Type {
-		case database.PropNumber:
-			if trimmed == "" {
-				rule.Value = database.EmptyValue()
-				commit()
-			} else if n, err := strconv.ParseFloat(trimmed, 64); err == nil {
-				rule.Value = database.NumberValue(n)
-				commit()
-			}
-		case database.PropDate, database.PropCreatedTime, database.PropEditedTime:
-			if trimmed == "" {
-				rule.Value = database.EmptyValue()
-				commit()
-			} else if _, _, ok := database.ParseDateString(trimmed, time.UTC); ok {
-				rule.Value = database.DateRangeValue(trimmed, "", false)
-				commit()
-			}
-		default:
-			rule.Value = database.TextValue(draft)
-			commit()
+		draft := draftSig.Peek()
+		st.FilterDrafts[ruleID] = draft
+		if nextVal, shouldCommit := parseFilterRuleDraft(propType, draft); shouldCommit {
+			lastApplied = nextVal.PlainString()
+			commit(nextVal)
 		}
 	}
 	in.OnChange(saveDraft)

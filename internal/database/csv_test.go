@@ -242,3 +242,154 @@ func TestNotionZIPImportAndZipSlipProtection(t *testing.T) {
 		t.Fatalf("expected symlink zip entry to be rejected, got err=%v", err)
 	}
 }
+
+func TestCSVInferencePreservesCommaProseAndDetectsTagColumns(t *testing.T) {
+	t.Run("prose with commas stays text", func(t *testing.T) {
+		root := t.TempDir()
+		csvInput := strings.Join([]string{
+			"名称,备注,自由列",
+			"任务一,\"先订票,再订酒店\",\"先订票,再订酒店\"",
+			"任务二,\"带护照,身份证,充电器\",普通文字",
+			"任务三,\"妈妈说\"\"早点到\"\"\",普通文字",
+			"任务四,\"第一行\n第二行\",普通文字",
+			"任务五,没有逗号的一句话,普通文字",
+		}, "\n")
+
+		dbRel, res, err := database.ImportCSVAsNewDatabase(root, "", "备注导入", strings.NewReader(csvInput))
+		if err != nil {
+			t.Fatalf("ImportCSVAsNewDatabase: %v", err)
+		}
+		if res.CreatedRecords != 5 {
+			t.Fatalf("expected 5 records, got %+v", res)
+		}
+		store, err := database.Open(root, dbRel, nil)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		db := store.Database()
+		for _, colName := range []string{"备注", "自由列"} {
+			var found *database.Property
+			for i := range db.Properties {
+				if db.Properties[i].Name == colName {
+					found = &db.Properties[i]
+					break
+				}
+			}
+			if found == nil || found.Type != database.PropText {
+				t.Fatalf("column %q inferred as %+v, want PropText", colName, found)
+			}
+		}
+
+		var noteProp database.Property
+		for _, p := range db.Properties {
+			if p.Name == "备注" {
+				noteProp = p
+				break
+			}
+		}
+		gotByTitle := map[string]string{}
+		for _, rec := range store.Records() {
+			gotByTitle[rec.Title] = rec.ValueFor(noteProp).Text
+		}
+		wantByTitle := map[string]string{
+			"任务一": "先订票,再订酒店",
+			"任务二": "带护照,身份证,充电器",
+			"任务三": `妈妈说"早点到"`,
+			"任务四": "第一行\n第二行",
+			"任务五": "没有逗号的一句话",
+		}
+		for title, want := range wantByTitle {
+			if got := gotByTitle[title]; got != want {
+				t.Fatalf("record %q 备注 = %q, want %q", title, got, want)
+			}
+		}
+	})
+
+	t.Run("exported CSV round-trip keeps notes text and tags multi-select", func(t *testing.T) {
+		root := t.TempDir()
+		csvInput := strings.Join([]string{
+			"名称,状态,标签,优先级,备注",
+			"滑雪课,进行中,\"重要, 交通\",高,\"有,逗号\"",
+			"订机票,进行中,\"重要, 交通\",高,\"出发, 返程 \"\"直飞\"\"\"",
+			"酒店 B,进行中,灵感,中,\"有,逗号\"",
+			"机场接送,未开始,交通,低,普通文字",
+			"买保险,未开始,\"重要, 交通\",高,\"第一行\n第二行\"",
+			"打印行程单,未开始,灵感,中,普通文字",
+			"换外币,进行中,交通,低,\"有,逗号\"",
+		}, "\n")
+
+		dbRel, _, err := database.ImportCSVAsNewDatabase(root, "", "导出结果", strings.NewReader(csvInput))
+		if err != nil {
+			t.Fatalf("ImportCSVAsNewDatabase: %v", err)
+		}
+		store, err := database.Open(root, dbRel, nil)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		db := store.Database()
+		wantTypes := map[string]database.PropertyType{
+			"名称":  database.PropTitle,
+			"状态":  database.PropStatus,
+			"标签":  database.PropMultiSelect,
+			"优先级": database.PropSelect,
+			"备注":  database.PropText,
+		}
+		for name, want := range wantTypes {
+			var found *database.Property
+			for i := range db.Properties {
+				if db.Properties[i].Name == name {
+					found = &db.Properties[i]
+					break
+				}
+			}
+			if found == nil || found.Type != want {
+				t.Fatalf("column %q inferred as %+v, want %q", name, found, want)
+			}
+		}
+
+		var noteProp, tagProp database.Property
+		for _, p := range db.Properties {
+			if p.Name == "备注" {
+				noteProp = p
+			}
+			if p.Name == "标签" {
+				tagProp = p
+			}
+		}
+		for _, rec := range store.Records() {
+			if rec.Title == "滑雪课" {
+				if got := rec.ValueFor(noteProp).Text; got != "有,逗号" {
+					t.Fatalf("滑雪课 备注 = %q, want %q", got, "有,逗号")
+				}
+				tags := rec.ValueFor(tagProp).List
+				if len(tags) != 2 || tags[0] != "重要" || tags[1] != "交通" {
+					t.Fatalf("滑雪课 标签 = %v, want [重要 交通]", tags)
+				}
+			}
+			if rec.Title == "订机票" {
+				want := `出发, 返程 "直飞"`
+				if got := rec.ValueFor(noteProp).Text; got != want {
+					t.Fatalf("订机票 备注 = %q, want %q", got, want)
+				}
+			}
+		}
+	})
+
+	t.Run("InferPropertyType edge cases", func(t *testing.T) {
+		if p := database.InferPropertyType("Tags", []string{"Go, Rust", "Go", "Python"}, false); p.Type != database.PropMultiSelect {
+			t.Fatalf("Tags inferred as %q, want PropMultiSelect", p.Type)
+		}
+		if p := database.InferPropertyType("分类", []string{"工作, 紧急", "生活"}, false); p.Type != database.PropMultiSelect {
+			t.Fatalf("分类 with commas inferred as %q, want PropMultiSelect", p.Type)
+		}
+		if p := database.InferPropertyType("Stage", []string{"Plan", "Build", "Ship"}, false); p.Type != database.PropStatus {
+			t.Fatalf("Stage inferred as %q, want PropStatus", p.Type)
+		}
+		if p := database.InferPropertyType("说明", []string{"简单", "简单", "简单", "简单"}, false); p.Type != database.PropText {
+			t.Fatalf("说明 (text header) inferred as %q, want PropText", p.Type)
+		}
+		if p := database.InferPropertyType("句子", []string{"甲", "乙", "丙"}, false); p.Type != database.PropText {
+			t.Fatalf("all-unique 3-row column inferred as %q, want PropText", p.Type)
+		}
+	})
+}

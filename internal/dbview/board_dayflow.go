@@ -264,7 +264,7 @@ func renderBoardColumnRenameBox(
 		newName := strings.TrimSpace(st.BoardRenamingColDraft)
 		st.BoardRenamingColKey.Set("")
 		st.BoardRenamingColDraft = ""
-		if newName == "" || newName == oldName || opts.ReadOnly {
+		if oldName == "" || newName == "" || newName == oldName || opts.ReadOnly {
 			return
 		}
 		updated := groupProp.Clone()

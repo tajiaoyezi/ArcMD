@@ -665,13 +665,22 @@ func (e *Editor) exportVectorMarker(
 			pdf.TextStyle{Family: pdf.FontMono}, pdfRGBA(pg.Marker))
 		return
 	}
-	if kind != "bullet" && kind != "numbered" && kind != "task" {
+	if kind != "bullet" && kind != "numbered" && kind != "task" && kind != "toggle" {
 		return
 	}
 	caret := r.layout.Caret(0)
 	cy := r.y + caret.Y + max(caret.H, 26)/2
 	col := pdfRGBA(pg.Marker)
 	switch kind {
+	case "toggle":
+		cx := r.x - 13
+		segs := []pdf.PathSegment{
+			{Op: 0, X0: px(cx - 3.7), Y0: py(cy - 2.0)},
+			{Op: 1, X0: px(cx + 3.7), Y0: py(cy - 2.0)},
+			{Op: 1, X0: px(cx), Y0: py(cy + 2.8)},
+			{Op: 4},
+		}
+		vp.DrawPath(segs, pdfRGBA(pg.Caption), [4]uint8{}, 0, false)
 	case "bullet":
 		switch r.leaf.Block.Indent % 3 {
 		case 0:

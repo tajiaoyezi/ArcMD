@@ -348,7 +348,7 @@ func renderExpandedBoardColumn(
 
 	col.Children(func() {
 		// DayFlow inline rename box when editing column name.
-		if st.BoardRenamingColKey.Peek() == g.Key && !opts.ReadOnly {
+		if g.Key != "" && st.BoardRenamingColKey.Peek() == g.Key && canEditBoardOption(groupProp, view.Group, g.Key) && !opts.ReadOnly {
 			renderBoardColumnRenameBox(st, db, res, groupProp, g, opts, pal)
 		} else {
 			// Column Header: pill badge + soft count + smoothly fading hover actions (+, ..., fold).

@@ -737,6 +737,18 @@ func TestDeletedRecordOfATwoWayRelation(t *testing.T) {
 		settle(tt)
 		want(t, a, "restored", "Tasks/a 2")
 	})
+	t.Run("files, taken back at once", func(t *testing.T) {
+		a, tt := twoWaySpace(t, nil, nil)
+		a.trashFile = os.Remove
+		openAt(t, a, tt, "Tasks.db.md")
+		remove(t, a, tt, "Tasks/a.md")
+		want(t, a, "deleted", "")
+		undoMove(t, tt)
+		want(t, a, "restored", "Tasks/a")
+		if got := linksIn(t, a, "Tasks.db.md", "p_rel"); got["a"] != "Goals/g" {
+			t.Errorf("the tasks have the goals %q", got)
+		}
+	})
 	t.Run("could not be deleted", func(t *testing.T) {
 		a, tt := twoWaySpace(t, nil, nil)
 		a.trashFile = func(string) error { return errors.New("no trash") }

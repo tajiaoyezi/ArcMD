@@ -2613,6 +2613,9 @@ func (e *Editor) layout(o Options) {
 	e.hasDBEmbeds = false
 	e.hasMediaEmbeds = false
 	hidden, foldable := inputs.hidden, inputs.foldable
+	if e.printing {
+		hidden = nil
+	}
 	wantLazyY := e.shouldVirtualize()
 	if cap(e.rows) == 0 && wantLazyY && len(hidden) == 0 {
 		// Lazy shaping still records geometry for offscreen leaves. Allocate
@@ -2808,7 +2811,7 @@ func (e *Editor) layout(o Options) {
 			e.foldButtons = append(e.foldButtons, foldButton{
 				id:           b.ID,
 				rect:         ui.Rect{X: fx, Y: fy, W: w, H: tri},
-				folded:       canFold && e.IsFolded(b),
+				folded:       canFold && !e.printing && e.IsFolded(b),
 				always:       b.Kind == "toggle",
 				headingLevel: headingLevel,
 				foldable:     canFold,
@@ -4185,7 +4188,7 @@ func (e *Editor) hoveredHandleButton(x, y float32) bool {
 // for the three trailing dots aligned along the bottom baseline of a folded
 // heading's last visual line.
 func (e *Editor) foldedHeadingEllipsisRect(r row) (ui.Rect, bool) {
-	if r.layout == nil || r.leaf.Block == nil || r.leaf.Block.Kind != "heading" || !e.IsFolded(r.leaf.Block) {
+	if e.printing || r.layout == nil || r.leaf.Block == nil || r.leaf.Block.Kind != "heading" || !e.IsFolded(r.leaf.Block) {
 		return ui.Rect{}, false
 	}
 	lines := r.layout.Lines()

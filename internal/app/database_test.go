@@ -3598,3 +3598,65 @@ func TestViewOnAPageThatCannotBeWritten(t *testing.T) {
 	}
 	settle(tt)
 }
+
+func TestDatabaseTrashRecordOffersRestoreToastAndBlocksStoreUndo(t *testing.T) {
+	a, tt := newTestApp(t)
+	a.trashFile = os.RemoveAll
+	sp := a.state.ActiveSpace()
+	seedAppDatabase(t, a, "Tasks")
+	writeSpaceFiles(t, sp, map[string]string{
+		"Tasks/alpha.md": "---\nstatus: 进行中\n---\n\n# Alpha\n",
+		"Tasks/beta.md":  "---\nstatus: 未开始\n---\n\n# Beta\n",
+	})
+	a.refreshTree()
+	a.open("Tasks.db.md")
+	tt.Frame()
+
+	table := a.doc
+	st := table.dbView.Store
+
+	// Edit alpha's status first, then delete beta into Trash.
+	if affected, err := st.SetCell("Tasks/alpha.md", "prop_status", database.TextValue("已完成")); err != nil {
+		t.Fatal(err)
+	} else {
+		a.syncDatabaseEditsToDocs(sp, table, st, affected)
+	}
+	bp, err := st.DeleteRecord("Tasks/beta.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.databaseOptionsFor(table).OnTrashRecords([]string{bp})
+	tt.Frame()
+
+	// Undo must stop at the DeleteRecord barrier instead of reverting alpha's status.
+	if paths, ok := st.Undo(); ok || len(paths) > 0 {
+		t.Fatalf("Undo unexpectedly reverted earlier edit after trash: ok=%v paths=%v", ok, paths)
+	}
+	if got := st.Record("Tasks/alpha.md").Props["prop_status"].Text; got != "已完成" {
+		t.Fatalf("alpha status unexpectedly reverted: %q", got)
+	}
+	if msg := st.UndoBlockedMessage(); !strings.Contains(msg, "最近删除") {
+		t.Fatalf("unexpected undo blocked message: %q", msg)
+	}
+
+	// Trashing the record should display an undo toast that restores the file right back into the database.
+	if !tt.HasText("已移到废纸篓") {
+		t.Fatalf("expected trash undo toast visible, texts=%v", tt.Texts())
+	}
+	undoRect, ok := tt.Find("撤销")
+	if !ok {
+		t.Fatalf("expected visible 撤销 action text in trash toast, texts=%v", tt.Texts())
+	}
+	tt.ClickAt(ui.Point{X: undoRect.X + undoRect.W/2, Y: undoRect.Y + undoRect.H/2})
+	tt.Frame()
+
+	if a.doc != table {
+		t.Fatalf("restoring a trashed database record navigated away from database to %v", a.doc)
+	}
+	if st.Record("Tasks/beta.md") == nil {
+		t.Fatal("expected Tasks/beta.md restored back into database store")
+	}
+	if !tt.HasText("Beta") {
+		t.Fatalf("expected restored record 'Beta' visible in database view, texts=%v", tt.Texts())
+	}
+}

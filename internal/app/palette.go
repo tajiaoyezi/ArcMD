@@ -806,6 +806,8 @@ func (a *App) appendCommands(out []action) []action {
 				cmd(i18n.T("撤销"), "⌘Z", func() {
 					if paths, ok := dbDoc.dbView.Store.Undo(); ok {
 						a.syncDatabaseEditsToDocs(sp, dbDoc, dbDoc.dbView.Store, paths)
+					} else if msg := dbDoc.dbView.Store.UndoBlockedMessage(); msg != "" {
+						a.notify("%s", msg)
 					}
 				})
 				cmd(i18n.T("重做"), "⇧⌘Z", func() {

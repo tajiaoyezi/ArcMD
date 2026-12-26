@@ -2,11 +2,20 @@ package database
 
 const maxHistoryEntries = 100
 
+// UndoBlockKind identifies why the step at the top of History cannot be undone.
+type UndoBlockKind string
+
+const (
+	UndoBlockedCreateRecord UndoBlockKind = "create_record"
+	UndoBlockedDeleteRecord UndoBlockKind = "delete_record"
+)
+
 type historyStep struct {
-	label string
-	undo  func(s *Store) []string
-	redo  func(s *Store) []string
-	moved int // the moves in History before the step
+	label   string
+	blocked UndoBlockKind
+	undo    func(s *Store) []string
+	redo    func(s *Store) []string
+	moved   int // the moves in History before the step
 }
 
 // History maintains a bounded undo/redo stack for database cell edits,
@@ -30,6 +39,15 @@ func (h *History) CanUndo() bool {
 	return h != nil && h.pos > 0
 }
 
+// UndoBlocked reports why the next undo step cannot be undone, or "" when undo
+// is not stopped at a barrier.
+func (h *History) UndoBlocked() UndoBlockKind {
+	if h == nil || h.pos <= 0 {
+		return ""
+	}
+	return h.entries[h.pos-1].blocked
+}
+
 // CanRedo reports whether there is a step to redo.
 func (h *History) CanRedo() bool {
 	return h != nil && h.pos < len(h.entries)
@@ -47,6 +65,10 @@ func (h *History) push(step historyStep) {
 	if h.pos < len(h.entries) {
 		h.entries = h.entries[:h.pos]
 	}
+	if step.blocked != "" && len(h.entries) > 0 && h.entries[len(h.entries)-1].blocked == step.blocked {
+		h.seq++
+		return
+	}
 	step.moved = len(h.moved)
 	h.entries = append(h.entries, step)
 	if len(h.entries) > maxHistoryEntries {
@@ -60,6 +82,9 @@ func (h *History) push(step historyStep) {
 
 func (h *History) undo(s *Store) ([]string, bool) {
 	if !h.CanUndo() {
+		return nil, false
+	}
+	if h.entries[h.pos-1].blocked != "" {
 		return nil, false
 	}
 	h.pos--
