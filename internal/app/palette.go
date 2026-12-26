@@ -1304,7 +1304,7 @@ func (a *App) paletteView() {
 									return
 								}
 								if act.hint != "" {
-									ui.Text(act.hint).Style(style.FontSize(12), style.TextColor(t.TextMuted), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+									ui.Text(act.hint).Style(style.FontSize(12), style.TextColor(t.TextMuted), style.SingleLine(true), style.Shrink(1), style.MinWidth(0), style.MaxWidth(style.Percent(60)))
 								}
 								return
 							}
@@ -1314,7 +1314,7 @@ func (a *App) paletteView() {
 								ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
 									ui.Text(act.title).Style(style.Grow(1), style.SingleLine(true), style.MinWidth(0))
 									if act.hint != "" {
-										ui.Text(act.hint).Style(style.FontSize(12), style.TextColor(t.TextMuted), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+										ui.Text(act.hint).Style(style.FontSize(12), style.TextColor(t.TextMuted), style.SingleLine(true), style.Shrink(1), style.MinWidth(0), style.MaxWidth(style.Percent(60)))
 									}
 								})
 								s, m := act.snippet, act.match
