@@ -1,9 +1,6 @@
 package editor
 
-import (
-	"github.com/Ciao1019/ArcMD/internal/document"
-	"github.com/egoist/mygo/ui"
-)
+import "github.com/egoist/mygo/ui"
 
 // RelocateImages keeps compositions and undo history attached to the same
 // pictures after the host moves a document. No user edit is introduced.
@@ -79,8 +76,7 @@ func (e *Editor) RenameInProse(rename func(string) string) bool {
 	if !e.Engine.MapProse(rename) {
 		return false
 	}
-	e.Doc.ImportSource = changeSource(e.Doc.ImportSource, func(doc *document.Document) { doc.MapProse(rename) },
-		func(text string) string { return changeProse(text, rename) })
+	e.Doc.ImportSource = renameInSource(e.Doc.ImportSource, rename)
 	return true
 }
 
