@@ -730,7 +730,7 @@ func addPropertyPopover(
 			if !database.ValidPropertyType(pt) || pt == database.PropTitle {
 				pt = database.PropText
 			}
-			key := uniquePropKey(db, name)
+			key := database.UniquePropertyKey(db, name)
 			p := database.Property{
 				ID:   "prop_" + database.NewID()[:8],
 				Key:  key,
@@ -2073,42 +2073,6 @@ func creatablePropertyTypes() []database.PropertyType {
 		database.PropRollup,
 		database.PropFormula,
 	}
-}
-
-func uniquePropKey(db *database.Database, name string) string {
-	base := strings.ToLower(strings.TrimSpace(name))
-	base = strings.Map(func(r rune) rune {
-		switch {
-		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_':
-			return r
-		case r == ' ' || r == '-':
-			return '_'
-		default:
-			return -1
-		}
-	}, base)
-	base = strings.Trim(base, "_")
-	if base == "" {
-		base = "field"
-	}
-	taken := func(k string) bool {
-		for _, p := range db.Properties {
-			if p.Key == k {
-				return true
-			}
-		}
-		return false
-	}
-	if !taken(base) {
-		return base
-	}
-	for i := 2; i < 1000; i++ {
-		cand := fmt.Sprintf("%s_%d", base, i)
-		if !taken(cand) {
-			return cand
-		}
-	}
-	return "field_" + database.NewID()[:6]
 }
 
 func defaultFilterOpFor(pt database.PropertyType) database.FilterOp {

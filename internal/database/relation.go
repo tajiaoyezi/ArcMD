@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Ciao1019/ArcMD/internal/vault"
 )
@@ -381,7 +382,7 @@ func (s *Store) SetupTwoWayRelation(propID, targetDBRel, backPropName string) (s
 		if existingID == "" {
 			backProp := Property{
 				ID:   "prop_" + NewID()[:8],
-				Key:  uniqueSchemaPropKey(s.db, backName),
+				Key:  UniquePropertyKey(s.db, backName),
 				Name: backName,
 				Type: PropRelation,
 				Relation: &RelationConfig{
@@ -440,7 +441,7 @@ func (s *Store) SetupTwoWayRelation(propID, targetDBRel, backPropName string) (s
 		if syncedID == "" {
 			backProp := Property{
 				ID:   "prop_" + NewID()[:8],
-				Key:  uniqueSchemaPropKey(targetDB, backName),
+				Key:  UniquePropertyKey(targetDB, backName),
 				Name: backName,
 				Type: PropRelation,
 				Relation: &RelationConfig{
@@ -492,18 +493,21 @@ func (s *Store) SetupTwoWayRelation(propID, targetDBRel, backPropName string) (s
 	return syncedID, nil
 }
 
-func uniqueSchemaPropKey(db *Database, base string) string {
-	var b strings.Builder
-	for _, r := range strings.ToLower(strings.TrimSpace(base)) {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' {
-			b.WriteRune(r)
-		} else if r == ' ' || r == '-' {
-			b.WriteByte('_')
+// UniquePropertyKey is the key for a new column with this name, which no column
+// of db has. It keeps the letters of every language: two devices that each add
+// a column could not merge them if both got the same key.
+func UniquePropertyKey(db *Database, name string) string {
+	cand := strings.Trim(strings.Map(func(r rune) rune {
+		switch {
+		case r == '_' || unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsNumber(r):
+			return r
+		case r == ' ' || r == '-':
+			return '_'
 		}
-	}
-	cand := strings.Trim(b.String(), "_")
+		return -1
+	}, strings.ToLower(strings.TrimSpace(name))), "_")
 	if cand == "" {
-		cand = "rel_" + NewID()[:6]
+		cand = "field_" + NewID()[:6]
 	}
 	used := map[string]bool{}
 	if db != nil {

@@ -1030,13 +1030,9 @@ func (e *fEnv) resolvePropValue(nameOrID string) (fVal, error) {
 	if e.rec == nil || e.db == nil {
 		return fEmptyVal(), nil
 	}
-	var found *Property
-	for i := range e.db.Properties {
-		p := &e.db.Properties[i]
-		if p.ID == nameOrID || strings.EqualFold(p.Name, nameOrID) || strings.EqualFold(p.Key, nameOrID) {
-			found = p
-			break
-		}
+	found, _ := e.db.PropertyByID(nameOrID)
+	if found == nil {
+		found, _ = e.db.propertyNamed(nameOrID)
 	}
 	if found == nil {
 		return fEmptyVal(), nil

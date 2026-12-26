@@ -842,6 +842,24 @@ func (d *Database) PropertyByID(id string) (*Property, int) {
 	return nil, -1
 }
 
+// propertyNamed returns the property with this name, or else the one with this
+// key, and its index, or (nil, -1). A key stays when its column is renamed, so
+// another column may have that name by now.
+func (d *Database) propertyNamed(name string) (*Property, int) {
+	name = strings.TrimSpace(name)
+	for _, of := range []func(Property) string{
+		func(p Property) string { return p.Name },
+		func(p Property) string { return p.Key },
+	} {
+		for i := range d.Properties {
+			if strings.EqualFold(of(d.Properties[i]), name) {
+				return &d.Properties[i], i
+			}
+		}
+	}
+	return nil, -1
+}
+
 // TitleProperty returns the schema's unique PropTitle property, or nil.
 func (d *Database) TitleProperty() *Property {
 	if d == nil {

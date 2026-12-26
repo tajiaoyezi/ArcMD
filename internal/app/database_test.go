@@ -2922,6 +2922,50 @@ func TestLinkBackTakesTurns(t *testing.T) {
 	}
 }
 
+// Columns that two devices add to one database merge, whatever the language of
+// their names is.
+func TestColumnsAddedOnTwoDevices(t *testing.T) {
+	for _, names := range [][2]string{{"Owner", "Due"}, {"负责人", "截止日期"}, {"Q4 负责人", "Q4 截止日期"}} {
+		t.Run(names[0], func(t *testing.T) {
+			base := encodedDatabase(t, "", database.NewDefault("Tasks", database.SourceConfig{Type: database.SourceFolder}))
+			var sides [2]string
+			for i, name := range names {
+				a, tt := newTestApp(t)
+				tt.Resize(1600, 900)
+				sp := a.state.ActiveSpace()
+				writeSpaceFiles(t, sp, map[string]string{"Tasks.db.md": base})
+				a.refreshTree()
+				a.open("Tasks.db.md")
+				settle(tt)
+				if err := tt.Click("新建属性"); err != nil {
+					t.Fatal(err)
+				}
+				settle(tt)
+				tt.Type(name)
+				if err := tt.Click("创建"); err != nil {
+					t.Fatal(err)
+				}
+				settle(tt)
+				if !a.flush() {
+					t.Fatalf("not saved: %v", a.notices)
+				}
+				sides[i] = spaceFiles(t, sp)["Tasks.db.md"]
+			}
+			_, local, remote, ok := database.MergeTexts(base, sides[0], sides[1])
+			if !ok {
+				t.Fatal("one side has to be taken whole")
+			}
+			for _, side := range []string{local, remote} {
+				for _, name := range names {
+					if !strings.Contains(side, `"name": "`+name+`"`) {
+						t.Errorf("%s is missing", name)
+					}
+				}
+			}
+		})
+	}
+}
+
 // Undoing and redoing a change of a two-way relation changes both databases,
 // from either of them, also when what is linked has another name by then.
 func TestUndoOfATwoWayRelation(t *testing.T) {

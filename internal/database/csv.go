@@ -786,7 +786,7 @@ func buildInferredDatabaseFromCSV(title string, headers []string, rows [][]strin
 			}
 		}
 		p := InferPropertyType(h, vals, i == 0)
-		baseKey := uniqueSchemaPropKey(&Database{Properties: props}, p.Name)
+		baseKey := UniquePropertyKey(&Database{Properties: props}, p.Name)
 		if p.Type == PropTitle {
 			baseKey = "title"
 		}
@@ -876,16 +876,6 @@ func alignCSVColumnsToStore(s *Store, headers []string, rows [][]string) ([]Prop
 	colMap := make([]int, len(headers))
 	added := 0
 
-	findProp := func(name string) int {
-		low := strings.ToLower(strings.TrimSpace(name))
-		for i, p := range s.Database().Properties {
-			if strings.ToLower(p.Name) == low || strings.ToLower(p.Key) == low {
-				return i
-			}
-		}
-		return -1
-	}
-
 	for i, h := range headers {
 		trimmed := strings.TrimSpace(h)
 		if trimmed == "" {
@@ -905,7 +895,7 @@ func alignCSVColumnsToStore(s *Store, headers []string, rows [][]string) ([]Prop
 				continue
 			}
 		}
-		if idx := findProp(trimmed); idx >= 0 {
+		if _, idx := s.Database().propertyNamed(trimmed); idx >= 0 {
 			colMap[i] = idx
 			continue
 		}
@@ -916,7 +906,7 @@ func alignCSVColumnsToStore(s *Store, headers []string, rows [][]string) ([]Prop
 			}
 		}
 		inferred := InferPropertyType(trimmed, vals, false)
-		inferred.Key = uniqueSchemaPropKey(s.Database(), trimmed)
+		inferred.Key = UniquePropertyKey(s.Database(), trimmed)
 		if err := s.AddProperty(inferred); err != nil {
 			colMap[i] = -1
 			continue
