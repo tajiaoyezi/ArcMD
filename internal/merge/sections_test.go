@@ -280,3 +280,91 @@ func TestSectionsAtRandom(t *testing.T) {
 		t.Errorf("%d of %d merges have something in the wrong section", fails, clean)
 	}
 }
+
+// A section took the place of another one. Lines that it shares with the one
+// above, and with the one that is gone, do not make it either of them.
+func TestSectionInThePlaceOfAnotherOne(t *testing.T) {
+	const who = "参加：周远、林晓。\n\n"
+	old := "## 十一月八日\n\n" + who + "讨论了灰度范围，先给内部用户，再给一成的外部用户。客服那边准备好常见问题。\n\n"
+	written := "## 十一月十五日\n\n" + who + "测试机不够，陈一去借两台，周五以前要还回去。下次改到二楼开。\n\n"
+	text := func(section, room string) string {
+		return "# 周会\n\n## 十一月一日\n\n" + who + "结论：下周发布。\n\n" + section + "## 附录\n\n地点：" + room + "\n"
+	}
+	bothWays(t, text(old, "302"), text(written, "302"), text(old, "303"), text(written, "303"))
+}
+
+// A title is put into a section, and the other side changes what comes below it.
+// It is no copy of the first half that a paragraph there is worded like one here.
+func TestTitleInsideASection(t *testing.T) {
+	text := func(title, last string) string {
+		return "## 常见问题\n\n问：怎样登录？\n\n答：点右上角。\n\n" + title + "问：怎样退出？\n\n答：点头像。\n\n" + last + "\n"
+	}
+	bothWays(t, text("", "其他问题发邮件。"), text("## 退出\n\n", "其他问题发邮件。"), text("", "其他问题打电话。"), text("## 退出\n\n", "其他问题打电话。"))
+	bothWays(t, text("", "其他问题发邮件。"), text("## 退出\n\n", "其他问题发邮件。"), strings.Replace(text("", "其他问题发邮件。"), "怎样退出？", "怎样退出系统？", 1),
+		strings.Replace(text("## 退出\n\n", "其他问题发邮件。"), "怎样退出？", "怎样退出系统？", 1))
+}
+
+// A title in the middle of a long text was compared with every paragraph, which
+// took more than four seconds.
+func TestTitleInALongText(t *testing.T) {
+	rng := rand.New(rand.NewSource(1))
+	var paragraphs []string
+	for range 3000 {
+		var b strings.Builder
+		for range 60 {
+			b.WriteRune(rune(0x4e00 + rng.Intn(3000)))
+		}
+		paragraphs = append(paragraphs, b.String())
+	}
+	text := func(title, end string) string {
+		return strings.Join(paragraphs[:1500], "\n\n") + "\n\n" + title + strings.Join(paragraphs[1500:], "\n\n") + end + "\n"
+	}
+	start := time.Now()
+	if got := merged(text("", ""), text("## 第二章\n\n", ""), text("", "改。")); got != text("## 第二章\n\n", "改。") {
+		t.Error("the merge is not both changes")
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("it took %v", took)
+	}
+}
+
+// What one side writes below a paragraph does not come under what the other side
+// writes there, unless the user says so.
+func TestAddedTextStaysBelowWhatItFollowed(t *testing.T) {
+	for name, c := range map[string][3]string{
+		"a title in the place of the paragraph": {
+			"## 甲节\n\n甲一。\n\n甲二。\n\n## 丙节\n\n丙一。\n",
+			"## 甲节\n\n甲一。\n\n甲二。\n\n甲三新写的。\n\n## 丙节\n\n丙一。\n",
+			"## 甲节\n\n甲一。\n\n## 乙节\n\n乙一写在这里。\n\n## 丙节\n\n丙一。\n",
+		},
+		"only a title": {
+			"## 甲节\n\n甲一。\n\n甲二。\n\n## 丙节\n\n丙一。\n",
+			"## 甲节\n\n甲一。\n\n甲二。\n\n甲三新写的。\n\n## 丙节\n\n丙一。\n",
+			"## 甲节\n\n甲一。\n\n## 乙节\n\n## 丙节\n\n丙一。\n",
+		},
+		"a new item below the item": {
+			"- 甲说的事情\n\n- 乙说的事情\n",
+			"- 甲说的事情\n\n  甲的说明。\n\n- 乙说的事情\n",
+			"- 甲说的事情改了\n\n- 新加的一项\n\n- 乙说的事情\n",
+		},
+		"a new item above one that goes into the item": {
+			"- 开会\n\n- 证书过期\n\n- 准备问题\n",
+			"- 开会改了\n\n- 新加的一项\n\n- 证书过期\n\n- 准备问题\n",
+			"- 开会\n\n  - 准备问题\n",
+		},
+		"the item goes into the one above": {
+			"- 讨论范围\n- 证书过期\n\n结尾。\n",
+			"- 讨论范围改了\n  - 证书过期\n\n结尾。\n",
+			"- 讨论范围\n- 证书过期\n\n  找周远要新的。\n\n结尾。\n",
+		},
+		"another item in the place of the item": {
+			"- 周远去问供应商\n\n- 排序不对\n",
+			"- 周远去问供应商\n\n  - 先问价格\n\n- 排序不对\n",
+			"- 首页图片重画\n\n- 排序不对\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) { bothWays(t, c[0], c[1], c[2], "") })
+	}
+	// The item is still the same one.
+	bothWays(t, "- 周远去问供应商\n\n- 排序不对\n", "- 周远去问供应商\n\n  - 先问价格\n\n- 排序不对\n", "- 林晓去问供应商\n\n- 排序不对\n", "- 林晓去问供应商\n\n  - 先问价格\n\n- 排序不对\n")
+}

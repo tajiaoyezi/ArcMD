@@ -52,13 +52,13 @@ func marksOf(lines []string) []mark {
 
 // reader reads a document as the editor does, from its beginning to some line.
 type reader struct {
-	in        []int  // the quotes, as 0, and the items of lists that hold the line, by the columns before their text
-	at        []int  // the regions in which these began
-	region    int    // that is read
-	indented  bool   // the line is code by its indentation
-	fence     string // of what takes the lines as they are
-	html      bool   // which goes on to an empty line
-	paragraph bool   // which does so too, unless something else begins
+	in        []int   // the quotes, as 0, and the items of lists that hold the line, by the columns before their text
+	at        []place // where these began
+	item      place   // that begins with the line that is read
+	indented  bool    // the line is code by its indentation
+	fence     string  // of what takes the lines as they are
+	html      bool    // which goes on to an empty line
+	paragraph bool    // which does so too, unless something else begins
 }
 
 func (r reader) equal(o reader) bool {
@@ -128,7 +128,7 @@ func (r *reader) begin(text string, n int) string {
 		if !ok {
 			break
 		}
-		r.in, r.at, text = append(r.in, width), append(r.at, r.region), rest
+		r.in, r.at, text = append(r.in, width), append(r.at, r.item), rest
 	}
 	indent := len(text) - len(strings.TrimLeft(text, " "))
 	text = strings.TrimSpace(text)

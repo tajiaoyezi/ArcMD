@@ -82,9 +82,13 @@ func matchLines(a, b passage) []int {
 		matchInto(m, a.keys, b.keys, s.LineRange, t.LineRange, s.title == t.title && p != [2]int{}, false)
 		// There is a title on one side only: it may stand above what was the end
 		// of this section, or have taken the place of another one.
+		inB := map[int]bool{} // what is matched there
+		for _, j := range m[s.From:s.To] {
+			inB[j] = true
+		}
 		fromA, fromB := restOf(m, a.keys, b.keys, s.LineRange, t.LineRange)
-		keysA := withoutCopies(a.keys, m, x[p[0]+1:next[0]], func(i int) bool { return slices.Contains(m[s.From:s.To], i) }, b.keys, t.LineRange)
-		keysB := withoutCopies(b.keys, m, y[p[1]+1:next[1]], func(i int) bool { return m[i] >= 0 }, a.keys, s.LineRange)
+		keysA := withoutCopies(a.keys, x[p[0]+1:next[0]], b.keys, t.LineRange, fromB, func(i int) bool { return inB[i] }, "\x01copy in a")
+		keysB := withoutCopies(b.keys, y[p[1]+1:next[1]], a.keys, s.LineRange, fromA, func(i int) bool { return m[i] >= 0 }, "\x01copy in b")
 		for i := s.From; i < s.To; i++ {
 			if i >= fromA || m[i] >= fromB {
 				m[i] = -1
@@ -134,16 +138,10 @@ func restOf(m []int, a, b []string, s, t LineRange) (fromA, fromB int) {
 		k--
 	}
 	restA, restB := x[n:], y[k:]
-	wordsB := make([]map[string]int, len(restB))
-	for i, q := range restB {
-		wordsB[i] = wordsOf(b[q.From:q.To])
-	}
+	others := newAlike(b, restB)
 	for i, p := range restA {
-		words := wordsOf(a[p.From:p.To])
-		for j := range restB {
-			if likeness(words, wordsB[j]) >= sameLeast {
-				n, k = max(n, len(x)-len(restA)+i+1), max(k, len(y)-len(restB)+j+1)
-			}
+		if last := others.last(a[p.From:p.To], sameLeast); last >= 0 {
+			n, k = max(n, len(x)-len(restA)+i+1), max(k, len(y)-len(restB)+last+1)
 		}
 	}
 	end := func(all []LineRange, n int, s LineRange) int {
@@ -165,30 +163,91 @@ func linesOf(r LineRange) []int {
 
 // withoutCopies are the keys of a text without those of the sections that repeat
 // what the other text has in the section s and is matched already: they are
-// copies of it, and what else they have is one, too.
-func withoutCopies(keys []string, m []int, sections []section, matched func(i int) bool, others []string, s LineRange) []string {
+// copies of it, and what else they have is one, too. From line rest that section
+// has what may be in the sections now. They have mark in place of their keys.
+func withoutCopies(keys []string, sections []section, others []string, s LineRange, rest int, matched func(i int) bool, mark string) []string {
 	if len(sections) == 0 {
 		return keys
 	}
 	const least = 0.6 // how alike a copy is that was changed
-	var have []map[string]int
-	for _, p := range paragraphs(others, s.From, s.To) {
-		if text := others[p.From:p.To]; matched(p.From) && matched(p.To-1) && slices.ContainsFunc(text, func(l string) bool { return !saysNothing(l) }) {
-			have = append(have, wordsOf(text))
+	var have []LineRange
+	for _, p := range paragraphs(others, s.From, rest) {
+		if matched(p.From) && matched(p.To-1) && slices.ContainsFunc(others[p.From:p.To], func(l string) bool { return !saysNothing(l) }) {
+			have = append(have, p)
 		}
 	}
+	above, below := newAlike(others, have), newAlike(others, paragraphs(others, rest, s.To))
 	keys = slices.Clone(keys)
 	for _, sec := range sections {
 		if slices.ContainsFunc(paragraphs(keys, sec.From+1, sec.To), func(p LineRange) bool {
-			words := wordsOf(keys[p.From:p.To])
-			return slices.ContainsFunc(have, func(of map[string]int) bool { return likeness(words, of) >= least })
+			text := keys[p.From:p.To]
+			if below.has(text) {
+				return false
+			}
+			l := above.most(text)
+			return l >= least && l > below.most(text)
 		}) {
 			for i := sec.From; i < sec.To; i++ {
-				keys[i] = "\x01copy"
+				keys[i] = mark
 			}
 		}
 	}
 	return keys
+}
+
+// alike finds the paragraphs of a text that are like another one. Once it has
+// compared the words of many, it only finds those that are the same: a long
+// text would take seconds.
+type alike struct {
+	same   map[string]int // the last of the paragraphs with these lines
+	words  []map[string]int
+	budget int // of comparisons
+}
+
+func newAlike(lines []string, all []LineRange) *alike {
+	a := &alike{same: map[string]int{}, budget: 20_000}
+	for i, p := range all {
+		a.same[strings.Join(lines[p.From:p.To], "\n")] = i
+		a.words = append(a.words, wordsOf(lines[p.From:p.To]))
+	}
+	return a
+}
+
+func (a *alike) has(text []string) bool {
+	_, ok := a.same[strings.Join(text, "\n")]
+	return ok
+}
+
+// most is how alike the text and the paragraph are that is most like it.
+func (a *alike) most(text []string) float64 {
+	if a.has(text) {
+		return 1
+	}
+	most := 0.0
+	if a.budget -= len(a.words); a.budget >= 0 {
+		words := wordsOf(text)
+		for _, of := range a.words {
+			most = max(most, likeness(words, of))
+		}
+	}
+	return most
+}
+
+// last is the last paragraph that is at least so much like the text, or -1.
+func (a *alike) last(text []string, least float64) int {
+	last, ok := a.same[strings.Join(text, "\n")]
+	if !ok {
+		last = -1
+	}
+	if a.budget -= len(a.words) - last - 1; a.budget >= 0 {
+		words := wordsOf(text)
+		for i := len(a.words) - 1; i > last; i-- {
+			if likeness(words, a.words[i]) >= least {
+				return i
+			}
+		}
+	}
+	return last
 }
 
 const sameLeast = 0.4 // how alike two paragraphs are, at least, of which one may be a version of the other

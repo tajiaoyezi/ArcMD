@@ -2,6 +2,7 @@ package spacegit
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -204,5 +205,111 @@ func TestPullOfADatabaseAsksAboutItsSchema(t *testing.T) {
 				t.Fatalf("expected a question about the database, got %+v", got)
 			}
 		})
+	}
+}
+
+// addColumn adds a column with a value for one record, as "+ 新建属性" does,
+// and calls it name then.
+func addColumn(name string, kind database.PropertyType, record, value string) func(*database.Store) error {
+	return func(store *database.Store) error {
+		p := database.Property{ID: "prop_" + database.NewID()[:8], Key: database.UniquePropertyKey(store.Database(), "文本"), Name: "文本", Type: kind}
+		if kind == database.PropSelect {
+			p.Options = []database.SelectOption{{ID: "opt_" + database.NewID()[:8], Name: value, Color: "gray"}}
+		}
+		if err := store.AddProperty(p); err != nil {
+			return err
+		}
+		p.Name = name
+		if _, err := store.UpdateProperty(p); err != nil {
+			return err
+		}
+		rel := "Tasks/" + record + ".md"
+		if _, err := store.SetCell(rel, p.ID, database.CoerceValue(p, database.TextValue(value))); err != nil {
+			return err
+		}
+		return store.FlushRecord(rel)
+	}
+}
+
+// columnsOf are the values of the columns that were added, as the user sees them.
+func columnsOf(t *testing.T, root string) string {
+	t.Helper()
+	store, err := database.Open(root, taskFile, nil)
+	must(t, err)
+	_, err = store.Refresh(nil)
+	must(t, err)
+	var out []string
+	for _, p := range store.Database().Properties {
+		if !strings.HasPrefix(p.Key, "文本") {
+			continue
+		}
+		var values []string
+		for _, r := range store.Records() {
+			if v := r.ValueFor(p); !v.IsEmpty() {
+				values = append(values, r.Title+" "+database.FormatValue(p, v))
+			}
+		}
+		slices.Sort(values)
+		out = append(out, p.Name+": "+strings.Join(values, ", "))
+	}
+	return strings.Join(out, "; ")
+}
+
+// The records are files that have their values by the key of the column. Two
+// columns with one key are the same column where they are called the same, and
+// else the user has to decide: a value would stand in the other column.
+func TestPullOfColumnsWithOneKey(t *testing.T) {
+	for _, kind := range []database.PropertyType{database.PropText, database.PropSelect} {
+		t.Run(string(kind), func(t *testing.T) {
+			a, b := taskPair(t)
+			editTasks(t, b, addColumn("负责人", kind, "Two", "林晓"))
+			push(t, b)
+			editTasks(t, a, addColumn("负责人", kind, "One", "周远"))
+			if got := pull(t, a); len(got.Conflicts) > 0 {
+				t.Fatalf("the user is asked about %+v", got.Conflicts)
+			}
+			if got := columnsOf(t, a); got != "负责人: One 周远, Two 林晓" {
+				t.Errorf("the columns are %s", got)
+			}
+		})
+	}
+	t.Run("two names", func(t *testing.T) {
+		a, b := taskPair(t)
+		editTasks(t, b, addColumn("截止", database.PropText, "Two", "下周五"))
+		push(t, b)
+		editTasks(t, a, addColumn("负责人", database.PropText, "One", "周远"))
+		if got := pull(t, a); len(got.Conflicts) != 1 || got.Conflicts[0].Path != taskFile {
+			t.Errorf("the user is asked about %+v, and the columns are %s", got.Conflicts, columnsOf(t, a))
+		}
+	})
+}
+
+// One side deleted a column, and the other one made a record with a value in it.
+func TestPullOfADeletedColumnWithANewValue(t *testing.T) {
+	for _, written := range []bool{true, false} {
+		a, b := taskPair(t)
+		editTasks(t, a, addColumn("负责人", database.PropText, "One", "周远"))
+		push(t, a)
+		pull(t, b)
+		column := func(store *database.Store) string {
+			ps := store.Database().Properties
+			return ps[slices.IndexFunc(ps, func(p database.Property) bool { return p.Name == "负责人" })].ID
+		}
+		editTasks(t, a, func(store *database.Store) error {
+			_, err := store.DeleteProperty(column(store))
+			return err
+		})
+		editTasks(t, b, func(store *database.Store) error {
+			values := map[string]database.Value{}
+			if written {
+				values[column(store)] = database.TextValue("林晓")
+			}
+			_, err := store.CreateRecord("Four", values, "")
+			return err
+		})
+		push(t, b)
+		if got := pull(t, a); (len(got.Conflicts) == 1) != written {
+			t.Errorf("a value was written: %v, and the user is asked about %+v", written, got.Conflicts)
+		}
 	}
 }

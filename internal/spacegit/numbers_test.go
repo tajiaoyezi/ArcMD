@@ -274,3 +274,50 @@ func TestRecordThatIsTakenBackHasItsOwnNumber(t *testing.T) {
 		t.Errorf("the records are %s, want %s", now, want)
 	}
 }
+
+// Two databases list the folder, each with numbers of its own. A record gets a
+// new one in both, and is in the commit once.
+func TestNumbersOfTwoDatabasesOnceAConflictIsDecided(t *testing.T) {
+	a, b := numberedPair(t)
+	all := database.NewStore(a, "All.db.md", database.NewDefault("All", database.SourceConfig{Type: database.SourceFolder, Dir: "Tasks"}))
+	must(t, all.AddProperty(database.Property{ID: "code", Key: "code", Name: "Code", Type: database.PropUniqueID, UniqueID: &database.UniqueIDConfig{Prefix: "C", Next: 1}}))
+	text, err := all.EncodeMarkdown(time.Now())
+	must(t, err)
+	commitFile(t, a, "All.db.md", text, "All")
+	push(t, a)
+	pull(t, b)
+	add := func(root, title, code string, minutes int) {
+		t.Helper()
+		addTask(t, root, title)
+		rel := "Tasks/" + title + ".md"
+		writeTestFile(t, root, rel, strings.Replace(readTestFile(t, root, rel), "---\n", "---\ncode: "+code+"\n", 1))
+		realGit(t, root, "commit", "-qa", "--amend", "--no-edit")
+		commitLater(t, root, minutes)
+	}
+	add(b, "Beta", "C-1", 1)
+	add(a, "Alpha", "C-1", 2)
+	push(t, a)
+	pull(t, b) // Alpha gets T-3 and C-2
+	setStatus(t, b, "Alpha", "Done")
+	commitLater(t, b, 3)
+	push(t, b)
+	setStatus(t, a, "Alpha", "Doing")
+	commitLater(t, a, 4)
+	add(a, "Gamma", "C-2", 5) // T-3
+	got := pull(t, a)
+	if len(got.Conflicts) != 1 {
+		t.Fatalf("setup: %+v", got)
+	}
+	writeTestFile(t, a, "Tasks/Alpha.md", got.Conflicts[0].RemoteText)
+	_, err = MarkConflictResolved(a, "Tasks/Alpha.md")
+	must(t, err)
+	_, err = CommitAll(a, "Merge", "", "", "")
+	must(t, err)
+	if n := strings.Count(realGit(t, a, "ls-tree", "-r", "--name-only", "HEAD"), "Tasks/Gamma.md"); n != 1 {
+		t.Fatalf("the commit lists the record %d times", n)
+	}
+	realGit(t, a, "fsck", "--full")
+	if n := numbersOf(t, a); n != "Alpha T-3, Beta T-2, Gamma T-4, One T-1" || !strings.Contains(readTestFile(t, a, "Tasks/Gamma.md"), "code: C-3") {
+		t.Errorf("the numbers are %s, and %q", n, readTestFile(t, a, "Tasks/Gamma.md"))
+	}
+}

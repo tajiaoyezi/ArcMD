@@ -5,6 +5,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -40,14 +41,22 @@ func MergeTexts(base, local, remote string) (_, _, _ string, ok bool) {
 		return "", local, remote, false
 	}
 	apart := base == ""
-	giveKeys(was, here, there)
+	if here.Source.Type != SourceInline || there.Source.Type != SourceInline {
+		// The records are files, which have their values by the keys.
+		here, there, ok = joinColumns(was, here, there, local, remote)
+		if !ok {
+			return "", local, remote, false
+		}
+	} else {
+		giveKeys(was, here, there)
+	}
 	if apart && !fit(here, there) {
 		return "", local, remote, false
 	}
 	said := [3]string{was.Description, here.Description, there.Description}
 	numbers := [3]map[numbered]string{numbersIn(was), numbersIn(here), numbersIn(there)}
 	if !apart {
-		keepColumns(was, here, there)
+		keepColumns(was, here, there, base, local, remote)
 	}
 	merger{apart: apart}.databases(was, here, there)
 	renumber([3]*Database{was, here, there}, numbers)
@@ -66,15 +75,58 @@ func MergeTexts(base, local, remote string) (_, _, _ string, ok bool) {
 	return withSpanOf(texts[0], local, snapshotSpan), texts[1], withSpanOf(texts[2], local, snapshotSpan), true
 }
 
+// joinColumns makes one column of two that the sides added alike: the files of
+// the records have the values of both by the same key. It has the first of the
+// two ids, so it does not matter which device merges. Without ok they are two
+// different columns, and the values of one would stand in the other.
+func joinColumns(was, here, there *Database, local, remote string) (_, _ *Database, ok bool) {
+	plain := []PropertyType{PropText, PropNumber, PropSelect, PropMultiSelect, PropStatus, PropDate, PropCheckbox, PropURL, PropEmail, PropPhone, PropFiles, PropPerson}
+	added := func(p Property) bool {
+		had, _ := was.PropertyByID(p.ID)
+		return had == nil
+	}
+	for _, p := range here.Properties {
+		for _, q := range there.Properties {
+			if p.Key != q.Key || p.ID == q.ID || !added(p) || !added(q) {
+				continue
+			}
+			if p.Name != q.Name || p.Type != q.Type || !slices.Contains(plain, p.Type) {
+				return nil, nil, false
+			}
+			as := func(text, id, to string) string {
+				before, schema, _ := strings.Cut(text, schemaStartMarker)
+				return before + schemaStartMarker + strings.ReplaceAll(schema, strconv.Quote(id), strconv.Quote(to))
+			}
+			if p.ID < q.ID {
+				remote = as(remote, q.ID, p.ID)
+			} else {
+				local = as(local, p.ID, q.ID)
+			}
+		}
+	}
+	here, err := DecodeDatabaseMarkdown(local)
+	if err != nil {
+		return nil, nil, false
+	}
+	there, err = DecodeDatabaseMarkdown(remote)
+	return here, there, err == nil
+}
+
 // giveKeys gives a column another key that has the one of a column of the other
 // side, which both of them made from the same name. The one that both began with
 // keeps it, and else the one with the first id, so it does not matter which
-// device merges.
+// device merges. The new key has a part of the id: when three devices do this,
+// each of them comes to the same one, and no other column has it.
 func giveKeys(was, here, there *Database) {
-	all := &Database{Properties: slices.Concat(was.Properties, here.Properties, there.Properties)}
 	of := map[string]string{} // the column that has a key
 	for _, p := range was.Properties {
-		of[p.Key] = p.ID
+		key := p.Key
+		for _, db := range []*Database{there, here} {
+			if in, _ := db.PropertyByID(p.ID); in != nil && in.Key != p.Key {
+				key = in.Key
+			}
+		}
+		of[key] = p.ID
 	}
 	added := slices.DeleteFunc(slices.Concat(here.Properties, there.Properties), func(p Property) bool {
 		had, _ := was.PropertyByID(p.ID)
@@ -82,12 +134,18 @@ func giveKeys(was, here, there *Database) {
 	})
 	slices.SortStableFunc(added, func(a, b Property) int { return strings.Compare(a.ID, b.ID) })
 	for _, p := range added {
-		if id, taken := of[p.Key]; !taken || id == p.ID {
-			of[p.Key] = p.ID
-			continue
+		key := p.Key
+		own := strings.TrimPrefix(p.ID, "prop_")
+		for n := min(4, len(own)); ; n++ {
+			if id, taken := of[key]; !taken || id == p.ID {
+				break
+			}
+			key = p.Key + "_" + own[:min(n, len(own))]
+			if n > len(own) {
+				key += strings.Repeat("_", n-len(own))
+			}
 		}
-		key := UniquePropertyKey(all, p.Key)
-		all.Properties = append(all.Properties, Property{Key: key})
+		of[key] = p.ID
 		for _, db := range []*Database{here, there} {
 			if in, _ := db.PropertyByID(p.ID); in != nil && in.Key == p.Key {
 				in.Key = key
@@ -99,10 +157,14 @@ func giveKeys(was, here, there *Database) {
 // keepColumns leaves a column to the user that one side deleted, when the other
 // one wrote values in it. All three versions have its values, and what the views
 // say about it, as the side that kept it has them: that goes with the column
-// when it is left out.
-func keepColumns(was, here, there *Database) {
-	for _, sides := range [][2]*Database{{here, there}, {there, here}} {
-		without, with := sides[0], sides[1]
+// when it is left out. Where the records are files, the table in the database
+// file tells what was written.
+func keepColumns(was, here, there *Database, base, local, remote string) {
+	for side, text := range []string{remote, local} {
+		without, with := here, there
+		if side == 1 {
+			without, with = there, here
+		}
 		for i := range was.Properties {
 			p := &was.Properties[i]
 			gone, _ := without.PropertyByID(p.ID)
@@ -115,7 +177,7 @@ func keepColumns(was, here, there *Database) {
 				if p.Type == PropUniqueID || !slices.ContainsFunc(slices.Collect(maps.Keys(now)), func(item string) bool {
 					value := now[item][p.ID]
 					return !value.IsEmpty() && !reflect.DeepEqual(value, before[item][p.ID])
-				}) {
+				}) && !(with.Source.Type != SourceInline && writtenInTable(base, text, with, *p)) {
 					continue
 				}
 				p.Width = kept.Width + 1 // it counts as changed
@@ -144,6 +206,41 @@ func keepColumns(was, here, there *Database) {
 			}
 		}
 	}
+}
+
+// writtenInTable reports whether the table in the file of db has a value in the
+// column p that the one in base does not have.
+func writtenInTable(base, text string, db *Database, p Property) bool {
+	title := db.TitleProperty()
+	if title == nil {
+		return false
+	}
+	values := func(text string) map[string]string { // by the records
+		out := map[string]string{}
+		record, column := -1, -1
+		for line := range strings.Lines(SnapshotMarkdown(text)) {
+			cells := strings.Split(strings.ReplaceAll(strings.TrimSpace(line), `\|`, "\x00"), "|")
+			if record < 0 {
+				record = slices.Index(cells, " "+strings.ReplaceAll(escapeGFMCell(title.Name), `\|`, "\x00")+" ")
+				column = slices.Index(cells, " "+strings.ReplaceAll(escapeGFMCell(p.Name), `\|`, "\x00")+" ")
+				if record < 0 || column < 0 {
+					break
+				}
+				continue
+			}
+			if record < len(cells) && column < len(cells) {
+				out[cells[record]] = strings.TrimSpace(cells[column])
+			}
+		}
+		return out
+	}
+	before := values(base)
+	for record, value := range values(text) {
+		if value != "" && value != "[ ]" && value != before[record] && strings.Trim(value, "-") != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // propsOf are the values of the records and of the templates in db.
