@@ -621,7 +621,9 @@ func (a *App) writeEmbeddedBoard(d *document, url string, sp *space.Space, rel s
 	} else {
 		var before string
 		if before, err = readFile(sp, rel); err == nil {
-			_ = history.Record(a.historyRoot(sp), rel, before, time.Now().Add(-time.Second), true)
+			if now != d.drawn[full] { // else d goes on with what it drew there itself
+				_ = history.Retain(a.historyRoot(sp), rel, before, time.Now().Add(-time.Second))
+			}
 			err = writeFile(sp, rel, encoded)
 		}
 	}
@@ -638,6 +640,10 @@ func (a *App) writeEmbeddedBoard(d *document, url string, sp *space.Space, rel s
 		rev++ // written twice within one tick of the clock of the disk
 	}
 	a.putCachedWhiteboard(sp.ID+"/"+rel, cachedWhiteboard{modNano: info.ModTime().UnixNano(), size: info.Size(), rev: rev, scene: scene.Clone()})
+	if d.drawn == nil {
+		d.drawn = map[string]uint64{}
+	}
+	d.drawn[full] = rev
 	return rev, tell, nil
 }
 

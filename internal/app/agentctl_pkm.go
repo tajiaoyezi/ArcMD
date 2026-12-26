@@ -1838,8 +1838,10 @@ func resolveHistoryVersion(versions []history.Version, spec string) (history.Ver
 		}
 		return history.Version{}, 0, fmt.Errorf("version index %d out of range (1..%d)", idx, len(versions))
 	}
+	// A version that came to stay since it was listed has a ~ in its name now.
+	bare := func(file string) string { return strings.Replace(file, "~", "", 1) }
 	for i, v := range versions {
-		if v.File == s || strings.TrimSuffix(v.File, vault.FileExt(v.File)) == s {
+		if bare(v.File) == bare(s) || strings.TrimSuffix(v.File, vault.FileExt(v.File)) == s {
 			return v, i + 1, nil
 		}
 	}
@@ -2197,12 +2199,13 @@ func (a *App) ctlHistoryRestore(raw []byte) (any, error) {
 		return nil, err
 	}
 
+	k := docKind(rel)
 	// Snapshot current state before restoring so no data is ever lost.
-	if cur, cErr := a.readCurrentTextForHistory(sp, rel); cErr == nil && cur != "" {
+	// commitMarkdownForControl does that for a page.
+	if cur, cErr := a.readCurrentTextForHistory(sp, rel); k != "markdown" && cErr == nil && cur != "" {
 		_ = history.Retain(histRoot, rel, cur, time.Now())
 	}
 
-	k := docKind(rel)
 	switch k {
 	case "markdown":
 		restoredText, dErr := decodeHistoryText(ver.File, rawTarget)

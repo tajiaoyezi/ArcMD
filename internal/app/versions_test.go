@@ -309,3 +309,138 @@ func TestBoardVersionInAConflict(t *testing.T) {
 		t.Fatalf("the other program's board is there %v, %v; told %q", string(text) == theirs, err, tt.Texts())
 	}
 }
+
+const (
+	justWritten = "This took the whole afternoon to write."
+	unsavedText = "And this is not saved yet."
+)
+
+// writtenPage is a page with a line that the user just wrote and that is saved,
+// open at its end.
+func writtenPage(t *testing.T, rel string) (*App, *ui.Tester) {
+	t.Helper()
+	a, tt := newTestApp(t)
+	if err := writeNative(root(a), rel, "# Work\n\nStart.\n"); err != nil {
+		t.Fatal(err)
+	}
+	a.refreshTree()
+	a.open(rel)
+	caretAtEnd(a, tt)
+	tt.Type(" " + justWritten)
+	saveSettle(tt)
+	if text, _ := vault.Read(root(a), rel); !strings.Contains(text, justWritten) {
+		t.Fatalf("not saved: %q", text)
+	}
+	return a, tt
+}
+
+// Saves of one session within ten minutes are one version, besides the one
+// that the document had before.
+func TestWritingOnIsOneVersion(t *testing.T) {
+	a, tt := writtenPage(t, "Work.md")
+	for range 5 {
+		tt.Type(" More.")
+		saveSettle(tt)
+	}
+	versions, err := history.List(root(a), "Work.md")
+	if err != nil || len(versions) != 2 || versions[0].Kept || !versions[1].Kept {
+		t.Fatalf("versions %+v, %v", versions, err)
+	}
+}
+
+// The user goes back to a version from before what they just wrote, and then
+// to another document, where no undo brings it back.
+func TestRestoringAVersionKeepsWhatItReplaces(t *testing.T) {
+	for _, rel := range []string{"Work.md", "Work.arcmd"} {
+		for _, saved := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, saved %v", rel, saved), func(t *testing.T) {
+				a, tt := writtenPage(t, rel)
+				if !saved {
+					a.prefs.NoAutosave = true
+					tt.Type(" " + unsavedText)
+				}
+				a.openVersions()
+				settle(tt)
+				a.selectVersion(len(a.versions.versions) - 1)
+				tt.Frame()
+				if err := tt.Click("恢复此版本"); err != nil {
+					t.Fatal(err)
+				}
+				tt.Key(ui.Cmd, ui.KeyS)
+				settle(tt)
+				a.open("Welcome.md")
+				settle(tt)
+				if text, _ := vault.Read(root(a), rel); strings.Contains(text, justWritten) {
+					t.Fatalf("the old version is not back: %q", text)
+				}
+				if versionsWith(t, a, a.state.ActiveSpace(), rel, justWritten) != 1 && saved {
+					t.Error("what the user wrote is no version")
+				}
+				if versionsWith(t, a, a.state.ActiveSpace(), rel, unsavedText) != 1 && !saved {
+					t.Error("what the user did not save is no version")
+				}
+			})
+		}
+	}
+}
+
+// The user closes the document, comes back within minutes and replaces all of
+// it. What it had then was the end of a session of its own.
+func TestNextSessionKeepsWhatTheLastOneWrote(t *testing.T) {
+	a, tt := writtenPage(t, "Work.md")
+	a.open("Welcome.md")
+	settle(tt)
+	a.open("Work.md")
+	focusDocument(a, tt)
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type("x")
+	saveSettle(tt)
+	a.open("Welcome.md")
+	settle(tt)
+	if text, _ := vault.Read(root(a), "Work.md"); strings.Contains(text, justWritten) {
+		t.Fatalf("the document is not replaced: %q", text)
+	}
+	if versionsWith(t, a, a.state.ActiveSpace(), "Work.md", justWritten) != 1 {
+		t.Error("what the user wrote is no version")
+	}
+}
+
+// Another program puts an older file in the place of the document, with the
+// time that file had, and the user writes on in that.
+func TestVersionReplacedByAnOlderFile(t *testing.T) {
+	a, tt := writtenPage(t, "Work.md")
+	at := a.doc.fullPath()
+	if err := os.WriteFile(at, []byte("# Work\n\nOlder.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	then := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(at, then, then); err != nil {
+		t.Fatal(err)
+	}
+	a.checkDisk()
+	settle(tt)
+	caretAtEnd(a, tt)
+	tt.Type(" New.")
+	saveSettle(tt)
+	if text, _ := vault.Read(root(a), "Work.md"); !strings.Contains(text, "Older. New.") {
+		t.Fatalf("the file has %q", text)
+	}
+	for _, want := range []string{justWritten, "Older."} {
+		if versionsWith(t, a, a.state.ActiveSpace(), "Work.md", want) == 0 {
+			t.Errorf("no version has %q", want)
+		}
+	}
+}
+
+// A merge takes the place of what the user just wrote.
+func TestMergeKeepsWhatItReplaces(t *testing.T) {
+	a, tt := writtenPage(t, "Work.md")
+	if err := a.doc.saveMerged("# Work\n\nTheirs.\n"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if versionsWith(t, a, a.state.ActiveSpace(), "Work.md", justWritten) != 1 {
+		t.Error("what the user wrote is no version")
+	}
+}

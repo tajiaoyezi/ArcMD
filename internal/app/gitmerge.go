@@ -385,6 +385,7 @@ func (d *document) saveMerged(text string) error {
 	if err != nil {
 		return err
 	}
+	d.historyStarted = false // so that what the merge replaces stays a version
 	d.recordVersion(before)
 	if view != nil {
 		d.dbView, d.dbDirtySnapshot = view, true

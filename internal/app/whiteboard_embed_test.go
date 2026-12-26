@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Ciao1019/ArcMD/internal/history"
 	"github.com/Ciao1019/ArcMD/internal/space"
 	"github.com/Ciao1019/ArcMD/internal/whiteboard"
 	"github.com/egoist/mygo/ui"
@@ -188,6 +189,28 @@ func TestEmbeddedBoardKeepsWhatItReplaces(t *testing.T) {
 			b.draw(40, nil)
 			b.want("one", "rectangle", "rectangle")
 		})
+	}
+}
+
+// Drawing on in a document is one version, besides what the board was before.
+// The next time the document is open, that one stays as well.
+func TestEmbeddedBoardVersions(t *testing.T) {
+	b := embedBoard(t, boardFile, boardFile, boardWith(t, "one"))
+	for _, want := range []int{2, 3} {
+		b.a.open("Welcome.md")
+		settle(b.tt)
+		b.a.open("Note.md")
+		settle(b.tt)
+		if !b.open() {
+			t.Fatal("the board does not open")
+		}
+		for _, dy := range []float32{-20, 40} {
+			b.draw(dy, nil)
+		}
+		versions, err := history.List(b.a.historyRoot(b.sp), boardFile)
+		if err != nil || len(versions) != want {
+			t.Errorf("%d versions, want %d, %v", len(versions), want, err)
+		}
 	}
 }
 

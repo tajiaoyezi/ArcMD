@@ -206,6 +206,9 @@ type document struct {
 	historyStarted bool
 	historyOff     bool
 	historyRoot    string
+	// drawn has the revision that each board file got when the user last drew on
+	// it in this document.
+	drawn map[string]uint64
 	// Background autosave state: only touched on the main thread except the
 	// buffered saveDone channel written once by the background worker.
 	saving    bool

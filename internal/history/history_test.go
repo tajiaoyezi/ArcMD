@@ -111,6 +111,101 @@ func TestKeepLimit(t *testing.T) {
 	}
 }
 
+// A save each minute makes one version of an hour. When what it holds is about
+// to be replaced, it stays.
+func TestRecordKeepsWhatTheLastVersionHolds(t *testing.T) {
+	root, rel := t.TempDir(), "a.md"
+	start := time.Date(2026, 1, 1, 9, 0, 0, 0, time.Local)
+	record := func(minute int, content string, keep bool) {
+		t.Helper()
+		if err := Record(root, rel, content, start.Add(time.Duration(minute)*time.Minute), keep); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 60 {
+		record(i, fmt.Sprint("minute ", i), false)
+	}
+	record(60, "minute 59", true)
+	record(61, "other", false)
+	vs, _ := List(root, rel)
+	if len(vs) != 2 || ReadOrEmpty(t, root, rel, vs[1]) != "minute 59" || !vs[1].Kept || !vs[1].Time.Equal(start.Add(59*time.Minute)) {
+		t.Fatalf("versions %+v", vs)
+	}
+}
+
+// What replaced the last version comes after it, whatever time its file has.
+func TestRecordKeepsTheOrder(t *testing.T) {
+	root, rel := t.TempDir(), "a.md"
+	now := time.Date(2026, 1, 1, 9, 0, 0, 0, time.Local)
+	for _, step := range []struct {
+		content string
+		at      time.Time
+		keep    bool
+	}{
+		{"mine", now, false},
+		{"an older file", now.Add(-48 * time.Hour), true},
+		{"written in that", now.Add(time.Minute), false},
+	} {
+		if err := Record(root, rel, step.content, step.at, step.keep); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got []string
+	vs, _ := List(root, rel)
+	for _, v := range vs {
+		got = append(got, ReadOrEmpty(t, root, rel, v))
+	}
+	if want := []string{"written in that", "an older file", "mine"}; !slices.Equal(got, want) {
+		t.Fatalf("versions %q, want %q", got, want)
+	}
+}
+
+// Many short sessions leave a version each. They do not take the place of
+// those of earlier days, nor is what the last of them replaced soon gone.
+func TestKeepLimitOfShortSessions(t *testing.T) {
+	root, rel := t.TempDir(), "a.md"
+	at := time.Date(2026, 1, 1, 9, 0, 0, 0, time.Local)
+	content := ""
+	session := func(next string, later time.Duration) {
+		t.Helper()
+		at = at.Add(later)
+		if content != "" {
+			if err := Record(root, rel, content, at, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		content = next
+		if err := Record(root, rel, content, at.Add(time.Second), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const days, visits = 40, 150
+	for i := range days {
+		session(fmt.Sprint("day ", i), 24*time.Hour)
+	}
+	for i := range visits {
+		session(fmt.Sprint("visit ", i), time.Minute)
+	}
+	vs, _ := List(root, rel)
+	if len(vs) != Keep {
+		t.Fatalf("%d versions, want %d", len(vs), Keep)
+	}
+	has := map[string]bool{}
+	for _, v := range vs {
+		has[ReadOrEmpty(t, root, rel, v)] = true
+	}
+	for i := range days {
+		if day := fmt.Sprint("day ", i); !has[day] {
+			t.Errorf("%s is gone", day)
+		}
+	}
+	for i := visits - Keep/2; i < visits; i++ {
+		if visit := fmt.Sprint("visit ", i); !has[visit] {
+			t.Errorf("%s is gone", visit)
+		}
+	}
+}
+
 func TestMove(t *testing.T) {
 	root := t.TempDir()
 	if err := Record(root, "Old/a.arcmd", "x", time.Now(), true); err != nil {
