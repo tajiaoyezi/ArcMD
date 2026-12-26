@@ -263,6 +263,7 @@ func (s *Store) Follow(root string, m Moved) bool {
 		r.rec.Path = r.to
 		s.byPath[r.to] = r.rec
 		if r.known {
+			r.cached.record = r.rec // it may be another one, with the old path
 			s.fileCache[r.to] = r.cached
 		}
 		changed = true
