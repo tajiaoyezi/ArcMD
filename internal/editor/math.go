@@ -2,6 +2,7 @@ package editor
 
 import (
 	"math"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -355,9 +356,33 @@ func (e *Editor) paintFormulaScaled(p *ui.Painter, box tex.Box, x, y, scale floa
 	paintMathOps(p, box, x, y, scale, t.Text, t.Danger, e.glyphs)
 }
 
+// textBaseline returns where the system draws text whose baseline is at y: on
+// a whole pixel, the one above on Linux, below on macOS, the nearest elsewhere.
+func textBaseline(y, pixels float32) float32 {
+	at := float64(y) * float64(pixels)
+	switch runtime.GOOS {
+	case "linux":
+		at = math.Floor(at + 1e-3)
+	case "darwin":
+		at = math.Ceil(at - 1e-3)
+	default:
+		at = math.Floor(at + 0.5 + 1e-3)
+	}
+	return float32(at) / pixels
+}
+
 func paintMathOps(p *ui.Painter, box tex.Box, x, y, scale float32, textColor, errColor style.Color, getGlyph func(tex.Face, string, float32, bool, bool) mathGlyph) {
 	if scale <= 0 {
 		return
+	}
+	// Text goes to a whole pixel, rules to the nearest one. So measure both from
+	// the pixel the formula's own baseline goes to, and raise and lower glyphs by
+	// whole pixels, or a numerator or denominator could touch its bar.
+	pixels := p.Scale()
+	textY := y
+	y = textBaseline(y, pixels)
+	nearest := func(v float32) float32 {
+		return float32(math.Floor(float64(v)*float64(pixels)+0.5)) / pixels
 	}
 	hairline := func(v float32) float32 {
 		sv := v * scale
@@ -374,7 +399,7 @@ func paintMathOps(p *ui.Painter, box tex.Box, x, y, scale float32, textColor, er
 			if op.Error {
 				color = errColor
 			}
-			glyph.layout.Draw(p, x+op.X*scale, y+op.Y*scale-glyph.baseline, color)
+			glyph.layout.Draw(p, x+op.X*scale, textY+nearest(op.Y*scale)-glyph.baseline, color)
 		case "rule":
 			w, h := op.W*scale, op.H*scale
 			if op.H > op.W {

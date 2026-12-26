@@ -341,6 +341,61 @@ func TestMathFractionsHaveVisibleClearance(t *testing.T) {
 	}
 }
 
+func TestMathStandsOnTheTextBaselineAtEveryOffset(t *testing.T) {
+	ed := New("")
+	formula, err := tex.Layout(`k\frac{k}{\theta}`, mathSize, ed.mathMeasurer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	letter, bar := formula.Ops[0], formula.Ops[len(formula.Ops)-1]
+	if letter.Text != "k" || letter.Y != 0 || bar.Kind != "rule" {
+		t.Fatalf("unexpected formula: %+v", formula.Ops)
+	}
+	glyph := ed.glyphs(letter.Face, letter.Text, letter.Size, letter.Italic, letter.Bold)
+	const plainX, formulaX = 10, 40
+	theme := ui.LightTheme()
+	rows := func(img *image.RGBA, left, right int) (top, bottom int) {
+		top = -1
+		for y := range img.Bounds().Dy() {
+			for x := left; x < right; x++ {
+				if img.RGBAAt(x, y).R < 200 {
+					if top < 0 {
+						top = y
+					}
+					bottom = y
+					break
+				}
+			}
+		}
+		return top, bottom
+	}
+	for _, scale := range []float32{1, 1.25, 1.5, 2} {
+		for i := range 10 {
+			offset := float32(i) / 10
+			tt := ui.NewTester(func() {
+				ui.Box().Style(s.Width(120), s.Height(80)).Style(s.Background(s.RGB(255, 255, 255))).Draw(func(p *ui.Painter, bounds ui.Rect) {
+					y := bounds.Y + 40 + offset
+					glyph.layout.Draw(p, bounds.X+plainX, y-glyph.baseline, theme.Text)
+					ed.paintFormula(p, formula, bounds.X+formulaX, y, theme)
+				})
+			}, 120, 80)
+			tt.SetScale(scale)
+			tt.Frame()
+			img := tt.Image()
+			width := int(letter.W * scale)
+			plainTop, plainBottom := rows(img, int(plainX*scale), int(plainX*scale)+width)
+			top, bottom := rows(img, int(formulaX*scale), int(formulaX*scale)+width)
+			if plainTop != top || plainBottom != bottom {
+				t.Errorf("%.2fx, offset %.1f: the formula's letter takes rows %d to %d, the same letter as text %d to %d", scale, offset, top, bottom, plainTop, plainBottom)
+			}
+			left, right := int(math.Ceil(float64((formulaX+bar.X)*scale))), int((formulaX+bar.X+bar.W)*scale)
+			if gaps := formulaInkGaps(img, left, right); len(gaps) != 2 {
+				t.Errorf("%.2fx, offset %.1f: want visible gaps above and below the fraction bar, got %v", scale, offset, gaps)
+			}
+		}
+	}
+}
+
 func TestBoxedBorderKeepsPixelWidthAtFractionalOffsets(t *testing.T) {
 	formula, err := tex.Layout(`\boxed{}`, 24, tex.Measure{Text: func(_ tex.Face, _ string, size float32, _, _ bool) (float32, float32, float32) {
 		return size * 0.5, size * 0.8, size * 0.2
