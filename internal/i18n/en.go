@@ -3544,6 +3544,7 @@ var en = map[string]string{
 	"拉取会更新文件夹里的文档，要先把现在的内容提交下来。": "Pulling updates the documents in this folder, so commit what you have now first.",
 	"提交并拉取":        "Commit & Pull",
 	"远端没有新提交":      "No new commits on the remote",
+	"没有要推送的提交":     "No commits to push",
 	"来自 %s":        "From %s",
 	"已拉取 %d 个新提交":  "Pulled %d new commits",
 	"%s 等 %d 人":    "%s and others (%d people)",

@@ -1002,6 +1002,19 @@ func TestGitPullBringsNewVersions(t *testing.T) {
 	})
 }
 
+// The menu pushes with nothing to push too: a push that ends without a word
+// looks as if it was never taken.
+func TestGitPushWithNothingToPush(t *testing.T) {
+	bothPlaces(t, func(t *testing.T, d *gitDemo) {
+		d.push()
+		d.show()
+		d.a.gitStartPush(false)
+		settleGit(d.tt)
+		settleGit(d.tt)
+		d.has("没有要推送的提交", "和远端一致")
+	})
+}
+
 func TestGitPullAsksToCommitAndMerges(t *testing.T) {
 	bothPlaces(t, func(t *testing.T, d *gitDemo) {
 		d.someone("Welcome.md", "灰度期间怎么回退。\n", "写下灰度期间怎么回退")
