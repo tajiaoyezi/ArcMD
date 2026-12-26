@@ -896,6 +896,60 @@ func TestCloudConflictAboutTheTableOfADatabase(t *testing.T) {
 	}
 }
 
+// A web page that is open is only read, and has the text of its file.
+func TestMergeOfAWebPage(t *testing.T) {
+	const rel = "说明.html"
+	page := func(first, last string) string {
+		return "<!DOCTYPE html>\n<html>\n<body>\n<p>" + first + "</p>\n<p>第二段没有人改。</p>\n<p>" + last + "</p>\n</body>\n</html>\n"
+	}
+	mine := page("先装好依赖，再重启。", "完，我加的。")
+	settle := func(side int, meanwhile, want string) {
+		t.Helper()
+		d := newPullDemo(t, rel, [3]string{page("先装好依赖。", "完。"), mine, page("先下载安装包。", "完。")})
+		d.a.gitResolve(rel)
+		settleMerge(d.tt)
+		if meanwhile != "" { // by another program
+			d.write(rel, meanwhile)
+			d.a.checkDisk()
+			settleMerge(d.tt)
+		}
+		d.merge().chooseRest(side)
+		settleMerge(d.tt)
+		d.tap("完成合并")
+		settleGit(d.tt)
+		d.noMerge()
+		if got := d.read(rel); got != want {
+			t.Errorf("the file has %q, want %q", got, want)
+		}
+	}
+	settle(0, "", mine)
+	settle(1, "", page("先下载安装包。", "完，我加的。"))
+	settle(1, page("先装好依赖，再重启。", "完，刚刚在别处写的。"), page("先下载安装包。", "完，刚刚在别处写的。"))
+}
+
+// A file takes the name of its title once its conflict is settled, which is
+// about the name it has.
+func TestMergeOfAnUntitledNote(t *testing.T) {
+	const rel = "未命名.md"
+	list := func(milk string) string { return "# 购物清单\n\n- " + milk + "\n\n- 鸡蛋\n" }
+	d := newPullDemo(t, rel, [3]string{list("牛奶"), list("牛奶两盒"), list("牛奶三盒")})
+	d.a.gitResolve(rel)
+	settleMerge(d.tt)
+	d.tt.Advance(3 * time.Second)
+	settleGit(d.tt)
+	if d.a.doc.rel != rel {
+		t.Fatalf("it is called %q", d.a.doc.rel)
+	}
+	d.merge().chooseRest(1)
+	settleMerge(d.tt)
+	d.tap("完成合并")
+	settleGit(d.tt)
+	d.noMerge()
+	if got := d.read("购物清单.md"); got != list("牛奶三盒") || d.exists(rel) {
+		t.Errorf("the file has %q", got)
+	}
+}
+
 // A file that one side deleted is taken or deleted whole.
 func TestMergeOfADeletedFile(t *testing.T) {
 	for _, keep := range []bool{true, false} {
@@ -1153,6 +1207,39 @@ func TestMergeOfAConflictCopy(t *testing.T) {
 	}
 	if items := d.deleted(); len(items) != 1 || items[0].Path != copyRel {
 		t.Fatalf("expected the copy kept, got %+v", items)
+	}
+}
+
+// The copy goes away with what was written in it and not saved.
+func TestMergeSavesTheCopyFirst(t *testing.T) {
+	const typed = "在副本里新写的一段。"
+	d := newCopyDemo(t)
+	a, copy := d.a, d.a.doc
+	trashed := ""
+	a.trashFile = func(p string) error {
+		data, _ := os.ReadFile(p)
+		trashed = string(data)
+		return os.Remove(p)
+	}
+	a.prefs.NoAutosave = true
+	a.openSplit(a.state.ActiveSpace(), gitDemoMinutes, false, false)
+	settleMerge(d.tt)
+	end := copy.ed.Engine.LeafAtIndex(copy.ed.Engine.LeafCount() - 1).End
+	copy.ed.SetSelection(end, end)
+	copy.ed.ReplaceText(nil, typed)
+	settleMerge(d.tt)
+	if a.doc == copy || !copy.dirty() {
+		t.Fatalf("setup: %s is open", a.doc.rel)
+	}
+	a.settleOn(a.doc)
+	settleMerge(d.tt)
+	d.merge().chooseRest(0)
+	settleMerge(d.tt)
+	d.tap("完成合并")
+	settleMerge(d.tt)
+	d.noMerge()
+	if !strings.Contains(trashed, typed) {
+		t.Errorf("deleted was %q", trashed)
 	}
 }
 

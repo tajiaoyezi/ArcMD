@@ -155,7 +155,7 @@ func (a *App) gitConflictAt(rel string) (conflict, bool) {
 // takenWhole reports whether the sides of a file cannot be put together: its
 // text would not be the drawing or the picture of either of them.
 func takenWhole(cf spacegit.MergeConflict) bool {
-	return cf.Binary || !cf.LocalExists || !cf.RemoteExists || vault.IsWhiteboard(cf.Path)
+	return cf.Binary || !cf.LocalExists || !cf.RemoteExists || vault.IsWhiteboard(cf.Path) || vault.IsPDF(cf.Path)
 }
 
 // gitTakenWhole is takenWhole for a conflict that waits. Its file may have
@@ -1344,6 +1344,9 @@ func (m *docMerge) finish() {
 	a := m.a
 	if m.mergeText == nil || m.ended || a.conflictLocked(m.conflict()) || len(m.left()) > 0 || !m.ready() {
 		return
+	}
+	if copy := a.residentDocument(m.space.ID, m.cloud.ConflictCopyPath); copy != nil && !a.flushDocs([]*document{copy}) {
+		return // it goes away, with all that was written in it
 	}
 	for tries := 0; ; tries++ {
 		if m.outdated() {
