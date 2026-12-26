@@ -1206,10 +1206,12 @@ func (a *App) ctlDatabaseRecords(raw []byte) (any, error) {
 			(a.dbPeek.dbDoc == nil || a.dbPeek.dbDoc == liveDoc || (a.dbPeek.dbDoc.space == sp && a.dbPeek.dbDoc.rel == dbRel)) {
 			a.closeRecordPeek()
 		}
+		a.flushDatabaseEditsToDocs(sp, liveDoc, st, nil) // the records that linked to it
 		var trashInfo map[string]any
 		if backingPath != "" && !sp.IsExternal() {
 			tRes, tErr := a.safeTrashInSpace(sp, backingPath)
 			if tErr != nil {
+				a.linkBack(sp, liveDoc, st, backingPath)
 				return nil, tErr
 			}
 			trashInfo = tRes
@@ -1247,6 +1249,8 @@ func (a *App) createDBRecordForControl(sp *space.Space, liveDoc *document, st *d
 	if err != nil {
 		return nil, err
 	}
+	st.DropFormerLinks(rec.ID)
+	a.flushDatabaseEditsToDocs(sp, liveDoc, st, nil)
 	if len(relPropIDs) > 0 {
 		edits := make([]database.CellEdit, 0, len(relPropIDs))
 		for _, propID := range relPropIDs {

@@ -1,6 +1,9 @@
 package app
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -608,4 +611,263 @@ func TestTwoWayRelationWithOneLinkOnTheOtherSide(t *testing.T) {
 			check("done again", "Goals/h", "", tc.task)
 		})
 	}
+}
+
+// rowsOf keeps the records of twoWaySpace in the file of the tasks.
+func rowsOf(tasks *database.Database) string {
+	tasks.Source.Type = database.SourceInline
+	tasks.InlineRows = []*database.Record{{ID: "r1", Title: "A", Props: map[string]database.Value{"p_rel": database.ListValue("Goals/g")}}, {ID: "r2", Title: "B"}}
+	return "---\nback:\n  - \"[[A]]\"\n---\n\n# G\n"
+}
+
+// create adds a record to the database shown, as its view does.
+func create(t *testing.T, a *App, tt *ui.Tester, title string, props map[string]database.Value) *database.Record {
+	t.Helper()
+	rec, err := a.doc.dbView.Store.CreateRecord(title, props, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.databaseOptionsFor(a.doc).OnAfterCreate(rec)
+	var affected []string
+	if rec.Path != "" {
+		affected = []string{rec.Path}
+	}
+	changed(t, a, tt, affected, nil)
+	return rec
+}
+
+// remove deletes a record of the database shown, as its view does.
+func remove(t *testing.T, a *App, tt *ui.Tester, id string) {
+	t.Helper()
+	path, err := a.doc.dbView.Store.DeleteRecord(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path != "" {
+		a.databaseOptionsFor(a.doc).OnTrashRecords([]string{path})
+	}
+	changed(t, a, tt, nil, nil)
+}
+
+// A record that is made in the group of a goal is among the tasks of the goal,
+// and the goal no longer has it once that is undone.
+func TestNewRecordInTheGroupOfATwoWayRelation(t *testing.T) {
+	for name, rows := range map[string]bool{"files": false, "rows": true} {
+		t.Run(name, func(t *testing.T) {
+			more := map[string]string{}
+			a, tt := twoWaySpace(t, func(tasks, _ *database.Database) {
+				board := tasks.Views[0].Clone()
+				board.ID, board.Name, board.Type = "v_goals", "Goals", database.ViewBoard
+				board.Group = &database.GroupConfig{PropertyID: "p_rel"}
+				tasks.Views, tasks.ActiveView = append(tasks.Views, board), board.ID
+				if rows {
+					more["Goals/g.md"] = rowsOf(tasks)
+				}
+			}, more)
+			openAt(t, a, tt, "Tasks.db.md")
+			add := ""
+			for _, x := range tt.AccessAll() {
+				if x.Role == ui.RoleButton && strings.HasPrefix(x.Name, "在此分组新建") && strings.Contains(x.Name, "Goals/g") {
+					add = x.Name
+				}
+			}
+			b, ok := tt.AccessByRole(ui.RoleButton, add)
+			if !ok {
+				t.Fatalf("no group: %q", tt.Texts())
+			}
+			tt.ClickAt(ui.Point{X: b.Bounds.X + b.Bounds.W/2, Y: b.Bounds.Y + b.Bounds.H/2})
+			settle(tt)
+			changed(t, a, tt, nil, nil)
+			before, both := "Tasks/a", "Tasks/a Tasks/未命名记录"
+			if rows {
+				before, both = "A", "A 未命名记录"
+			}
+			want := func(when, back string) {
+				t.Helper()
+				if got := linksIn(t, a, "Goals.db.md", "p_back"); got["g"] != back {
+					t.Errorf("%s: the goal has the tasks %q, not %q", when, got["g"], back)
+				}
+			}
+			want("created", both)
+			if got := linksIn(t, a, "Tasks.db.md", "p_rel"); got["未命名记录"] != "Goals/g" {
+				t.Errorf("the tasks have the goals %q", got)
+			}
+			undo(t, a, tt)
+			want("undone", before)
+			redo(t, a, tt)
+			want("done again", both)
+		})
+	}
+}
+
+// A record that is deleted takes along the links to it. They are back when it
+// is, by undo or from Recently Deleted.
+func TestDeletedRecordOfATwoWayRelation(t *testing.T) {
+	want := func(t *testing.T, a *App, when, back string) {
+		t.Helper()
+		if got := linksIn(t, a, "Goals.db.md", "p_back"); got["g"] != back {
+			t.Errorf("%s: the goal has the tasks %q, not %q", when, got["g"], back)
+		}
+	}
+	t.Run("rows", func(t *testing.T) {
+		more := map[string]string{}
+		a, tt := twoWaySpace(t, func(tasks, _ *database.Database) { more["Goals/g.md"] = rowsOf(tasks) }, more)
+		openAt(t, a, tt, "Tasks.db.md")
+		remove(t, a, tt, "r1")
+		want(t, a, "deleted", "")
+		undo(t, a, tt)
+		want(t, a, "undone", "A")
+		redo(t, a, tt)
+		want(t, a, "done again", "")
+	})
+	t.Run("files", func(t *testing.T) {
+		a, tt := twoWaySpace(t, nil, nil)
+		a.trashFile = os.Remove
+		openAt(t, a, tt, "Tasks.db.md")
+		remove(t, a, tt, "Tasks/a.md")
+		want(t, a, "deleted", "")
+		create(t, a, tt, "a", nil)
+		want(t, a, "another one", "")
+		items, err := a.bin.List(a.services.Now())
+		if err != nil || len(items) != 1 {
+			t.Fatalf("deleted are %v, %v", items, err)
+		}
+		a.restoreDeleted(items[0])
+		settle(tt)
+		want(t, a, "restored", "Tasks/a 2")
+	})
+	t.Run("could not be deleted", func(t *testing.T) {
+		a, tt := twoWaySpace(t, nil, nil)
+		a.trashFile = func(string) error { return errors.New("no trash") }
+		openAt(t, a, tt, "Tasks.db.md")
+		remove(t, a, tt, "Tasks/a.md")
+		want(t, a, "still there", "Tasks/a")
+		if a.doc.dbView.Store.RecordByPath("Tasks/a.md") == nil {
+			t.Error("the record is not shown")
+		}
+	})
+	t.Run("locked goal", func(t *testing.T) {
+		a, tt := twoWaySpace(t, nil, nil)
+		a.trashFile = os.Remove
+		a.state.ActiveSpace().SetReadOnly("Goals/g.md", true)
+		openAt(t, a, tt, "Tasks.db.md")
+		remove(t, a, tt, "Tasks/a.md")
+		want(t, a, "locked", "Tasks/a")
+	})
+}
+
+// A new record is not linked to what linked to one of its name, which another
+// program deleted.
+func TestNewRecordNamedLikeOneThatIsGone(t *testing.T) {
+	gone := map[string]string{"Goals/h.md": "---\nback:\n  - \"[[Tasks/c]]\"\n  - \"[[Tasks/b]]\"\n---\n\n# H\n"}
+	a, tt := twoWaySpace(t, nil, gone)
+	openAt(t, a, tt, "Tasks.db.md")
+	create(t, a, tt, "c", map[string]database.Value{"p_rel": database.ListValue("Goals/g")})
+	if got := linksIn(t, a, "Goals.db.md", "p_back"); got["h"] != "Tasks/b" || got["g"] != "Tasks/a Tasks/c" {
+		t.Errorf("the goals have %q", got)
+	}
+}
+
+// Records of one database that link to each other are written when one of them
+// comes or goes, whether they are open or not.
+func TestRelatedRecordsOfOneDatabase(t *testing.T) {
+	a, tt := twoWaySpace(t, func(tasks, _ *database.Database) {
+		tasks.Properties = append(tasks.Properties,
+			database.Property{ID: "p_next", Key: "next", Name: "Next", Type: database.PropRelation, Relation: &database.RelationConfig{TargetDB: "Tasks.db.md", SyncedPropID: "p_prev"}},
+			database.Property{ID: "p_prev", Key: "prev", Name: "Previous", Type: database.PropRelation, Relation: &database.RelationConfig{TargetDB: "Tasks.db.md", SyncedPropID: "p_next"}})
+	}, nil)
+	a.trashFile = os.Remove
+	sp := a.state.ActiveSpace()
+	openAt(t, a, tt, "Tasks.db.md")
+	tasks := a.doc
+	a.openSplit(sp, "Tasks/b.md", false, false)
+	settle(tt)
+	a.activateDocument(tasks)
+	settle(tt)
+	create(t, a, tt, "c", map[string]database.Value{"p_next": database.ListValue("Tasks/a", "Tasks/b")})
+	if got := linksIn(t, a, "Tasks.db.md", "p_prev"); got["a"] != "Tasks/c" || got["b"] != "Tasks/c" {
+		t.Errorf("created: %q", got)
+	}
+	remove(t, a, tt, "Tasks/c.md")
+	if got := linksIn(t, a, "Tasks.db.md", "p_prev"); got["a"] != "" || got["b"] != "" {
+		t.Errorf("deleted: %q", got)
+	}
+}
+
+// The properties above the page of a task know what is not saved yet in the
+// page of another one, from which they take a goal.
+func TestPropertiesOfAPageBesideAnUnsavedOne(t *testing.T) {
+	a, tt := twoWaySpace(t, func(_, goals *database.Database) {
+		goals.Properties[len(goals.Properties)-1].Relation.LimitOne = true
+	}, nil)
+	sp := a.state.ActiveSpace()
+	openAt(t, a, tt, "Tasks/a.md")
+	a.toggleAutosave()
+	links := database.FMValue{Kind: database.FMList, List: []string{"[[Goals/g]]", "[[Goals/h]]"}}
+	a.doc.changeProperties(func(fm *database.FrontmatterDoc) { fm.Set("goals", links) }, "")
+	a.openSplit(sp, "Tasks/b.md", false, false)
+	settle(tt)
+	page := a.residentDocument(sp.ID, "Tasks/b.md")
+	st, id, db := a.owningDatabaseFor(page)
+	if st == nil {
+		t.Fatal("the page has no database")
+	}
+	affected, err := st.SetCell(id, "p_rel", database.ListValue("Goals/g"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.databaseOptionsForStore(sp, st, db, page).OnChanged(affected)
+	settle(tt)
+	a.toggleAutosave()
+	if !a.flush() {
+		t.Fatalf("not saved: %q", a.notices)
+	}
+	if got := linksIn(t, a, "Tasks.db.md", "p_rel"); got["a"] != "Goals/h" || got["b"] != "Goals/g" {
+		t.Errorf("the tasks have the goals %q", got)
+	}
+}
+
+// Imported records are among the links of what they link to, in one step of the
+// other database.
+func TestImportIntoATwoWayRelation(t *testing.T) {
+	a, tt := twoWaySpace(t, nil, nil)
+	sp := a.state.ActiveSpace()
+	file := filepath.Join(t.TempDir(), "tasks.csv")
+	if err := os.WriteFile(file, []byte("名称,Goals\nc,Goals/h\nd,Goals/h\ne,Goals/g\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	openAt(t, a, tt, "Goals.db.md")
+	goals := a.doc
+	a.openSplit(sp, "Tasks.db.md", false, false)
+	settle(tt)
+	if _, _, err := a.importCSVFromPath(sp, "", file, a.doc); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if got := linksIn(t, a, "Goals.db.md", "p_back"); got["h"] != "Tasks/c Tasks/d" || got["g"] != "Tasks/a Tasks/e" {
+		t.Errorf("the goals have %q", got)
+	}
+	a.activateDocument(goals)
+	settle(tt)
+	undo(t, a, tt)
+	if got := linksIn(t, a, "Tasks.db.md", "p_rel"); got["a"] != "Goals/g" || got["c"]+got["d"]+got["e"] != "" {
+		t.Errorf("undone in the goals: the tasks have %q", got)
+	}
+}
+
+// An agent that adds and deletes records changes both sides, too.
+func TestAgentChangesATwoWayRelation(t *testing.T) {
+	a, _ := twoWaySpace(t, nil, map[string]string{"Goals/h.md": "---\nback:\n  - \"[[Tasks/c]]\"\n---\n\n# H\n"})
+	a.trashFile = os.Remove
+	run := func(args, g, h string) {
+		t.Helper()
+		if _, err := a.ctlDatabaseRecords([]byte(args)); err != nil {
+			t.Fatal(err)
+		}
+		if got := linksIn(t, a, "Goals.db.md", "p_back"); got["g"] != g || got["h"] != h {
+			t.Errorf("%s: the goals have %q", args, got)
+		}
+	}
+	run(`{"path":"Tasks.db.md","op":"add","title":"c","fields":{"Goals":["Goals/g"]}}`, "Tasks/a Tasks/c", "")
+	run(`{"path":"Tasks.db.md","op":"delete","record":"Tasks/a.md"}`, "Tasks/c", "")
 }

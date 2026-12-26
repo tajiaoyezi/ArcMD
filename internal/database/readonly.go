@@ -41,7 +41,7 @@ func (s *Store) RefuseEdit(recordID string) bool {
 }
 
 func (s *Store) readOnlyLocked(rec *Record) bool {
-	return s.guard != nil && rec != nil && rec.Path != "" && s.guard.RecordReadOnly(rec.Path)
+	return s.guard != nil && rec != nil && rec != s.settled && rec.Path != "" && s.guard.RecordReadOnly(rec.Path)
 }
 
 func (s *Store) refuseLocked(rec *Record) {

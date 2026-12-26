@@ -140,3 +140,45 @@ func TestLinksOfSeveralRecordsToOne(t *testing.T) {
 	s.Undo()
 	wantLinks(t, "undone", s, "prev", nil, nil, []string{"a", "b"})
 }
+
+// A row that comes or goes changes the links of the rows it is related to, in
+// one step with itself.
+func TestLinksOfARowThatComesOrGoes(t *testing.T) {
+	owns, owner := linked("owns", "", "owner"), linked("owner", "", "owns")
+	owner.Relation.LimitOne = true
+	s := rowsStore("Rows.db.md", []Property{owns, owner}, "a", "x", "y")
+	if _, err := s.SetCell("id-a", "owns", ListValue("x", "y")); err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.CreateRecord("b", map[string]Value{"owns": ListValue("x")}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := b.Props["owns"].List; !slices.Equal(got, []string{"x"}) {
+		t.Fatalf("the new row has the links %q", got)
+	}
+	created := func(when string) {
+		t.Helper()
+		wantLinks(t, when, s, "owns", []string{"y"}, nil, nil, []string{"x"})
+		wantLinks(t, when, s, "owner", nil, []string{"b"}, []string{"a"}, nil)
+	}
+	created("created")
+	s.Undo()
+	wantLinks(t, "creation undone", s, "owns", []string{"x", "y"}, nil, nil)
+	wantLinks(t, "creation undone", s, "owner", nil, []string{"a"}, []string{"a"})
+	s.Redo()
+	created("created again")
+
+	if _, err := s.DeleteRecord("id-a"); err != nil {
+		t.Fatal(err)
+	}
+	wantLinks(t, "deleted", s, "owner", []string{"b"}, nil, nil)
+	s.Undo()
+	created("deletion undone")
+	s.Redo()
+	wantLinks(t, "deleted again", s, "owner", []string{"b"}, nil, nil)
+	s.Undo()
+	s.Undo()
+	s.Undo()
+	wantLinks(t, "all undone", s, "owner", nil, nil, nil)
+}

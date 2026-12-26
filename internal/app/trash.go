@@ -179,6 +179,9 @@ func (a *App) restoreTrashItem(sp *space.Space, it trashbin.Item) (string, error
 	if copied && updated.Assets && rel != updated.Path && vault.IsDocument(rel) {
 		rewriteRestoredDocAssets(sp.Root, updated.Path, rel, attachmentAssetsName(sp), updated.AssetsRel)
 	}
+	if copied {
+		a.linkRestored(sp, rel)
+	}
 	if !sp.IsExternal() {
 		if err := comments.RestoreTrash(sp.Root, updated.ID, updated.Path, rel); err != nil {
 			return rel, err

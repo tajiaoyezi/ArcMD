@@ -443,7 +443,8 @@ func (a *App) flushDatabaseEditsToDocs(sp *space.Space, dbDoc *document, store *
 	if dbDoc != nil {
 		dbDoc.dbDirtySnapshot = true
 	}
-	for _, rel := range affectedPaths {
+	// Relations of the database with itself may have changed further records.
+	for _, rel := range append(slices.Clone(affectedPaths), store.Unwritten()...) {
 		rel = filepath.ToSlash(rel)
 		rec := store.RecordByPath(rel)
 		if rec == nil {
@@ -468,6 +469,42 @@ func (a *App) flushDatabaseEditsToDocs(sp *space.Space, dbDoc *document, store *
 	}
 	if dbDoc == nil && !sp.IsExternal() {
 		a.flushCachedDatabaseMarkdown(sp, store)
+	}
+}
+
+// linkBack has the records on the other side of two-way relations link to those
+// at rel again, a file or a folder, which are back or could not be deleted.
+func (a *App) linkBack(sp *space.Space, dbDoc *document, store *database.Store, rel string) {
+	_, _ = store.Refresh(a.liveDocsForSpace(sp))
+	for _, rec := range store.Records() {
+		if rec.Path != "" && within(rec.Path, rel) {
+			store.LinkBack(rec.ID)
+		}
+	}
+	if len(store.Unwritten()) > 0 {
+		a.flushDatabaseEditsToDocs(sp, dbDoc, store, nil)
+	}
+}
+
+// linkRestored is linkBack in all databases of sp that have records at rel.
+func (a *App) linkRestored(sp *space.Space, rel string) {
+	if sp.IsExternal() || vault.IsDocument(rel) && !strings.HasSuffix(rel, ".md") {
+		return
+	}
+	infos, _ := database.ListSpaceDatabases(sp.Root)
+	for _, info := range infos {
+		if !slices.ContainsFunc(info.Properties, func(p database.Property) bool { return p.Relation != nil && p.Relation.SyncedPropID != "" }) {
+			continue
+		}
+		store, doc, _ := (&appRelationHost{app: a, sp: sp}).findOpenStore(info.RelPath)
+		if store == nil {
+			var err error
+			if store, err = database.Open(sp.Root, info.RelPath, a.liveDocsForSpace(sp)); err != nil {
+				continue
+			}
+			a.attachRelationHost(sp, store)
+		}
+		a.linkBack(sp, doc, store, rel)
 	}
 }
 
@@ -841,11 +878,8 @@ func (a *App) databaseOptionsForStore(sp *space.Space, store *database.Store, db
 			}
 		}(),
 		OnAfterCreate: func(rec *database.Record) {
-			if dbDoc != nil {
-				dbDoc.dbDirtySnapshot = true
-			} else if sp != nil {
-				a.flushCachedDatabaseMarkdown(sp, store)
-			}
+			store.DropFormerLinks(rec.ID)
+			a.flushDatabaseEditsToDocs(sp, dbDoc, store, nil)
 			a.invalidatePageDBCache(spaceIDOf(sp))
 			a.refreshTree()
 			a.refreshSearch()
@@ -881,10 +915,13 @@ func (a *App) databaseOptionsForStore(sp *space.Space, store *database.Store, db
 			if sp == nil || sp.IsExternal() {
 				return
 			}
+			a.flushDatabaseEditsToDocs(sp, dbDoc, store, nil) // the records that linked to them
 			anyDeleted := false
 			for _, rel := range backingPaths {
 				if a.trashDatabaseBackingPath(sp, rel) {
 					anyDeleted = true
+				} else {
+					defer a.linkBack(sp, dbDoc, store, rel)
 				}
 			}
 			if a.dbPeek.open && a.dbPeek.dbDoc == dbDoc && dbDoc != nil {
@@ -1785,7 +1822,7 @@ func (a *App) owningDatabaseFor(d *document) (*database.Store, string, *document
 			continue
 		}
 		if live == nil {
-			live = []database.LiveDoc{{Path: rel, Text: d.text(), UpdatedAt: time.Now()}}
+			live = append(a.liveDocsForSpace(d.space), database.LiveDoc{Path: rel, Text: d.text(), UpdatedAt: time.Now()})
 		}
 		_, _ = store.Refresh(live)
 		if rec := store.RecordByPath(rel); rec != nil {
@@ -2502,7 +2539,7 @@ func (a *App) importCSVFromPath(sp *space.Space, dir, csvPath string, intoDoc *d
 			a.notify("导入 CSV 失败。%v", err)
 			return intoDoc.rel, res, err
 		}
-		intoDoc.dbDirtySnapshot = true
+		a.flushDatabaseEditsToDocs(sp, intoDoc, intoDoc.dbView.Store, nil)
 		_ = intoDoc.writeDatabase(false)
 		a.refreshOpenDatabases(sp.ID)
 		a.refreshTree()

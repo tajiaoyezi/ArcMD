@@ -392,6 +392,7 @@ func ImportCSVIntoStore(s *Store, r io.Reader) (CSVImportResult, error) {
 	}
 	res.AddedProperties = added
 
+	defer s.holdRelationSyncs()() // one write for all rows
 	for _, row := range rows {
 		title := ""
 		cellProps := make(map[string]Value, len(props))
