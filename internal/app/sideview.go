@@ -582,6 +582,9 @@ func (a *App) placesLeft(of conflict, n int, says conflictSays) sideConflict {
 		if m.open && !m.ended {
 			c.merge = m
 		}
+	} else if i := a.keptAt(of); i >= 0 && n > 0 {
+		c.left = max(0, n-a.keptMerges[i].decided())
+		begun = c.left < n
 	}
 	switch {
 	case c.merge == nil && !begun && n < 0:

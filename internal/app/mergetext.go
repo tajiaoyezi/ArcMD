@@ -24,6 +24,7 @@ import (
 type mergeText struct {
 	name    string    // of a file that is no document: it shows as lines of code
 	texts   [3]string // what it was read from: what both began with, this device's and the other one
+	found   [3]string // the same with what changed far away since, as if it had always been there
 	parts   []merge.Part
 	newline bool // the text ends with one
 	places  []*mergePlace
@@ -201,6 +202,7 @@ func (m *mergeText) decided() int {
 // that is no document.
 func newMergeText(base, local, remote, name string) *mergeText {
 	m := &mergeText{name: name, texts: [3]string{base, local, remote}}
+	m.found = m.texts
 	m.parts, m.newline = mergeParts(name, m.texts)
 	var keys []*mergeKey
 	for i, part := range m.parts {
@@ -887,15 +889,22 @@ func alikeBlocks(a, b []*model.Block) bool {
 func (m *mergeText) write(p *mergePlace, own *model.Document) {
 	p.choice, p.own = chooseOwn, mergeVersion{}
 	like := p.shown()
+	var lines []string
 	if m.name != "" || like != nil && like.source {
 		// Lines that only show as code.
 		for _, b := range own.Blocks {
-			p.own.lines = append(p.own.lines, strings.Split(b.Text(), "\n")...)
+			lines = append(lines, strings.Split(b.Text(), "\n")...)
 		}
 	} else {
-		p.own.lines = m.fit(p, own.Blocks, ownLines(p, own), m.lines)
+		lines = m.fit(p, own.Blocks, ownLines(p, own), m.lines)
 	}
-	here, _ := m.with(p, p.own.lines, m.lines)
+	m.useOwn(p, lines)
+}
+
+// useOwn takes lines for p, which the user wrote.
+func (m *mergeText) useOwn(p *mergePlace, lines []string) {
+	p.choice, p.own = chooseOwn, mergeVersion{lines: lines}
+	here, _ := m.with(p, lines, m.lines)
 	for i, b := range here {
 		p.own.add(b, "c"+strconv.Itoa(i))
 	}
