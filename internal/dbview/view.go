@@ -158,8 +158,26 @@ func View(st *State, opts Options) {
 				})
 			}
 			renderViewToolbar(st, func() { revCurrent() }, opts, pal)
-			ui.DynamicOn(revCurrent, func(rk revKey) {
-				st.renderedRevision = rk.revision
+			// Keep Form view mounted across store revisions when staying on the same
+			// form view so editing form metadata inputs never resets cursor or IME.
+			type stageRevKey struct {
+				revision uint64
+				local    string
+				formView string
+			}
+			stageCurrent := func() stageRevKey {
+				rk := revCurrent()
+				if db := st.Store.SchemaSnapshot(); db != nil {
+					if view := st.activeViewFrom(db); view != nil && view.Type == database.ViewForm {
+						return stageRevKey{local: rk.local, formView: view.ID}
+					}
+				}
+				return stageRevKey{revision: rk.revision, local: rk.local}
+			}
+			ui.DynamicOn(stageCurrent, func(rk stageRevKey) {
+				if rk.formView == "" {
+					st.renderedRevision = rk.revision
+				}
 				db := st.Store.SchemaSnapshot()
 				if db == nil {
 					return
@@ -185,10 +203,21 @@ func View(st *State, opts Options) {
 				type bulkKey struct {
 					sel uint64
 					q   string
+					rev uint64
 				}
-				ui.DynamicOn(func() bulkKey { return bulkKey{st.selectionRevision.Get(), st.SearchQuery.Get()} }, func(k bulkKey) {
+				ui.DynamicOn(func() bulkKey {
+					sel := st.selectionRevision.Get()
+					q := st.SearchQuery.Get()
+					var rev uint64
+					if rk.formView != "" && len(st.SelectedIDs) > 0 {
+						rev = revCurrent().revision
+					}
+					return bulkKey{sel: sel, q: q, rev: rev}
+				}, func(k bulkKey) {
 					if len(st.SelectedIDs) > 0 && !opts.ReadOnly {
-						renderBulkActionBar(st, db, query(k.q), opts, pal)
+						if curDB := st.Store.SchemaSnapshot(); curDB != nil {
+							renderBulkActionBar(st, curDB, query(k.q), opts, pal)
+						}
 					}
 				})
 				ui.Box().Style(s.Height(1), s.Background(pal.Border.Alpha(.75)))
@@ -197,6 +226,17 @@ func View(st *State, opts Options) {
 					stage.Style(s.Of(ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: dbEaseOut}, Position: true, Size: true, Colors: true, Shadow: true, Opacity: true, Pose: true}), s.Enter(s.Y(5), s.Opacity(0.78))))
 				}
 				stage.Children(func() {
+					if rk.formView != "" {
+						ui.Effect(func() {
+							r := revCurrent()
+							st.renderedRevision = r.revision
+							if curDB := st.Store.SchemaSnapshot(); curDB != nil {
+								root.Label(curDB.Title)
+							}
+						})
+						formViewLive(st, func() { revCurrent() }, opts, pal)
+						return
+					}
 					ui.DynamicOn(st.SearchQuery.Get, func(search string) {
 						res := query(search)
 						if spec, ok := ViewSpecFor(view.Type); ok && spec.Render != nil {

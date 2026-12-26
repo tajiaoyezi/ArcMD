@@ -22,17 +22,29 @@ func formView(
 	opts Options,
 	pal Palette,
 ) {
+	_ = view
+	_ = db
 	_ = res
-	ensureFormDraftState(st, view, db)
+	formViewLive(st, func() {}, opts, pal)
+}
 
-	type formMode struct {
-		edit  bool
-		reset uint64
+func formViewLive(
+	st *State,
+	trackRev func(),
+	opts Options,
+	pal Palette,
+) {
+	db := st.Store.SchemaSnapshot()
+	if db == nil {
+		return
 	}
-	ui.DynamicOn(func() formMode { return formMode{st.FormEditMode.Get(), st.formReset.Get()} }, func(formMode) {
-		fcfg := ensureFormConfig(&view, db)
-		fields := resolvedFormFields(db, fcfg)
+	view := st.activeViewFrom(db)
+	if view == nil {
+		return
+	}
+	ensureFormDraftState(st, *view, db)
 
+	ui.DynamicOn(func() bool { return st.FormEditMode.Get() && !opts.ReadOnly }, func(editMode bool) {
 		var formScroll ui.Element
 		ui.Column().Key("form-scroll-wrap").Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0)).Children(func() {
 			formScroll = ui.ScrollView().Key("form-scroll").Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.PaddingEnd(uiscroll.Gutter))
@@ -52,7 +64,7 @@ func formView(
 									{true, i18n.T("编辑表单")},
 								} {
 									cand := m
-									active := st.FormEditMode.Peek() == cand.edit
+									active := editMode == cand.edit
 									btn := ui.ButtonBase().Key("fm:"+cand.label).Style(style.Height(26), style.Padding(0, 10), style.Radius(5), style.Align(style.Center), style.Cursor(style.CursorPointer)).Focusable().
 										Role(ui.RoleTab).AccessSelected(active).Label(cand.label)
 									if active {
@@ -70,11 +82,6 @@ func formView(
 									btn.OnClick(func() {
 										if st.FormEditMode.Peek() != cand.edit {
 											st.FormEditMode.Set(cand.edit)
-											if cand.edit {
-												st.FormTitleDraft = fcfg.Title
-												st.FormDescDraft = fcfg.Description
-												st.FormSubmitTextDraft = fcfg.SubmitText
-											}
 										}
 									})
 								}
@@ -82,12 +89,32 @@ func formView(
 						})
 					}
 
-					if st.FormEditMode.Peek() && !opts.ReadOnly {
-						renderFormBuilderCard(st, view, db, *fcfg, fields, opts, pal)
+					if editMode {
+						renderFormBuilderCard(st, trackRev, opts, pal)
 						return
 					}
 
-					renderFormFillCard(st, view, db, *fcfg, fields, opts, pal)
+					type fillRevKey struct {
+						rev   uint64
+						reset uint64
+					}
+					ui.DynamicOn(func() fillRevKey {
+						trackRev()
+						return fillRevKey{rev: st.Store.Revision(), reset: st.formReset.Get()}
+					}, func(fillRevKey) {
+						curDB := st.Store.SchemaSnapshot()
+						if curDB == nil {
+							return
+						}
+						curView := st.activeViewFrom(curDB)
+						if curView == nil {
+							return
+						}
+						vc := curView.Clone()
+						fcfg := ensureFormConfig(&vc, curDB)
+						fields := resolvedFormFields(curDB, fcfg)
+						renderFormFillCard(st, vc, curDB, *fcfg, fields, opts, pal)
+					})
 				})
 			})
 		})
@@ -140,6 +167,7 @@ func ensureFormDraftState(st *State, view database.ViewConfig, db *database.Data
 		st.FormSubmitTextDraft = view.Form.SubmitText
 	} else if db != nil {
 		st.FormTitleDraft = db.Title
+		st.FormDescDraft = ""
 		st.FormSubmitTextDraft = i18n.T("提交")
 	}
 }
@@ -652,33 +680,154 @@ func submitDatabaseForm(
 	}
 }
 
+func formFieldsStructureKey(st *State) string {
+	db := st.Store.SchemaSnapshot()
+	if db == nil {
+		return ""
+	}
+	view := st.activeViewFrom(db)
+	if view == nil {
+		return ""
+	}
+	vc := view.Clone()
+	fcfg := ensureFormConfig(&vc, db)
+	fields := resolvedFormFields(db, fcfg)
+	var b strings.Builder
+	b.WriteString(view.ID)
+	b.WriteByte('\x00')
+	for _, f := range fields {
+		prop, idx := db.PropertyByID(f.PropertyID)
+		if idx < 0 {
+			continue
+		}
+		b.WriteString(f.PropertyID)
+		b.WriteByte('\x1f')
+		b.WriteString(prop.Name)
+		b.WriteByte('\x1f')
+		b.WriteString(string(prop.Type))
+		b.WriteByte('\x1f')
+		if f.Required {
+			b.WriteByte('R')
+		}
+		if f.Hidden {
+			b.WriteByte('H')
+		}
+		b.WriteByte('\x00')
+	}
+	return b.String()
+}
+
 func renderFormBuilderCard(
 	st *State,
-	view database.ViewConfig,
-	db *database.Database,
-	fcfg database.FormViewConfig,
-	fields []database.FormFieldConfig,
+	trackRev func(),
 	opts Options,
 	pal Palette,
 ) {
+	liveFormConfig := func() (*database.Database, *database.ViewConfig, database.FormViewConfig, bool) {
+		curDB := st.Store.SchemaSnapshot()
+		if curDB == nil {
+			return nil, nil, database.FormViewConfig{}, false
+		}
+		curView := st.activeViewFrom(curDB)
+		if curView == nil {
+			return nil, nil, database.FormViewConfig{}, false
+		}
+		vc := curView.Clone()
+		fc := ensureFormConfig(&vc, curDB)
+		return curDB, &vc, *fc, true
+	}
+
+	_, _, initCfg, ok := liveFormConfig()
+	if !ok {
+		return
+	}
+	st.FormTitleDraft = initCfg.Title
+	st.FormDescDraft = initCfg.Description
+	st.FormSubmitTextDraft = initCfg.SubmitText
+
+	titleSig := ui.NewSignal(initCfg.Title)
+	descSig := ui.NewSignal(initCfg.Description)
+	submitSig := ui.NewSignal(initCfg.SubmitText)
+	contSig := ui.NewSignal(initCfg.ContinueOnSubmit)
+
+	lastTitle := initCfg.Title
+	lastDesc := initCfg.Description
+	lastSubmit := initCfg.SubmitText
+	lastCont := initCfg.ContinueOnSubmit
+
+	// Reflect external changes (Undo/Redo, Layout popover) without disturbing
+	// active text inputs' caret, selection, or IME composition during typing.
+	ui.Effect(func() {
+		trackRev()
+		_, _, curCfg, ok := liveFormConfig()
+		if !ok {
+			return
+		}
+		if curCfg.Title != lastTitle {
+			lastTitle = curCfg.Title
+			st.FormTitleDraft = curCfg.Title
+			if titleSig.Peek() != curCfg.Title {
+				titleSig.Set(curCfg.Title)
+			}
+		}
+		if curCfg.Description != lastDesc {
+			lastDesc = curCfg.Description
+			st.FormDescDraft = curCfg.Description
+			if descSig.Peek() != curCfg.Description {
+				descSig.Set(curCfg.Description)
+			}
+		}
+		if curCfg.SubmitText != lastSubmit {
+			lastSubmit = curCfg.SubmitText
+			st.FormSubmitTextDraft = curCfg.SubmitText
+			if submitSig.Peek() != curCfg.SubmitText {
+				submitSig.Set(curCfg.SubmitText)
+			}
+		}
+		if curCfg.ContinueOnSubmit != lastCont {
+			lastCont = curCfg.ContinueOnSubmit
+			if contSig.Peek() != curCfg.ContinueOnSubmit {
+				contSig.Set(curCfg.ContinueOnSubmit)
+			}
+		}
+	})
+
+	saveMeta := func(mutate func(*database.Database, *database.FormViewConfig) bool) {
+		curDB := st.Store.SchemaSnapshot()
+		if curDB == nil {
+			return
+		}
+		curView := st.activeViewFrom(curDB)
+		if curView == nil {
+			return
+		}
+		vc := curView.Clone()
+		fc := ensureFormConfig(&vc, curDB)
+		if !mutate(curDB, fc) {
+			return
+		}
+		saveViewAndNotify(st, vc, opts)
+	}
+
 	ui.Column().Key("form-builder").Style(style.Padding(22, 26), style.Radius(12), style.Background(pal.Paper), style.BorderWidth(1), style.BorderColor(pal.Border), style.Shadow(style.BoxShadow{X: 0, Y: 2, Blur: 8, Spread: 0, Color: pal.ShadowEdge}), style.Gap(14)).Children(func() {
 		ui.Text(i18n.T("编辑表单配置")).Style(style.FontSize(17), style.FontWeight(700), style.TextColor(pal.Text))
 
-		saveMeta := func(mutate func(*database.FormViewConfig)) {
-			vc := view.Clone()
-			fc := ensureFormConfig(&vc, db)
-			mutate(fc)
-			saveViewAndNotify(st, vc, opts)
-		}
-
 		ui.Column().Style(style.Gap(6)).Children(func() {
 			ui.Text(i18n.T("表单标题")).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(pal.Text))
-			in := uimenu.TextInput(&st.FormTitleDraft)
-			in.
+			in := uimenu.BoundTextInput(titleSig)
+			in.Key("fb-title").Label(i18n.T("表单标题")).
 				Style(style.Height(32), style.Padding(4, 10), style.Radius(6), style.Background(pal.Surface), style.TextColor(pal.Text))
 			saveDraft := func() {
-				next := st.FormTitleDraft
-				saveMeta(func(fc *database.FormViewConfig) { fc.Title = next })
+				next := titleSig.Peek()
+				st.FormTitleDraft = next
+				lastTitle = next
+				saveMeta(func(_ *database.Database, fc *database.FormViewConfig) bool {
+					if fc.Title == next {
+						return false
+					}
+					fc.Title = next
+					return true
+				})
 			}
 			in.OnChange(saveDraft)
 			in.OnSubmit(saveDraft)
@@ -686,13 +835,21 @@ func renderFormBuilderCard(
 
 		ui.Column().Style(style.Gap(6)).Children(func() {
 			ui.Text(i18n.T("表单说明")).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(pal.Text))
-			in := uimenu.TextInput(&st.FormDescDraft)
-			in.
+			in := uimenu.BoundTextInput(descSig)
+			in.Key("fb-desc").Label(i18n.T("表单说明")).
 				Placeholder(i18n.T("向填写者展示的说明文字…")).
 				Style(style.Height(32), style.Padding(4, 10), style.Radius(6), style.Background(pal.Surface), style.TextColor(pal.Text))
 			saveDraft := func() {
-				next := st.FormDescDraft
-				saveMeta(func(fc *database.FormViewConfig) { fc.Description = next })
+				next := descSig.Peek()
+				st.FormDescDraft = next
+				lastDesc = next
+				saveMeta(func(_ *database.Database, fc *database.FormViewConfig) bool {
+					if fc.Description == next {
+						return false
+					}
+					fc.Description = next
+					return true
+				})
 			}
 			in.OnChange(saveDraft)
 			in.OnSubmit(saveDraft)
@@ -701,23 +858,37 @@ func renderFormBuilderCard(
 		ui.Row().Style(style.Gap(16), style.Align(style.Center)).Children(func() {
 			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
 				ui.Text(i18n.T("提交按钮文案")).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(pal.Text))
-				in := uimenu.TextInput(&st.FormSubmitTextDraft)
-				in.
+				in := uimenu.BoundTextInput(submitSig)
+				in.Key("fb-submit").Label(i18n.T("提交按钮文案")).
 					Style(style.Height(30), style.Padding(4, 8), style.Radius(6), style.Background(pal.Surface), style.TextColor(pal.Text))
 				saveDraft := func() {
-					next := st.FormSubmitTextDraft
-					saveMeta(func(fc *database.FormViewConfig) { fc.SubmitText = next })
+					next := submitSig.Peek()
+					st.FormSubmitTextDraft = next
+					lastSubmit = next
+					saveMeta(func(_ *database.Database, fc *database.FormViewConfig) bool {
+						if fc.SubmitText == next {
+							return false
+						}
+						fc.SubmitText = next
+						return true
+					})
 				}
 				in.OnChange(saveDraft)
 				in.OnSubmit(saveDraft)
 			})
-			cont := fcfg.ContinueOnSubmit
 			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Padding(18, 0, 0, 0)).Children(func() {
 				ui.Text(i18n.T("提交后继续填写")).Style(style.FontSize(12.5), style.TextColor(pal.Text))
-				toggleValue := ui.NewSignal(cont)
-				sw := ui.Switch(toggleValue, "").Key("fb-cont").Label(i18n.T("提交后继续填写")).OnChange(func() { cont = toggleValue.Peek() })
+				sw := ui.Switch(contSig, "").Key("fb-cont").Label(i18n.T("提交后继续填写"))
 				sw.OnChange(func() {
-					saveMeta(func(fc *database.FormViewConfig) { fc.ContinueOnSubmit = cont })
+					next := contSig.Peek()
+					lastCont = next
+					saveMeta(func(_ *database.Database, fc *database.FormViewConfig) bool {
+						if fc.ContinueOnSubmit == next {
+							return false
+						}
+						fc.ContinueOnSubmit = next
+						return true
+					})
 				})
 			})
 		})
@@ -725,94 +896,141 @@ func renderFormBuilderCard(
 		ui.Box().Style(style.Height(1), style.Background(pal.Border))
 		ui.Text(i18n.T("表单字段（顺序、必填与显隐）")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(pal.Text))
 
-		for i, f := range fields {
-			idx := i
-			fld := f
-			prop, pIdx := db.PropertyByID(fld.PropertyID)
-			if pIdx < 0 {
-				continue
+		ui.DynamicOn(func() string {
+			trackRev()
+			return formFieldsStructureKey(st)
+		}, func(string) {
+			curDB, _, curCfg, ok := liveFormConfig()
+			if !ok {
+				return
 			}
-			isTitle := prop.Type == database.PropTitle
-			ui.Row().Key("fbf:"+prop.ID).Style(style.Height(36), style.Padding(0, 10), style.Radius(7), style.Background(pal.Surface), style.Gap(8), style.Align(style.Center)).Children(func() {
-				ui.Icon(PropertyIcon(prop.Type)).Style(style.FontSize(13), style.TextColor(pal.TextMuted))
-				ui.Text(prop.Name).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(pal.Text), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+			fields := resolvedFormFields(curDB, &curCfg)
+			for i, f := range fields {
+				idx := i
+				fld := f
+				prop, pIdx := curDB.PropertyByID(fld.PropertyID)
+				if pIdx < 0 {
+					continue
+				}
+				propID := prop.ID
+				isTitle := prop.Type == database.PropTitle
+				ui.Row().Key("fbf:"+propID).Style(style.Height(36), style.Padding(0, 10), style.Radius(7), style.Background(pal.Surface), style.Gap(8), style.Align(style.Center)).Children(func() {
+					ui.Icon(PropertyIcon(prop.Type)).Style(style.FontSize(13), style.TextColor(pal.TextMuted))
+					ui.Text(prop.Name).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(pal.Text), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 
-				// Required checkbox.
-				req := fld.Required
-				ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
-					checkboxValue := ui.NewSignal(req)
-					cb := ui.CheckboxBase(checkboxValue).OnChange(func() { req = checkboxValue.Peek() }).Key("fbreq").Style(style.Width(15), style.Height(15)).Style(style.Radius(4), style.Align(style.Center), style.Justify(style.Center)).
-						Disabled(isTitle).Label(i18n.T("必填") + ": " + prop.Name)
-					if !isTitle {
-						cb.Style(style.Cursor(style.CursorPointer))
-					}
-					cb.Draw(func(p *ui.Painter, r ui.Rect) {
-						if req {
-							p.Fill(r, pal.Accent, 3.5)
-							p.Icon(iconCheck, rectInset(r, 2.5), pal.AccentText)
-						} else {
-							p.Border(rectInset(r, 0.5), pal.BorderStrong, 1.2, 3.5)
-						}
-					})
-					ui.Text(i18n.T("必填")).Style(style.FontSize(11.5), style.TextColor(pal.TextMuted))
-					cb.OnChange(func() {
+					// Required checkbox.
+					req := fld.Required
+					ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
+						checkboxValue := ui.NewSignal(req)
+						cb := ui.CheckboxBase(checkboxValue).OnChange(func() { req = checkboxValue.Peek() }).Key("fbreq").Style(style.Width(15), style.Height(15)).Style(style.Radius(4), style.Align(style.Center), style.Justify(style.Center)).
+							Disabled(isTitle).Label(i18n.T("必填") + ": " + prop.Name)
 						if !isTitle {
-							next := slices.Clone(fields)
-							next[idx].Required = req
-							saveMeta(func(fc *database.FormViewConfig) { fc.Fields = next })
+							cb.Style(style.Cursor(style.CursorPointer))
+						}
+						cb.Draw(func(p *ui.Painter, r ui.Rect) {
+							if req {
+								p.Fill(r, pal.Accent, 3.5)
+								p.Icon(iconCheck, rectInset(r, 2.5), pal.AccentText)
+							} else {
+								p.Border(rectInset(r, 0.5), pal.BorderStrong, 1.2, 3.5)
+							}
+						})
+						ui.Text(i18n.T("必填")).Style(style.FontSize(11.5), style.TextColor(pal.TextMuted))
+						cb.OnChange(func() {
+							if !isTitle {
+								want := req
+								saveMeta(func(liveDB *database.Database, fc *database.FormViewConfig) bool {
+									next := resolvedFormFields(liveDB, fc)
+									for j := range next {
+										if next[j].PropertyID == propID {
+											if next[j].Required == want {
+												return false
+											}
+											next[j].Required = want
+											fc.Fields = next
+											return true
+										}
+									}
+									return false
+								})
+							}
+						})
+					})
+
+					// Up / Down arrows.
+					if idx > 0 {
+						up := ui.Box().Key("fbup").Style(style.Width(24), style.Height(24)).Style(style.Radius(5), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).
+							Role(ui.RoleButton).Label(i18n.T("上移") + ": " + prop.Name)
+						up.Style(style.Hover(style.Background(pal.RowHover)))
+						up.Children(func() {
+							ui.Icon(iconArrowUp).Style(style.FontSize(12), style.TextColor(pal.TextMuted))
+						})
+						up.OnClick(func() {
+							saveMeta(func(liveDB *database.Database, fc *database.FormViewConfig) bool {
+								next := resolvedFormFields(liveDB, fc)
+								for j := range next {
+									if next[j].PropertyID == propID && j > 0 {
+										next[j-1], next[j] = next[j], next[j-1]
+										fc.Fields = next
+										return true
+									}
+								}
+								return false
+							})
+						})
+					}
+					if idx+1 < len(fields) {
+						dn := ui.Box().Key("fbdn").Style(style.Width(24), style.Height(24)).Style(style.Radius(5), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).
+							Role(ui.RoleButton).Label(i18n.T("下移") + ": " + prop.Name)
+						dn.Style(style.Hover(style.Background(pal.RowHover)))
+						dn.Children(func() {
+							ui.Icon(iconArrowDown).Style(style.FontSize(12), style.TextColor(pal.TextMuted))
+						})
+						dn.OnClick(func() {
+							saveMeta(func(liveDB *database.Database, fc *database.FormViewConfig) bool {
+								next := resolvedFormFields(liveDB, fc)
+								for j := range next {
+									if next[j].PropertyID == propID && j+1 < len(next) {
+										next[j], next[j+1] = next[j+1], next[j]
+										fc.Fields = next
+										return true
+									}
+								}
+								return false
+							})
+						})
+					}
+
+					// Hidden eye toggle.
+					visIcon := iconEye
+					if fld.Hidden {
+						visIcon = iconEyeOff
+					}
+					eye := ui.Box().Key("fbeye").Style(style.Width(24), style.Height(24)).Style(style.Radius(5), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).
+						Disabled(isTitle).Role(ui.RoleButton).Label(i18n.T("切换显示") + ": " + prop.Name)
+					if !isTitle {
+						eye.Style(style.Hover(style.Background(pal.RowHover)))
+					}
+					eye.Children(func() {
+						ui.Icon(visIcon).Style(style.FontSize(13), style.TextColor(pal.TextMuted))
+					})
+					eye.OnClick(func() {
+						if !isTitle {
+							saveMeta(func(liveDB *database.Database, fc *database.FormViewConfig) bool {
+								next := resolvedFormFields(liveDB, fc)
+								for j := range next {
+									if next[j].PropertyID == propID {
+										next[j].Hidden = !next[j].Hidden
+										fc.Fields = next
+										return true
+									}
+								}
+								return false
+							})
 						}
 					})
 				})
-
-				// Up / Down arrows.
-				if idx > 0 {
-					up := ui.Box().Key("fbup").Style(style.Width(24), style.Height(24)).Style(style.Radius(5), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).
-						Role(ui.RoleButton).Label(i18n.T("上移") + ": " + prop.Name)
-					up.Style(style.Hover(style.Background(pal.RowHover)))
-					up.Children(func() {
-						ui.Icon(iconArrowUp).Style(style.FontSize(12), style.TextColor(pal.TextMuted))
-					})
-					up.OnClick(func() {
-						next := slices.Clone(fields)
-						next[idx-1], next[idx] = next[idx], next[idx-1]
-						saveMeta(func(fc *database.FormViewConfig) { fc.Fields = next })
-					})
-				}
-				if idx+1 < len(fields) {
-					dn := ui.Box().Key("fbdn").Style(style.Width(24), style.Height(24)).Style(style.Radius(5), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).
-						Role(ui.RoleButton).Label(i18n.T("下移") + ": " + prop.Name)
-					dn.Style(style.Hover(style.Background(pal.RowHover)))
-					dn.Children(func() {
-						ui.Icon(iconArrowDown).Style(style.FontSize(12), style.TextColor(pal.TextMuted))
-					})
-					dn.OnClick(func() {
-						next := slices.Clone(fields)
-						next[idx], next[idx+1] = next[idx+1], next[idx]
-						saveMeta(func(fc *database.FormViewConfig) { fc.Fields = next })
-					})
-				}
-
-				// Hidden eye toggle.
-				visIcon := iconEye
-				if fld.Hidden {
-					visIcon = iconEyeOff
-				}
-				eye := ui.Box().Key("fbeye").Style(style.Width(24), style.Height(24)).Style(style.Radius(5), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).
-					Disabled(isTitle).Role(ui.RoleButton).Label(i18n.T("切换显示") + ": " + prop.Name)
-				if !isTitle {
-					eye.Style(style.Hover(style.Background(pal.RowHover)))
-				}
-				eye.Children(func() {
-					ui.Icon(visIcon).Style(style.FontSize(13), style.TextColor(pal.TextMuted))
-				})
-				eye.OnClick(func() {
-					if !isTitle {
-						next := slices.Clone(fields)
-						next[idx].Hidden = !next[idx].Hidden
-						saveMeta(func(fc *database.FormViewConfig) { fc.Fields = next })
-					}
-				})
-			})
-		}
+			}
+		})
 	})
 }
