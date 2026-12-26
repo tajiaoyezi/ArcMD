@@ -2117,7 +2117,11 @@ func (a *App) gitCreateBranch() {
 	p := &a.gitPanel
 	name := strings.Join(strings.Fields(p.branchName), "-")
 	sp := a.gitReady()
-	if sp == nil || name == "" || p.snap.PendingMerge != nil {
+	if sp == nil || p.snap.PendingMerge != nil {
+		return
+	}
+	if name == "" {
+		a.notify("先填写分支名。")
 		return
 	}
 	begun := a.gitBegun()
@@ -2126,7 +2130,7 @@ func (a *App) gitCreateBranch() {
 		switch {
 		case err == nil:
 		case strings.Contains(err.Error(), "invalid branch name"):
-			a.notify("分支名里不能有 ~ ^ : ? * [ \\ 这些符号，也不能以点或斜杠结尾。")
+			a.notify("分支名里不能有 ~ ^ : ? * [ \\ 和连续的点，也不能以点或斜杠开头或结尾。")
 		default:
 			a.notify("新建分支失败。%v", gitWhy(err))
 		}
