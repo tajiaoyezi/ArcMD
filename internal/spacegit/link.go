@@ -24,6 +24,9 @@ import (
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/cache"
+	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/go-git/go-git/v5/plumbing/protocol/packp"
+	"github.com/go-git/go-git/v5/plumbing/protocol/packp/capability"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/go-git/go-git/v5/plumbing/transport/client"
 	"github.com/go-git/go-git/v5/plumbing/transport/http"
@@ -41,6 +44,7 @@ var linkSilence = time.Minute
 type link struct {
 	start time.Time
 	last  atomic.Int64 // since start
+	here  *linkStorer  // the repository, for a push or a fetch
 }
 
 func (l *link) alive() { l.last.Store(int64(time.Since(l.start))) }
@@ -162,6 +166,9 @@ func installTransports() {
 		overHTTP := http.NewClient(&stdhttp.Client{Transport: linkTransport{tr}})
 		client.InstallProtocol("http", overHTTP)
 		client.InstallProtocol("https", overHTTP)
+		for scheme, t := range client.Protocols {
+			client.InstallProtocol(scheme, cutTransport{t})
+		}
 		proxy.RegisterDialerType(linkScheme, func(u *url.URL, _ proxy.Dialer) (proxy.Dialer, error) {
 			ctx, ok := sshLinks.Load(u.Host)
 			if !ok {
@@ -185,20 +192,86 @@ func overSSH(ctx context.Context, address string) (via transport.ProxyOptions, d
 	return transport.ProxyOptions{URL: linkScheme + "://" + id}, func() { sshLinks.Delete(id) }
 }
 
+// cutTransport tells a remote where the history in a shallow clone ends. go-git
+// does so only to get more or less of it. A remote that is not told takes it
+// that whoever has a commit has everything from before it, and leaves out what
+// it needs of that.
+type cutTransport struct{ transport.Transport }
+
+func (t cutTransport) NewUploadPackSession(at *transport.Endpoint, auth transport.AuthMethod) (transport.UploadPackSession, error) {
+	s, err := t.Transport.NewUploadPackSession(at, auth)
+	if err != nil {
+		return nil, err
+	}
+	return &cutSession{UploadPackSession: s}, nil
+}
+
+type cutSession struct {
+	transport.UploadPackSession
+	can bool // the remote knows about shallow clones
+}
+
+func (s *cutSession) AdvertisedReferencesContext(ctx context.Context) (*packp.AdvRefs, error) {
+	refs, err := s.UploadPackSession.AdvertisedReferencesContext(ctx)
+	s.can = err == nil && refs.Capabilities.Supports(capability.Shallow)
+	return refs, err
+}
+
+func (s *cutSession) UploadPack(ctx context.Context, req *packp.UploadPackRequest) (*packp.UploadPackResponse, error) {
+	l, _ := ctx.Value(linkKey{}).(*link)
+	if l == nil || l.here == nil || len(l.here.cut) == 0 {
+		return s.UploadPackSession.UploadPack(ctx, req)
+	}
+	// go-git asks for all branches of a shallow clone each time.
+	req.Wants = slices.DeleteFunc(req.Wants, func(h plumbing.Hash) bool { return l.here.HasEncodedObject(h) == nil })
+	if len(req.Wants) > 0 {
+		if !s.can {
+			return nil, ErrShallow
+		}
+		if err := req.Capabilities.Set(capability.Shallow); err != nil {
+			return nil, err
+		}
+		req.Shallows = slices.Collect(maps.Keys(l.here.cut))
+	}
+	return s.UploadPackSession.UploadPack(ctx, req)
+}
+
 // linkStorer is a repository for the time a push or a fetch takes. The refs
 // are a copy, so nobody else has to wait meanwhile.
 type linkStorer struct {
 	*filesystem.Storage
 	memory.ReferenceStorage
 	link *link
+	cut  map[plumbing.Hash]bool // the first commits of a shallow clone
 }
 
 // EncodedObject is called all the time while a pack is made, when the remote
-// has nothing to say.
+// has nothing to say. For go-git to follow the history, the first commits of a
+// shallow clone have no parents, as for Git: it fails when one is not there. A
+// pack is made of the objects of any type, which are as they are.
 func (s *linkStorer) EncodedObject(t plumbing.ObjectType, h plumbing.Hash) (plumbing.EncodedObject, error) {
 	s.link.alive()
-	return s.Storage.EncodedObject(t, h)
+	obj, err := s.Storage.EncodedObject(t, h)
+	if err != nil || t != plumbing.CommitObject || !s.cut[h] {
+		return obj, err
+	}
+	var first object.Commit
+	if err := first.Decode(obj); err != nil {
+		return nil, err
+	}
+	first.ParentHashes = nil
+	is := &orphanCommit{hash: h}
+	return is, first.Encode(is)
 }
+
+// orphanCommit is a commit without its parents that goes by the name it has with
+// them.
+type orphanCommit struct {
+	plumbing.MemoryObject
+	hash plumbing.Hash
+}
+
+func (c *orphanCommit) Hash() plumbing.Hash { return c.hash }
 
 // Config has go-git not look for files that are alike. It would do that for
 // photos and other large files, too, where it takes minutes and finds nothing,
@@ -277,6 +350,14 @@ func exchange(ctx context.Context, root, name string, work func(ctx context.Cont
 	if err == nil {
 		err = copyRefs(repo, before)
 	}
+	cut := map[plumbing.Hash]bool{}
+	if err == nil {
+		var ends []plumbing.Hash
+		ends, err = repo.Storer.Shallow()
+		for _, h := range ends {
+			cut[h] = true
+		}
+	}
 	unlock()
 	if err != nil {
 		return err
@@ -285,8 +366,8 @@ func exchange(ctx context.Context, root, name string, work func(ctx context.Cont
 	if err := overLink(ctx, func(ctx context.Context, l *link) error {
 		files := &linkFiles{Filesystem: repo.Storer.(*filesystem.Storage).Filesystem(), link: l}
 		defer files.clean()
-		storer := &linkStorer{filesystem.NewStorage(files, cache.NewObjectLRUDefault()), refs, l}
-		return work(ctx, git.NewRemote(storer, remote.Config()), refs)
+		l.here = &linkStorer{filesystem.NewStorage(files, cache.NewObjectLRUDefault()), refs, l, cut}
+		return work(ctx, git.NewRemote(l.here, remote.Config()), refs)
 	}); err != nil {
 		return err
 	}

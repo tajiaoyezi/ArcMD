@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/database"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -29,8 +30,9 @@ var ErrMergeHeadMoved = errors.New("HEAD moved since merge started; abort merge 
 
 // CommitAll stages all non-ignored working tree changes and creates a commit.
 // If a PendingMerge exists with zero unresolved conflicts, it writes a two-parent
-// merge commit and clears .git/arcmd-merge.json.
-func CommitAll(root, title, body, authorName, authorEmail string) (CommitNode, error) {
+// merge commit and clears .git/arcmd-merge.json. Records whose numbers turn out
+// to be the same in that merge get new ones, except for those in locked.
+func CommitAll(root, title, body, authorName, authorEmail string, locked ...string) (CommitNode, error) {
 	if root == "" {
 		return CommitNode{}, errors.New("empty repository root")
 	}
@@ -67,6 +69,13 @@ func CommitAll(root, title, body, authorName, authorEmail string) (CommitNode, e
 	if err := stageAll(root, repo, wt); err != nil {
 		return CommitNode{}, err
 	}
+	var renumbered []database.Renumbered
+	undo := func() {}
+	if pm != nil {
+		if renumbered, undo, err = numberDecided(root, repo, wt, pm, locked); err != nil {
+			return CommitNode{}, err
+		}
+	}
 
 	title = strings.TrimSpace(title)
 	if title == "" {
@@ -100,6 +109,7 @@ func CommitAll(root, title, body, authorName, authorEmail string) (CommitNode, e
 	}
 	hash, err := writeCommit(repo, msg, sig, before)
 	if err != nil {
+		undo()
 		return CommitNode{}, err
 	}
 	if pm != nil {
@@ -116,16 +126,17 @@ func CommitAll(root, title, body, authorName, authorEmail string) (CommitNode, e
 		short = short[:7]
 	}
 	return CommitNode{
-		Hash:      h,
-		ShortHash: short,
-		Title:     title,
-		Body:      strings.TrimSpace(body),
-		Author:    authorName,
-		When:      now,
-		Parents:   parents,
-		IsHead:    true,
-		Reachable: true,
-		IsMerge:   len(parents) > 1,
+		Hash:       h,
+		ShortHash:  short,
+		Title:      title,
+		Body:       strings.TrimSpace(body),
+		Author:     authorName,
+		When:       now,
+		Parents:    parents,
+		IsHead:     true,
+		Reachable:  true,
+		IsMerge:    len(parents) > 1,
+		Renumbered: renumbered,
 	}, nil
 }
 

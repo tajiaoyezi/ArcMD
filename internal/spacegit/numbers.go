@@ -3,6 +3,7 @@ package spacegit
 import (
 	"cmp"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -68,7 +69,14 @@ func (m merged) numberApart(made func(rels []string) map[string]time.Time) (reco
 			continue
 		}
 		ids := numbering.Shared(slices.DeleteFunc(slices.Clone(added), func(rel string) bool {
-			return !numbering.Has(rel) || !numbering.Changed(text(m.base[rel]), text(m.files[rel]))
+			if !numbering.Has(rel) {
+				return true
+			}
+			new := func(was map[string]object.TreeEntry) bool {
+				return numbering.Changed(text(was[rel]), text(m.files[rel]))
+			}
+			// The user may have taken a record back to the number it began with.
+			return !new(m.base) && (m.conflicts[rel] != nil || !new(m.mine) && !new(m.their))
 		}), in(m.files))
 		if len(ids) == 0 {
 			continue
@@ -100,6 +108,76 @@ func (m merged) numberApart(made func(rels []string) map[string]time.Time) (reco
 		}
 	}
 	return records, renewed, err
+}
+
+// numberDecided gives records new numbers once the user has decided about all
+// files of the merge pm: the numbers of those were not known when it began. The
+// index lists what is to be committed, and undo takes back what this changes.
+func numberDecided(root string, repo *git.Repository, wt *git.Worktree, pm *PendingMerge, locked []string) (records []database.Renumbered, undo func(), err error) {
+	local, theirs := plumbing.NewHash(pm.LocalHash), plumbing.NewHash(pm.RemoteHash)
+	upstream := reachable(repo, root+"\x00upstream", []plumbing.Hash{theirs})
+	base, err := commonFiles(repo, mergeBases(repo, local, upstream))
+	if err != nil {
+		return nil, nil, err
+	}
+	mine, err := commitFiles(repo, local)
+	if err != nil {
+		return nil, nil, err
+	}
+	their, err := commitFiles(repo, theirs)
+	if err != nil {
+		return nil, nil, err
+	}
+	here, there := sameNames(base, mine, their)
+	listed, err := repo.Storer.Index()
+	if err != nil {
+		return nil, nil, err
+	}
+	m := merged{repo: repo, base: base, mine: mine, their: their, files: map[string]object.TreeEntry{}, locked: locked}
+	for _, e := range listed.Entries {
+		is := object.TreeEntry{Name: path.Base(e.Name), Mode: e.Mode, Hash: e.Hash}
+		m.files[e.Name] = is
+		// What was made since the merge began was made here.
+		if mine[e.Name].Hash.IsZero() && their[e.Name].Hash.IsZero() {
+			mine[e.Name] = is
+		}
+	}
+	before := maps.Clone(m.files)
+	records, renewed, err := m.numberApart(func(rels []string) map[string]time.Time {
+		when := firstWith(repo, theirs, reachable(repo, root+"\x00head", []plumbing.Hash{local}), rels, there)
+		maps.Copy(when, firstWith(repo, local, upstream, rels, here))
+		for _, rel := range rels {
+			if _, ok := when[rel]; !ok {
+				when[rel] = time.Now() // no commit has it yet
+			}
+		}
+		return when
+	})
+	if err != nil || len(records) == 0 {
+		return nil, func() {}, err
+	}
+	var changes []fileChange
+	for _, r := range records {
+		changes = append(changes, fileChange{rel: r.Path, from: before[r.Path], to: m.files[r.Path]})
+	}
+	tables := slices.Sorted(maps.Keys(renewed))
+	for _, rel := range tables {
+		changes = append(changes, fileChange{rel: rel, from: before[rel], to: before[rel]})
+	}
+	back, err := applyChanges(root, repo, wt, changes)
+	if err != nil {
+		return nil, nil, err
+	}
+	refreshTables(root, repo, tables, changes)
+	undo = func() {
+		_ = repo.Storer.SetIndex(listed)
+		back()
+	}
+	if err := indexChanges(repo, changes); err != nil {
+		undo()
+		return nil, nil, err
+	}
+	return records, undo, nil
 }
 
 // firstWith is when the first commit with each of the files was made on the way

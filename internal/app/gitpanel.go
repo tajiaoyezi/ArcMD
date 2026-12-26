@@ -975,8 +975,11 @@ func (a *App) gitCommitDraft(done func(), left ...func(node spacegit.CommitNode)
 			p.commitMsg, p.commitBody, p.noteOpen = "", "", false
 		}
 	}
-	a.gitCommit(strings.TrimSpace(title), strings.TrimSpace(body), func() {
+	a.gitCommit(strings.TrimSpace(title), strings.TrimSpace(body), func(node spacegit.CommitNode) {
 		used()
+		if n := len(node.Renumbered); n > 0 {
+			a.notify("%s", renumberedNotice(n))
+		}
 		done()
 	}, func(node spacegit.CommitNode) {
 		used()
@@ -1173,13 +1176,13 @@ func (a *App) gitClockNow() time.Time {
 // gitCommit commits everything, a merge whose files are all decided too, and
 // runs done when that worked, or left when the space was left meanwhile. An
 // empty title is one that counts the files.
-func (a *App) gitCommit(title, body string, done func(), left func(node spacegit.CommitNode)) {
+func (a *App) gitCommit(title, body string, done, left func(node spacegit.CommitNode)) {
 	p := &a.gitPanel
 	sp := a.gitReady()
 	if sp == nil {
 		return
 	}
-	begun, merging := a.gitBegun(), p.pending
+	begun, merging, locked := a.gitBegun(), p.pending, slices.Collect(maps.Keys(sp.ReadOnlyDocs))
 	type result struct {
 		node spacegit.CommitNode
 		err  error
@@ -1205,7 +1208,7 @@ func (a *App) gitCommit(title, body string, done func(), left func(node spacegit
 				title = gitPlural("更新 %d 个文件", len(snap.Changes))
 			}
 		}
-		node, err := spacegit.CommitAll(root, title, body, "", "")
+		node, err := spacegit.CommitAll(root, title, body, "", "", locked...)
 		return result{node, err}
 	}, func(r result, d gitData) {
 		switch key := gitCommitKey(r.node.Hash); {
@@ -1224,7 +1227,7 @@ func (a *App) gitCommit(title, body string, done func(), left func(node spacegit
 		a.gitEnd(d, gitCue{})
 		switch {
 		case r.err == nil:
-			done()
+			done(r.node)
 		case errors.Is(r.err, spacegit.ErrNothingToCommit):
 			a.gitToast(i18n.T("没有要提交的改动"), "", "", nil)
 		case merging != nil:
@@ -1284,8 +1287,8 @@ func (a *App) gitFinishMerge() {
 	if p.pending != nil {
 		n, by = p.pending.Count, p.pending.RemoteAuthor
 	}
-	a.gitCommit("", "", func() {
-		a.gitLater(420, func() { a.gitMergedToast(n, by, 0) })
+	a.gitCommit("", "", func(node spacegit.CommitNode) {
+		a.gitLater(420, func() { a.gitMergedToast(n, by, len(node.Renumbered)) })
 	}, func(spacegit.CommitNode) {})
 }
 

@@ -1681,6 +1681,69 @@ func TestCloudMergeStaysWhileASyncRuns(t *testing.T) {
 	}
 }
 
+// beforeCommand is a plugin that runs fn before each of its commands.
+type beforeCommand struct {
+	plugin.Instance
+	fn func(cmd string)
+}
+
+func (b beforeCommand) Invoke(ctx context.Context, req plugin.Request) (*plugin.Response, error) {
+	b.fn(req.Command)
+	return b.Instance.Invoke(ctx, req)
+}
+
+// TestCloudMergeWhileTheConnectionIsTested finishes a merge while the plugin
+// does something else. The sync that waits for it finds the conflict settled,
+// or it would leave the file out, or merge in again what the user took back.
+func TestCloudMergeWhileTheConnectionIsTested(t *testing.T) {
+	for _, takenBack := range []bool{false, true} {
+		t.Run(fmt.Sprintf("taken back %v", takenBack), func(t *testing.T) {
+			d := newCloudDemo(t)
+			d.conflicts(gitDemoRoadmap)
+			d.sync()
+			d.a.open(gitDemoRoadmap)
+			settleMerge(d.tt)
+			d.tap("解决冲突")
+			d.merge().chooseRest(1)
+			settleMerge(d.tt)
+			want := strings.Replace(cloudDemoSides(gitDemoRoadmap)[2], "日活到一万。", "日活到一万二。", 1)
+			if takenBack {
+				d.tap("来自云端，已自动合并")
+				d.tap("撤销这处")
+				want = strings.Replace(want, "，周五看一遍数据", "", 1)
+			}
+
+			sp, cmds := d.a.state.ActiveSpace(), []string(nil)
+			theirs := d.a.recordedConflicts()[0].RemoteETag
+			d.a.pluginsUI.instances[cloudSyncPluginID] = beforeCommand{d.a.pluginsUI.instances[cloudSyncPluginID], func(cmd string) {
+				cmds = append(cmds, cmd)
+				if cmd == "test-connection" {
+					d.merge().finish()
+					return
+				}
+				last, _ := readCloudBaseline(d.a.cloudSyncStateDir(), sp.ID)
+				if n, etag := len(d.a.recordedConflicts()), last.Files[gitDemoRoadmap].RemoteETag; n != 0 || etag != theirs {
+					t.Errorf("the sync begins with %d conflicts, merged with %q, not %q", n, etag, theirs)
+				}
+			}}
+			d.a.runPluginCommand(d.a.cloudPlugin(), "test-connection", nil, false)
+			settleMerge(d.tt)
+			if !slices.Equal(cmds, []string{"test-connection", "sync-now"}) {
+				t.Fatalf("the plugin was told to %q", cmds)
+			}
+			if got := d.read(gitDemoRoadmap); got != want {
+				t.Errorf("the file has\n%s\nwant\n%s", got, want)
+			}
+			if got := d.cloudHas(sp, gitDemoRoadmap); got != want {
+				t.Errorf("the cloud has\n%s\nwant\n%s", got, want)
+			}
+			if !d.tt.HasText("合并完成，已经上传到云端") {
+				t.Errorf("the user is told %q", d.a.notices)
+			}
+		})
+	}
+}
+
 // TestCloudSyncLeavesOut has a sync leave out what is not saved or too large.
 // The panel does not know, so the plugin tells.
 func TestCloudSyncLeavesOut(t *testing.T) {

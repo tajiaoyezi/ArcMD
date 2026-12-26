@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/database"
 	"github.com/Ciao1019/ArcMD/internal/merge"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -40,6 +41,8 @@ type CommitNode struct {
 	FileCount int
 	TotalAdd  int
 	TotalDel  int
+	// Renumbered are the records that CommitAll gave another number.
+	Renumbered []database.Renumbered
 }
 
 // SideBranch is a local branch with commits the current version does not have.

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/database"
+	"github.com/Ciao1019/ArcMD/internal/spacegit"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 )
 
@@ -191,9 +192,10 @@ func TestSyncThatBreaksOffNumbersRecordsApart(t *testing.T) {
 	}
 }
 
-// The other one gets a new number, though it was made first.
-func TestGitPullKeepsTheNumberOfALockedRecord(t *testing.T) {
-	d := newGitDemo(t)
+// numbered commits a database that numbers its records, also for other, a clone
+// of the space. add adds a record in one of both and commits it.
+func (d *gitDemo) numbered() (other string, add func(root, title, who string, at time.Time)) {
+	d.t.Helper()
 	const file = "Tasks.db.md"
 	store := database.NewStore(d.root, file, database.NewDefault("Tasks", database.SourceConfig{Type: database.SourceFolder}))
 	d.must(store.AddProperty(database.Property{ID: "no", Key: "no", Name: "No", Type: database.PropUniqueID, UniqueID: &database.UniqueIDConfig{Prefix: "T", Next: 1}}))
@@ -202,19 +204,36 @@ func TestGitPullKeepsTheNumberOfALockedRecord(t *testing.T) {
 	d.write(file, text)
 	d.commit("Tasks", "", "林夏", d.now)
 	d.push()
-
-	other := t.TempDir()
+	other = d.t.TempDir()
 	d.must(cloneInto(d.bare, other))
-	add := func(root, title, who string, at time.Time) {
+	return other, func(root, title, who string, at time.Time) {
+		d.t.Helper()
 		st, err := database.Open(root, file, nil)
 		d.must(err)
-		_, err = st.CreateRecord(title, nil, "")
+		_, err = st.CreateRecord(title, nil, "Text of "+title)
 		d.must(err)
 		text, err := st.EncodeMarkdown(at)
 		d.must(err)
-		writeGitTestDoc(t, root, file, text)
-		gitCommitAt(t, root, title, "", who, at)
+		writeGitTestDoc(d.t, root, file, text)
+		gitCommitAt(d.t, root, title, "", who, at)
 	}
+}
+
+// numbers are the records of the space with their numbers.
+func (d *gitDemo) numbers() string {
+	files := map[string]string{}
+	for _, rel := range filesUnder(d.t, d.root) {
+		if strings.HasPrefix(rel, "Tasks/") {
+			files[rel] = d.read(rel)
+		}
+	}
+	return numbersIn(files)
+}
+
+// The other one gets a new number, though it was made first.
+func TestGitPullKeepsTheNumberOfALockedRecord(t *testing.T) {
+	d := newGitDemo(t)
+	other, add := d.numbered()
 	add(other, "Theirs", "周远", d.now.Add(time.Minute))
 	d.must(pushFrom(other))
 	add(d.root, "Mine", "林夏", d.now.Add(2*time.Minute))
@@ -228,5 +247,59 @@ func TestGitPullKeepsTheNumberOfALockedRecord(t *testing.T) {
 	settleGit(d.tt)
 	if mine, theirs := d.read("Tasks/Mine.md"), d.read("Tasks/Theirs.md"); !strings.Contains(mine, "no: T-1") || !strings.Contains(theirs, "no: T-2") {
 		t.Errorf("the records are\n%s\n%s", mine, theirs)
+	}
+}
+
+// The user settles a conflict in the text of a record. The record has got
+// another number on the other device, which a new one has here.
+func TestGitMergeNumbersRecordsApartAfterAConflict(t *testing.T) {
+	for _, c := range []struct{ name, locked, want string }{
+		{"the record keeps its number", "", "Alpha T-2, Beta T-1, Gamma T-3"},
+		{"the new one is locked", "Tasks/Gamma.md", "Alpha T-3, Beta T-1, Gamma T-2"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := newGitDemo(t)
+			other, add := d.numbered()
+			change := func(root, who, to string, at time.Time) {
+				text, err := vault.Read(root, "Tasks/Alpha.md")
+				d.must(err)
+				writeGitTestDoc(t, root, "Tasks/Alpha.md", strings.Replace(text, "Text of Alpha", to, 1))
+				gitCommitAt(t, root, to, "", who, at)
+			}
+			add(other, "Beta", "周远", d.now.Add(time.Minute))     // T-1
+			add(d.root, "Alpha", "林夏", d.now.Add(2*time.Minute)) // T-1 too
+			d.push()
+			res, err := spacegit.Pull(t.Context(), other, spacegit.RemoteConfig{Name: "origin"})
+			d.must(err)
+			if len(res.Renumbered) != 1 {
+				t.Fatalf("got %+v", res)
+			}
+			change(other, "周远", "From there", d.now.Add(3*time.Minute))
+			d.must(pushFrom(other))
+			change(d.root, "林夏", "From here", d.now.Add(4*time.Minute))
+			add(d.root, "Gamma", "林夏", d.now.Add(5*time.Minute)) // T-2, as Alpha there
+			if c.locked != "" {
+				d.a.state.ActiveSpace().SetReadOnly(c.locked, true)
+			}
+
+			d.show()
+			d.a.gitPull()
+			settleGit(d.tt)
+			settleMerge(d.tt)
+			d.a.open("Tasks/Alpha.md")
+			settleMerge(d.tt)
+			d.tap("解决冲突")
+			d.tap("采用本机")
+			d.tap("完成合并")
+			settleGit(d.tt)
+			d.noMerge()
+			d.has("合并完成，已经自动提交", "有 1 条记录的编号重复，已换成新编号")
+			if now := d.numbers(); now != c.want {
+				t.Errorf("the records are %s, want %s", now, c.want)
+			}
+			if doc := d.a.residentDocument(d.a.state.ActiveSpace().ID, "Tasks/Alpha.md"); doc == nil || doc.hasUnsavedChanges() || doc.conflict {
+				t.Errorf("the open record does not follow: %+v", doc)
+			}
+		})
 	}
 }

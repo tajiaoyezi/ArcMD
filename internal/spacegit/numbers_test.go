@@ -1,7 +1,9 @@
 package spacegit
 
 import (
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -171,6 +173,104 @@ func TestPullKeepsTheNumberOfALockedRecord(t *testing.T) {
 		t.Errorf("got %+v", got)
 	}
 	if now, want := numbersOf(t, a), "Mine T-2, One T-1, Theirs T-3"; now != want {
+		t.Errorf("the records are %s, want %s", now, want)
+	}
+}
+
+// The number of a record that is asked about is known only once the user has
+// decided. No other record may have it then.
+func TestNumbersAreApartOnceAConflictIsDecided(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		remote bool // the user takes the record as the remote has it
+		locked string
+		want   string
+	}{
+		{"theirs", true, "", "Alpha T-3, Beta T-2, Gamma T-4, One T-1"},
+		{"theirs, the other one is locked", true, "Tasks/Gamma.md", "Alpha T-4, Beta T-2, Gamma T-3, One T-1"},
+		{"mine", false, "", "Alpha T-4, Beta T-2, Gamma T-3, One T-1"},
+		{"mine is locked", false, "Tasks/Alpha.md", "Alpha T-2, Beta T-4, Gamma T-3, One T-1"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a, b := numberedPair(t)
+			addTask(t, a, "Alpha") // T-2
+			commitLater(t, a, 2)
+			push(t, a)
+			addTask(t, b, "Beta") // T-2 as well, and made first
+			commitLater(t, b, 1)
+			pull(t, b)
+			setStatus(t, b, "Alpha", "Done")
+			commitLater(t, b, 4)
+			push(t, b)
+			setStatus(t, a, "Alpha", "Doing")
+			commitLater(t, a, 5)
+			addTask(t, a, "Gamma") // T-3, which Alpha has there
+			commitLater(t, a, 6)
+			got := pull(t, a)
+			if len(got.Conflicts) != 1 || got.Conflicts[0].Path != "Tasks/Alpha.md" {
+				t.Fatalf("got %+v", got)
+			}
+			text := got.Conflicts[0].LocalText
+			if c.remote {
+				text = got.Conflicts[0].RemoteText
+			}
+			writeTestFile(t, a, "Tasks/Alpha.md", text)
+			_, err := MarkConflictResolved(a, "Tasks/Alpha.md")
+			must(t, err)
+			node, err := CommitAll(a, "Merge", "", "", "", c.locked)
+			must(t, err)
+			if len(node.Renumbered) != 1 || node.Renumbered[0].Number() != "T-4" {
+				t.Errorf("renumbered %+v", node.Renumbered)
+			}
+			if now := numbersOf(t, a); now != c.want {
+				t.Errorf("the records are %s, want %s", now, c.want)
+			}
+			if table := database.SnapshotMarkdown(readTestFile(t, a, taskFile)); !strings.Contains(table, "T-4") {
+				t.Errorf("the table is not renewed:\n%s", table)
+			}
+			if snap, err := Status(a); err != nil || len(snap.Changes) != 0 {
+				t.Errorf("something is left to commit: %+v, %v", snap.Changes, err)
+			}
+			push(t, a)
+			if got := pull(t, b); !got.FastForwarded {
+				t.Errorf("got %+v", got)
+			}
+			if now := numbersOf(t, b); now != c.want {
+				t.Errorf("the records are %s there, want %s", now, c.want)
+			}
+		})
+	}
+}
+
+// One side removed a record that got another number on the other one, and gave
+// that number to a new record. The user wants the removed one back.
+func TestRecordThatIsTakenBackHasItsOwnNumber(t *testing.T) {
+	a, b := numberedPair(t)
+	addTask(t, a, "Alpha") // T-2
+	commitLater(t, a, 2)
+	push(t, a)
+	addTask(t, b, "Beta") // T-2 as well, and made first
+	commitLater(t, b, 1)
+	pull(t, b)
+	push(t, b)
+	must(t, os.Remove(filepath.Join(a, "Tasks", "Alpha.md")))
+	addTask(t, a, "Gamma") // T-3
+	commitLater(t, a, 4)
+	got := pull(t, a)
+	if len(got.Conflicts) != 1 || got.Conflicts[0].Path != "Tasks/Alpha.md" {
+		t.Fatalf("got %+v", got)
+	}
+	_, err := ResolveBinaryConflict(a, "Tasks/Alpha.md", true, func(string) error { return nil })
+	must(t, err)
+
+	// A record and its copy, made before the merge is committed, are both from
+	// this side and keep the number they have together.
+	delta := strings.Replace(readTestFile(t, a, "Tasks/Gamma.md"), "T-3", "T-4", 1)
+	writeTestFile(t, a, "Tasks/Delta.md", delta)
+	writeTestFile(t, a, "Tasks/Copy.md", delta)
+	_, err = CommitAll(a, "Merge", "", "", "")
+	must(t, err)
+	if now, want := numbersOf(t, a), "Alpha T-3, Beta T-2, Copy T-4, Delta T-4, Gamma T-5, One T-1"; now != want {
 		t.Errorf("the records are %s, want %s", now, want)
 	}
 }

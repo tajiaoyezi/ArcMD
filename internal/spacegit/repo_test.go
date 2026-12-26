@@ -179,3 +179,93 @@ func TestSecondWorkingTree(t *testing.T) {
 	must(t, err)
 	must(t, DeleteBranch(a, "w"))
 }
+
+// onDisk is what git takes the disk of a repository for.
+func onDisk(t *testing.T, root string) string {
+	t.Helper()
+	is := ""
+	for _, setting := range [][2]string{{"filemode", "true"}, {"symlinks", "false"}, {"ignorecase", "false"}} {
+		is += setting[0] + " " + realGit(t, root, "config", "--type=bool", "--default="+setting[1], "core."+setting[0])
+	}
+	return is
+}
+
+// Somebody goes on in a terminal in a repository that ArcMD began. Git has to
+// know there what the disk can do.
+func TestGitInARepositoryOfArcMD(t *testing.T) {
+	dir := t.TempDir()
+	root, other := filepath.Join(dir, "root"), filepath.Join(dir, "other")
+	writeTestFile(t, root, "note.md", "one\n")
+	must(t, Init(root))
+	realGit(t, dir, "init", "-q", "-b", "main", other)
+	if got, want := onDisk(t, root), onDisk(t, other); got != want {
+		t.Fatalf("the disk is\n%s for a repository of git\n%s", got, want)
+	}
+	must(t, os.Rename(filepath.Join(root, "note.md"), filepath.Join(root, "Note.md")))
+	writeTestFile(t, root, "Note.md", "one\ntwo\n")
+	inGit(t, root, "renamed")
+	if files := realGit(t, root, "ls-tree", "-r", "--name-only", "HEAD"); strings.Count(strings.ToLower(files), "note.md") != 1 {
+		t.Fatalf("the note is committed twice: %s", files)
+	}
+
+	// A script comes from elsewhere, and a note is written.
+	writeTestFile(t, other, "run.sh", "#!/bin/sh\n")
+	writeTestFile(t, other, "note.md", "one\n")
+	realGit(t, other, "add", "-A")
+	realGit(t, other, "update-index", "--chmod=+x", "run.sh")
+	realGit(t, other, "commit", "-qm", "script")
+	space := filepath.Join(dir, "space")
+	must(t, Init(space))
+	must(t, SetRemote(space, "origin", other))
+	pull(t, space)
+	if is := realGit(t, space, "status", "--porcelain", "-uno"); is != "" {
+		t.Fatalf("changed right after the pull: %s", is)
+	}
+	writeTestFile(t, space, "note.md", "two\n")
+	realGit(t, space, "commit", "-qam", "note")
+	if is := realGit(t, space, "ls-tree", "HEAD", "run.sh"); !strings.HasPrefix(is, "100755") {
+		t.Fatalf("the script is now %s", is)
+	}
+}
+
+// The first repositories that ArcMD made do not say what the disk can do. What
+// the user has set there or for all of them stays.
+func TestOldRepositoryLearnsAboutItsDisk(t *testing.T) {
+	home := gitHome(t)
+	dir := t.TempDir()
+	root, other := filepath.Join(dir, "root"), filepath.Join(dir, "other")
+	must(t, Init(root))
+	realGit(t, dir, "init", "-q", other)
+	const old = "# mine\n[user]\n\tname = Lin\n[core]\n\tbare = false\n[alias]\n\tst = status ; short\n"
+	writeTestFile(t, root, ".git/config", old)
+	_, err := Status(root)
+	must(t, err)
+	if got, want := onDisk(t, root), onDisk(t, other); got != want {
+		t.Fatalf("the disk is\n%s for a repository of git\n%s", got, want)
+	}
+	now := readTestFile(t, root, ".git/config")
+	for line := range strings.Lines(old) {
+		if !strings.Contains(now, line) {
+			t.Errorf("%q is gone from\n%s", line, now)
+		}
+	}
+	if _, err = Status(root); err != nil || readTestFile(t, root, ".git/config") != now {
+		t.Errorf("it was written again, %v:\n%s", err, readTestFile(t, root, ".git/config"))
+	}
+
+	writeTestFile(t, home, ".gitconfig", "[core]\n\tignoreCase = false\n")
+	writeTestFile(t, root, ".git/config", "[core]\n\tbare = false\n\tsymlinks = true\n")
+	_, err = Status(root)
+	must(t, err)
+	if now := readTestFile(t, root, ".git/config"); strings.Contains(now, "ignorecase") || strings.Contains(now, "symlinks = false") {
+		t.Errorf("a setting of the user is another one:\n%s", now)
+	}
+	made := readTestFile(t, other, ".git/config")
+	made = strings.ReplaceAll(made, "\tignorecase = true\n", "")
+	writeTestFile(t, other, ".git/config", made)
+	_, err = Status(other)
+	must(t, err)
+	if now := readTestFile(t, other, ".git/config"); now != made {
+		t.Errorf("the configuration that git made is\n%s", now)
+	}
+}

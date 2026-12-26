@@ -101,7 +101,8 @@ type PullResult struct {
 var ErrDetached = errors.New("HEAD is on no branch")
 
 // ErrShallow is returned by Pull when the commit both sides began with is not
-// in this repository, which only has the newest ones.
+// in this repository, which only has the newest ones, or when the remote does
+// not know about such repositories.
 var ErrShallow = errors.New("the history is cut off before the common commit")
 
 // GetRemote reads the configured remote URL (origin preferred). It only reads

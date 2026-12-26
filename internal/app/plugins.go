@@ -2189,6 +2189,7 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 	}
 
 	var snapshots []plugin.SpaceSnapshot
+	begun := map[string]syncedFolder{} // the folders of the spaces when the sync began
 	stateDir := ""
 	var taken []string // the spaces the sync takes
 	if isCloudSync {
@@ -2225,9 +2226,15 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 			AssetsDirName:   sp.AssetsDirName,
 		})
 		if stateDir != "" {
-			id, root := sp.ID, sp.Root
+			id, name, root := sp.ID, sp.Name, sp.Root
 			snapshots[len(snapshots)-1].LastSynced = func() (map[string]bool, error) { return filesLastSynced(stateDir, id, root) }
 			snapshots[len(snapshots)-1].SyncedText = changedSince(stateDir, id)
+			snapshots[len(snapshots)-1].Same = func() error {
+				if folder, ok := begun[id]; ok && (!isDir(root) || !folder.at(root)) {
+					return errFolderMoved{name}
+				}
+				return nil
+			}
 		}
 	}
 	dirty := map[plugin.SpaceFileKey]bool{}
@@ -2284,6 +2291,11 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 	}
 	discoveryGen := a.pluginsUI.settings.remoteSpacesGen
 	finish := func(resp *plugin.Response, err error) {
+		if moved := spaceSvc.Moved(); moved != nil && err == nil && (resp == nil || !strings.HasPrefix(resp.Status, "同步失败")) {
+			// The plugin may go on with the files of other spaces.
+			said := "同步失败：" + moved.Error()
+			resp = &plugin.Response{Status: said, Toast: said}
+		}
 		st.busy = false
 		st.busyCmd = ""
 		st.busyLabel = ""
@@ -2301,6 +2313,8 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 			a.tellSettled()
 			a.cloudCopied(spaceSvc.Touched())
 			defer a.keepSyncedTexts()
+		} else if p.Manifest.ID == cloudSyncPluginID {
+			a.tellSettled() // before the sync that waits
 		}
 		for _, d := range a.residentDocuments() {
 			if d.missing { // unless the file could not be moved to the trash
@@ -2444,22 +2458,34 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 	}
 	a.pluginsUI.stops[p.Manifest.ID] = cancel
 	post := a.asyncPost()
-	settle := func() {
+	invoke := func() (*plugin.Response, error) {
 		for _, sp := range snapshots {
 			settleSyncedFolder(stateDir, sp.ID, sp.Root, slices.Contains(taken, sp.ID))
+			if !isCloudSync {
+				continue
+			}
+			if folder := readSyncedFolder(stateDir, sp.ID); folder.at(sp.Root) {
+				begun[sp.ID] = folder
+			}
 		}
+		defer func() {
+			for _, id := range taken {
+				if folder, ok := begun[id]; ok {
+					folderSynced(stateDir, id, folder.Root)
+				}
+			}
+		}()
+		return inst.Invoke(ctx, req)
 	}
 	if a.pluginsUI.sync || post == nil {
-		settle()
-		resp, err := inst.Invoke(ctx, req)
+		resp, err := invoke()
 		cancel()
 		finish(resp, err)
 		return
 	}
 	go func() {
 		defer cancel()
-		settle()
-		resp, err := inst.Invoke(ctx, req)
+		resp, err := invoke()
 		post(func() { finish(resp, err) })
 	}()
 }
