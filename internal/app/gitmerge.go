@@ -276,13 +276,17 @@ func (a *App) removePersistedConflict(spaceID, rel string) {
 	a.savePersistedConflicts(kept)
 }
 
+// cloudBaseTextFile keeps the text of rel when the space was last synced.
+func cloudBaseTextFile(stateDir, spaceID, rel string) string {
+	sum := sha256.Sum256([]byte(spaceID + "\x00" + rel))
+	return filepath.Join(stateDir, "base_"+hex.EncodeToString(sum[:])[:32]+".txt")
+}
+
 func readCloudBaseSnapshot(stateDir, spaceID, rel string) (string, bool) {
 	if stateDir == "" {
 		return "", false
 	}
-	sum := sha256.Sum256([]byte(spaceID + "\x00" + rel))
-	key := "base_" + hex.EncodeToString(sum[:])[:32] + ".txt"
-	b, err := os.ReadFile(filepath.Join(stateDir, key))
+	b, err := os.ReadFile(cloudBaseTextFile(stateDir, spaceID, rel))
 	if err != nil {
 		return "", false
 	}
@@ -296,22 +300,30 @@ func writeCloudBaseSnapshot(stateDir, spaceID, rel, content string) {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return
 	}
-	sum := sha256.Sum256([]byte(spaceID + "\x00" + rel))
-	key := "base_" + hex.EncodeToString(sum[:])[:32] + ".txt"
-	_ = fsutil.WriteFileAtomic(filepath.Join(stateDir, key), []byte(content), 0o600)
+	_ = fsutil.WriteFileAtomic(cloudBaseTextFile(stateDir, spaceID, rel), []byte(content), 0o600)
+}
+
+// cloudStateName is the name the space spaceID has in the files of the plugin.
+func cloudStateName(spaceID string) string {
+	return strings.Map(func(r rune) rune {
+		if (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			return r
+		}
+		return '_'
+	}, spaceID)
+}
+
+// cloudBaselineFile keeps how the files of the space were when it was last
+// synced.
+func cloudBaselineFile(stateDir, spaceID string) string {
+	return filepath.Join(stateDir, "baseline_"+cloudStateName(spaceID)+".json")
 }
 
 func readCloudBaseline(stateDir, spaceID string) (persistedBaseline, bool) {
 	if stateDir == "" {
 		return persistedBaseline{}, false
 	}
-	safe := strings.Map(func(r rune) rune {
-		if (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
-			return r
-		}
-		return '_'
-	}, spaceID)
-	b, err := os.ReadFile(filepath.Join(stateDir, "baseline_"+safe+".json"))
+	b, err := os.ReadFile(cloudBaselineFile(stateDir, spaceID))
 	if err != nil || len(b) == 0 {
 		return persistedBaseline{}, false
 	}
@@ -332,13 +344,7 @@ func markBaselineResolvedAgainstRemote(stateDir, spaceID, rel string, rSize int6
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return
 	}
-	safe := strings.Map(func(r rune) rune {
-		if (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
-			return r
-		}
-		return '_'
-	}, spaceID)
-	file := filepath.Join(stateDir, "baseline_"+safe+".json")
+	file := cloudBaselineFile(stateDir, spaceID)
 	pb, ok := readCloudBaseline(stateDir, spaceID)
 	if !ok || pb.Files == nil {
 		pb = persistedBaseline{Version: 1, Files: map[string]persistedBaselineRow{}}

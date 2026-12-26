@@ -1,0 +1,260 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/Ciao1019/ArcMD/internal/fsutil"
+	"github.com/Ciao1019/ArcMD/internal/plugin"
+	"github.com/egoist/mygo/ui"
+)
+
+// mirrorDemo is an app with a stand-in for the sync plugin. It keeps the files
+// of the active space in cloud, and takes one that was there the last time and
+// is missing on one side for deleted.
+type mirrorDemo struct {
+	t      *testing.T
+	a      *App
+	tt     *ui.Tester
+	p      *plugin.Installed
+	cloud  map[string]string
+	asked  []string // what differs on both sides
+	failed error
+}
+
+func newMirrorDemo(t *testing.T) *mirrorDemo {
+	a, tt := newTestApp(t)
+	a.pluginsUI.sync = true
+	d := &mirrorDemo{t: t, a: a, tt: tt, cloud: map[string]string{}}
+	d.p = registerTestPlugin(a, &plugin.Manifest{ID: cloudSyncPluginID, Name: "Cloud", Version: "1.0.0", Runtime: plugin.RuntimeWASM}, func(ctx context.Context, _ plugin.Request) (*plugin.Response, error) {
+		d.asked = nil
+		if d.failed = d.mirror(plugin.SpaceServiceFromContext(ctx)); d.failed != nil {
+			return &plugin.Response{Status: "同步失败：" + d.failed.Error()}, nil
+		}
+		return &plugin.Response{Status: "ok"}, nil
+	})
+	return d
+}
+
+func (d *mirrorDemo) mirror(files plugin.SpaceService) error {
+	id := d.a.state.ActiveSpace().ID
+	listed, err := files.ListFiles(id)
+	if err != nil {
+		return err
+	}
+	state := d.a.cloudSyncStateDir()
+	last, _ := readCloudBaseline(state, id)
+	next := persistedBaseline{Version: 1, Files: map[string]persistedBaselineRow{}}
+	keep := func(rel, text string) {
+		next.Files[rel] = persistedBaselineRow{LocalSHA256: sha256OfBytes([]byte(text))}
+		writeCloudBaseSnapshot(state, id, rel, text)
+	}
+	here := map[string]string{}
+	for _, f := range listed {
+		b, _, err := files.ReadFile(id, f.Path)
+		if err != nil {
+			return err
+		}
+		here[f.Path] = string(b)
+	}
+	for rel, text := range here {
+		was, known := last.Files[rel]
+		there, has := d.cloud[rel]
+		switch {
+		case !has && known:
+			if err := files.DeleteFile(id, rel, ""); err != nil {
+				return err
+			}
+			continue
+		case has && there != text && was.LocalSHA256 != sha256OfBytes([]byte(there)):
+			d.asked = append(d.asked, rel)
+			continue
+		}
+		d.cloud[rel] = text
+		keep(rel, text)
+	}
+	for rel, text := range maps.Clone(d.cloud) {
+		if _, has := here[rel]; has {
+			continue
+		}
+		if _, known := last.Files[rel]; known {
+			delete(d.cloud, rel)
+			continue
+		}
+		if _, err := files.WriteFile(id, rel, []byte(text), "", 0); err != nil {
+			return err
+		}
+		keep(rel, text)
+	}
+	b, err := json.Marshal(next)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		return err
+	}
+	return fsutil.WriteFileAtomic(cloudBaselineFile(state, id), b, 0o600)
+}
+
+func (d *mirrorDemo) must(err error) {
+	d.t.Helper()
+	if err != nil {
+		d.t.Fatal(err)
+	}
+}
+
+func (d *mirrorDemo) sync() {
+	d.a.runPluginCommand(d.p, "sync-now", nil, true)
+	d.tt.Frame()
+}
+
+// synced has a space whose files the cloud has.
+func (d *mirrorDemo) synced() (root string, files []string) {
+	d.t.Helper()
+	root = d.a.state.ActiveSpace().Root
+	writeTestFile(d.t, filepath.Join(root, "计划.md"), "# 计划\n\n第一版。\n")
+	writeTestFile(d.t, filepath.Join(root, "Notes", "记录.md"), "# 记录\n")
+	d.sync()
+	if d.failed != nil || len(d.cloud) < 2 {
+		d.t.Fatalf("setup: %v, the cloud has %q", d.failed, d.cloud)
+	}
+	return root, slices.Sorted(maps.Keys(d.cloud))
+}
+
+func (d *mirrorDemo) has(files []string) {
+	d.t.Helper()
+	if now := slices.Sorted(maps.Keys(d.cloud)); !slices.Equal(now, files) {
+		d.t.Errorf("the cloud has %q, before %q", now, files)
+	}
+}
+
+func filesUnder(t *testing.T, root string) (files []string) {
+	t.Helper()
+	listed, err := plugin.NewFolderSpaces([]plugin.SpaceSnapshot{{ID: "x", Root: root}}, nil, nil).ListFiles("x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range listed {
+		files = append(files, f.Path)
+	}
+	return files
+}
+
+func TestSyncOfASpaceWithAnotherFolder(t *testing.T) {
+	d := newMirrorDemo(t)
+	_, files := d.synced()
+	id := d.a.state.ActiveSpace().ID
+	to := t.TempDir()
+	if !d.a.applySpaceFolderRelocation(id, to) {
+		t.Fatalf("setup: %q", d.a.notices)
+	}
+	d.sync()
+	d.has(files)
+	if got := filesUnder(t, to); !slices.Equal(got, files) {
+		t.Errorf("the new folder has %q, want %q", got, files)
+	}
+
+	// An older copy of the folder does not take the place of newer files.
+	backup := filepath.Join(t.TempDir(), "backup")
+	d.must(os.CopyFS(backup, os.DirFS(to)))
+	writeTestFile(t, filepath.Join(to, "计划.md"), "# 计划\n\n第二版。\n")
+	writeTestFile(t, filepath.Join(to, "新的.md"), "# 新的\n")
+	d.sync()
+	if !strings.Contains(d.cloud["计划.md"], "第二版") {
+		t.Fatalf("setup: the cloud has %q", d.cloud)
+	}
+	files = slices.Sorted(maps.Keys(d.cloud))
+	if !d.a.applySpaceFolderRelocation(id, backup) {
+		t.Fatalf("setup: %q", d.a.notices)
+	}
+	d.sync()
+	d.has(files)
+	if !strings.Contains(d.cloud["计划.md"], "第二版") || !slices.Equal(d.asked, []string{"计划.md"}) {
+		t.Errorf("the cloud has %q, asked about %q", d.cloud["计划.md"], d.asked)
+	}
+}
+
+// A folder that moved is the same one: what was deleted since is deleted.
+func TestSyncOfAMovedFolder(t *testing.T) {
+	d := newMirrorDemo(t)
+	root, files := d.synced()
+	to := filepath.Join(t.TempDir(), "moved")
+	d.must(os.Rename(root, to))
+	d.must(os.Remove(filepath.Join(to, "计划.md")))
+	if !d.a.applySpaceFolderRelocation(d.a.state.ActiveSpace().ID, to) {
+		t.Fatalf("setup: %q", d.a.notices)
+	}
+	d.sync()
+	d.has(slices.DeleteFunc(slices.Clone(files), func(rel string) bool { return rel == "计划.md" }))
+}
+
+func TestSyncOfALostFolder(t *testing.T) {
+	d := newMirrorDemo(t)
+	root, files := d.synced()
+	away := filepath.Join(t.TempDir(), "away")
+	d.must(os.Rename(root, away))
+	d.sync() // nothing there
+	d.has(files)
+	for _, made := range []string{"", "未命名.md"} { // where a disk comes, and one made for a new document
+		d.must(os.MkdirAll(root, 0o755))
+		if made != "" {
+			writeTestFile(t, filepath.Join(root, made), "# 新文档\n")
+		}
+		d.sync()
+		d.has(files)
+		if d.failed == nil {
+			t.Errorf("with %q it does not tell that the files are missing", made)
+		}
+		d.must(os.RemoveAll(root))
+	}
+
+	// The disk is back.
+	d.must(os.Rename(away, root))
+	d.must(os.Remove(filepath.Join(root, "计划.md")))
+	d.sync()
+	files = slices.DeleteFunc(files, func(rel string) bool { return rel == "计划.md" })
+	d.has(files)
+
+	// To have the files back, the user picks the empty folder again.
+	d.must(os.RemoveAll(root))
+	d.must(os.MkdirAll(root, 0o755))
+	d.sync()
+	if !d.a.applySpaceFolderRelocation(d.a.state.ActiveSpace().ID, root) {
+		t.Fatalf("setup: %q", d.a.notices)
+	}
+	d.sync()
+	d.has(files)
+	if got := filesUnder(t, root); d.failed != nil || !slices.Equal(got, files) {
+		t.Errorf("%v, the folder has %q, want %q", d.failed, got, files)
+	}
+}
+
+// Whoever deletes all files of a space deletes them in the cloud too.
+func TestSyncOfAnEmptiedFolder(t *testing.T) {
+	d := newMirrorDemo(t)
+	root, files := d.synced()
+	for _, rel := range files {
+		d.must(os.Remove(filepath.Join(root, filepath.FromSlash(rel))))
+	}
+	d.sync()
+	if d.failed != nil {
+		t.Error(d.failed)
+	}
+	d.has(nil)
+}
+
+func writeTestFile(t *testing.T, full, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

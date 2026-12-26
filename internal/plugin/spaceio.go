@@ -31,6 +31,11 @@ type SpaceSnapshot struct {
 	PerDocAssets    bool
 	DocSubdirAssets bool
 	AssetsDirName   string
+
+	// LastSynced, if set, returns the files the space had when it was last
+	// synced, which a sync takes for deleted when they are not listed any
+	// more. An error stops the sync.
+	LastSynced func() (map[string]bool, error)
 }
 
 // TrashFunc moves a file at rel inside space root to ArcMD's trashbin and system trash.
@@ -128,6 +133,15 @@ func cleanAttachmentsParts(dir string) []string {
 	return segs
 }
 
+// isPlainPath reports whether rel leads to a file in the space that is not
+// hidden.
+func isPlainPath(rel string) bool {
+	if rel == "" || strings.Contains(rel, `\`) || !filepath.IsLocal(filepath.FromSlash(rel)) || path.Clean(rel) != rel {
+		return false
+	}
+	return !slices.ContainsFunc(strings.Split(rel, "/"), func(seg string) bool { return strings.HasPrefix(seg, ".") || seg == "node_modules" })
+}
+
 func containsDirSeq(dirParts, attParts []string) bool {
 	if len(attParts) == 0 || len(dirParts) < len(attParts) {
 		return false
@@ -159,6 +173,7 @@ type FolderSpaces struct {
 	trash          TrashFunc
 	now            func() time.Time
 	touched        map[SpaceFileKey]bool
+	synced         map[SpaceFileKey]bool // when the space was last synced
 }
 
 // NewFolderSpaces constructs a SpaceService over spaces, dirty open-document paths,
@@ -200,6 +215,7 @@ func NewFolderSpaces(spaces []SpaceSnapshot, dirty map[SpaceFileKey]bool, trashF
 		trash:   trashFn,
 		now:     time.Now,
 		touched: map[SpaceFileKey]bool{},
+		synced:  map[SpaceFileKey]bool{},
 	}
 }
 
@@ -216,7 +232,13 @@ func (f *FolderSpaces) allowed(sp SpaceSnapshot, rel string) bool {
 	if att == "" {
 		att = f.AttachmentsDir
 	}
-	return IsSyncPathInWith(rel, att, sp.AssetsDirName)
+	if IsSyncPathInWith(rel, att, sp.AssetsDirName) {
+		return true
+	}
+	// What was synced stays so when the space keeps its attachments elsewhere now.
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.synced[SpaceFileKey{SpaceID: sp.ID, Path: rel}]
 }
 
 func (f *FolderSpaces) markTouched(spaceID, rel string) {
@@ -261,28 +283,43 @@ func (f *FolderSpaces) ListFiles(spaceID string) ([]SpaceFileEntry, error) {
 	if err != nil {
 		return nil, err
 	}
+	var known map[string]bool
+	if sp.LastSynced != nil {
+		if known, err = sp.LastSynced(); err != nil {
+			return nil, err
+		}
+		f.mu.Lock()
+		for rel := range known {
+			if isPlainPath(rel) {
+				f.synced[SpaceFileKey{SpaceID: spaceID, Path: rel}] = true
+			}
+		}
+		f.mu.Unlock()
+	}
 	var out []SpaceFileEntry
-	err = filepath.WalkDir(sp.Root, func(p string, d fs.DirEntry, walkErr error) error {
+	// The folder of a space may be a link, which DirFS follows.
+	err = fs.WalkDir(os.DirFS(sp.Root), ".", func(rel string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			if p == sp.Root {
+			if rel == "." {
 				return walkErr
+			}
+			// Files in a folder that cannot be read are not deleted.
+			for was := range known {
+				if strings.HasPrefix(was, rel+"/") && !errors.Is(walkErr, fs.ErrNotExist) {
+					return walkErr
+				}
 			}
 			return nil
 		}
-		if p == sp.Root {
+		if rel == "." {
+			if !d.IsDir() {
+				return &fs.PathError{Op: "open", Path: sp.Root, Err: fs.ErrNotExist}
+			}
 			return nil
 		}
 		if d.Type()&fs.ModeSymlink != 0 {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
 			return nil
 		}
-		relOS, err := filepath.Rel(sp.Root, p)
-		if err != nil {
-			return nil
-		}
-		rel := filepath.ToSlash(relOS)
 		if d.IsDir() {
 			if rel == ".arcmd" || rel == ".arcmd/templates" {
 				return nil
