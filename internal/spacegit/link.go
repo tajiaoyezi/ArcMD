@@ -8,8 +8,12 @@ import (
 	"net"
 	stdhttp "net/http"
 	"net/url"
+	"os"
+	"path"
+	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,6 +21,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/sysproxy"
 	"github.com/go-git/go-billy/v5"
 	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/cache"
 	"github.com/go-git/go-git/v5/plumbing/transport"
@@ -195,6 +200,17 @@ func (s *linkStorer) EncodedObject(t plumbing.ObjectType, h plumbing.Hash) (plum
 	return s.Storage.EncodedObject(t, h)
 }
 
+// Config has go-git not look for files that are alike. It would do that for
+// photos and other large files, too, where it takes minutes and finds nothing,
+// and all that time the remote hears nothing.
+func (s *linkStorer) Config() (*config.Config, error) {
+	cfg, err := s.Storage.Config()
+	if err == nil {
+		cfg.Pack.Window = 0
+	}
+	return cfg, err
+}
+
 func (s *linkStorer) DeltaObject(t plumbing.ObjectType, h plumbing.Hash) (plumbing.EncodedObject, error) {
 	s.link.alive()
 	return s.Storage.DeltaObject(t, h)
@@ -275,13 +291,22 @@ func exchange(ctx context.Context, root, name string, work func(ctx context.Cont
 		return err
 	}
 	defer lockRepo(root)()
-	for name, ref := range refs {
+	still := func(name plumbing.ReferenceName) bool {
 		was, known := before[name]
-		if known && *was == *ref {
-			continue
-		}
 		now, err := repo.Storer.Reference(name)
-		if known != (err == nil) || known && *was != *now {
+		return known == (err == nil) && (!known || *was == *now)
+	}
+	for name, ref := range before {
+		if refs[name] == nil && ref.Type() == plumbing.HashReference && still(name) {
+			if err := forgetRef(root, repo, name); err != nil {
+				return err
+			}
+		}
+	}
+	for name, ref := range refs {
+		// No branch has a name that this system cannot hold. One of the remote
+		// must not keep the others from coming.
+		if was := before[name]; was != nil && *was == *ref || !still(name) || !systemHolds(string(name)) {
 			continue
 		}
 		if err := repo.Storer.SetReference(ref); err != nil {
@@ -289,6 +314,31 @@ func exchange(ctx context.Context, root, name string, work func(ctx context.Cont
 		}
 	}
 	return nil
+}
+
+// forgetRef removes a ref with the folders only it was in. A branch can have
+// the name of one later.
+func forgetRef(root string, repo *git.Repository, name plumbing.ReferenceName) error {
+	if err := repo.Storer.RemoveReference(name); err != nil {
+		return err
+	}
+	for in := path.Dir(string(name)); strings.Count(in, "/") > 2; in = path.Dir(in) {
+		if os.Remove(filepath.Join(commonDir(root), filepath.FromSlash(in))) != nil {
+			break
+		}
+	}
+	return nil
+}
+
+// forgetGone removes from refs the branches of the remote for which gone is
+// true.
+func forgetGone(refs memory.ReferenceStorage, remote string, gone func(branch string) bool) {
+	for name, ref := range refs {
+		branch, is := strings.CutPrefix(string(name), "refs/remotes/"+remote+"/")
+		if is && ref.Type() == plumbing.HashReference && gone(branch) {
+			delete(refs, name)
+		}
+	}
 }
 
 func copyRefs(repo *git.Repository, to memory.ReferenceStorage) error {

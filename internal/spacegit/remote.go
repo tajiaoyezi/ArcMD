@@ -116,11 +116,15 @@ func GetRemote(root string) (name, url string, err error) {
 }
 
 // SetRemote creates or updates a named remote (defaulting to origin). What
-// else is configured for it stays. Without a URL the remote is removed.
+// else is configured for it stays. Without a URL the remote is removed. What
+// was known of its branches is forgotten with the address: there may be none at
+// the new one.
 func SetRemote(root, name, url string) error {
 	name = remoteOr(name)
 	url = strings.TrimSpace(url)
-	return editConfig(root, func(cfg *format.Config) {
+	moved := false
+	if err := editConfig(root, func(cfg *format.Config) {
+		moved = cfg.Section("remote").Subsection(name).Option("url") != url
 		if url == "" {
 			cfg.RemoveSubsection("remote", name)
 			return
@@ -130,7 +134,26 @@ func SetRemote(root, name, url string) error {
 		if !remote.HasOption("fetch") {
 			remote.SetOption("fetch", string(branchesOf(name)))
 		}
-	})
+	}); err != nil || !moved {
+		return err
+	}
+	defer lockRepo(root)()
+	repo, err := openConfig(root)
+	if err != nil {
+		return err
+	}
+	refs := memory.ReferenceStorage{}
+	if err := copyRefs(repo, refs); err != nil {
+		return err
+	}
+	for ref := range maps.Keys(refs) {
+		if strings.HasPrefix(string(ref), "refs/remotes/"+name+"/") {
+			if err := forgetRef(root, repo, ref); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func remoteOr(name string) string {
@@ -145,7 +168,9 @@ func branchesOf(name string) config.RefSpec {
 	return config.RefSpec(fmt.Sprintf("+refs/heads/*:refs/remotes/%s/*", name))
 }
 
-// BuildAuth converts RemoteConfig into a go-git transport.AuthMethod.
+// BuildAuth converts RemoteConfig into a go-git transport.AuthMethod. The user
+// name goes with the token. Over SSH the address says who logs in, and is "git"
+// for all the usual servers.
 func BuildAuth(cfg RemoteConfig) (transport.AuthMethod, error) {
 	switch cfg.AuthType {
 	case AuthHTTPSToken:
@@ -161,9 +186,9 @@ func BuildAuth(cfg RemoteConfig) (transport.AuthMethod, error) {
 			Password: cfg.Token,
 		}, nil
 	case AuthSSHKey:
-		user := strings.TrimSpace(cfg.Username)
-		if user == "" {
-			user = "git"
+		user := "git"
+		if ep, err := transport.NewEndpoint(strings.TrimSpace(cfg.URL)); err == nil {
+			user = cmp.Or(ep.User, user)
 		}
 		if strings.TrimSpace(cfg.SSHKeyPEM) != "" {
 			return gitssh.NewPublicKeys(user, []byte(cfg.SSHKeyPEM), cfg.SSHPassphrase)
@@ -189,18 +214,20 @@ func Fetch(ctx context.Context, root string, cfg RemoteConfig) error {
 
 // fetch is Fetch and tells whether the remote has no branch at all.
 func fetch(ctx context.Context, root string, cfg RemoteConfig) (empty bool, err error) {
-	auth, err := BuildAuth(cfg)
-	if err != nil {
-		return false, err
-	}
 	name := remoteOr(cfg.Name)
-	err = exchange(ctx, root, name, func(ctx context.Context, remote *git.Remote, _ memory.ReferenceStorage) error {
-		via, done := overSSH(ctx, remote.Config().URLs[0])
+	err = exchange(ctx, root, name, func(ctx context.Context, remote *git.Remote, refs memory.ReferenceStorage) error {
+		cfg.URL = remote.Config().URLs[0]
+		auth, err := BuildAuth(cfg)
+		if err != nil {
+			return err
+		}
+		via, done := overSSH(ctx, cfg.URL)
 		defer done()
-		err := remote.FetchContext(ctx, &git.FetchOptions{
+		err = remote.FetchContext(ctx, &git.FetchOptions{
 			RemoteName:   name,
 			Auth:         auth,
 			RefSpecs:     []config.RefSpec{branchesOf(name)},
+			Prune:        true, // what is gone there does not hold our commits
 			Tags:         git.NoTags,
 			Progress:     io.Discard, // else the remote may be silent for long
 			ProxyOptions: via,
@@ -210,6 +237,7 @@ func fetch(ctx context.Context, root string, cfg RemoteConfig) (empty bool, err 
 			return nil
 		case errors.Is(err, transport.ErrEmptyRemoteRepository):
 			empty = true
+			forgetGone(refs, name, func(string) bool { return true })
 			return nil
 		}
 		return err
@@ -249,7 +277,7 @@ func RemoteMoved(ctx context.Context, root string, cfg RemoteConfig) (bool, erro
 			return known == nil || ref.Hash() != known.Hash(), nil
 		}
 	}
-	return false, nil
+	return known != nil, nil
 }
 
 // TestRemote asks the remote at cfg.URL for its branches, without saving
@@ -261,13 +289,14 @@ func TestRemote(ctx context.Context, cfg RemoteConfig) error {
 
 // list asks a remote for its refs.
 func list(ctx context.Context, remote *git.Remote, cfg RemoteConfig) (refs []*plumbing.Reference, err error) {
+	cfg.URL = remote.Config().URLs[0]
 	auth, err := BuildAuth(cfg)
 	if err != nil {
 		return nil, err
 	}
 	installTransports()
 	err = overLink(ctx, func(ctx context.Context, _ *link) (err error) {
-		via, done := overSSH(ctx, remote.Config().URLs[0])
+		via, done := overSSH(ctx, cfg.URL)
 		defer done()
 		refs, err = remote.ListContext(ctx, &git.ListOptions{Auth: auth, ProxyOptions: via})
 		return err
@@ -309,10 +338,6 @@ func upstream(repo *git.Repository, remote, branch string) (name string, ref *pl
 
 // Push pushes the current branch to cfg.Name.
 func Push(ctx context.Context, root string, cfg RemoteConfig) (PushResult, error) {
-	auth, err := BuildAuth(cfg)
-	if err != nil {
-		return PushResult{}, err
-	}
 	if err := func() error {
 		defer lockRepo(root)()
 		repo, err := openRepo(root)
@@ -325,7 +350,7 @@ func Push(ctx context.Context, root string, cfg RemoteConfig) (PushResult, error
 	}
 	name := remoteOr(cfg.Name)
 	var res PushResult
-	err = exchange(ctx, root, name, func(ctx context.Context, remote *git.Remote, refs memory.ReferenceStorage) error {
+	err := exchange(ctx, root, name, func(ctx context.Context, remote *git.Remote, refs memory.ReferenceStorage) error {
 		head, err := storer.ResolveReference(refs, plumbing.HEAD)
 		if err != nil {
 			return err
@@ -335,7 +360,12 @@ func Push(ctx context.Context, root string, cfg RemoteConfig) (PushResult, error
 		}
 		res.Branch = head.Name().Short()
 		urls := remote.Config().URLs
-		via, done := overSSH(ctx, urls[len(urls)-1])
+		cfg.URL = urls[len(urls)-1]
+		auth, err := BuildAuth(cfg)
+		if err != nil {
+			return err
+		}
+		via, done := overSSH(ctx, cfg.URL)
 		defer done()
 		// The branch may have gone on by the time the remote asks for it.
 		err = remote.PushContext(ctx, &git.PushOptions{
@@ -351,6 +381,10 @@ func Push(ctx context.Context, root string, cfg RemoteConfig) (PushResult, error
 		if err != nil {
 			return err
 		}
+		// A branch "draft" is gone there when "draft/2026" is not refused.
+		forgetGone(refs, name, func(branch string) bool {
+			return strings.HasPrefix(branch, res.Branch+"/") || strings.HasPrefix(res.Branch, branch+"/")
+		})
 		return refs.SetReference(plumbing.NewHashReference(plumbing.NewRemoteReferenceName(name, res.Branch), head.Hash()))
 	})
 	if err != nil {
@@ -428,13 +462,15 @@ func takeIn(root string, repo *git.Repository, wt *git.Worktree, remote string) 
 	if err != nil {
 		return PullResult{}, err
 	}
-	base := map[string]object.TreeEntry{}
-	if common := mergeBase(repo, head.Hash(), history); common != nil {
-		if base, err = commitFiles(repo, common.Hash); err != nil {
-			return PullResult{}, err
+	bases := mergeBases(repo, head.Hash(), history)
+	if len(bases) == 0 {
+		if cut, err := repo.Storer.Shallow(); err != nil || len(cut) > 0 {
+			return PullResult{}, cmp.Or(err, ErrShallow)
 		}
-	} else if cut, err := repo.Storer.Shallow(); err != nil || len(cut) > 0 {
-		return PullResult{}, cmp.Or(err, ErrShallow)
+	}
+	base, err := commonFiles(repo, bases)
+	if err != nil {
+		return PullResult{}, err
 	}
 	return mergeCommits(root, repo, wt, base, local, theirs, remote+"/"+from, branch)
 }
