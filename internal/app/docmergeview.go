@@ -328,7 +328,7 @@ func (m *docMerge) sideCard(p *mergePlace, k int, state func() placeState, told,
 			ui.Row().Style(s.Height(48), s.PaddingTop(4), s.Gap(8), s.Align(s.Center), s.FontSize(12.5), s.TextColor(s.Palette.TextMuted)).Children(func() {
 				ui.Icon(w.icon).Style(s.FontSize(15), s.NoShrink(true))
 				ui.Text(i18n.T(w.name)).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(s.Palette.Text), s.NoWrap(true))
-				ui.Text(m.changed[k].String(a.gitNow())).Style(s.SingleLine(true), s.MinWidth(0), s.Shrink(1), s.MarginRight(s.AutoMargin))
+				ui.Text(func() string { a.watchModel(); return m.changed[k].String(a.gitNow()) }).Style(s.SingleLine(true), s.MinWidth(0), s.Shrink(1), s.MarginRight(s.AutoMargin))
 				label, name := i18n.T("采用"), i18n.T(w.take)
 				if side.gone() {
 					label = m.cutName(k)
@@ -929,7 +929,7 @@ func (m *docMerge) half(whole *mergeWhole, k int, room float32) {
 		ui.Row().Style(s.Height(28), s.MarginBottom(8), s.Gap(8), s.Align(s.Center), s.FontSize(12.5), s.TextColor(s.Palette.TextMuted)).Children(func() {
 			ui.Icon(w.icon).Style(s.FontSize(15), s.NoShrink(true))
 			ui.Text(i18n.T(w.name)).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(s.Palette.Text), s.NoWrap(true))
-			ui.Text(m.changed[k].String(a.gitNow())).Style(s.SingleLine(true), s.MinWidth(0), s.Shrink(1))
+			ui.Text(func() string { a.watchModel(); return m.changed[k].String(a.gitNow()) }).Style(s.SingleLine(true), s.MinWidth(0), s.Shrink(1))
 		})
 		note, take, name := byteSize(int64(len(side.data))), i18n.T("采用"), i18n.T(w.take)
 		if !side.exists {

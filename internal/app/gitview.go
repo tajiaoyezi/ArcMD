@@ -1486,6 +1486,14 @@ func (v *gitView) conflicts(comes func(int) s.Attr) {
 	})
 }
 
+// gitKnowsMerge reports whether the history was read since the merge began.
+// Without the panel only the changes are.
+func (a *App) gitKnowsMerge() bool {
+	p := &a.gitPanel
+	pm := p.snap.PendingMerge
+	return pm == nil || p.pending != nil && p.pending.LocalHash == pm.LocalHash && p.pending.RemoteHash == pm.RemoteHash
+}
+
 // gitChangedBy tells who changed a file of the merge last, and when: here, or
 // at the remote.
 func (a *App) gitChangedBy(rel string, remote bool) mergeBy {

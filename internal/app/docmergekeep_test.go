@@ -11,6 +11,18 @@ import (
 // reopens closes ArcMD and starts it again, with the document rel in front.
 func (d *gitDemo) reopens(rel string) {
 	d.t.Helper()
+	spaceUsesGit := d.a.gitPanel.snap.IsRepo
+	d.restarts()
+	if spaceUsesGit {
+		d.show()
+	}
+	d.a.open(rel)
+	settleMerge(d.tt)
+}
+
+// restarts closes ArcMD and starts it again.
+func (d *gitDemo) restarts() {
+	d.t.Helper()
 	closed := d.closing()
 	for range 2 { // it may take two attempts
 		d.a.closeMain(&fakeMainWindow{}, "windows")
@@ -29,11 +41,31 @@ func (d *gitDemo) reopens(rel string) {
 	d.tt.SetLocale("zh-Hans")
 	d.tt.SetTitleBar(ui.TitleBar{Height: 46, Left: 78})
 	d.tt.Frame()
-	if spaceUsesGit := was.gitPanel.snap.IsRepo; spaceUsesGit {
-		d.show()
-	}
-	a.open(rel)
+}
+
+// Who changed the sides comes from the history, which ArcMD has not read yet
+// when the user settles a conflict right after the start.
+func TestMergeTellsWhoWithoutThePanel(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes)
+	d.restarts()
+	d.a.refreshTree()
+	d.a.open(gitDemoMinutes)
 	settleMerge(d.tt)
+	if d.a.gitPanel.open || len(d.a.gitPanel.timeline.Nodes) > 0 {
+		t.Fatal("setup: the history was read")
+	}
+	var waiting []func() func()
+	d.a.gitPanel.background = func(work func() func()) { waiting = append(waiting, work) }
+	d.tap("解决冲突")
+	d.has("还有 2 处需要你决定")
+	d.lacks("今天 14:25")
+	for len(waiting) > 0 {
+		work := waiting[0]
+		waiting = waiting[1:]
+		work()()
+	}
+	settleMerge(d.tt)
+	d.has("还有 2 处需要你决定", "林夏 · 今天 14:25", "周远 · 今天 13:47")
 }
 
 // What the user decided about a conflict, and wrote for it, is there again

@@ -526,6 +526,9 @@ func (a *App) openConflict(c conflict) {
 func (a *App) settle(c conflict, d *document, came bool) {
 	a.mergeNote = nil
 	a.reviewAsked++ // what is still being read does not come over it
+	if c.source == mergeGit && !a.gitKnowsMerge() {
+		a.refreshGitPanel() // the page says who changed the sides, and when
+	}
 	a.dropMerges()
 	own := d != nil && d.space == c.space && d.rel == c.rel
 	if own && c.source != mergeDisk && a.conflictLocked(c) {
@@ -1677,6 +1680,9 @@ func (a *App) refreshMerges() {
 	}
 	a.dropMerges()
 	for _, m := range a.merges {
+		if m.source == mergeGit && !m.ended && m.known() {
+			m.changed = m.by() // the history may have come only now
+		}
 		there := true
 		if m.whole != nil {
 			there = m.whole.sides[0].exists
