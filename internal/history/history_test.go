@@ -355,6 +355,54 @@ func TestDiff(t *testing.T) {
 	}
 }
 
+// A few edits far apart in a long document are a few changed lines, however
+// much is between them.
+func TestDiffOfALongText(t *testing.T) {
+	var a, b []string
+	for i := range 3000 {
+		a, b = append(a, fmt.Sprintf("paragraph %d", i), ""), append(b, fmt.Sprintf("paragraph %d", i), "")
+		if i%150 == 75 {
+			b[len(b)-2] += " changed"
+		}
+	}
+	b = append(b[:4000:4000], append([]string{"new", ""}, b[4000:]...)...)
+	var was, now []string
+	count := map[Op]int{}
+	for _, l := range Diff(a, b) {
+		count[l.Op]++
+		if l.Op != Added {
+			was = append(was, l.Text)
+		}
+		if l.Op != Removed {
+			now = append(now, l.Text)
+		}
+	}
+	if !slices.Equal(was, a) || !slices.Equal(now, b) {
+		t.Error("the difference does not turn one text into the other")
+	}
+	if count[Removed] != 20 || count[Added] != 22 {
+		t.Errorf("removed %d, added %d", count[Removed], count[Added])
+	}
+
+	// Lines in another order, or with none in common.
+	back := slices.Clone(a)
+	slices.Reverse(back)
+	for _, b := range [][]string{back, slices.Repeat([]string{"x"}, 5000)} {
+		was, now = nil, nil
+		for _, l := range Diff(a, b) {
+			if l.Op != Added {
+				was = append(was, l.Text)
+			}
+			if l.Op != Removed {
+				now = append(now, l.Text)
+			}
+		}
+		if !slices.Equal(was, a) || !slices.Equal(now, b) {
+			t.Error("the difference does not turn one text into the other")
+		}
+	}
+}
+
 func joinSpans(spans []Span) string {
 	var out string
 	for _, sp := range spans {

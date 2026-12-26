@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -458,8 +459,13 @@ type Line struct {
 // Diff returns the lines that turn a into b: unchanged, removed from a
 // and added in b, in order, by the longest common subsequence of lines,
 // with intra-line grapheme-cluster diffs annotated for modified pairs.
-// Very long texts compare their changed middle only.
+// Where too much lies between the first and the last edit to compare it all,
+// the lines both texts have only once divide it into parts.
 func Diff(a, b []string) []Line {
+	return AnnotateInlineDiff(appendDiff(nil, a, b))
+}
+
+func appendDiff(out []Line, a, b []string) []Line {
 	// Common head and tail first: most edits touch a few lines.
 	head := 0
 	for head < len(a) && head < len(b) && a[head] == b[head] {
@@ -469,17 +475,27 @@ func Diff(a, b []string) []Line {
 	for tail < len(a)-head && tail < len(b)-head && a[len(a)-1-tail] == b[len(b)-1-tail] {
 		tail++
 	}
-	var out []Line
 	for _, s := range a[:head] {
 		out = append(out, Line{Op: Same, Text: s})
 	}
 	ma, mb := a[head:len(a)-tail], b[head:len(b)-tail]
 	if len(ma)*len(mb) > 4_000_000 {
-		for _, s := range ma {
-			out = append(out, Line{Op: Removed, Text: s})
-		}
-		for _, s := range mb {
-			out = append(out, Line{Op: Added, Text: s})
+		pairs := onlyLines(ma, mb)
+		if len(pairs) == 0 {
+			for _, s := range ma {
+				out = append(out, Line{Op: Removed, Text: s})
+			}
+			for _, s := range mb {
+				out = append(out, Line{Op: Added, Text: s})
+			}
+		} else {
+			i, j := 0, 0
+			for _, p := range pairs {
+				out = appendDiff(out, ma[i:p[0]], mb[j:p[1]])
+				out = append(out, Line{Op: Same, Text: ma[p[0]]})
+				i, j = p[0]+1, p[1]+1
+			}
+			out = appendDiff(out, ma[i:], mb[j:])
 		}
 	} else {
 		// lcs[i][j] is the common length of ma[i:] and mb[j:].
@@ -515,7 +531,52 @@ func Diff(a, b []string) []Line {
 	for _, s := range a[len(a)-tail:] {
 		out = append(out, Line{Op: Same, Text: s})
 	}
-	return AnnotateInlineDiff(out)
+	return out
+}
+
+// onlyLines returns where the lines are that a and b both have exactly once,
+// leaving out as few as possible for the rest to be in the same order in both.
+func onlyLines(a, b []string) [][2]int {
+	type places struct{ inA, inB, a, b int }
+	lines := make(map[string]*places, len(a))
+	for i, s := range a {
+		if lines[s] == nil {
+			lines[s] = &places{}
+		}
+		lines[s].inA, lines[s].a = lines[s].inA+1, i
+	}
+	for j, s := range b {
+		if p := lines[s]; p != nil {
+			p.inB, p.b = p.inB+1, j
+		}
+	}
+	// The longest run of places that rise in b: ends[n] is the lowest end of
+	// a run of n+1, and before is the one ahead of each in its run.
+	var all [][2]int
+	var ends, before []int
+	for _, s := range a {
+		p := lines[s]
+		if p.inA != 1 || p.inB != 1 {
+			continue
+		}
+		n := sort.Search(len(ends), func(n int) bool { return all[ends[n]][1] > p.b })
+		last := -1
+		if n > 0 {
+			last = ends[n-1]
+		}
+		if n == len(ends) {
+			ends = append(ends, 0)
+		}
+		ends[n] = len(all)
+		all, before = append(all, [2]int{p.a, p.b}), append(before, last)
+	}
+	run := make([][2]int, len(ends))
+	if len(ends) > 0 {
+		for n, k := len(ends)-1, ends[len(ends)-1]; k >= 0; n, k = n-1, before[k] {
+			run[n] = all[k]
+		}
+	}
+	return run
 }
 
 // AnnotateInlineDiff pairs corresponding Removed and Added lines within each
