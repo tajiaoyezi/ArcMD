@@ -319,8 +319,8 @@ func TestRepositoryReadmeImportsWithoutRawHTMLBadges(t *testing.T) {
 				t.Errorf("%s block %d stayed raw: %q", name, i, b.Text())
 			}
 		}
-		if len(doc.Blocks) == 0 || doc.Blocks[0].Kind != "image" || doc.Blocks[0].Align != "center" || doc.Blocks[0].ImageWidth != 400 {
-			t.Fatalf("%s first block should be centered logo image, got %+v", name, doc.Blocks[0])
+		if len(doc.Blocks) == 0 || doc.Blocks[0].Kind != "image" || doc.Blocks[0].Align != "center" || doc.Blocks[0].ImageWidth != 840 {
+			t.Fatalf("%s first block should be the centered intro image, got %+v", name, doc.Blocks[0])
 		}
 		inlineImages := 0
 		linkedInlineImages := 0
