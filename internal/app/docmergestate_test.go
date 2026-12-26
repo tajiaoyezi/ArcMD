@@ -1802,3 +1802,27 @@ func TestMergeFollowsTheTheme(t *testing.T) {
 		}
 	}
 }
+
+// Git takes a while to note that a file is decided. What the user would choose
+// or write in its page until then would be in no file.
+func TestMergeTakesNothingWhileItIsSaved(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes)
+	d.tap("解决冲突")
+	d.tap("采用本机")
+	d.tap("采用本机")
+	m := d.merge()
+	release := d.held()
+	d.must(d.tt.Click("完成合并"))
+	d.tt.Advance(400 * time.Millisecond)
+	d.tt.Frame()
+	saved := d.read(gitDemoMinutes)
+	_ = d.tt.Click("重新选择")
+	settleMerge(d.tt)
+	if left := len(m.left()); left != 0 || d.read(gitDemoMinutes) != saved {
+		t.Fatalf("%d places are open again in a merge that is saved", left)
+	}
+	release()
+	if len(d.a.merges) != 0 || d.read(gitDemoMinutes) != saved {
+		t.Fatalf("the merge is not over: %q", d.tt.Texts())
+	}
+}
