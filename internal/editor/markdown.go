@@ -23,9 +23,18 @@ import (
 
 type importedChunk struct {
 	from, to    int
+	start       int // in the body, where raw begins
 	raw         string
 	sepBefore   string
 	isEmptyPara bool
+}
+
+// linkDefinitions are the link reference definitions between two top-level
+// blocks, or ahead of the first one or behind the last one. They are no blocks:
+// "[docs]: https://…" shows nowhere.
+type linkDefinitions struct {
+	at   int // in the body
+	text string
 }
 
 type parsedMarkdown struct {
@@ -33,6 +42,7 @@ type parsedMarkdown struct {
 	rawFrontmatter string
 	bodyOffset     int
 	chunks         []importedChunk
+	definitions    []linkDefinitions
 	blockSpans     map[*document.Block][2]int
 }
 
@@ -587,7 +597,50 @@ func parseMarkdownSourceMode(source string, forSearch, captureSpans bool) parsed
 			blockSpans[blk] = [2]int{sp[0] + bodyOffset, sp[1] + bodyOffset}
 		}
 	}
-	return parsedMarkdown{doc: result, rawFrontmatter: rawFM, bodyOffset: bodyOffset, chunks: chunks, blockSpans: blockSpans}
+	var definitions []linkDefinitions
+	if !forSearch && len(structured) > 0 { // else they show as the text of the page
+		definitions = findLinkDefinitions(parsed, text, bracketEdits)
+	}
+	return parsedMarkdown{doc: result, rawFrontmatter: rawFM, bodyOffset: bodyOffset, chunks: chunks, definitions: definitions, blockSpans: blockSpans}
+}
+
+// findLinkDefinitions returns the link reference definitions that stand among
+// the top-level blocks of text.
+func findLinkDefinitions(parsed *parser.Document, text string, bracketEdits []int) []linkDefinitions {
+	if !strings.Contains(text, "]:") {
+		return nil
+	}
+	var found []linkDefinitions
+	look := func(from, to int) {
+		if from >= to || !strings.Contains(text[from:to], "]:") {
+			return
+		}
+		gap := parser.New(arcmdMarkdownExtensions)
+		gap.Set(text[from:to])
+		// The end of a block may leave out how it is closed, so what is behind it
+		// can begin with that.
+		for i := range gap.Children(0) {
+			end := from + gap.Block(i).End
+			if n := strings.IndexByte(text[end:to], '\n'); n >= 0 && text[end-1] != '\n' {
+				end += n + 1
+			}
+			from = end
+		}
+		if own := strings.Trim(text[from:to], " \t\r\n"); strings.HasPrefix(own, "[") {
+			found = append(found, linkDefinitions{at: from + strings.Index(text[from:to], own), text: NormalizeLineEndings(own, LineEndingLF)})
+		}
+	}
+	end := 0
+	for i := range parsed.Children(0) {
+		b := parsed.Block(i)
+		look(end, mapBracketGuardOrigOffset(b.Start, bracketEdits))
+		end = mapBracketGuardOrigOffset(b.End, bracketEdits)
+		if b.Kind == parser.Heading {
+			end = extendSetextUnderline(text, end)
+		}
+	}
+	look(end, len(text))
+	return found
 }
 
 // countWhitespaceNewlines reports whether s consists exclusively of ASCII
@@ -786,7 +839,7 @@ func buildStructuredBlocks(blocks []*document.Block, spans []rawSpan, text strin
 				if toIdx-fromIdx == 1 && isPlainEmptyParagraph(outBlocks[fromIdx]) {
 					outBlocks[fromIdx].RawSpacer = true
 				}
-				chunks = append(chunks, importedChunk{from: fromIdx, to: toIdx, raw: raw, sepBefore: sepBefore})
+				chunks = append(chunks, importedChunk{from: fromIdx, to: toIdx, start: s, raw: raw, sepBefore: sepBefore})
 				prevEnd = s + len(raw)
 				prevChunkEndOut = toIdx
 				i = j + 1
@@ -3590,6 +3643,30 @@ func exportWithSourceChunks(doc *document.Document, orig parsedMarkdown, buckets
 		i += consumed
 	}
 
+	// Definitions stay ahead of the block that they were ahead of, or of the next
+	// one that is as it was, and else at the end. Links may need them, and others
+	// are notes of the author.
+	ahead, last := map[int]string{}, ""
+	for _, def := range orig.definitions {
+		next, kept := -1, false
+		for ci, ch := range orig.chunks {
+			if !used[ci] || ch.isEmptyPara {
+				continue
+			}
+			if kept = ch.start <= def.at && def.at < ch.start+len(ch.raw); kept || ch.start > def.at {
+				next = ci
+				break
+			}
+		}
+		switch {
+		case kept:
+		case next >= 0:
+			ahead[next] += def.text + "\n\n"
+		default:
+			last += "\n\n" + def.text
+		}
+	}
+
 	var body strings.Builder
 	seenContent := false
 	for idx, it := range items {
@@ -3614,8 +3691,12 @@ func exportWithSourceChunks(doc *document.Document, orig parsedMarkdown, buckets
 		if !it.isEmptyPara {
 			seenContent = true
 		}
+		if it.chunkIdx >= 0 {
+			body.WriteString(ahead[it.chunkIdx])
+		}
 		body.WriteString(it.text)
 	}
+	body.WriteString(last)
 	return formatExportedMarkdown(fm, body.String(), trailingBlank, trailingEmpty, 0)
 }
 

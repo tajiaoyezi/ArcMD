@@ -271,6 +271,59 @@ func TestPartialEditPreservesUneditedAuthorMarkdown(t *testing.T) {
 	}
 }
 
+// The definitions of links are no blocks. They stay in the page when it is
+// edited, each once, and the links still lead somewhere.
+func TestLinkDefinitionsStayWhenAPageIsEdited(t *testing.T) {
+	const docs, plan, note = "[docs]: https://example.com/docs \"The docs\"", "[plan]: ../plan.md", "[//]: # (checked by Lin)"
+	edit := func(old, new string) func(*document.Document) {
+		return func(doc *document.Document) {
+			for _, b := range doc.Blocks {
+				for i := range b.Runs {
+					b.Runs[i].Text = strings.ReplaceAll(b.Runs[i].Text, old, new)
+				}
+			}
+		}
+	}
+	for _, c := range []struct {
+		name, source string
+		edit         func(*document.Document)
+		want         string
+	}{
+		{"at the end", "# Page\n\nSee [the docs][docs] and [plan].\n\n" + docs + "\n" + plan + "\n", edit("Page", "My page"),
+			"# My page\n\nSee [the docs][docs] and [plan].\n\n" + docs + "\n" + plan + "\n"},
+		{"the text with the link", "# Page\n\nSee [plan].\n\n" + plan + "\n", edit("See", "Read"),
+			"# Page\n\nRead [plan](../plan.md).\n\n" + plan + "\n"},
+		{"first", "\n" + plan + "\n\n# Page\n\nSee [plan].\n", edit("Page", "My page"),
+			"# My page\n\n" + plan + "\n\nSee [plan].\n"},
+		{"ahead of a text", "# Page\n\nOne\n\n" + plan + "\nSee [plan].\n\nTwo\n", edit("One", "1"),
+			"# Page\n\n1\n\n" + plan + "\n\nSee [plan].\n\nTwo\n"},
+		{"behind a table and an underlined heading", "| a |\n| --- |\n| b |\n" + "\n" + note + "\n\nPage\n====\n" + plan + "\n\nSee [plan].\n", edit("See", "Read"),
+			"| a |\n| --- |\n| b |\n\n" + note + "\n\nPage\n====\n\nRead [plan](../plan.md).\n\n" + plan + "\n"},
+		{"in a section that folds", "# Page\n\n<details>\n<summary>More</summary>\n\n" + plan + "\n\nSee [plan].\n\n</details>\n\nTwo\n", edit("Page", "My page"),
+			"# My page\n\n<details>\n<summary>More</summary>\n\n" + plan + "\n\nSee [plan].\n\n</details>\n\nTwo\n"},
+		{"lines of Windows", "# Page\r\n\r\nSee [plan].\r\n\r\n" + docs + "\r\n" + plan + "\r\n", edit("Page", "My page"),
+			"# My page\r\n\r\nSee [plan].\r\n\r\n" + docs + "\r\n" + plan + "\r\n"},
+		{"in code", "# Page\n\n```\n" + plan + "\n```\n", edit("Page", "My page"), "# My page\n\n```\n" + plan + "\n```\n"},
+		{"nothing else", plan + "\n", edit("plan", "x"), ""},
+	} {
+		doc := ImportMarkdown(c.source)
+		c.edit(doc)
+		got := ExportMarkdown(doc)
+		if c.want == "" {
+			if strings.Count(got, "]:") != 1 {
+				t.Errorf("%s: %q", c.name, got)
+			}
+			continue
+		}
+		if got != c.want {
+			t.Errorf("%s:\n got %q\nwant %q", c.name, got, c.want)
+		}
+		if again := ExportMarkdown(ImportMarkdown(got)); again != got {
+			t.Errorf("%s: read and written again it is %q", c.name, again)
+		}
+	}
+}
+
 func TestWikilinksTagsAndBracketsRoundTripCleanly(t *testing.T) {
 	doc := document.New()
 	text := "See [[Ideas]], [[Ideas|my notes]], [[Journal/2026_11_14#Plan|note_1]], [[Ideas]](ref), #work/2026, and [TODO] array[0]."

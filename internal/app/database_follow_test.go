@@ -811,6 +811,48 @@ func TestMovedPagesFindTheirDatabase(t *testing.T) {
 	}
 }
 
+// A database gets the name of another one but for the case of a letter, or a
+// page has its name with other letters, which a disk may take for the same. The
+// page goes on showing it, and keeps the addresses of its links.
+func TestPagesFindADatabaseWrittenWithOtherLetters(t *testing.T) {
+	for _, c := range []struct{ name, target, to string }{
+		{"as another one", "Goals.db.md", "tasks"},
+		{"in the page", "goals.db.md", "Aims"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			sp := a.state.ActiveSpace()
+			page := relatedDatabases(t, sp, "Goals", "Else/Other")
+			relatedDatabases(t, sp, "Work/Tasks", "Work/Others")
+			const end = "\nSee [plan].\n\n[plan]: ../plan.md\n"
+			writeSpaceFiles(t, sp, map[string]string{"Work/page.md": page(c.target, "../Goals/a.md") + end})
+			if statBelow(sp.Root, "goals.db.md") == nil && c.target != "Goals.db.md" {
+				t.Skip("the disk does not take the two for the same")
+			}
+			a.refreshTree()
+			tt.Frame()
+			renameInList(a, "Goals.db.md", c.to)
+			tt.Frame()
+			text, err := vault.Read(sp.Root, "Work/page.md")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasSuffix(text, end) {
+				t.Errorf("the page ends with %q", text)
+			}
+			d := a.openDoc(sp, "Work/page.md", text, false)
+			i := slices.IndexFunc(d.ed.Doc.Blocks, func(b *model.Block) bool { return strings.Contains(b.Text(), "arcmd-db:view") })
+			if i < 0 {
+				t.Fatalf("the page has %q", text)
+			}
+			spec, _, _ := editor.ParseDatabaseEmbed(d.ed.Doc.Blocks[i].Text())
+			if _, target, _ := a.resolveDatabaseRef(d, spec.Target); vault.Spelling(sp.Root, target) != c.to+".db.md" {
+				t.Errorf("the page has %q and finds %q", spec.Target, target)
+			}
+		})
+	}
+}
+
 // A database of the external space has its records in the folder beside it, in
 // the list or not. They go along with it.
 func TestRecordsFollowAnExternalDatabase(t *testing.T) {

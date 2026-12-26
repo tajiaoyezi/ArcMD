@@ -308,6 +308,38 @@ func TestStoreFollowToAnotherSpace(t *testing.T) {
 	}
 }
 
+// After a new column the records are read again. They lead to where they are
+// after a move, also after the next look at the files.
+func TestStoreFollowAfterRecordsWereReadAgain(t *testing.T) {
+	root := t.TempDir()
+	if err := vault.Write(root, "Tasks/a.md", "# a\n"); err != nil {
+		t.Fatal(err)
+	}
+	db := NewDefault("Tasks", SourceConfig{Type: SourceFolder})
+	db.InlineRows = nil
+	s := NewStore(root, "Tasks.db.md", db)
+	if _, err := s.Refresh(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddProperty(Property{Name: "Note", Type: PropText}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Refresh(nil); err != nil {
+		t.Fatal(err)
+	}
+	m := Moved{Moves: vault.Moves{{From: "Tasks.db.md", To: "Plan.db.md"}, {From: "Tasks", To: "Plan"}}}
+	if err := vault.MoveAll(root, m.Moves[1:]); err != nil {
+		t.Fatal(err)
+	}
+	s.Follow(root, m)
+	if _, err := s.Refresh(nil); err != nil {
+		t.Fatal(err)
+	}
+	if recs := s.Records(); len(recs) != 1 || recs[0].Path != "Plan/a.md" || recs[0].ID != "Plan/a.md" {
+		t.Errorf("the records are %+v", recs)
+	}
+}
+
 // The rows that a database holds itself follow once as well.
 func TestFollowInlineRows(t *testing.T) {
 	db := NewDefault("Rows", SourceConfig{Type: SourceInline})
