@@ -582,6 +582,9 @@ func (a *App) placesLeft(of conflict, n int, says conflictSays) sideConflict {
 		if m.open && !m.ended {
 			c.merge = m
 		}
+	} else if i := a.keptAt(of); i >= 0 && n > 0 {
+		c.left = max(0, n-a.keptMerges[i].decided())
+		begun = c.left < n
 	}
 	switch {
 	case c.merge == nil && !begun && n < 0:
@@ -855,7 +858,8 @@ func (v *sideView) foot(key string, order int, there func() bool, get func() git
 					if b.label == "" {
 						return
 					}
-					el := a.button("side-foot-button", b.label, sbtnSecondary, b.off).OnClick(func() { do(b.do) })
+					// Who writes goes on while a sync or a push is under way.
+					el := a.button("side-foot-button", b.label, sbtnSecondary, b.off).KeepFocus().OnClick(func() { do(b.do) })
 					if !named && (b.label != was.label || b.do != was.do) {
 						el.Style(fx.comes(0, 140, 4, 4))
 					}

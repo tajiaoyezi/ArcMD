@@ -369,14 +369,16 @@ func (m *docMerge) recordOwn() (string, error) {
 	return text, history.Retain(m.a.historyRoot(sp), rel, text, time.Now())
 }
 
-// recordMerges keeps what the user wrote for conflicts that are not settled
-// yet, as ArcMD closes and forgets it.
+// recordMerges keeps what the user decided about conflicts that are not settled
+// yet, as ArcMD closes. What they wrote is in the versions of the file as well,
+// should the conflict be settled in another way.
 func (a *App) recordMerges() {
 	for _, m := range a.merges {
 		if !m.ended && m.hasOwn() {
 			_, _ = m.recordOwn() // nothing can be told any more
 		}
 	}
+	_ = a.keepMerges()
 }
 
 // keepOwn keeps the file as the user wanted it, for they wrote a part of it
@@ -713,6 +715,9 @@ func (m *docMerge) read() bool {
 	texts, ok := m.texts()
 	if !ok || m.mergeText != nil && texts == m.from {
 		return ok
+	}
+	if m.mergeText == nil {
+		m.takeKept(texts[0])
 	}
 	var next mergeAgain
 	if m.mergeText != nil {
@@ -1647,6 +1652,7 @@ func (a *App) tellSettled() {
 // refreshMerges reads the texts of the open merges again after something wrote
 // one of them, and forgets those that are over.
 func (a *App) refreshMerges() {
+	a.dropKeptMerges()
 	if len(a.merges) == 0 {
 		return
 	}

@@ -246,6 +246,8 @@ type App struct {
 	gitPanel gitPanelState
 
 	merges      []*docMerge // what two sides changed and the user settles (docmerge.go)
+	keptMerges  []keptMerge // what they decided in an earlier run and did not come back to (docmergekeep.go)
+	keptRead    bool        // keptMerges was read
 	mergeNote   *mergeNote
 	homeReview  *docReview // shows in the place of the space's home
 	reviewAsked int        // grows as a review is asked for, and as the user goes elsewhere
