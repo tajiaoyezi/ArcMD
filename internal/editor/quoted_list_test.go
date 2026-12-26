@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -146,6 +147,73 @@ func TestHTMLInAQuoteKeepsItsLines(t *testing.T) {
 		}
 		if want := strings.Replace(tc.source, "said", "said and more again", 1); strings.HasPrefix(tc.source, ">") && !strings.Contains(tc.source, "[!") && text != want {
 			t.Errorf("%q became %q", tc.source, text)
+		}
+	}
+}
+
+// A tab belongs partly to the list or the quote, and partly to the HTML.
+func TestHTMLBehindATabInAList(t *testing.T) {
+	const html = "<div>\n  inside\n  </div>"
+	for name, c := range map[string]struct{ text, html string }{
+		"list":           {"- said\n\n\t<div>\n\tinside\n\t</div>", html},
+		"more below":     {"- said\n\n\t<div>\n\tinside\n\t</div>\n\nafter\n", html},
+		"CRLF":           {"- said\r\n\r\n\t<div>\r\n\tinside\r\n\t</div>\r\n\r\nafter\r\n", html},
+		"numbered":       {"1. said\n\n\t<div>\n\tinside\n\t</div>", "<div>\n inside\n </div>"},
+		"with a bracket": {"- said \\[ a\n\n\t<div>\n\tin \\[ side\n\t</div>", "<div>\n  in \\[ side\n  </div>"},
+		"quote":          {"> said\n>\n>\t<div>\n>\tinside\n>\t</div>", html},
+	} {
+		t.Run(name, func(t *testing.T) {
+			text := c.text
+			for range 3 {
+				e, _ := newTester(text)
+				if got := e.Doc.Leaves()[1].Block.Text(); got != c.html {
+					t.Fatalf("the HTML is %q, not %q", got, c.html)
+				}
+				at := e.Doc.Leaves()[0].End
+				e.Engine.Replace(at, at, "+")
+				text = ExportMarkdown(e.Doc)
+			}
+		})
+	}
+}
+
+// A footnote holds one text. What it has besides text shows as it is written,
+// and is still there and in the footnote when something is written in it.
+func TestFootnoteKeepsWhatIsInIt(t *testing.T) {
+	for name, c := range map[string]struct{ in, want string }{
+		"HTML":  {"<div>\none\n</div>", "<div>|one|</div>"},
+		"code":  {"```go\na := 1\nb := 2\n```", "a := 1|b := 2"},
+		"table": {"| a | b |\n| --- | --- |\n| 1 | 2 |", "| a | b ||| --- | --- ||| 1 | 2 |"},
+		"image": {"![pic](a.png)", "![pic](a.png)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			text := "x[^1]\n\n[^1]: said\n\n    " + strings.ReplaceAll(c.in, "\n", "\n    ") + "\n\n    end\n\nafter\n"
+			for i := range 3 {
+				e, _ := newTester(text)
+				var got []string
+				for _, l := range e.Doc.Leaves() {
+					got = append(got, strings.ReplaceAll(l.Block.Text(), "\u2028", "|"))
+				}
+				want := []string{"x[^1]", "said|" + c.want + "|end" + strings.Repeat("+", i), "after"}
+				if !slices.Equal(got, want) {
+					t.Fatalf("after %d edits it reads %q, not %q", i, got, want)
+				}
+				at := e.Doc.Leaves()[1].End
+				e.Engine.Replace(at, at, "+")
+				text = ExportMarkdown(e.Doc)
+			}
+		})
+	}
+}
+
+// Lines of a paragraph that look like a table are still lines when read again.
+func TestLinesLikeATableStayLines(t *testing.T) {
+	for _, want := range []string{"| a | b |\u2028| --- | --- |\u2028| 1 | 2 |", "a | b\u2028--- | :-:", "a\u2028:-:"} {
+		doc := document.New()
+		doc.Blocks = []*document.Block{document.NewBlock("paragraph", want)}
+		text := ExportMarkdown(doc)
+		if b := ImportMarkdown(text).Blocks[0]; b.Kind != "paragraph" || b.Text() != want {
+			t.Errorf("%q is read as a %s with %q", text, b.Kind, b.Text())
 		}
 	}
 }

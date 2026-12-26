@@ -442,7 +442,15 @@ func parseMarkdownSourceMode(source string, forSearch, captureSpans bool) parsed
 					if len(child.Comments) > 0 {
 						b.Comments = document.MergeComments(b.Comments, u16Len, child.Comments)
 					}
-					b.Runs = append(b.Runs, child.Runs...)
+					if child.Kind == "table" || child.Kind == "image" {
+						// A footnote holds text only. It shows how these are written,
+						// or an edit of the footnote would drop them.
+						child.Runs = []document.Run{{Text: strings.TrimRight(renderMarkdownBlockList([]*document.Block{child}), "\n")}}
+					}
+					for _, run := range child.Runs {
+						run.Text = strings.ReplaceAll(run.Text, "\n", "\u2028") // or an edit puts what follows outside
+						b.Runs = append(b.Runs, run)
+					}
 					u16Len += runsU16Len(child.Runs)
 				}
 			case parser.CodeBlock:
@@ -527,7 +535,12 @@ func parseMarkdownSourceMode(source string, forSearch, captureSpans bool) parsed
 					lines := make([]string, n)
 					for k := range lines {
 						line, at := parsed.Line(index, k)
-						lines[k] = text[mapBracketGuardOrigOffset(at, bracketEdits):mapBracketGuardOrigOffset(at+len(line), bracketEdits)]
+						pad := 0 // spaces of a tab that is partly theirs, which are not in the text
+						for !strings.HasPrefix(parseText[at:], line[pad:]) {
+							pad++
+						}
+						end := at + len(line) - pad
+						lines[k] = line[:pad] + text[mapBracketGuardOrigOffset(at, bracketEdits):mapBracketGuardOrigOffset(end, bracketEdits)]
 					}
 					lines[0] = strings.TrimLeft(lines[0], " ")
 					raw = strings.Join(lines, "\n")
