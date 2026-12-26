@@ -147,6 +147,13 @@ func parseMarkdownSourceMode(source string, forSearch, captureSpans bool) parsed
 	}
 	var tailItem document.ListPlacement
 	explicitLeft := make(map[*document.Block]bool)
+	linkDefinitionLines := sync.OnceValue(func() string {
+		var lines strings.Builder
+		for _, def := range linkDefinitionLine.FindAllStringSubmatch(parseText, -1) {
+			lines.WriteString(def[1] + "\n")
+		}
+		return lines.String()
+	})
 
 	var blocks func(int, string, int) []*document.Block
 	blocks = func(parent int, context string, indent int) []*document.Block {
@@ -451,6 +458,7 @@ func parseMarkdownSourceMode(source string, forSearch, captureSpans bool) parsed
 				b.Runs = []document.Run{{Text: ""}}
 			case parser.Table:
 				b.Kind, b.Runs = "table", nil
+				cols := len(node.Align)
 				for row := range parsed.Children(index) {
 					tr := &document.Block{ID: nextID(), Kind: "row"}
 					if blockSpans != nil {
@@ -487,7 +495,18 @@ func parseMarkdownSourceMode(source string, forSearch, captureSpans bool) parsed
 						tr.Children = append(tr.Children, td)
 						col++
 					}
+					for _, extra := range cellsBeyond(parsed, row, len(node.Align), linkDefinitionLines) {
+						td := &document.Block{ID: nextID(), Kind: "cell", Runs: extra.runs, Comments: extra.comments}
+						recordSpan(td, extra.start, extra.end)
+						tr.Children = append(tr.Children, td)
+					}
+					cols = max(cols, len(tr.Children))
 					b.Children = append(b.Children, tr)
+				}
+				for _, tr := range b.Children {
+					for len(tr.Children) < cols {
+						tr.Children = append(tr.Children, &document.Block{ID: nextID(), Kind: "cell", Runs: []document.Run{{Text: ""}}})
+					}
 				}
 			case parser.MathBlock:
 				if parsed.Block(parent).Kind == parser.Item && index == parent+1 {
@@ -2478,6 +2497,61 @@ func rewriteImageDestinations(raw string) (string, bool) {
 	}
 	out.WriteString(raw[last:])
 	return out.String(), true
+}
+
+// extraCell is a cell of a table's row that is beyond the header.
+type extraCell struct {
+	runs       []document.Run
+	comments   []document.InlineComment
+	start, end int
+}
+
+// linkDefinitionLine is a line that defines what a link refers to.
+var linkDefinitionLine = regexp.MustCompile(`(?m)^[ \t>]*(\[[^\]\n]+\]:.*)$`)
+
+// cellsBeyond returns the cells of a table's row that are beyond its columns,
+// up to the last one that has something. Markdown has a row show no more than
+// the header has, but then what the user cannot see would go from the file
+// with the first edit of the table. The parser leaves them out, so the row is
+// read again below a header that is wide enough, with the link definitions.
+func cellsBeyond(parsed *parser.Document, row, columns int, definitions func() string) []extraCell {
+	start := parsed.Block(row).Start
+	line, _, _ := strings.Cut(parsed.Source()[start:], "\n")
+	inner := strings.TrimPrefix(strings.TrimSpace(strings.ReplaceAll(line, `\|`, "")), "|")
+	n := strings.Count(strings.TrimSuffix(inner, "|"), "|") + 1
+	if n <= columns {
+		return nil
+	}
+	head := strings.Repeat("| ", n) + "|\n" + strings.Repeat("|-", n) + "|\n"
+	source := head + line
+	if strings.Contains(line, "]") {
+		source += "\n\n" + definitions()
+	}
+	wide := parser.New(arcmdMarkdownExtensions)
+	wide.Set(source)
+	var cells []extraCell
+	last := 0
+	for table := range wide.Children(0) {
+		for r := range wide.Children(table) {
+			if wide.Block(r).Header {
+				continue
+			}
+			col := 0
+			for c := range wide.Children(r) {
+				if col++; col <= columns {
+					continue
+				}
+				cell := wide.Block(c)
+				runs, comments := importBlockInlines(wide, c, document.Style{}, "\n")
+				cells = append(cells, extraCell{runs, comments, start + cell.Start - len(head), start + cell.End - len(head)})
+				if cell.End > cell.Start {
+					last = len(cells)
+				}
+			}
+		}
+		break
+	}
+	return cells[:last]
 }
 
 // importBlockInlines imports a block's inline AST after local image and math rescue.

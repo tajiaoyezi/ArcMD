@@ -1356,3 +1356,49 @@ func TestIndentedBlockBelowAList(t *testing.T) {
 		t.Errorf("%q is read as something else", got)
 	}
 }
+
+// A row may have more cells than the header. Markdown shows no more of them
+// than that, but they are the user's, and an edit of the table keeps them.
+func TestTableRowWithMoreCellsThanTheHeader(t *testing.T) {
+	for _, tc := range []struct{ source, want string }{
+		{"| Name | Phone |\n|---|--:|\n| Ann | 1 | on **Mondays** |\n| Bob | 2 |\n",
+			"| Name | Phone |  |\n| --- | ---: | --- |\n| Ann | 1 | on **Mondays** |\n| My Bob | 2 |  |\n"},
+		{"Name | Phone\n---|---\nAnn | 1 | a | b\nBob\n",
+			"| Name | Phone |  |  |\n| --- | --- | --- | --- |\n| Ann | 1 | a | b |\n| My Bob |  |  |  |\n"},
+		{"| Name | Phone |\r\n|---|---|\r\n| Ann | 1 |  | [a\\|b][x] |\r\n| Bob | 2 |\r\n\r\n[x]: https://x.y\r\n",
+			"| Name | Phone |  |  |\r\n| --- | --- | --- | --- |\r\n| Ann | 1 |  | [a\\|b](https://x.y) |\r\n| My Bob | 2 |  |  |\r\n\r\n[x]: https://x.y\r\n"},
+		{"- a\n\n  | Name | Phone |\n  |---|---|\n  | Ann | 1 | x |\n  | Bob | 2 |\n",
+			"- a\n\n| Name | Phone |  |\n| --- | --- | --- |\n| Ann | 1 | x |\n| My Bob | 2 |  |\n"},
+		// Nothing is in those.
+		{"| Name | Phone |\n|---|---|\n| Ann | 1 | |\n| Bob | a \\| b ||\n",
+			"| Name | Phone |\n| --- | --- |\n| Ann | 1 |\n| My Bob | a \\| b |\n"},
+	} {
+		doc := ImportMarkdown(tc.source)
+		if err := doc.Validate(); err != nil {
+			t.Errorf("%q: %v", tc.source, err)
+		}
+		if got := ExportMarkdown(doc); got != tc.source {
+			t.Errorf("not edited: got %q, want %q", got, tc.source)
+		}
+		e := document.NewEngine(doc)
+		typeAt(t, e, "Bob", "My ")
+		got := ExportMarkdown(e.Doc)
+		if got != tc.want {
+			t.Errorf("got  %q\nwant %q", got, tc.want)
+		}
+		if !sameDocumentSemantics(ImportMarkdown(got), e.Doc) {
+			t.Errorf("%q is read as something else", got)
+		}
+	}
+	// The source view finds the cell at its place.
+	source := "> | Name | Phone |\n> |---|---|\n> | Ann | 1 | on Mondays |\n"
+	found := false
+	for b, span := range parseMarkdownWithSpans(source).blockSpans {
+		if b.Text() == "on Mondays" {
+			found = source[span[0]:span[1]] == "on Mondays"
+		}
+	}
+	if !found {
+		t.Error("the cell has another place in the source")
+	}
+}
