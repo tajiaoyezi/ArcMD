@@ -1984,6 +1984,7 @@ type runAccumulator struct {
 	runs   []document.Run
 	has    bool
 	style  document.Style
+	first  string // The run's text while it is a single piece, which needs no copy.
 	buf    strings.Builder
 	u16Len int
 }
@@ -1993,31 +1994,36 @@ func (a *runAccumulator) add(text string, style document.Style) {
 		return
 	}
 	a.u16Len += document.Len(text)
+	if a.has && a.style == style {
+		if a.buf.Len() == 0 {
+			a.buf.WriteString(a.first)
+		}
+		a.buf.WriteString(text)
+		return
+	}
+	a.flush()
+	a.has, a.style, a.first = true, style, text
+}
+
+// flush ends the run being collected.
+func (a *runAccumulator) flush() {
 	if !a.has {
-		a.has = true
-		a.style = style
-		a.buf.WriteString(text)
 		return
 	}
-	if a.style == style {
-		a.buf.WriteString(text)
-		return
+	text := a.first
+	if a.buf.Len() > 0 {
+		text = a.buf.String()
 	}
-	a.runs = append(a.runs, document.Run{Text: a.buf.String(), Style: a.style})
+	a.runs = append(a.runs, document.Run{Text: text, Style: a.style})
+	a.has, a.first = false, ""
 	a.buf.Reset()
-	a.style = style
-	a.buf.WriteString(text)
 }
 
 func (a *runAccumulator) addImage(img document.InlineImage, style document.Style) {
 	if img.URL == "" {
 		return
 	}
-	if a.has {
-		a.runs = append(a.runs, document.Run{Text: a.buf.String(), Style: a.style})
-		a.has = false
-		a.buf.Reset()
-	}
+	a.flush()
 	a.runs = append(a.runs, document.InlineImageRun(img, style))
 	a.u16Len += document.Len(document.InlineImagePlaceholder)
 }
@@ -2027,11 +2033,7 @@ func (a *runAccumulator) lastIsImage() bool {
 }
 
 func (a *runAccumulator) finish() []document.Run {
-	if a.has {
-		a.runs = append(a.runs, document.Run{Text: a.buf.String(), Style: a.style})
-		a.has = false
-		a.buf.Reset()
-	}
+	a.flush()
 	if len(a.runs) == 0 {
 		return nil
 	}

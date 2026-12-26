@@ -512,59 +512,52 @@ type row struct {
 	x, y           float32
 	picture        *imageFigure
 	// number is the position of a numbered item in its list, from 1.
-	number int
-	// size is the font size, which sizes the row's hand-drawn marks.
-	size        float32
-	tableHeader bool
-	quoteItem   *document.Block
+	number    int
+	quoteItem *document.Block
 	// Math geometry is relative to rect, so moving preceding paragraphs
 	// also moves the formula and its preview without reshaping them.
-	math       *tex.Box
-	mathTop    float32
-	mathScale  float32
-	mathPanel  float32
-	mathHidden bool
-	mathErr    string
-	mathError  *textlayout.TextLayout
+	math      *tex.Box
+	mathErr   string
+	mathError *textlayout.TextLayout
 
-	mermaid       *mermaid.Diagram
-	mermaidTop    float32
-	mermaidScale  float32
-	mermaidPanel  float32
-	mermaidHidden bool
-	mermaidErr    string
-	mermaidError  *textlayout.TextLayout
+	mermaid      *mermaid.Diagram
+	mermaidErr   string
+	mermaidError *textlayout.TextLayout
 
 	boardScene *whiteboard.Scene
 	boardRect  ui.Rect
 	boardErr   string
 	boardError *textlayout.TextLayout
 
-	pdfDoc       *pdfdoc.Document
-	pdfRect      ui.Rect
-	pdfErr       string
-	pdfError     *textlayout.TextLayout
-	dbRect       ui.Rect
-	dbPrintTitle string
-	dbPrintRows  [][]string
+	pdfDoc   *pdfdoc.Document
+	pdfRect  ui.Rect
+	pdfErr   string
+	pdfError *textlayout.TextLayout
+	dbRect   ui.Rect
+	dbPrint  *databasePrintTable // Set while printing only.
 
 	bookDoc   *bookdoc.Document
 	bookRect  ui.Rect
 	bookErr   string
 	bookError *textlayout.TextLayout
 
-	codeContentH float32
-	codeViewH    float32
-	// Pack the flags together so the extra card pointer doesn't increase
-	// the memory needed for every row of a large document.
-	boardEditing, boardEmbed bool
-	pdfBrowsing, pdfEmbed    bool
-	bookBrowsing, bookEmbed  bool
-	dbEmbed                  bool
-	emptyColumn              bool // Its outline is the hint, keeping the writing area clear.
-	codeCompact              bool
-	codeExpandable           bool
-	codeFolded               bool
+	// Pack the small fields together: every row of a large document has them,
+	// also those that only a few kinds of blocks use.
+	size                                   float32 // The font size, which sizes the row's hand-drawn marks.
+	mathTop, mathScale, mathPanel          float32
+	mermaidTop, mermaidScale, mermaidPanel float32
+	codeContentH, codeViewH                float32
+
+	tableHeader               bool
+	mathHidden, mermaidHidden bool
+	boardEditing, boardEmbed  bool
+	pdfBrowsing, pdfEmbed     bool
+	bookBrowsing, bookEmbed   bool
+	dbEmbed                   bool
+	emptyColumn               bool // Its outline is the hint, keeping the writing area clear.
+	codeCompact               bool
+	codeExpandable            bool
+	codeFolded                bool
 
 	yApplied float64
 }

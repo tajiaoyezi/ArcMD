@@ -187,8 +187,7 @@ func (e *Editor) layoutDatabaseBlock(r *row, o Options, gap float32) float32 {
 		title, rows := resolveDatabasePrintTable(spec, snapMD, o)
 		r.dbEmbed = true
 		e.hasDBEmbeds = true
-		r.dbPrintTitle = title
-		r.dbPrintRows = rows
+		r.dbPrint = &databasePrintTable{title: title, rows: rows}
 		rowCount := max(1, len(rows))
 		const headerH = float32(34)
 		const tableRowH = float32(28)
@@ -211,6 +210,12 @@ func (e *Editor) layoutDatabaseBlock(r *row, o Options, gap float32) float32 {
 	r.dbRect = ui.Rect{X: r.rect.X, Y: r.rect.Y + dbMargin, W: availW, H: h}
 	r.rect.H = 2*dbMargin + h + gap
 	return r.rect.H
+}
+
+// databasePrintTable is what a printed page shows of an embedded database.
+type databasePrintTable struct {
+	title string
+	rows  [][]string
 }
 
 func resolveDatabasePrintTable(spec DatabaseEmbedSpec, snapMD string, o Options) (string, [][]string) {
@@ -242,7 +247,7 @@ func (e *Editor) paintDatabaseRow(p *ui.Painter, bounds ui.Rect, r row, t *ui.Th
 	if !r.dbEmbed {
 		return false
 	}
-	if !e.printing {
+	if !e.printing || r.dbPrint == nil {
 		return true // interactive view rendered by databaseControls
 	}
 	box := r.dbRect
@@ -260,10 +265,10 @@ func (e *Editor) paintDatabaseRow(p *ui.Painter, bounds ui.Rect, r row, t *ui.Th
 		p.Fill(ui.Rect{X: box.X, Y: box.Y, W: box.W, H: hdrH}, hdrFill, 0)
 		p.Line(box.X, box.Y+hdrH, box.X+box.W, box.Y+hdrH, 1, e.page.TableLine)
 		p.Icon(iconDatabase, ui.Rect{X: box.X + 12, Y: box.Y + 10, W: 14, H: 14}, t.Accent)
-		titleSpan := ui.Span{Text: r.dbPrintTitle, Style: mygostyle.Of(mygostyle.Font("system-ui"), mygostyle.FontSize(12.5), mygostyle.FontWeight(600), mygostyle.TextColor(t.Text))}
+		titleSpan := ui.Span{Text: r.dbPrint.title, Style: mygostyle.Of(mygostyle.Font("system-ui"), mygostyle.FontSize(12.5), mygostyle.FontWeight(600), mygostyle.TextColor(t.Text))}
 		p.RichText(box.X+32, box.Y+9, 0, titleSpan)
 
-		rows := r.dbPrintRows
+		rows := r.dbPrint.rows
 		if len(rows) == 0 {
 			p.RichText(box.X+14, box.Y+hdrH+10, 0, ui.Span{Text: i18n.T("暂无记录"), Style: mygostyle.Of(mygostyle.Font("system-ui"), mygostyle.FontSize(12), mygostyle.TextColor(t.TextMuted))})
 			return
