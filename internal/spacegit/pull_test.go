@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -478,5 +479,64 @@ func TestPullOfAFolderForAFile(t *testing.T) {
 		if got := readAll(t, b); !maps.Equal(got, before) {
 			t.Fatalf("%s here, %s there: files are %v, want %v", c.mine, c.theirs, got, before)
 		}
+	}
+}
+
+// Both sides merged the same branch, so that they have two versions in common.
+// What one of them took back since stays taken back.
+func TestPullAfterBothMergedTheSameBranch(t *testing.T) {
+	t.Parallel()
+	a, b := remotePair(t)
+	const rest = "\n\nIntroduction\n\nTeam\n"
+	hour := 0
+	// commit makes a commit of what is in the folder with these parents, each
+	// one an hour after the last.
+	commit := func(root string, parents ...string) string {
+		t.Helper()
+		repo, err := openRepo(root)
+		must(t, err)
+		wt, err := repo.Worktree()
+		must(t, err)
+		must(t, wt.AddWithOptions(&git.AddOptions{All: true}))
+		hour++
+		who := &object.Signature{Name: "Alice", Email: "a@e.com", When: time.Date(2026, 12, 1, hour, 0, 0, 0, time.UTC)}
+		opts := &git.CommitOptions{Author: who, Committer: who, AllowEmptyCommits: true}
+		for _, p := range parents {
+			opts.Parents = append(opts.Parents, plumbing.NewHash(p))
+		}
+		hash, err := wt.Commit("Commit", opts)
+		must(t, err)
+		return hash.String()
+	}
+	writeTestFile(t, a, "plan.md", "Status: open"+rest)
+	first := commit(a)
+	writeTestFile(t, a, "plan.md", "Status: done"+rest)
+	writeTestFile(t, a, "old.md", "old\n")
+	done := commit(a, first)
+	writeTestFile(t, a, "plan.md", "Status: open"+rest)
+	must(t, os.Remove(filepath.Join(a, "old.md")))
+	writeTestFile(t, a, "notes.md", "notes\n")
+	notes := commit(a, first)
+	writeTestFile(t, a, "plan.md", "Status: done"+rest)
+	writeTestFile(t, a, "old.md", "old\n")
+	commit(a, done, notes)
+	push(t, a)
+	pull(t, b)
+
+	// b has the same merge, made by itself.
+	commit(b, done, notes)
+	writeTestFile(t, b, "plan.md", "Status: done\n\nIntroduction\n\nTeam of three\n")
+	commit(b)
+	must(t, os.Remove(filepath.Join(a, "old.md")))
+	writeTestFile(t, a, "plan.md", "Status: open"+rest)
+	commit(a)
+	push(t, a)
+	res := pull(t, b)
+	files := readAll(t, b)
+	if _, ok := files["old.md"]; ok {
+		t.Error("the deleted document is there again")
+	}
+	if want := "Status: open\n\nIntroduction\n\nTeam of three\n"; len(res.Conflicts) != 0 || files["plan.md"] != want || files["notes.md"] != "notes\n" {
+		t.Errorf("%d conflicts, the documents are %q", len(res.Conflicts), files)
 	}
 }

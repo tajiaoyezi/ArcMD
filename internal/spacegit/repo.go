@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -17,11 +18,10 @@ import (
 
 	"github.com/Ciao1019/ArcMD/internal/fsutil"
 	"github.com/go-git/go-billy/v5"
-	"github.com/go-git/go-billy/v5/memfs"
-	"github.com/go-git/go-billy/v5/util"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	format "github.com/go-git/go-git/v5/plumbing/format/config"
+	"github.com/go-git/go-git/v5/plumbing/format/gitignore"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/go-git/go-git/v5/storage/filesystem/dotgit"
 )
@@ -139,36 +139,70 @@ func openTree(root string) (*git.Repository, *git.Worktree, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	lists := memfs.New()
-	var rules []byte
-	for _, file := range []string{userFile(root, "core.excludesfile", "ignore"), filepath.Join(commonDir(root), "info", "exclude")} {
-		if raw, err := os.ReadFile(file); err == nil {
-			rules = slices.Concat(rules, raw, lf)
-		}
-	}
-	if err := util.WriteFile(lists, excludeFile, rules, 0o644); err != nil {
-		return nil, nil, err
-	}
-	wt.Filesystem = &treeFiles{wt.Filesystem, lists}
+	rules := rulesOf(root, repo, func(rel string) []byte {
+		raw, _ := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		return raw
+	})
+	wt.Filesystem = &treeFiles{Filesystem: wt.Filesystem, repo: repo, rules: rules}
+	wt.Excludes = []gitignore.Pattern{rules}
 	return repo, wt, nil
 }
 
-var excludeFile = filepath.Join(".git", "info", "exclude")
-
-// treeFiles are the documents for go-git. Of what is ignored outside of
-// .gitignore it only knows this one file, and only in the first working tree.
-// It has all of that here: where go-git takes other rules, they would count
-// more than those of .gitignore.
-type treeFiles struct {
-	billy.Filesystem
-	lists billy.Filesystem
+// rulesOf are the rules of the user for the repository at root, and of the
+// lists that read has.
+func rulesOf(root string, repo *git.Repository, read func(rel string) []byte) *ignoreRules {
+	var user []byte
+	for _, file := range []string{userFile(root, "core.excludesfile", "ignore"), filepath.Join(commonDir(root), "info", "exclude")} {
+		raw, _ := os.ReadFile(file)
+		user = slices.Concat(user, bytes.TrimPrefix(raw, []byte("\ufeff")), lf)
+	}
+	cfg, err := repo.Config()
+	fold := err == nil && strings.EqualFold(cfg.Raw.Section("core").Option("ignorecase"), "true")
+	return newIgnoreRules(user, fold, read)
 }
 
-func (t *treeFiles) Open(name string) (billy.File, error) {
-	if name == excludeFile {
-		return t.lists.Open(name)
+// treeFiles are the documents for go-git, which looks into every folder.
+type treeFiles struct {
+	billy.Filesystem
+	repo    *git.Repository
+	rules   *ignoreRules
+	holding map[string]bool // the folders with files that Git has
+}
+
+// ReadDir leaves out what is ignored in whole, and folders that nobody may look
+// into, such as those Windows and Linux keep on a disk. Files that Git has in
+// them would seem deleted.
+func (t *treeFiles) ReadDir(name string) ([]os.FileInfo, error) {
+	rel := filepath.ToSlash(filepath.Clean(name))
+	if rel == "." || rel == "/" { // a new look at all of them
+		t.holding = nil
+		t.rules.forget()
+		return t.Filesystem.ReadDir(name)
 	}
-	return t.Filesystem.Open(name)
+	if t.rules.ignored(rel, true) && !t.holds(rel) {
+		return nil, nil
+	}
+	infos, err := t.Filesystem.ReadDir(name)
+	if errors.Is(err, fs.ErrPermission) && !t.holds(rel) {
+		return nil, nil
+	}
+	return infos, err
+}
+
+func (t *treeFiles) holds(folder string) bool {
+	if t.holding == nil {
+		idx, err := t.repo.Storer.Index()
+		if err != nil {
+			return true
+		}
+		t.holding = map[string]bool{}
+		for _, e := range idx.Entries {
+			for in := path.Dir(e.Name); in != "." && !t.holding[in]; in = path.Dir(in) {
+				t.holding[in] = true
+			}
+		}
+	}
+	return t.holding[folder]
 }
 
 // userFile returns the file for all repositories of the user that a setting of

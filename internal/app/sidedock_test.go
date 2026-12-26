@@ -2,11 +2,13 @@ package app
 
 import (
 	"math"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/prefs"
+	"github.com/Ciao1019/ArcMD/internal/spacegit"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -674,6 +676,25 @@ func TestSidePanelAtItsLowest(t *testing.T) {
 	d.a.openBranchCard()
 	d.settle()
 	whole(d, map[string]float32{"分支名": 38, "取消": 30, "创建并切换": 30})
+
+	// What went wrong shows, and the button for it, also while a note is open.
+	for _, width := range []float32{1360, 768} {
+		d := low()
+		d.tt.Resize(width, 820)
+		d.must(spacegit.SetRemote(d.root, "origin", filepath.Join(d.bare, "gone")))
+		d.press("推送")
+		d.tt.Advance(time.Second)
+		d.settle()
+		if d.a.gitPanel.failed == nil {
+			t.Fatal("it was pushed")
+		}
+		failed := map[string]float32{"推送失败": 18, "重试": 30, "提交说明": 34, "添加备注": 30, "提交": 30}
+		whole(d, failed)
+		d.click("添加备注")
+		delete(failed, "添加备注")
+		failed["备注"], failed["去掉备注"] = 40, 30
+		whole(d, failed)
+	}
 }
 
 // The panel's last line, which a question points to, may have no room.

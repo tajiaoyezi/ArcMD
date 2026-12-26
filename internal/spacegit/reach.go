@@ -95,9 +95,19 @@ func reachable(repo *git.Repository, key string, tips []plumbing.Hash) map[plumb
 }
 
 // mergeBase returns the last commit that the history of local has in common
-// with theirs, or nil. go-git's own search fails in a shallow clone, also when
-// that commit is there.
+// with theirs, or nil.
 func mergeBase(repo *git.Repository, local plumbing.Hash, theirs map[plumbing.Hash]bool) *object.Commit {
+	if all := mergeBases(repo, local, theirs); len(all) > 0 {
+		return all[0]
+	}
+	return nil
+}
+
+// mergeBases returns the commits that the history of local has in common with
+// theirs and none of which is part of the history of another, the last one
+// first. There are several where two branches were merged into each other. go-git's
+// own search fails in a shallow clone, also when they are there.
+func mergeBases(repo *git.Repository, local plumbing.Hash, theirs map[plumbing.Hash]bool) []*object.Commit {
 	both := walkCommits(repo, []plumbing.Hash{local}, theirs, func(plumbing.Hash) {})
 	var found []*object.Commit
 	var before []plumbing.Hash
@@ -108,13 +118,46 @@ func mergeBase(repo *git.Repository, local plumbing.Hash, theirs map[plumbing.Ha
 		}
 	}
 	walkCommits(repo, before, nil, func(h plumbing.Hash) { delete(both, h) })
-	var last *object.Commit
-	for _, c := range found {
-		if both[c.Hash] && (last == nil || cmp.Or(c.Committer.When.Compare(last.Committer.When), bytes.Compare(c.Hash[:], last.Hash[:])) > 0) {
-			last = c
+	found = slices.DeleteFunc(found, func(c *object.Commit) bool { return !both[c.Hash] })
+	slices.SortFunc(found, func(a, b *object.Commit) int {
+		return cmp.Or(b.Committer.When.Compare(a.Committer.When), bytes.Compare(b.Hash[:], a.Hash[:]))
+	})
+	return found
+}
+
+// commonFiles are the files of the versions that two histories have in common,
+// merged as those of two sides are. A file that they changed in different ways
+// is none of them: either version would undo what the other one has.
+func commonFiles(repo *git.Repository, bases []*object.Commit) (map[string]object.TreeEntry, error) {
+	common := map[string]object.TreeEntry{}
+	for i, base := range bases {
+		files, err := commitFiles(repo, base.Hash)
+		if err != nil {
+			return nil, err
+		}
+		if i == 0 {
+			common = files
+			continue
+		}
+		began := map[string]object.TreeEntry{}
+		history := map[plumbing.Hash]bool{}
+		walkCommits(repo, []plumbing.Hash{base.Hash}, nil, func(h plumbing.Hash) { history[h] = true })
+		if both := mergeBase(repo, bases[0].Hash, history); both != nil {
+			if began, err = commitFiles(repo, both.Hash); err != nil {
+				return nil, err
+			}
+		}
+		for _, rel := range allPaths(common, files) {
+			switch is, was := files[rel], began[rel]; {
+			case common[rel] == is, is == was:
+			case common[rel] == was && !is.Hash.IsZero():
+				common[rel] = is
+			default:
+				delete(common, rel)
+			}
 		}
 	}
-	return last
+	return common, nil
 }
 
 // countBeyond returns how many commits tip leads to that known does not have.
