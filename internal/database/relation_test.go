@@ -83,3 +83,60 @@ func TestOtherSideOfARelation(t *testing.T) {
 		}
 	}
 }
+
+// A record that has room for one link loses the one it had to the record that
+// links to it now, on both sides and in one step.
+func TestTakingALinkOver(t *testing.T) {
+	owns, owner := linked("owns", "", "owner"), linked("owner", "", "owns")
+	owner.Relation.LimitOne = true
+	set := func(id string, titles ...string) CellEdit {
+		return CellEdit{RecordID: "id-" + id, PropID: "owns", Value: ListValue(titles...)}
+	}
+	for name, tc := range map[string]struct {
+		edits       []CellEdit
+		owns, owner [][]string
+	}{
+		"one":         {[]CellEdit{set("b", "x")}, [][]string{{"y"}, {"x"}, nil, nil}, [][]string{nil, nil, {"b"}, {"a"}}},
+		"all":         {[]CellEdit{set("b", "x", "y")}, [][]string{nil, {"x", "y"}, nil, nil}, [][]string{nil, nil, {"b"}, {"b"}}},
+		"the same":    {[]CellEdit{set("a", "y", "x")}, [][]string{{"y", "x"}, nil, nil, nil}, [][]string{nil, nil, {"a"}, {"a"}}},
+		"by another":  {[]CellEdit{set("b", "X")}, [][]string{{"y"}, {"X"}, nil, nil}, [][]string{nil, nil, {"b"}, {"a"}}},
+		"two at once": {[]CellEdit{set("a", "y"), set("b", "x")}, [][]string{{"y"}, {"x"}, nil, nil}, [][]string{nil, nil, {"b"}, {"a"}}},
+		"both take":   {[]CellEdit{set("b", "x"), set("y", "x")}, [][]string{{"y"}, {"x"}, nil, nil}, [][]string{nil, nil, {"b"}, {"a"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := rowsStore("Rows.db.md", []Property{owns, owner}, "a", "b", "x", "y")
+			if _, err := s.SetCell("id-a", "owns", ListValue("x", "y")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.SetCellsBatch(tc.edits); err != nil {
+				t.Fatal(err)
+			}
+			wantLinks(t, "taken", s, "owns", tc.owns...)
+			wantLinks(t, "taken", s, "owner", tc.owner...)
+			s.Undo()
+			wantLinks(t, "undone", s, "owns", []string{"x", "y"}, nil, nil, nil)
+			wantLinks(t, "undone", s, "owner", nil, nil, []string{"a"}, []string{"a"})
+			s.Redo()
+			wantLinks(t, "done again", s, "owns", tc.owns...)
+			wantLinks(t, "done again", s, "owner", tc.owner...)
+		})
+	}
+}
+
+// Records that link to the same one in one edit all are among its links back.
+func TestLinksOfSeveralRecordsToOne(t *testing.T) {
+	s := rowsStore("Rows.db.md", []Property{linked("next", "", "prev"), linked("prev", "", "next")}, "a", "b", "x")
+	edit := func(id string, titles ...string) CellEdit {
+		return CellEdit{RecordID: "id-" + id, PropID: "next", Value: ListValue(titles...)}
+	}
+	if _, err := s.SetCellsBatch([]CellEdit{edit("a", "x"), edit("b", "x")}); err != nil {
+		t.Fatal(err)
+	}
+	wantLinks(t, "both", s, "prev", nil, nil, []string{"a", "b"})
+	if _, err := s.SetCellsBatch([]CellEdit{edit("a"), edit("b")}); err != nil {
+		t.Fatal(err)
+	}
+	wantLinks(t, "none", s, "prev", nil, nil, nil)
+	s.Undo()
+	wantLinks(t, "undone", s, "prev", nil, nil, []string{"a", "b"})
+}

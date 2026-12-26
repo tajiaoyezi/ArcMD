@@ -531,3 +531,81 @@ func TestTwoWayRelationEnabledAgain(t *testing.T) {
 		st.Undo()
 	}
 }
+
+// undo and redo do so in the database shown, as its view does.
+func undo(t *testing.T, a *App, tt *ui.Tester) {
+	t.Helper()
+	paths, ok := a.doc.dbView.Store.Undo()
+	if !ok {
+		t.Fatal("nothing to undo")
+	}
+	changed(t, a, tt, paths, nil)
+}
+
+func redo(t *testing.T, a *App, tt *ui.Tester) {
+	t.Helper()
+	paths, ok := a.doc.dbView.Store.Redo()
+	if !ok {
+		t.Fatal("nothing to redo")
+	}
+	changed(t, a, tt, paths, nil)
+}
+
+// A task has one goal at most. Picking it in another goal takes it from the
+// goal that had it, in one step for undo, and leaves it there when the task is
+// locked and keeps its goal.
+func TestTwoWayRelationWithOneLinkOnTheOtherSide(t *testing.T) {
+	oneGoal := func(tasks, _ *database.Database) {
+		tasks.Properties[len(tasks.Properties)-1].Relation.LimitOne = true
+	}
+	rows := func(tasks, goals *database.Database) {
+		oneGoal(tasks, goals)
+		tasks.Source.Type = database.SourceInline
+		tasks.InlineRows = []*database.Record{{ID: "r1", Title: "A", Props: map[string]database.Value{"p_rel": database.ListValue("Goals/g")}}, {ID: "r2", Title: "B"}}
+	}
+	for name, tc := range map[string]struct {
+		change       func(tasks, goals *database.Database)
+		task         string
+		open, locked bool
+	}{
+		"closed": {oneGoal, "Tasks/a", false, false},
+		"open":   {oneGoal, "Tasks/a", true, false},
+		"rows":   {rows, "A", false, false},
+		"locked": {oneGoal, "Tasks/a", false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, tt := twoWaySpace(t, tc.change, map[string]string{"Goals/g.md": "---\nback:\n  - \"[[" + tc.task + "]]\"\n---\n\n# G\n"})
+			sp := a.state.ActiveSpace()
+			if tc.locked {
+				sp.SetReadOnly("Tasks/a.md", true)
+			}
+			openAt(t, a, tt, "Goals.db.md")
+			if tc.open {
+				goals := a.doc
+				a.openSplit(sp, "Tasks.db.md", false, false)
+				settle(tt)
+				a.activateDocument(goals)
+				settle(tt)
+			}
+			check := func(when, goal, g, h string) {
+				t.Helper()
+				if got := linksIn(t, a, "Tasks.db.md", "p_rel"); got["a"] != goal {
+					t.Errorf("%s: the task has the goal %q, not %q", when, got["a"], goal)
+				}
+				if got := linksIn(t, a, "Goals.db.md", "p_back"); got["g"] != g || got["h"] != h {
+					t.Errorf("%s: the goals have %q", when, got)
+				}
+			}
+			relate(t, a, tt, "Goals/h.md", "p_back", tc.task)
+			if tc.locked {
+				check("locked", "Goals/g", tc.task, tc.task)
+				return
+			}
+			check("picked", "Goals/h", "", tc.task)
+			undo(t, a, tt)
+			check("undone", "Goals/g", tc.task, "")
+			redo(t, a, tt)
+			check("done again", "Goals/h", "", tc.task)
+		})
+	}
+}

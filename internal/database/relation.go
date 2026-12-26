@@ -699,6 +699,82 @@ func (s *Store) ApplySymmetricRelationDelta(syncedPropID string, deltas ...Relat
 	return s.setCellsBatchInternal(edits, false, fill)
 }
 
+// takers are the records that edits may link to in two-way relations and that
+// have room for one link back, by the ID of the relation. This may open other
+// databases, so s must not be locked.
+func (s *Store) takers(edits []CellEdit) map[string][]*Record {
+	out := map[string][]*Record{}
+	for _, ed := range edits {
+		s.mu.RLock()
+		prop, own := s.propMap[ed.PropID], s.dbRel
+		s.mu.RUnlock()
+		if _, known := out[ed.PropID]; known || ed.Value.IsEmpty() || prop.Relation == nil || prop.Relation.SyncedPropID == "" {
+			continue
+		}
+		out[ed.PropID] = nil
+		db, records, err := s.ResolveTargetDatabase(prop.Relation.TargetDB)
+		if err != nil {
+			continue
+		}
+		target := prop.Relation.TargetDB
+		if target == "" {
+			target = own
+		}
+		if back, _ := db.PropertyByID(prop.Relation.SyncedPropID); back != nil && back.Relation != nil && back.Relation.LimitOne && isOtherSide(s.spaceRoot, target, *back, own, prop.ID) {
+			out[ed.PropID] = records
+		}
+	}
+	return out
+}
+
+// takeOverLocked adds to edits what they take from other records of s: a record
+// among takers links back to one record only, so the others lose their link.
+func (s *Store) takeOverLocked(edits []CellEdit, takers map[string][]*Record) []CellEdit {
+	out := slices.Clone(edits)
+	for i := range edits {
+		rec, prop, records := s.byID[out[i].RecordID], s.propMap[out[i].PropID], takers[out[i].PropID]
+		if rec == nil || len(records) == 0 || s.readOnlyLocked(rec) {
+			continue
+		}
+		added, _ := diffStringSets(rec.Props[prop.ID].List, CoerceValue(prop, out[i].Value).List)
+		for _, ref := range added {
+			taker := MatchRelationRecord(records, ref)
+			if taker == nil || s.readOnlyLocked(taker) {
+				continue
+			}
+			for _, other := range s.records {
+				if other == nil || other == rec {
+					continue
+				}
+				links := other.Props[prop.ID].List
+				at := slices.IndexFunc(out, func(ed CellEdit) bool { return ed.RecordID == other.ID && ed.PropID == prop.ID })
+				if at >= 0 {
+					links = CoerceValue(prop, out[at].Value).List
+				}
+				left := slices.DeleteFunc(slices.Clone(links), func(link string) bool {
+					return mayName(link, taker) && MatchRelationRecord(records, link) == taker
+				})
+				switch {
+				case len(left) == len(links):
+				case at >= 0:
+					out[at].Value = ListValue(left...)
+				default:
+					out = append(out, CellEdit{RecordID: other.ID, PropID: prop.ID, Value: ListValue(left...)})
+				}
+			}
+		}
+	}
+	return out
+}
+
+// mayName is a quick look whether link can lead to rec at all.
+func mayName(link string, rec *Record) bool {
+	link = strings.ToLower(link)
+	return slices.ContainsFunc([]string{rec.ID, rec.Title, vault.Title(rec.Path)}, func(name string) bool {
+		return name != "" && strings.Contains(link, strings.ToLower(name))
+	})
+}
+
 // relinkedCell is a value of a two-way relation that changed, and the links it
 // had before.
 type relinkedCell struct {
@@ -709,15 +785,24 @@ type relinkedCell struct {
 
 // takeRelationSyncsLocked is what the running operation has to tell other
 // databases about the two-way relations it changed. An edit, its undoing and
-// doing it again all change both sides.
+// doing it again all change both sides, and each is one step there too.
 func (s *Store) takeRelationSyncsLocked() []pendingExternalRelationSync {
 	var syncs []pendingExternalRelationSync
 	for _, c := range s.relinked {
 		rel := s.propMap[c.propID].Relation
 		add, remove := diffStringSets(c.was, c.rec.Props[c.propID].List)
-		if ref := RecordLinkRef(c.rec); ref != "" && len(add)+len(remove) > 0 && !s.isSelfTargetLocked(rel.TargetDB) {
-			syncs = append(syncs, pendingExternalRelationSync{rel.TargetDB, rel.SyncedPropID, []RelationDelta{{Source: ref, Add: add, Remove: remove, From: s.dbRel, Prop: c.propID}}})
+		ref := RecordLinkRef(c.rec)
+		if ref == "" || len(add)+len(remove) == 0 || s.isSelfTargetLocked(rel.TargetDB) {
+			continue
 		}
+		at := slices.IndexFunc(syncs, func(p pendingExternalRelationSync) bool {
+			return p.targetDB == rel.TargetDB && p.syncedPropID == rel.SyncedPropID
+		})
+		if at < 0 {
+			at = len(syncs)
+			syncs = append(syncs, pendingExternalRelationSync{targetDB: rel.TargetDB, syncedPropID: rel.SyncedPropID})
+		}
+		syncs[at].deltas = append(syncs[at].deltas, RelationDelta{Source: ref, Add: add, Remove: remove, From: s.dbRel, Prop: c.propID})
 	}
 	s.relinked = nil
 	return syncs

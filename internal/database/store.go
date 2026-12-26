@@ -569,13 +569,19 @@ func (s *Store) setCellsBatchInternal(edits []CellEdit, syncRelations, fill bool
 	if len(edits) == 0 {
 		return nil, nil
 	}
+	var takers map[string][]*Record
+	if syncRelations {
+		takers = s.takers(edits)
+	}
 
 	s.mu.Lock()
+	edits = s.takeOverLocked(edits, takers)
 	var deltas []cellDelta
 	editedKey := map[string]bool{}
 	for _, ed := range edits {
 		editedKey[ed.RecordID+"\x00"+ed.PropID] = true
 	}
+	linkedBack := map[string]int{} // where the other sides of relations with s itself are in deltas
 
 	for _, ed := range edits {
 		rec := s.byID[ed.RecordID]
@@ -652,6 +658,10 @@ func (s *Store) setCellsBatchInternal(edits []CellEdit, syncRelations, fill bool
 							}
 							tOld, tHadOld := tr.Props[syncedProp.ID]
 							tCur := slices.Clone(tr.ValueFor(syncedProp).List)
+							at, again := linkedBack[tr.ID+"\x00"+syncedProp.ID]
+							if again {
+								tCur = slices.Clone(deltas[at].newVal.List)
+							}
 							hasIdx := slices.IndexFunc(tCur, func(x string) bool { return strings.EqualFold(x, sourceRef) })
 							if add {
 								if hasIdx >= 0 {
@@ -669,6 +679,10 @@ func (s *Store) setCellsBatchInternal(edits []CellEdit, syncRelations, fill bool
 								tCur = slices.Delete(tCur, hasIdx, hasIdx+1)
 							}
 							tNew := ListValue(tCur...)
+							if again {
+								deltas[at].newVal = tNew
+								return
+							}
 							if tOld.Equal(tNew) && (!tNew.IsEmpty() || !tHadOld) {
 								return
 							}
@@ -676,7 +690,7 @@ func (s *Store) setCellsBatchInternal(edits []CellEdit, syncRelations, fill bool
 								s.refuseLocked(tr)
 								return
 							}
-							editedKey[tr.ID+"\x00"+syncedProp.ID] = true
+							linkedBack[tr.ID+"\x00"+syncedProp.ID] = len(deltas)
 							deltas = append(deltas, cellDelta{
 								recordID: tr.ID,
 								propID:   syncedProp.ID,
