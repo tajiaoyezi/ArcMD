@@ -75,7 +75,18 @@ func namesFilesIn(sp *space.Space, dir string) func(text string) bool {
 	})
 	byName := attachmentFolder(sp) != ""
 	return func(text string) bool {
-		for _, text := range []string{fold(text), fold(decodedAddresses(text))} {
+		// Quoted properties and old documents can write any letter as an escape.
+		if strings.Contains(text, "''") || escapedLetter.MatchString(text) {
+			return true
+		}
+		plain := strings.ReplaceAll(text, `\`, "")
+		texts := []string{text, unescaped(plain)}
+		// A name can have what looks like an entity, and an address of it as well.
+		if decoded := entities.ReplaceAllStringFunc(plain, html.UnescapeString); decoded != plain {
+			texts = append(texts, unescaped(decoded))
+		}
+		for _, text := range texts {
+			text = fold(text)
 			if strings.Contains(text, folder) {
 				return true
 			}
@@ -99,14 +110,14 @@ func namesFilesIn(sp *space.Space, dir string) func(text string) bool {
 }
 
 var (
-	jsonEscapes    = strings.NewReplacer(`\u0026`, "&", `\u003c`, "<", `\u003e`, ">", `\`, "")
+	escapedLetter  = regexp.MustCompile(`\\[uUx][0-9A-Fa-f]{2}`)
+	entities       = regexp.MustCompile(`&#?[0-9A-Za-z]+;`)
 	percentEscapes = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
 )
 
-// decodedAddresses is text with the addresses in it as the names of the files,
-// however a document may write them.
-func decodedAddresses(text string) string {
-	return percentEscapes.ReplaceAllStringFunc(html.UnescapeString(jsonEscapes.Replace(text)), unescapeImagePath)
+// unescaped is text with the addresses in it as the names of the files.
+func unescaped(text string) string {
+	return percentEscapes.ReplaceAllStringFunc(text, unescapeImagePath)
 }
 
 func (a *App) exclusiveDocAssetsForTrash(sp *space.Space, rel string) (assetsRel, assetsFull string, ok bool) {

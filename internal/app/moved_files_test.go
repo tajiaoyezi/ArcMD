@@ -349,6 +349,58 @@ func TestAttachmentsThatOthersUseStayInTheSpace(t *testing.T) {
 }
 
 // The attachments of the space are in media, and the picture is elsewhere.
+// The file has %20 in its name, as downloads often have.
+func TestPictureWithAPercentInItsNameGoesToAnotherSpace(t *testing.T) {
+	for name, set := range map[string]func(sp *space.Space){
+		"of the document":     func(sp *space.Space) { sp.PerDocAssets = true },
+		"in a folder of each": func(sp *space.Space) { sp.DocSubdirAssets = true },
+		"in one folder":       func(sp *space.Space) { sp.SetAttachmentsDir("附件") },
+		"under another name":  func(sp *space.Space) { sp.SetAssetsDirName("media") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			sp, other := a.state.ActiveSpace(), a.state.Add("Other", t.TempDir())
+			sp.PerDocAssets = true
+			set(other)
+			writePage(t, a, "计划.assets/a%20b.png", "picture")
+			writePage(t, a, "计划.md", "# 计划\n\n![](计划.assets/a%2520b.png)\n")
+			settle(tt)
+			leadTo(t, a, sp, "计划.md", "picture")
+			a.moveGroupAcross(sp.ID, []string{"计划.md"}, other.ID, "")
+			settle(tt)
+			leadTo(t, a, other, "计划.md", "picture")
+		})
+	}
+}
+
+// Another document can name the same picture in every way that Markdown and
+// properties allow. The picture stays for it then.
+func TestSharedPictureStaysHoweverItIsNamed(t *testing.T) {
+	for name, c := range map[string]struct{ doc, other string }{
+		"like an entity": {"meetings&notes 1", "![](meetings&notes%201.assets/图.png)\n"},
+		"entity":         {"a&b", "![](a&amp;b.assets/图.png)\n"},
+		"no entity":      {"a&lt;b c", "![](a\\&lt;b%20c.assets/图.png)\n"},
+		"single quotes":  {"What's new", "---\ncover: 'What''s new.assets/图.png'\n---\n\ntext\n"},
+		"double quotes":  {"计划", "---\ncover: \"\\u8ba1\\u5212.assets/\\u56fe.png\"\n---\n\ntext\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			sp, other := a.state.ActiveSpace(), a.state.Add("Other", t.TempDir())
+			sp.PerDocAssets, other.PerDocAssets = true, true
+			writePage(t, a, c.doc+".assets/图.png", "picture")
+			writePage(t, a, c.doc+".md", "![]("+strings.ReplaceAll(escapeImagePath(c.doc), "&", "&amp;")+".assets/图.png)\n")
+			writePage(t, a, "别的.md", c.other)
+			settle(tt)
+			a.moveGroupAcross(sp.ID, []string{c.doc + ".md"}, other.ID, "")
+			settle(tt)
+			leadTo(t, a, other, c.doc+".md", "picture")
+			if mustRead(t, sp.Root, c.doc+".assets/图.png") != "picture" {
+				t.Error("the picture of the other document is not what it was")
+			}
+		})
+	}
+}
+
 func TestPictureOfAFolderWithASpaceGoesToAnotherSpace(t *testing.T) {
 	a, tt := newTestApp(t)
 	sp, other := a.state.ActiveSpace(), a.state.Add("Other", t.TempDir())
