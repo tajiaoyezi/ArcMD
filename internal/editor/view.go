@@ -1995,7 +1995,7 @@ func View(e *Editor, o Options) ui.Element {
 					lastBookmarkBucket = int(in.scrollY / 400)
 					e.watchWikiPreview(o.PreviewWiki)
 					e.watchWebLink()
-					if len(e.noteSectionRows) > 0 {
+					if len(e.noteSectionRows) > 0 || e.hasDBEmbeds {
 						e.updateMotion(c.Now(), o)
 						if e.motion.moving {
 							motionFrames.Start()
@@ -2034,7 +2034,7 @@ func View(e *Editor, o Options) ui.Element {
 					}
 				})
 				e.noteSectionControls(&o, layoutUpdate, sectionTick)
-				e.mountDatabaseControls(&o, layoutUpdate, gripItems)
+				e.mountDatabaseControls(&o, layoutUpdate, sectionTick, gripItems)
 				e.bookmarkMarks(layoutUpdate, bookmarkScroll, sectionTick)
 				if o.Header != nil {
 					hdr := ui.Column().Key("page-header-slot").Style(s.Position(s.Absolute),

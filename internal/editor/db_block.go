@@ -306,7 +306,8 @@ func (e *Editor) paintDatabaseRow(p *ui.Painter, bounds ui.Rect, r row, t *ui.Th
 }
 
 // Keep the embedded list and its popup menus mounted while the editor receives pointer input.
-func (e *Editor) mountDatabaseControls(o *Options, layout *ui.Signal[uint64], grips *ui.Signal[[]embedGrip]) {
+// frame is told of each step of a motion.
+func (e *Editor) mountDatabaseControls(o *Options, layout, frame *ui.Signal[uint64], grips *ui.Signal[[]embedGrip]) {
 	type card struct {
 		id, raw  string
 		rect     ui.Rect
@@ -324,9 +325,7 @@ func (e *Editor) mountDatabaseControls(o *Options, layout *ui.Signal[uint64], gr
 			if !r.dbEmbed || r.dbRect.W <= 0 {
 				continue
 			}
-			box := r.dbRect
-			box.Y += e.ownerVisualDY(r.leaf.Owner)
-			out = append(out, card{r.leaf.Block.ID, r.leaf.Block.Text(), box, e.ReadOnly, e.resourceGeneration})
+			out = append(out, card{r.leaf.Block.ID, r.leaf.Block.Text(), r.dbRect, e.ReadOnly, e.resourceGeneration})
 		}
 		return out
 	}
@@ -335,7 +334,7 @@ func (e *Editor) mountDatabaseControls(o *Options, layout *ui.Signal[uint64], gr
 		revision.Set(revision.Peek() + 1)
 		grips.Set(e.databaseEmbedGrips(*o))
 	}, slices.Equal)
-	ui.DynamicOn(revision.Get, func(uint64) { e.databaseControls(*o) })
+	ui.DynamicOn(revision.Get, func(uint64) { e.databaseControls(*o, layout, frame) })
 }
 
 func (e *Editor) databaseEmbedGrips(o Options) []embedGrip {
@@ -352,9 +351,7 @@ func (e *Editor) databaseEmbedGrips(o Options) []embedGrip {
 		b := r.leaf.Block
 		id := b.ID
 		spec, snapMD, _ := ParseDatabaseEmbed(b.Text())
-		box := r.dbRect
-		box.Y += e.ownerVisualDY(r.leaf.Owner)
-		out = append(out, embedGrip{key: "db-resize:" + id, label: "拖动调整视图高度", block: id, box: box, minHeight: dbMinInlineH, maxHeight: dbMaxInlineH, accent: t.Accent.Alpha(0.35), heights: &e.dbHeights, commit: func(height float32) {
+		out = append(out, embedGrip{key: "db-resize:" + id, label: "拖动调整视图高度", block: id, box: r.dbRect, minHeight: dbMinInlineH, maxHeight: dbMaxInlineH, accent: t.Accent.Alpha(0.35), heights: &e.dbHeights, commit: func(height float32) {
 			if math.Abs(float64(height-spec.Height)) >= 1 {
 				nextSpec := spec
 				nextSpec.Height = height
@@ -365,7 +362,7 @@ func (e *Editor) databaseEmbedGrips(o Options) []embedGrip {
 	return out
 }
 
-func (e *Editor) databaseControls(o Options) {
+func (e *Editor) databaseControls(o Options, layout, frame *ui.Signal[uint64]) {
 	c := ui.Current()
 	if e.printing {
 		return
@@ -387,9 +384,7 @@ func (e *Editor) databaseControls(o Options) {
 		b := r.leaf.Block
 		id := b.ID
 		spec, snapMD, _ := ParseDatabaseEmbed(b.Text())
-		dy := e.ownerVisualDY(r.leaf.Owner)
-		box := r.dbRect
-		box.Y += dy
+		owner, box := r.leaf.Owner, r.dbRect
 
 		var store *database.Store
 		var dbOpts dbview.Options
@@ -502,7 +497,11 @@ func (e *Editor) databaseControls(o Options) {
 			e.updateDatabaseBlockSpec(id, nextSpec, nextSnap)
 		}
 
-		card := ui.Column().Key("inline-db:"+id).Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(box.X), mygostyle.Top(box.Y), mygostyle.Radius(10), mygostyle.Background(t.Background), mygostyle.BorderWidth(1), mygostyle.BorderColor(t.Border), mygostyle.Shadow(mygostyle.BoxShadow{X: 0, Y: 2, Blur: 12, Spread: 0, Color: e.page.MathShadow}), mygostyle.Overflow(mygostyle.Clip)).Style(mygostyle.Width(box.W), mygostyle.Height(box.H))
+		card := ui.Column().Key("inline-db:"+id).Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(box.X), mygostyle.Top(box.Y), mygostyle.Radius(10), mygostyle.Background(t.Background), mygostyle.BorderWidth(1), mygostyle.BorderColor(t.Border), mygostyle.Shadow(mygostyle.BoxShadow{X: 0, Y: 2, Blur: 12, Spread: 0, Color: e.page.MathShadow}), mygostyle.Overflow(mygostyle.Clip)).Style(mygostyle.Width(box.W), mygostyle.Height(box.H), ui.LivePose(func() mygostyle.Transform {
+			layout.Get()
+			frame.Get()
+			return mygostyle.Transform{Y: e.ownerVisualDY(owner)}
+		}))
 
 		card.Children(func() {
 			// Compact card header bound to a single linked view.

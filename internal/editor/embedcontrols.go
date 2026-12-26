@@ -19,18 +19,18 @@ type embedControl struct {
 	book                            *bookdoc.Document
 }
 
+// embedBounds is where the block of r comes to rest. It may still be on its way
+// there, but nothing tells its controls when it has arrived.
 func (e *Editor) embedBounds(r *row, kind string) ui.Rect {
-	var box ui.Rect
 	switch kind {
 	case "board":
-		box = r.boardRect
+		return r.boardRect
 	case "pdf":
-		box = r.pdfRect
+		return r.pdfRect
 	case "book":
-		box = r.bookRect
+		return r.bookRect
 	}
-	box.Y += e.ownerVisualDY(r.leaf.Owner)
-	return box
+	return ui.Rect{}
 }
 
 func (e *Editor) mountEmbeddedControls(o Options, m *editorMount, layoutUpdate *ui.Signal[uint64]) {
