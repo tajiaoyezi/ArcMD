@@ -149,7 +149,7 @@ func renderRelationConfigSection(
 	ui.Column().Style(style.Gap(6), style.Padding(6), style.Radius(7), style.Background(pal.Surface)).Children(func() {
 		ui.Row().Style(style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
 			ui.Text(i18n.T("双向关联")).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(pal.Text))
-			if cfg.SyncedPropID != "" {
+			if st.Store.GoesBothWays(prop, dbs) {
 				bg, fg := TagColors(pal.Dark, "green")
 				ui.Box().Style(style.Padding(2, 7), style.Radius(5), style.Background(bg)).Children(func() {
 					ui.Text(i18n.T("已同步")).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(fg))

@@ -387,8 +387,9 @@ func (h *appRelationHost) SyncExternalRelation(spaceRoot, targetDB, syncedPropID
 			return "", err
 		}
 		extStore.SetRecordGuard(h)
-		if affected, err = extStore.ApplySymmetricRelationDelta(syncedPropID, deltas...); err != nil {
-			return "", err
+		before := extStore.Revision()
+		if affected, err = extStore.ApplySymmetricRelationDelta(syncedPropID, deltas...); err != nil || extStore.Revision() == before {
+			return text, err
 		}
 		if encoded, err := extStore.EncodeMarkdown(time.Now()); err == nil && !h.sp.IsExternal() {
 			return encoded, nil

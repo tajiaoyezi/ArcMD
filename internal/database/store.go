@@ -644,7 +644,7 @@ func (s *Store) setCellsBatchInternal(edits []CellEdit, syncRelations, fill bool
 			if len(addTargets) > 0 || len(removeTargets) > 0 {
 				sourceRef := RecordLinkRef(rec)
 				if s.isSelfTargetLocked(prop.Relation.TargetDB) {
-					if syncedProp, hasSP := s.propMap[prop.Relation.SyncedPropID]; hasSP && syncedProp.Type == PropRelation && sourceRef != "" {
+					if syncedProp, hasSP := s.propMap[prop.Relation.SyncedPropID]; hasSP && isOtherSide(s.spaceRoot, s.dbRel, syncedProp, s.dbRel, prop.ID) && sourceRef != "" {
 						queueSelfDelta := func(targetRef string, add bool) {
 							tr := MatchRelationRecord(s.records, targetRef)
 							if tr == nil || editedKey[tr.ID+"\x00"+syncedProp.ID] {

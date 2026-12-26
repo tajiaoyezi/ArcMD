@@ -6,6 +6,7 @@ import (
 
 	"github.com/Ciao1019/ArcMD/internal/database"
 	"github.com/Ciao1019/ArcMD/internal/editor"
+	"github.com/Ciao1019/ArcMD/internal/uitest"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -323,5 +324,210 @@ func TestTwoWayRelationOfOneNameInTwoFolders(t *testing.T) {
 	files := spaceFiles(t, sp)
 	if strings.Contains(files["Goals/2026/plan.md"], "Tasks/a") || !strings.Contains(files["Goals/2027/plan.md"], "Tasks/a") {
 		t.Errorf("2026: %q\n2027: %q", files["Goals/2026/plan.md"], files["Goals/2027/plan.md"])
+	}
+}
+
+// twoWaySpace has the databases of twoWay, which change may change before they
+// are written, with the tasks a and b and the goals g and h. The task a has the
+// goal g. More are other files, or others in the place of these.
+func twoWaySpace(t *testing.T, change func(tasks, goals *database.Database), more map[string]string) (*App, *ui.Tester) {
+	t.Helper()
+	a, tt := newTestApp(t)
+	tt.Resize(2400, 900)
+	tasks, goals := twoWay()
+	if change != nil {
+		change(tasks, goals)
+	}
+	files := map[string]string{
+		"Tasks.db.md": encodedDatabase(t, "", tasks),
+		"Goals.db.md": encodedDatabase(t, "", goals),
+		"Tasks/a.md":  "---\ngoals:\n  - \"[[Goals/g]]\"\n---\n\n# A\n",
+		"Tasks/b.md":  "# B\n",
+		"Goals/g.md":  "---\nback:\n  - \"[[Tasks/a]]\"\n---\n\n# G\n",
+		"Goals/h.md":  "# H\n",
+	}
+	for rel, text := range more {
+		files[rel] = text
+	}
+	writeSpaceFiles(t, a.state.ActiveSpace(), files)
+	a.refreshTree()
+	return a, tt
+}
+
+// openAt opens the document rel.
+func openAt(t *testing.T, a *App, tt *ui.Tester, rel string) {
+	t.Helper()
+	a.open(rel)
+	settle(tt)
+	if a.doc == nil || a.doc.rel != rel || a.doc.loadErr != nil {
+		t.Fatalf("%s is not open: %q", rel, a.notices)
+	}
+}
+
+// changed does what the view of the database shown does after a change of the
+// records, and saves.
+func changed(t *testing.T, a *App, tt *ui.Tester, affected []string, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.databaseOptionsFor(a.doc).OnChanged(affected)
+	settle(tt)
+	if !a.flush() {
+		t.Fatalf("not saved: %q", a.notices)
+	}
+}
+
+// relate has the record of the database shown link to refs in the column prop.
+func relate(t *testing.T, a *App, tt *ui.Tester, record, prop string, refs ...string) {
+	t.Helper()
+	affected, err := a.doc.dbView.Store.SetCell(record, prop, database.ListValue(refs...))
+	changed(t, a, tt, affected, err)
+}
+
+// linksIn are the links of the records of the database rel in the column prop,
+// by the names of the records, as they are on the disk.
+func linksIn(t *testing.T, a *App, rel, prop string) map[string]string {
+	t.Helper()
+	st, err := database.Open(a.state.ActiveSpace().Root, rel, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	links := map[string]string{}
+	for _, rec := range st.Records() {
+		links[strings.ToLower(rec.Title)] = strings.Join(rec.Props[prop].List, " ")
+	}
+	return links
+}
+
+// A copy of a database has its own records. What they link to does not change
+// the databases that the original is related to, unless the relation of the
+// copy is made one that goes both ways, which leaves that of the original.
+func TestCopyOfADatabaseWithATwoWayRelation(t *testing.T) {
+	a, tt := twoWaySpace(t, nil, nil)
+	sp := a.state.ActiveSpace()
+	a.copied = []place{{sp.ID, "Tasks.db.md"}, {sp.ID, "Tasks"}}
+	a.pasteInto(sp, "", "")
+	settle(tt)
+	before := spaceFiles(t, sp)
+	openAt(t, a, tt, "Tasks 2.db.md")
+	relate(t, a, tt, "Tasks 2/b.md", "p_rel", "Goals/h")
+	files := spaceFiles(t, sp)
+	if !strings.Contains(files["Tasks 2/b.md"], "[[Goals/h]]") {
+		t.Errorf("the copy has\n%s", files["Tasks 2/b.md"])
+	}
+	for _, rel := range []string{"Goals/h.md", "Goals.db.md"} {
+		if files[rel] != before[rel] {
+			t.Errorf("%s changed:\n%s", rel, files[rel])
+		}
+	}
+
+	for _, name := range []string{"属性", "配置属性: Goals"} {
+		b, _ := tt.AccessByRole(ui.RoleButton, name)
+		tt.ClickAt(ui.Point{X: b.Bounds.X + b.Bounds.W/2, Y: b.Bounds.Y + b.Bounds.H/2})
+		tt.Frame()
+	}
+	if !tt.HasText("双向关联") || tt.HasText("已同步") {
+		t.Errorf("the relation of the copy is shown as one that goes both ways: %q", tt.Texts())
+	}
+	if _, err := a.doc.dbView.Store.SetupTwoWayRelation("p_rel", "Goals.db.md", "Copies"); err != nil {
+		t.Fatal(err)
+	}
+	links, err := a.doc.dbView.Store.FillSyncedRelation("p_rel")
+	changed(t, a, tt, links, err)
+	prop, _ := a.doc.dbView.Store.Database().PropertyByID("p_rel")
+	if got := linksIn(t, a, "Goals.db.md", prop.Relation.SyncedPropID); got["g"] != "Tasks 2/a" || got["h"] != "Tasks 2/b" {
+		t.Errorf("the goals link to the copy as %q", got)
+	}
+	openAt(t, a, tt, "Tasks.db.md")
+	relate(t, a, tt, "Tasks/b.md", "p_rel", "Goals/h")
+	if got := linksIn(t, a, "Goals.db.md", "p_back"); got["g"] != "Tasks/a" || got["h"] != "Tasks/b" {
+		t.Errorf("the goals link to the original as %q", got)
+	}
+}
+
+// After one side of a two-way relation was given another target, the other one
+// writes nothing into it. It is the other side again when the relation is back.
+func TestTwoWayRelationWithAnotherTarget(t *testing.T) {
+	a, tt := twoWaySpace(t, nil, map[string]string{
+		"Teams.db.md": encodedDatabase(t, "", database.NewDefault("Teams", database.SourceConfig{Type: database.SourceFolder})),
+		"Teams/x.md":  "# X\n",
+	})
+	openAt(t, a, tt, "Tasks.db.md")
+	for _, name := range []string{"属性", "配置属性: Goals"} {
+		b, ok := tt.AccessByRole(ui.RoleButton, name)
+		if !ok {
+			t.Fatalf("no button %q", name)
+		}
+		tt.ClickAt(ui.Point{X: b.Bounds.X + b.Bounds.W/2, Y: b.Bounds.Y + b.Bounds.H/2})
+		tt.Frame()
+	}
+	if !tt.HasText("已同步") {
+		t.Error("the relation is not shown as one that goes both ways")
+	}
+	b, ok := tt.AccessByRole(ui.RoleMenuButton, "Goals")
+	if !ok {
+		t.Fatal("no menu of databases")
+	}
+	tt.ClickAt(ui.Point{X: b.Bounds.X + b.Bounds.W/2, Y: b.Bounds.Y + b.Bounds.H/2})
+	tt.Frame()
+	if err := uitest.ChooseMenuItem(tt, "Teams"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if !a.flush() {
+		t.Fatal(a.notices)
+	}
+	openAt(t, a, tt, "Goals.db.md")
+	relate(t, a, tt, "Goals/h.md", "p_back", "Tasks/b")
+	if got := linksIn(t, a, "Tasks.db.md", "p_rel"); got["b"] != "" {
+		t.Errorf("a column of teams has the goal %q", got["b"])
+	}
+
+	openAt(t, a, tt, "Tasks.db.md")
+	st := a.doc.dbView.Store
+	prop, _ := st.Database().PropertyByID("p_rel")
+	prop.Relation.TargetDB = "Goals.db.md"
+	paths, err := st.UpdateProperty(*prop)
+	changed(t, a, tt, paths, err)
+	if _, err := st.SetupTwoWayRelation("p_rel", "Goals.db.md", ""); err != nil {
+		t.Fatal(err)
+	}
+	changed(t, a, tt, nil, nil)
+	if goals := readDatabase(t, a.state.ActiveSpace(), "Goals.db.md"); len(goals.Properties) != len(readDatabase(t, a.state.ActiveSpace(), "Tasks.db.md").Properties) {
+		t.Errorf("the goals have another column: %+v", goals.Properties)
+	}
+	openAt(t, a, tt, "Goals.db.md")
+	relate(t, a, tt, "Goals/h.md", "p_back", "Tasks/a", "Tasks/b")
+	if got := linksIn(t, a, "Tasks.db.md", "p_rel"); got["a"] != "Goals/g Goals/h" {
+		t.Errorf("the task has the goals %q", got["a"])
+	}
+}
+
+// Enabling it once more after that was undone finds the column of the first
+// time.
+func TestTwoWayRelationEnabledAgain(t *testing.T) {
+	a, tt := newTestApp(t)
+	tt.Resize(2400, 900)
+	folder := database.SourceConfig{Type: database.SourceFolder}
+	sp := a.state.ActiveSpace()
+	goals := relationDatabase("Goals", folder, "")
+	writeSpaceFiles(t, sp, map[string]string{
+		"Tasks.db.md": encodedDatabase(t, "", relationDatabase("Tasks", folder, "Goals.db.md")),
+		"Goals.db.md": encodedDatabase(t, "", goals),
+		"Tasks/a.md":  "---\ngoals:\n  - \"[[Goals/g]]\"\n---\n\n# A\n",
+		"Goals/g.md":  "# G\n",
+	})
+	a.refreshTree()
+	openAt(t, a, tt, "Tasks.db.md")
+	st := a.doc.dbView.Store
+	for range 2 {
+		if _, err := st.SetupTwoWayRelation("p_rel", "Goals.db.md", ""); err != nil {
+			t.Fatal(err)
+		}
+		if got := readDatabase(t, sp, "Goals.db.md").Properties; len(got) != len(goals.Properties)+1 {
+			t.Errorf("the goals have the columns %+v", got)
+		}
+		st.Undo()
 	}
 }

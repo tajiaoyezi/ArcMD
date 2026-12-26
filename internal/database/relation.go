@@ -61,6 +61,9 @@ type RelationDelta struct {
 	// take the place of one in a column that has room for one only, and undoing
 	// this does not take them from the side that had them.
 	Fill bool
+	// From and Prop are the path of the database that Source is in and the ID of
+	// its column with the links. Only the other side of that column links back.
+	From, Prop string
 }
 
 type extDBCacheEntry struct {
@@ -382,10 +385,8 @@ func (s *Store) SetupTwoWayRelation(propID, targetDBRel, backPropName string) (s
 	if isSelf {
 		// Check existing synced self-relation column first.
 		existingID := ""
-		if srcPropPtr.Relation != nil && srcPropPtr.Relation.SyncedPropID != "" {
-			if bp, bIdx := s.db.PropertyByID(srcPropPtr.Relation.SyncedPropID); bIdx >= 0 && bp.Type == PropRelation {
-				existingID = bp.ID
-			}
+		if i := slices.IndexFunc(s.db.Properties, func(p Property) bool { return isOtherSide(s.spaceRoot, s.dbRel, p, s.dbRel, propID) }); i >= 0 {
+			existingID = s.db.Properties[i].ID
 		}
 		if existingID == "" {
 			backProp := Property{
@@ -420,10 +421,6 @@ func (s *Store) SetupTwoWayRelation(propID, targetDBRel, backPropName string) (s
 	}
 
 	spaceRoot, guard := s.spaceRoot, s.guard
-	srcRelCfg := RelationConfig{}
-	if srcPropPtr.Relation != nil {
-		srcRelCfg = *srcPropPtr.Relation
-	}
 	s.mu.Unlock()
 
 	if guard != nil && guard.RecordReadOnly(targetClean) {
@@ -441,14 +438,10 @@ func (s *Store) SetupTwoWayRelation(propID, targetDBRel, backPropName string) (s
 			return "", err
 		}
 		targetDB = db
-		if srcRelCfg.SyncedPropID != "" {
-			if bp, idx := targetDB.PropertyByID(srcRelCfg.SyncedPropID); idx >= 0 && bp.Type == PropRelation {
-				syncedID = bp.ID
-				if bp.Relation == nil {
-					bp.Relation = &RelationConfig{}
-				}
-				bp.Relation.TargetDB, bp.Relation.SyncedPropID = srcDBRel, propID
-			}
+		// The column may be there from an earlier time.
+		if i := slices.IndexFunc(targetDB.Properties, func(p Property) bool { return isOtherSide(spaceRoot, targetClean, p, srcDBRel, propID) }); i >= 0 {
+			syncedID = targetDB.Properties[i].ID
+			targetDB.Properties[i].Relation.TargetDB = srcDBRel
 		}
 		if syncedID == "" {
 			backProp := Property{
@@ -522,7 +515,7 @@ func (s *Store) FillSyncedRelation(propID string) ([]string, error) {
 			continue
 		}
 		if links := rec.Props[propID].List; len(links) > 0 {
-			deltas = append(deltas, RelationDelta{Source: RecordLinkRef(rec), Add: slices.Clone(links), Fill: true})
+			deltas = append(deltas, RelationDelta{Source: RecordLinkRef(rec), Add: slices.Clone(links), Fill: true, From: s.dbRel, Prop: propID})
 		}
 	}
 	self := s.isSelfTargetLocked(rel.TargetDB)
@@ -535,6 +528,53 @@ func (s *Store) FillSyncedRelation(propID string) ([]string, error) {
 		return s.ApplySymmetricRelationDelta(rel.SyncedPropID, deltas...)
 	}
 	return nil, s.runExternalRelationSync([]pendingExternalRelationSync{{rel.TargetDB, rel.SyncedPropID, deltas}})
+}
+
+// isOtherSide reports whether back, a column of the database at own in the space
+// at root, is the other side of the two-way relation propID of the database at
+// rel. It no longer is when one of the two was given another target, and never
+// is for a copy of a database, whose relations are those of the original.
+func isOtherSide(root, own string, back Property, rel, propID string) bool {
+	if back.Type != PropRelation || back.Relation == nil || back.Relation.SyncedPropID != propID {
+		return false
+	}
+	target := filepath.ToSlash(strings.TrimSpace(back.Relation.TargetDB))
+	if target == "" {
+		target = own
+	} else if !vault.IsDatabase(target) {
+		return true // a title or an ID, which the copy has as well
+	}
+	if strings.EqualFold(target, filepath.ToSlash(rel)) {
+		return true
+	}
+	// A locked database still has the name that the other one had before.
+	full, err := vault.Resolve(root, target)
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(full)
+	return errors.Is(err, fs.ErrNotExist)
+}
+
+// GoesBothWays reports whether the relation prop of s has its other side.
+// Databases are those of the space.
+func (s *Store) GoesBothWays(prop Property, databases []SpaceDBInfo) bool {
+	if prop.Relation == nil || prop.Relation.SyncedPropID == "" {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	target, own, columns := prop.Relation.TargetDB, s.dbRel, []Property(nil)
+	if s.isSelfTargetLocked(target) {
+		columns = s.db.Properties
+	} else if i := slices.IndexFunc(databases, func(d SpaceDBInfo) bool { return d.RelPath == target || d.ID == target || d.Title == target }); i >= 0 {
+		own, columns = databases[i].RelPath, databases[i].Properties
+	} else {
+		return true // nothing is known of it
+	}
+	return slices.ContainsFunc(columns, func(back Property) bool {
+		return back.ID == prop.Relation.SyncedPropID && isOtherSide(s.spaceRoot, own, back, s.dbRel, prop.ID)
+	})
 }
 
 // UniquePropertyKey is the key for a new column with this name, which no column
@@ -613,7 +653,7 @@ func (s *Store) ApplySymmetricRelationDelta(syncedPropID string, deltas ...Relat
 	var changed []string
 	fill := false
 	for _, d := range deltas {
-		if strings.TrimSpace(d.Source) == "" {
+		if strings.TrimSpace(d.Source) == "" || d.Prop != "" && !isOtherSide(s.spaceRoot, s.dbRel, prop, d.From, d.Prop) {
 			continue
 		}
 		fill = fill || d.Fill
@@ -676,7 +716,7 @@ func (s *Store) takeRelationSyncsLocked() []pendingExternalRelationSync {
 		rel := s.propMap[c.propID].Relation
 		add, remove := diffStringSets(c.was, c.rec.Props[c.propID].List)
 		if ref := RecordLinkRef(c.rec); ref != "" && len(add)+len(remove) > 0 && !s.isSelfTargetLocked(rel.TargetDB) {
-			syncs = append(syncs, pendingExternalRelationSync{rel.TargetDB, rel.SyncedPropID, []RelationDelta{{Source: ref, Add: add, Remove: remove}}})
+			syncs = append(syncs, pendingExternalRelationSync{rel.TargetDB, rel.SyncedPropID, []RelationDelta{{Source: ref, Add: add, Remove: remove, From: s.dbRel, Prop: c.propID}}})
 		}
 	}
 	s.relinked = nil
