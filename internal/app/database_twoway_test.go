@@ -1295,3 +1295,32 @@ func TestRestoringRecordsOfATwoWayRelationAtOnce(t *testing.T) {
 		check(t, a, tt, goals, 2, "Tasks/a Tasks/b")
 	})
 }
+
+// A link to a row whose title has signs that end the name in a link leads to
+// the row still when the record is read again, and follows the title.
+func TestLinksToRowsWithSignsInTheTitle(t *testing.T) {
+	for _, title := range []string{"Sprint #1", "C#", "#1", "now | later"} {
+		t.Run(title, func(t *testing.T) {
+			a, tt := twoWaySpace(t, goalRows("g", title), map[string]string{"Tasks/a.md": "---\ngoals:\n  - \"[[g]]\"\n---\n\n# A\n"})
+			openAt(t, a, tt, "Tasks.db.md")
+			relate(t, a, tt, "Tasks/b.md", "p_rel", title)
+			check := func(when, a1, b string) {
+				t.Helper()
+				if got := linksIn(t, a, "Tasks.db.md", "p_rel"); got["a"] != a1 || got["b"] != b {
+					t.Errorf("%s: the tasks have the goals %q", when, got)
+				}
+			}
+			check("linked", "g", title)
+			openAt(t, a, tt, "Goals.db.md")
+			retitle(t, a, tt, goalID(2), "plain")
+			check("renamed", "g", "plain")
+			undo(t, a, tt)
+			check("undone", "g", title)
+			retitle(t, a, tt, goalID(1), title+"!")
+			check("the other one renamed", title+"!", title)
+			if got := linksIn(t, a, "Goals.db.md", "p_back"); got[strings.ToLower(title)] != "Tasks/b" || got[strings.ToLower(title)+"!"] != "Tasks/a" {
+				t.Errorf("the goals have the tasks %q", got)
+			}
+		})
+	}
+}
