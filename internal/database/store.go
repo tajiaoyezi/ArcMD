@@ -849,10 +849,15 @@ func (s *Store) CreateRecord(title string, initialProps map[string]Value, body s
 			p.UniqueID = &UniqueIDConfig{Next: 1}
 		}
 		oldNext := p.UniqueID.Next
-		seq := oldNext
-		if seq <= 0 {
-			seq = 1
+		// A record that came from another device has a number already that this
+		// database may not know of yet.
+		used := map[string]bool{}
+		for _, r := range s.records {
+			if r != nil {
+				used[r.Props[p.ID].Text] = true
+			}
 		}
+		seq := p.UniqueID.free(used)
 		props[p.ID] = TextValue(p.UniqueID.number(seq))
 		p.UniqueID.Next = seq + 1
 		bumps = append(bumps, uidBump{propIdx: i, oldNext: oldNext, newNext: seq + 1})

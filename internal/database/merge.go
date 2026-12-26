@@ -107,37 +107,25 @@ func renumber(dbs [3]*Database, before [3]map[numbered]string) {
 				return in[numbered{a, p.ID}] == no && in[numbered{b, p.ID}] == no
 			})
 		}
-		taken := map[string]bool{}
-		for _, id := range ids {
-			for _, r := range rows[id] {
-				taken[r.Props[p.ID].Text] = true
+		numbers, next := apart(ids, *p.UniqueID, func(id string) string { return rows[id][len(rows[id])-1].Props[p.ID].Text }, had, func() map[string]bool {
+			taken := map[string]bool{}
+			for _, id := range ids {
+				for _, r := range rows[id] {
+					taken[r.Props[p.ID].Text] = true
+				}
 			}
-		}
-		keep := map[string][]string{} // the records that keep a number
-		next := max(p.UniqueID.Next, 1)
-		for _, id := range ids {
-			no := rows[id][len(rows[id])-1].Props[p.ID].Text
-			if no == "" {
-				continue
-			}
-			if !slices.ContainsFunc(keep[no], func(other string) bool { return !had(id, other, no) }) {
-				keep[no] = append(keep[no], id)
-				continue
-			}
-			for taken[p.UniqueID.number(next)] {
-				next++
-			}
-			no = p.UniqueID.number(next)
-			taken[no] = true
+			return taken
+		})
+		for id, no := range numbers {
 			for _, r := range rows[id] {
 				if r.Props[p.ID].Text != "" {
 					r.Props[p.ID] = TextValue(no)
 				}
 			}
-			for _, db := range dbs {
-				if in, _ := db.PropertyByID(p.ID); in != nil && in.UniqueID != nil {
-					in.UniqueID.Next = next + 1
-				}
+		}
+		for _, db := range dbs {
+			if in, _ := db.PropertyByID(p.ID); next > 0 && in != nil && in.UniqueID != nil {
+				in.UniqueID.Next = next
 			}
 		}
 	}

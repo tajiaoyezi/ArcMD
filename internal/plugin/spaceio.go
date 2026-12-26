@@ -237,9 +237,7 @@ func (f *FolderSpaces) allowed(sp SpaceSnapshot, rel string) bool {
 		return true
 	}
 	// What was synced stays so when the space keeps its attachments elsewhere now.
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.synced[SpaceFileKey{SpaceID: sp.ID, Path: rel}]
+	return f.WasSynced(sp.ID, rel)
 }
 
 // Hold keeps the plugin from writing to rel: the user decided what is in it
@@ -257,6 +255,14 @@ func (f *FolderSpaces) markTouched(spaceID, rel string) {
 	f.mu.Lock()
 	f.touched[SpaceFileKey{SpaceID: spaceID, Path: rel}] = true
 	f.mu.Unlock()
+}
+
+// WasSynced reports whether the cloud had rel when the space was last synced
+// before this.
+func (f *FolderSpaces) WasSynced(spaceID, rel string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.synced[SpaceFileKey{SpaceID: spaceID, Path: rel}]
 }
 
 // Touched returns all space files created, modified, or trashed through this SpaceService.

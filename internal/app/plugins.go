@@ -2413,6 +2413,9 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 					a.withDocument(d, a.checkDisk)
 				}
 			}
+			if isCloudSync {
+				a.numberApart(spaceSvc)
+			}
 		}
 		switch {
 		case isCloudSync && !isPull:
