@@ -2922,6 +2922,88 @@ func TestLinkBackTakesTurns(t *testing.T) {
 	}
 }
 
+// Undoing and redoing a change of a two-way relation changes both databases,
+// from either of them, also when what is linked has another name by then.
+func TestUndoOfATwoWayRelation(t *testing.T) {
+	for _, linked := range []bool{false, true} {
+		for _, how := range []string{"closed", "open", "undone in the other", "renamed"} {
+			t.Run(how+map[bool]string{false: " made", true: " removed"}[linked], func(t *testing.T) {
+				a, tt := newTestApp(t)
+				tt.Resize(2400, 900)
+				sp := a.state.ActiveSpace()
+				tasks := database.NewDefault("Tasks", database.SourceConfig{Type: database.SourceFolder})
+				goals := database.NewDefault("Goals", database.SourceConfig{Type: database.SourceFolder})
+				tasks.Properties = append(tasks.Properties, database.Property{ID: "p_goals", Key: "goals", Name: "Goals", Type: database.PropRelation, Relation: &database.RelationConfig{TargetDB: "Goals.db.md", SyncedPropID: "p_tasks"}})
+				goals.Properties = append(goals.Properties, database.Property{ID: "p_tasks", Key: "tasks", Name: "Tasks", Type: database.PropRelation, Relation: &database.RelationConfig{TargetDB: "Tasks.db.md", SyncedPropID: "p_goals"}})
+				task, goal := "# Task\n", "---\ntasks:\n  - \"[[Tasks/other]]\"\n---\n\n# Goal\n"
+				if linked {
+					task, goal = "---\ngoals:\n  - \"[[Goals/g]]\"\n---\n\n# Task\n", "---\ntasks:\n  - \"[[Tasks/other]]\"\n  - \"[[Tasks/t]]\"\n---\n\n# Goal\n"
+				}
+				writeSpaceFiles(t, sp, map[string]string{
+					"Tasks.db.md":    encodedDatabase(t, "", tasks),
+					"Goals.db.md":    encodedDatabase(t, "", goals),
+					"Tasks/t.md":     task,
+					"Tasks/other.md": "---\ngoals:\n  - \"[[Goals/g]]\"\n---\n\n# Other\n",
+					"Goals/g.md":     goal,
+				})
+				a.refreshTree()
+				a.open("Tasks.db.md")
+				settle(tt)
+				db := a.doc
+				if how == "open" || how == "undone in the other" {
+					a.openSplit(sp, "Goals.db.md", false, false)
+					settle(tt)
+				}
+				name := "Goals/g"
+				check := func(when string, want bool) {
+					t.Helper()
+					settle(tt)
+					if !a.flush() {
+						t.Fatalf("not saved: %v", a.notices)
+					}
+					files := spaceFiles(t, sp)
+					if there, back := strings.Contains(files["Tasks/t.md"], "[["+name+"]]"), strings.Contains(files[name+".md"], "[[Tasks/t]]"); there != want || back != want {
+						t.Fatalf("%s: linked %v, back %v, want %v", when, there, back, want)
+					}
+					if !strings.Contains(files[name+".md"], "[[Tasks/other]]") {
+						t.Fatalf("%s: another link is gone: %q", when, files[name+".md"])
+					}
+				}
+				value := database.ListValue(name)
+				if linked {
+					value = database.EmptyValue()
+				}
+				affected, err := db.dbView.Store.SetCell("Tasks/t.md", "p_goals", value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				a.syncDatabaseEditsToDocs(sp, db, db.dbView.Store, affected)
+				check("changed", !linked)
+				if how == "renamed" {
+					renameInList(a, "Goals/g.md", "new")
+					name = "Goals/new"
+					check("renamed", !linked)
+				}
+				if how == "undone in the other" {
+					db = a.residentDocument(sp.ID, "Goals.db.md")
+				}
+				if a.split != nil {
+					a.activateDocument(db)
+				}
+				settle(tt)
+				db.dbView.Focus()
+				tt.Frame()
+				for range 2 {
+					tt.Key(ui.Cmd, ui.KeyZ)
+					check("undone", linked)
+					tt.Key(ui.Cmd|ui.Shift, ui.KeyZ)
+					check("done again", !linked)
+				}
+			})
+		}
+	}
+}
+
 // What the user has just written into the page of a record stays when they
 // change a cell of that record in the database beside it.
 func TestCellKeepsTheRestOfAnOpenPage(t *testing.T) {

@@ -604,6 +604,36 @@ func (s *Store) ApplySymmetricRelationDelta(syncedPropID, sourceRef string, addT
 	return s.setCellsBatchInternal(edits, false)
 }
 
+// relinkedCell is a value of a two-way relation that changed, and the links it
+// had before.
+type relinkedCell struct {
+	rec    *Record
+	propID string
+	was    []string
+}
+
+// takeRelationSyncsLocked is what the running operation has to tell other
+// databases about the two-way relations it changed. An edit, its undoing and
+// doing it again all change both sides.
+func (s *Store) takeRelationSyncsLocked() []pendingExternalRelationSync {
+	var syncs []pendingExternalRelationSync
+	for _, c := range s.relinked {
+		rel := s.propMap[c.propID].Relation
+		add, remove := diffStringSets(c.was, c.rec.Props[c.propID].List)
+		if ref := RecordLinkRef(c.rec); ref != "" && len(add)+len(remove) > 0 && !s.isSelfTargetLocked(rel.TargetDB) {
+			syncs = append(syncs, pendingExternalRelationSync{
+				targetDB:      rel.TargetDB,
+				syncedPropID:  rel.SyncedPropID,
+				sourceRef:     ref,
+				addTargets:    add,
+				removeTargets: remove,
+			})
+		}
+	}
+	s.relinked = nil
+	return syncs
+}
+
 func (s *Store) runExternalRelationSync(syncs []pendingExternalRelationSync) {
 	if len(syncs) == 0 {
 		return
