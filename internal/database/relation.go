@@ -65,6 +65,8 @@ type RelationDelta struct {
 	// take the place of one in a column that has room for one only, and undoing
 	// this does not take them from the side that had them.
 	Fill bool
+	// Back is for links of a record that came back, which is no step to undo.
+	Back bool
 	// From and Prop are the path of the database that Source is in and the ID of
 	// its column with the links. Only the other side of that column links back.
 	From, Prop string
@@ -539,7 +541,7 @@ func (s *Store) FillSyncedRelation(propID string, only ...string) ([]string, err
 			continue
 		}
 		if links := rec.Props[propID].List; len(links) > 0 {
-			deltas = append(deltas, RelationDelta{Source: LinkRef(s.records, rec), Add: slices.Clone(links), Fill: true, From: s.dbRel, Prop: propID})
+			deltas = append(deltas, RelationDelta{Source: LinkRef(s.records, rec), Add: slices.Clone(links), Fill: true, Back: len(only) > 0, From: s.dbRel, Prop: propID})
 		}
 	}
 	self := s.isSelfTargetLocked(rel.TargetDB)
@@ -675,12 +677,12 @@ func (s *Store) ApplySymmetricRelationDelta(syncedPropID string, deltas ...Relat
 	limitOne := prop.Relation != nil && prop.Relation.LimitOne
 	links := map[string][]string{} // of the records that change, by ID
 	var changed []string
-	fill := false
+	fill, back := false, false
 	for _, d := range deltas {
 		if strings.TrimSpace(d.Source) == "" || d.Prop != "" && !isOtherSide(s.spaceRoot, s.dbRel, prop, d.From, d.Prop) {
 			continue
 		}
-		fill = fill || d.Fill
+		fill, back = fill || d.Fill, back || d.Back
 		seen := map[string]bool{}
 		plan := func(ref string, add bool) {
 			tr := MatchRelationRecord(s.records, ref)
@@ -720,19 +722,60 @@ func (s *Store) ApplySymmetricRelationDelta(syncedPropID string, deltas ...Relat
 	for _, id := range changed {
 		edits = append(edits, CellEdit{RecordID: id, PropID: syncedPropID, Value: ListValue(links[id]...)})
 	}
-	return s.setCellsBatchInternal(edits, false, fill)
+	return s.setCellsBatchInternal(edits, false, fill, !back)
 }
 
 // LinkBack has the other sides of all two-way relations of records that were
-// deleted and came back link to them again. The changed records of s are among
+// deleted and came back link to them again. The records lose their links to
+// those that have room for one and are linked to another record by now. None of
+// that is a step to undo: nobody entered it. The changed records of s are among
 // the Unwritten.
 func (s *Store) LinkBack(recordIDs ...string) {
 	if len(recordIDs) == 0 {
 		return
 	}
+	s.mu.Lock()
+	s.history.cameBack(func(id string) bool { return s.byID[id] != nil })
+	s.mu.Unlock()
 	for _, prop := range s.SchemaSnapshot().Properties {
-		_, _ = s.FillSyncedRelation(prop.ID, recordIDs...)
+		if prop.goesBothWays() {
+			s.dropTakenLinks(prop, recordIDs)
+			_, _ = s.FillSyncedRelation(prop.ID, recordIDs...)
+		}
 	}
+}
+
+// dropTakenLinks takes the links in the two-way relation prop out of records to
+// those on the other side that have room for one and another record there.
+func (s *Store) dropTakenLinks(prop Property, recordIDs []string) {
+	db, others, err := s.ResolveTargetDatabase(prop.Relation.TargetDB)
+	if err != nil {
+		return
+	}
+	back, _ := db.PropertyByID(prop.Relation.SyncedPropID)
+	if back == nil || back.Relation == nil || !back.Relation.LimitOne {
+		return
+	}
+	var edits []CellEdit
+	for _, id := range recordIDs {
+		rec := s.Record(id)
+		if rec == nil || s.RecordReadOnly(id) {
+			continue
+		}
+		ref, links := LinkRef(s.Records(), rec), rec.Props[prop.ID].List
+		free := slices.DeleteFunc(slices.Clone(links), func(link string) bool {
+			other := MatchRelationRecord(others, link)
+			if other == nil {
+				return false
+			}
+			taken := other.Props[back.ID].List
+			return len(taken) > 0 && !slices.ContainsFunc(taken, func(x string) bool { return strings.EqualFold(x, ref) })
+		})
+		if len(free) < len(links) {
+			edits = append(edits, CellEdit{RecordID: id, PropID: prop.ID, Value: ListValue(free...)})
+		}
+	}
+	_, _ = s.setCellsBatchInternal(edits, false, false, false)
 }
 
 // DropFormerLinks has the other sides of the two-way relations of a new record

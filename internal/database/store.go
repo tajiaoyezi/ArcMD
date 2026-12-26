@@ -568,10 +568,10 @@ func (s *Store) SetCell(recordID, propID string, val Value) ([]string, error) {
 
 // SetCellsBatch updates multiple property cells atomically as one undo step.
 func (s *Store) SetCellsBatch(edits []CellEdit) ([]string, error) {
-	return s.setCellsBatchInternal(edits, true, false)
+	return s.setCellsBatchInternal(edits, true, false, true)
 }
 
-func (s *Store) setCellsBatchInternal(edits []CellEdit, syncRelations, fill bool) ([]string, error) {
+func (s *Store) setCellsBatchInternal(edits []CellEdit, syncRelations, fill, undoable bool) ([]string, error) {
 	if len(edits) == 0 {
 		return nil, nil
 	}
@@ -596,15 +596,17 @@ func (s *Store) setCellsBatchInternal(edits []CellEdit, syncRelations, fill bool
 	}
 
 	affected := s.applyCellDeltasLocked(deltas, true)
-	s.history.push(historyStep{
-		label: "edit cells",
-		undo: func(st *Store) []string {
-			return st.applyCellDeltasLocked(deltas, false)
-		},
-		redo: func(st *Store) []string {
-			return st.applyCellDeltasLocked(deltas, true)
-		},
-	})
+	if undoable {
+		s.history.push(historyStep{
+			label: "edit cells",
+			undo: func(st *Store) []string {
+				return st.applyCellDeltasLocked(deltas, false)
+			},
+			redo: func(st *Store) []string {
+				return st.applyCellDeltasLocked(deltas, true)
+			},
+		})
+	}
 	s.bumpRevisionLocked()
 	if syncRelations {
 		s.unlockAndSync()
@@ -1159,6 +1161,7 @@ func (s *Store) DeleteRecord(recordID string) (backingPath string, err error) {
 	s.history.push(historyStep{
 		label:   "delete record",
 		blocked: UndoBlockedDeleteRecord,
+		gone:    []string{recordID},
 	})
 	s.bumpRevisionLocked()
 	return backingPath, nil

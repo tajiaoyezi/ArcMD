@@ -1263,24 +1263,26 @@ func TestDeletingRecordsOfATwoWayRelationAtOnce(t *testing.T) {
 }
 
 // Records that are back together, or could not be deleted together, are linked
-// to again in one step.
+// to again at once. That is no step to undo in the other database.
 func TestRestoringRecordsOfATwoWayRelationAtOnce(t *testing.T) {
 	both := map[string]string{
 		"Goals/g.md": "---\nback:\n  - \"[[Tasks/a]]\"\n  - \"[[Tasks/b]]\"\n---\n\n# G\n",
 		"Tasks/b.md": "---\ngoals:\n  - \"[[Goals/g]]\"\n---\n\n# B\n",
 	}
-	open := func(t *testing.T) (*App, *ui.Tester, *database.History) {
+	open := func(t *testing.T) (*App, *ui.Tester, *database.History, *syncCounter) {
 		a, tt := twoWaySpace(t, nil, both)
 		openAt(t, a, tt, "Tasks.db.md")
 		tasks := a.doc
+		count := &syncCounter{appRelationHost: &appRelationHost{app: a, sp: a.state.ActiveSpace(), src: tasks.dbView.Store}}
+		tasks.dbView.Store.SetRelationSyncer(count)
 		a.openSplit(a.state.ActiveSpace(), "Goals.db.md", false, false)
 		settle(tt)
 		goals := a.doc.dbView.Store.History()
 		a.activateDocument(tasks)
 		settle(tt)
-		return a, tt, goals
+		return a, tt, goals, count
 	}
-	check := func(t *testing.T, a *App, tt *ui.Tester, goals *database.History, steps int, back string) {
+	check := func(t *testing.T, a *App, tt *ui.Tester, goals *database.History, count *syncCounter, times, steps int, back string) {
 		t.Helper()
 		settle(tt)
 		if !a.flush() {
@@ -1289,35 +1291,166 @@ func TestRestoringRecordsOfATwoWayRelationAtOnce(t *testing.T) {
 		if got := linksIn(t, a, "Goals.db.md", "p_back"); got["g"] != back || goals.Len() != steps {
 			t.Errorf("the goal has the tasks %q after %d steps", got["g"], goals.Len())
 		}
+		if count.links != times {
+			t.Errorf("told %d times, not %d", count.links, times)
+		}
 	}
 	t.Run("restored", func(t *testing.T) {
-		a, tt, goals := open(t)
+		a, tt, goals, count := open(t)
 		a.trashFile = os.Remove
 		a.trashGroup([]string{"Tasks/a.md", "Tasks/b.md"})
 		restore := a.undos[len(a.undos)-1].OnAction
 		settle(tt)
 		writeSpaceFiles(t, a.state.ActiveSpace(), map[string]string{"Tasks/a.md": "# A\n", "Tasks/b.md": "# B\n"})
 		restore()
-		check(t, a, tt, goals, 1, "Tasks/a Tasks/b Tasks/a 2 Tasks/b 2")
+		check(t, a, tt, goals, count, 1, 0, "Tasks/a Tasks/b Tasks/a 2 Tasks/b 2")
 	})
 	t.Run("restored in the table", func(t *testing.T) {
-		a, tt, goals := open(t)
+		a, tt, goals, count := open(t)
 		a.trashFile = os.Remove
 		clickOn(t, tt, ui.RoleCheckBox, "全选")
 		settle(tt)
 		clickOn(t, tt, ui.RoleButton, "移到废纸篓")
-		check(t, a, tt, goals, 1, "")
+		check(t, a, tt, goals, count, 1, 1, "")
 		undoMove(t, tt)
-		check(t, a, tt, goals, 2, "Tasks/a Tasks/b")
+		check(t, a, tt, goals, count, 2, 1, "Tasks/a Tasks/b")
 	})
 	t.Run("could not be deleted", func(t *testing.T) {
-		a, tt, goals := open(t)
+		a, tt, goals, count := open(t)
 		a.trashFile = func(string) error { return errors.New("no trash") }
 		clickOn(t, tt, ui.RoleCheckBox, "全选")
 		settle(tt)
 		clickOn(t, tt, ui.RoleButton, "移到废纸篓")
-		check(t, a, tt, goals, 2, "Tasks/a Tasks/b")
+		check(t, a, tt, goals, count, 2, 1, "Tasks/a Tasks/b")
 	})
+}
+
+// The links of a record that is back stay on both sides when the user undoes the
+// steps in the other database, and undo goes on with what the user did before
+// the record was deleted. It does not while a record is still gone.
+func TestUndoAfterARecordIsBack(t *testing.T) {
+	both := func(t *testing.T, a *App, g, h string) {
+		t.Helper()
+		tasks, goals := linksIn(t, a, "Tasks.db.md", "p_rel"), linksIn(t, a, "Goals.db.md", "p_back")
+		var want []string
+		if g != "" {
+			want = append(want, "Goals/g")
+		}
+		if h != "" {
+			want = append(want, "Goals/h")
+		}
+		of := strings.Fields(tasks["a"])
+		slices.Sort(of)
+		if goals["g"] != g || goals["h"] != h || !slices.Equal(of, want) {
+			t.Fatalf("the tasks have %q and the goals %q", tasks, goals)
+		}
+	}
+	for _, stays := range []bool{false, true} {
+		t.Run(map[bool]string{false: "restored", true: "could not be deleted"}[stays], func(t *testing.T) {
+			a, tt := twoWaySpace(t, nil, nil)
+			openAt(t, a, tt, "Tasks.db.md")
+			tasks := a.doc
+			a.openSplit(a.state.ActiveSpace(), "Goals.db.md", false, false)
+			settle(tt)
+			goals := a.doc
+			relate(t, a, tt, "Goals/h.md", "p_back", "Tasks/a")
+			both(t, a, "Tasks/a", "Tasks/a")
+			if a.trashFile = os.Remove; stays {
+				a.trashFile = func(string) error { return errors.New("no trash") }
+			}
+			remove(t, a, tt, "Goals/g.md")
+			if !stays {
+				if goals.dbView.Store.UndoBlockedMessage() == "" {
+					t.Error("undo goes on while the record is gone")
+				}
+				undoMove(t, tt)
+				if !a.flush() {
+					t.Fatalf("not saved: %q", a.notices)
+				}
+			}
+			both(t, a, "Tasks/a", "Tasks/a")
+			undo(t, a, tt)
+			both(t, a, "Tasks/a", "")
+			a.activateDocument(tasks)
+			settle(tt)
+			for a.doc.dbView.Store.History().CanUndo() {
+				undo(t, a, tt)
+				if got := linksIn(t, a, "Goals.db.md", "p_back"); got["g"] != "Tasks/a" {
+					t.Fatalf("the goals have the tasks %q", got)
+				}
+			}
+		})
+	}
+}
+
+// A goal with room for one task keeps the one it got while its former one was
+// gone, which is back without the goal.
+func TestRestoredRecordWhoseGoalHasAnother(t *testing.T) {
+	a, tt := twoWaySpace(t, func(_, goals *database.Database) {
+		goals.Properties[len(goals.Properties)-1].Relation.LimitOne = true
+	}, map[string]string{"Tasks/a.md": "---\ngoals:\n  - \"[[Goals/g]]\"\n  - \"[[Goals/h]]\"\n---\n\n# A\n", "Goals/h.md": "---\nback:\n  - \"[[Tasks/a]]\"\n---\n\n# H\n"})
+	a.trashFile = os.Remove
+	openAt(t, a, tt, "Tasks.db.md")
+	remove(t, a, tt, "Tasks/a.md")
+	relate(t, a, tt, "Tasks/b.md", "p_rel", "Goals/g")
+	undoMove(t, tt)
+	if !a.flush() {
+		t.Fatalf("not saved: %q", a.notices)
+	}
+	if got := linksIn(t, a, "Tasks.db.md", "p_rel"); got["a"] != "Goals/h" || got["b"] != "Goals/g" {
+		t.Errorf("the tasks have the goals %q", got)
+	}
+	if got := linksIn(t, a, "Goals.db.md", "p_back"); got["g"] != "Tasks/b" || got["h"] != "Tasks/a" {
+		t.Errorf("the goals have the tasks %q", got)
+	}
+}
+
+// The document of a record that cannot be written waits with the link, as any
+// document with changes does, and is written once that works.
+func TestRecordOfARelationThatCannotBeWritten(t *testing.T) {
+	for _, c := range []struct{ name, file, told string }{
+		{"own side", "Tasks/b.md", "保存 b 失败"},
+		{"other side", "Goals/h.md", "保存 h 失败"},
+	} {
+		for _, open := range []bool{false, true} {
+			t.Run(c.name+map[bool]string{false: "", true: ", both databases open"}[open], func(t *testing.T) {
+				a, tt := twoWaySpace(t, nil, nil)
+				openAt(t, a, tt, "Tasks.db.md")
+				tasks := a.doc
+				if open {
+					a.openSplit(a.state.ActiveSpace(), "Goals.db.md", false, false)
+					settle(tt)
+					a.activateDocument(tasks)
+					settle(tt)
+				}
+				writable := unwritable(t, filepath.Join(a.state.ActiveSpace().Root, filepath.FromSlash(c.file)))
+				a.notices = nil
+				paths, err := a.doc.dbView.Store.SetCell("Tasks/b.md", "p_rel", database.ListValue("Goals/h"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				a.databaseOptionsFor(a.doc).OnChanged(paths)
+				if len(a.notices) != 1 || !strings.Contains(a.notices[0], c.told) {
+					t.Errorf("told %q", a.notices)
+				}
+				settle(tt)
+				if got := a.doc.dbView.Store.Record("Tasks/b.md").Props["p_rel"].List; !slices.Equal(got, []string{"Goals/h"}) {
+					t.Errorf("the table shows %q", got)
+				}
+				if a.closeMain(nil, "linux") {
+					t.Error("ArcMD quits without the link")
+				}
+				a.unsaved = unsavedPrompt{}
+				writable()
+				if !a.flush() {
+					t.Fatalf("not saved: %q", a.notices)
+				}
+				if task, goal := linksIn(t, a, "Tasks.db.md", "p_rel")["b"], linksIn(t, a, "Goals.db.md", "p_back")["h"]; task != "Goals/h" || goal != "Tasks/b" {
+					t.Errorf("the task has %q and the goal %q", task, goal)
+				}
+			})
+		}
+	}
 }
 
 // When the file of the database on the other side, which is not open, cannot be
