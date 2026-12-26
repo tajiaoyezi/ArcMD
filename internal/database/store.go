@@ -1764,19 +1764,18 @@ func (s *Store) SetCellsAndManualOrder(edits []CellEdit, viewID string, order []
 	}
 	if s.history.seq > prevSeq && s.history.pos > 0 {
 		s.db.Views[idx].ManualOrder = slices.Clone(newOrder)
-		cellStep := s.history.entries[s.history.pos-1]
-		s.history.entries[s.history.pos-1] = historyStep{
-			label: cellStep.label,
-			undo: func(st *Store) []string {
-				paths := cellStep.undo(st)
-				st.restoreOrderLocked(viewID, oldOrder)
-				return paths
-			},
-			redo: func(st *Store) []string {
-				paths := cellStep.redo(st)
-				st.restoreOrderLocked(viewID, newOrder)
-				return paths
-			},
+		// The step stays the one of the cells, which knows the moves before it.
+		step := &s.history.entries[s.history.pos-1]
+		undo, redo := step.undo, step.redo
+		step.undo = func(st *Store) []string {
+			paths := undo(st)
+			st.restoreOrderLocked(viewID, oldOrder)
+			return paths
+		}
+		step.redo = func(st *Store) []string {
+			paths := redo(st)
+			st.restoreOrderLocked(viewID, newOrder)
+			return paths
 		}
 	} else {
 		nextDB := s.db.CloneSchema()

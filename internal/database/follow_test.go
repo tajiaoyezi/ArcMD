@@ -229,6 +229,53 @@ func TestUndoAfterDatabaseMoved(t *testing.T) {
 	check("edit undone", "Done", "a", "a", "b")
 }
 
+// A card that was dragged on a board after a rename goes back itself: a record
+// that had its name before stays as it is.
+func TestUndoOfADragAfterARename(t *testing.T) {
+	db := NewDefault("Tasks", SourceConfig{Type: SourceFolder})
+	db.Properties = append(db.Properties, Property{ID: "p_note", Key: "note", Name: "Note", Type: PropText})
+	root := t.TempDir()
+	for _, name := range []string{"a", "b"} {
+		if err := vault.Write(root, "Tasks/"+name+".md", "---\nnote: "+name+"\n---\n# "+name+"\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := NewStore(root, "Tasks.db.md", db)
+	if _, err := s.Refresh(nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetCell("Tasks/a.md", "p_note", TextValue("first")); err != nil {
+		t.Fatal(err)
+	}
+	s.Follow(root, Moved{Moves: vault.Moves{{From: "Tasks/a.md", To: "Tasks/c.md"}}})
+	s.Follow(root, Moved{Moves: vault.Moves{{From: "Tasks/b.md", To: "Tasks/a.md"}}})
+	view := db.Views[0].ID
+	if _, err := s.SetCellsAndManualOrder([]CellEdit{{RecordID: "Tasks/a.md", PropID: "p_note", Value: TextValue("dragged")}}, view, []string{"Tasks/a.md", "Tasks/c.md"}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(what, a, c string, order ...string) {
+		t.Helper()
+		if got := []string{s.Record("Tasks/a.md").Props["p_note"].Text, s.Record("Tasks/c.md").Props["p_note"].Text}; !slices.Equal(got, []string{a, c}) {
+			t.Errorf("%s: the notes are %q", what, got)
+		}
+		if got := s.Database().Views[0].ManualOrder; !slices.Equal(got, order) {
+			t.Errorf("%s: the order is %q", what, got)
+		}
+	}
+	check("dragged", "dragged", "first", "Tasks/a.md", "Tasks/c.md")
+	if paths, _ := s.Undo(); !slices.Equal(paths, []string{"Tasks/a.md"}) {
+		t.Errorf("undo wrote %q", paths)
+	}
+	check("undone", "b", "first")
+	s.Undo()
+	check("all undone", "b", "a")
+	s.Redo()
+	if paths, _ := s.Redo(); !slices.Equal(paths, []string{"Tasks/a.md"}) {
+		t.Errorf("redo wrote %q", paths)
+	}
+	check("done again", "dragged", "first", "Tasks/a.md", "Tasks/c.md")
+}
+
 type noRelations struct{}
 
 func (noRelations) ResolveDatabase(string, string) (*Database, []*Record, error) {
