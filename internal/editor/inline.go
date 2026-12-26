@@ -708,7 +708,10 @@ func (e *Editor) shapeTabsAndCodeIndent(b *document.Block, spans []ui.Span, base
 				}
 				firstPiece = false
 				if leading {
-					tabSpan.Text = "\u00a0"
+					// No line breaks after this character, so a long token stays
+					// beside its indent. It must not be whitespace: before text
+					// Pango gives that the width of a space instead.
+					tabSpan.Text = "\u2011"
 				} else {
 					tabSpan.Text = "\ufffc"
 				}
