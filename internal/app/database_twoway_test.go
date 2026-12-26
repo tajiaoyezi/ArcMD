@@ -639,17 +639,21 @@ func create(t *testing.T, a *App, tt *ui.Tester, title string, props map[string]
 	return rec
 }
 
-// remove deletes a record of the database shown, as its view does.
-func remove(t *testing.T, a *App, tt *ui.Tester, id string) {
+// remove deletes a record of the database shown, as its view does. It returns
+// what the user can do to restore a file.
+func remove(t *testing.T, a *App, tt *ui.Tester, id string) (restore func()) {
 	t.Helper()
 	path, err := a.doc.dbView.Store.DeleteRecord(id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if path != "" {
-		a.databaseOptionsFor(a.doc).OnTrashRecords([]string{path})
+	if undos := len(a.undos); path != "" {
+		if a.databaseOptionsFor(a.doc).OnTrashRecords([]string{path}); len(a.undos) > undos {
+			restore = a.undos[undos].OnAction
+		}
 	}
 	changed(t, a, tt, nil, nil)
+	return restore
 }
 
 // A record that is made in the group of a goal is among the tasks of the goal,
@@ -1263,7 +1267,8 @@ func TestDeletingRecordsOfATwoWayRelationAtOnce(t *testing.T) {
 }
 
 // Records that are back together, or could not be deleted together, are linked
-// to again at once. That is no step to undo in the other database.
+// to again at once. That is no step to undo in the other database, and neither
+// is that they went.
 func TestRestoringRecordsOfATwoWayRelationAtOnce(t *testing.T) {
 	both := map[string]string{
 		"Goals/g.md": "---\nback:\n  - \"[[Tasks/a]]\"\n  - \"[[Tasks/b]]\"\n---\n\n# G\n",
@@ -1311,9 +1316,9 @@ func TestRestoringRecordsOfATwoWayRelationAtOnce(t *testing.T) {
 		clickOn(t, tt, ui.RoleCheckBox, "全选")
 		settle(tt)
 		clickOn(t, tt, ui.RoleButton, "移到废纸篓")
-		check(t, a, tt, goals, count, 1, 1, "")
+		check(t, a, tt, goals, count, 1, 0, "")
 		undoMove(t, tt)
-		check(t, a, tt, goals, count, 2, 1, "Tasks/a Tasks/b")
+		check(t, a, tt, goals, count, 2, 0, "Tasks/a Tasks/b")
 	})
 	t.Run("could not be deleted", func(t *testing.T) {
 		a, tt, goals, count := open(t)
@@ -1321,7 +1326,7 @@ func TestRestoringRecordsOfATwoWayRelationAtOnce(t *testing.T) {
 		clickOn(t, tt, ui.RoleCheckBox, "全选")
 		settle(tt)
 		clickOn(t, tt, ui.RoleButton, "移到废纸篓")
-		check(t, a, tt, goals, count, 2, 1, "Tasks/a Tasks/b")
+		check(t, a, tt, goals, count, 2, 0, "Tasks/a Tasks/b")
 	})
 }
 
@@ -1402,6 +1407,149 @@ func TestRestoredRecordWhoseGoalHasAnother(t *testing.T) {
 	}
 	if got := linksIn(t, a, "Goals.db.md", "p_back"); got["g"] != "Tasks/b" || got["h"] != "Tasks/a" {
 		t.Errorf("the goals have the tasks %q", got)
+	}
+}
+
+// A record that is back keeps its link to a goal with room for one task where no
+// other task has the goal, whatever the goal's own column says.
+func TestRestoredRecordKeepsItsGoal(t *testing.T) {
+	one := func(_, goals *database.Database) {
+		goals.Properties[len(goals.Properties)-1].Relation.LimitOne = true
+	}
+	for _, c := range []struct {
+		name   string
+		change func(tasks, goals *database.Database)
+		more   map[string]string
+		while  func(t *testing.T, a *App, tt *ui.Tester) // the record is gone
+	}{
+		{"linked by its title", one, map[string]string{"Goals/g.md": "---\nback:\n  - \"[[a]]\"\n---\n\n# G\n"}, nil},
+		{"the column leads elsewhere now", func(tasks, goals *database.Database) {
+			one(tasks, goals)
+			goals.Properties[len(goals.Properties)-1].Relation.TargetDB = "Teams.db.md"
+		}, map[string]string{
+			"Teams.db.md": encodedDatabase(t, "", database.NewDefault("Teams", database.SourceConfig{Type: database.SourceFolder})),
+			"Teams/x.md":  "# X\n",
+			"Goals/g.md":  "---\nback:\n  - \"[[Teams/x]]\"\n---\n\n# G\n",
+		}, nil},
+		{"the other task is gone", one, nil, func(t *testing.T, a *App, tt *ui.Tester) {
+			relate(t, a, tt, "Tasks/b.md", "p_rel", "Goals/g")
+			a.trash("Tasks/b.md")
+			settle(tt)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a, tt := twoWaySpace(t, c.change, c.more)
+			a.trashFile = os.Remove
+			openAt(t, a, tt, "Tasks.db.md")
+			was := linksIn(t, a, "Goals.db.md", "p_back")["g"]
+			restore := remove(t, a, tt, "Tasks/a.md")
+			if c.while != nil {
+				c.while(t, a, tt)
+			}
+			restore()
+			settle(tt)
+			if task, goal := linksIn(t, a, "Tasks.db.md", "p_rel")["a"], linksIn(t, a, "Goals.db.md", "p_back")["g"]; task != "Goals/g" || goal != was {
+				t.Errorf("the task has %q and the goal %q", task, goal)
+			}
+		})
+	}
+	t.Run("in a copy of the database", func(t *testing.T) {
+		a, tt := twoWaySpace(t, one, nil)
+		a.trashFile = os.Remove
+		sp := a.state.ActiveSpace()
+		a.copied = []place{{sp.ID, "Tasks.db.md"}, {sp.ID, "Tasks"}}
+		a.pasteInto(sp, "", "")
+		settle(tt)
+		openAt(t, a, tt, "Tasks 2.db.md")
+		before := mustRead(t, sp.Root, "Tasks 2/a.md")
+		remove(t, a, tt, "Tasks 2/a.md")()
+		settle(tt)
+		if got := mustRead(t, sp.Root, "Tasks 2/a.md"); got != before {
+			t.Errorf("the record was\n%s\nit is\n%s", before, got)
+		}
+	})
+}
+
+// Undoing and redoing a change in the other database takes back that change
+// only: the links of a record that went or came back meanwhile stay as they are.
+func TestUndoOfALinkBesideThoseOfADeletedRecord(t *testing.T) {
+	a, tt := twoWaySpace(t, nil, map[string]string{"Tasks/c.md": "# C\n"})
+	a.trashFile = os.Remove
+	openAt(t, a, tt, "Tasks.db.md")
+	restore := remove(t, a, tt, "Tasks/a.md")
+	openAt(t, a, tt, "Goals.db.md")
+	check := func(when, a1, c, g string) {
+		t.Helper()
+		if !a.flush() {
+			t.Fatalf("not saved: %q", a.notices)
+		}
+		tasks, goals := linksIn(t, a, "Tasks.db.md", "p_rel"), linksIn(t, a, "Goals.db.md", "p_back")
+		if tasks["a"] != a1 || tasks["c2"]+tasks["c"] != c || goals["g"] != g {
+			t.Errorf("%s: the tasks have %q and the goals %q", when, tasks, goals)
+		}
+	}
+	relate(t, a, tt, "Goals/g.md", "p_back", "Tasks/c")
+	check("linked", "", "Goals/g", "Tasks/c")
+	restore()
+	settle(tt)
+	check("restored", "Goals/g", "Goals/g", "Tasks/c Tasks/a")
+	a.renameIn(a.state.ActiveSpace(), "Tasks/c.md")
+	a.newName = "c2"
+	a.commitRename()
+	settle(tt)
+	check("renamed", "Goals/g", "Goals/g", "Tasks/c2 Tasks/a")
+	for range 2 {
+		undo(t, a, tt)
+		check("undone", "Goals/g", "", "Tasks/a")
+		redo(t, a, tt)
+		check("redone", "Goals/g", "Goals/g", "Tasks/c2 Tasks/a")
+	}
+	undo(t, a, tt)
+	if a.doc.dbView.Store.History().CanUndo() {
+		t.Error("that a record went is a step")
+	}
+}
+
+// A task and its goal are both gone, and both come back, in either order.
+func TestBothSidesOfARelationComeBack(t *testing.T) {
+	for _, rows := range []bool{false, true} {
+		for _, taskFirst := range []bool{true, false} {
+			t.Run(map[bool]string{true: "rows, ", false: "files, "}[rows]+map[bool]string{true: "task", false: "goal"}[taskFirst]+" first", func(t *testing.T) {
+				task, more := "Tasks/a.md", map[string]string{}
+				a, tt := twoWaySpace(t, func(tasks, _ *database.Database) {
+					if rows {
+						task, more["Goals/g.md"] = "r1", rowsOf(tasks)
+					}
+				}, more)
+				a.trashFile = os.Remove
+				openAt(t, a, tt, "Tasks.db.md")
+				tasks, was := a.doc, linksIn(t, a, "Goals.db.md", "p_back")["g"]
+				restores := []func(){remove(t, a, tt, task)}
+				if rows {
+					restores[0] = func() {
+						a.activateDocument(tasks)
+						settle(tt)
+						undo(t, a, tt)
+					}
+				}
+				a.openSplit(a.state.ActiveSpace(), "Goals.db.md", false, false)
+				settle(tt)
+				restores = append(restores, remove(t, a, tt, "Goals/g.md"))
+				if !taskFirst {
+					slices.Reverse(restores)
+				}
+				for _, restore := range restores {
+					restore()
+					settle(tt)
+				}
+				if !a.flush() {
+					t.Fatalf("not saved: %q", a.notices)
+				}
+				if task, goal := linksIn(t, a, "Tasks.db.md", "p_rel")["a"], linksIn(t, a, "Goals.db.md", "p_back")["g"]; task != "Goals/g" || goal != was {
+					t.Errorf("the task has %q and the goal %q", task, goal)
+				}
+			})
+		}
 	}
 }
 
