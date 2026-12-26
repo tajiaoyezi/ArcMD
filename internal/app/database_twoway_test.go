@@ -1119,3 +1119,53 @@ func TestLinksToRowsOfOneTitle(t *testing.T) {
 	undo(t, a, tt)
 	check("back", "Tasks/a", "Tasks/b", map[string]string{"a": "未命名记录", "b": goalID(2)})
 }
+
+// clickOn clicks the element of the database shown that screen readers call so.
+func clickOn(t *testing.T, tt *ui.Tester, role ui.AccessRole, name string) {
+	t.Helper()
+	e, ok := tt.AccessByRole(role, name)
+	if !ok {
+		t.Fatalf("no %q", name)
+	}
+	tt.ClickAt(ui.Point{X: e.Bounds.X + e.Bounds.W/2, Y: e.Bounds.Y + e.Bounds.H/2})
+}
+
+// A new row takes no links from one whose title differs in case only.
+func TestNewRowNamedLikeAnotherInOtherLetters(t *testing.T) {
+	post := func(t *testing.T, a *App, tt *ui.Tester, title string) {
+		openAt(t, a, tt, "Goals.db.md")
+		clickOn(t, tt, ui.RoleTextField, "快速发布")
+		tt.Frame()
+		tt.Type(title)
+		tt.Key(0, ui.KeyEnter)
+		settle(tt)
+		if !a.flush() {
+			t.Fatalf("not saved: %q", a.notices)
+		}
+	}
+	agent := func(t *testing.T, a *App, _ *ui.Tester, title string) {
+		if _, err := a.ctlDatabaseRecords([]byte(`{"path":"Goals.db.md","op":"add","title":"` + title + `"}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, add := range map[string]func(*testing.T, *App, *ui.Tester, string){"posted": post, "by an agent": agent} {
+		t.Run(name, func(t *testing.T) {
+			a, tt := twoWaySpace(t, func(tasks, goals *database.Database) {
+				goalRows("api", "h")(tasks, goals)
+				goals.Views = []database.ViewConfig{{ID: "feed", Name: "Feed", Type: database.ViewFeed, Primary: true, Feed: &database.FeedViewConfig{}}}
+				goals.ActiveView = "feed"
+			}, map[string]string{
+				"Tasks/a.md": "---\ngoals:\n  - \"[[api]]\"\n---\n\n# A\n",
+				"Tasks/b.md": "---\ngoals:\n  - \"[[Gone]]\"\n---\n\n# B\n",
+			})
+			add(t, a, tt, "API")
+			add(t, a, tt, "gone")
+			if got := linksIn(t, a, "Tasks.db.md", "p_rel"); got["a"] != "api" || got["b"] != "" {
+				t.Errorf("the tasks have the goals %q", got)
+			}
+			if rows := readDatabase(t, a.state.ActiveSpace(), "Goals.db.md").InlineRows; len(rows) != 4 || len(rows[2].Props["p_back"].List) > 0 {
+				t.Errorf("the goals are %v", rows)
+			}
+		})
+	}
+}

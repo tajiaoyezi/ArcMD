@@ -739,8 +739,10 @@ func (s *Store) LinkBack(recordID string) {
 func (s *Store) DropFormerLinks(recordID string) {
 	rec := s.Record(recordID)
 	ref := RecordLinkRef(rec)
-	if ref == "" || MatchRelationRecord(s.Records(), ref) != rec {
-		return // or they are of another record of that name, which is still there
+	if ref == "" || slices.ContainsFunc(s.Records(), func(r *Record) bool {
+		return r != nil && r != rec && (strings.EqualFold(RecordLinkRef(r), ref) || r.ID == ref)
+	}) {
+		return // or they are of another record, the name of which may differ in case only
 	}
 	for _, prop := range s.SchemaSnapshot().Properties {
 		if !prop.goesBothWays() {

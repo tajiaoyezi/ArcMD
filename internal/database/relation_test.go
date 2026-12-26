@@ -182,3 +182,24 @@ func TestLinksOfARowThatComesOrGoes(t *testing.T) {
 	s.Undo()
 	wantLinks(t, "all undone", s, "owner", nil, nil, nil)
 }
+
+// The links to a row stay with it when another one comes that has its title in
+// other letters.
+func TestDropFormerLinksOfOtherLetters(t *testing.T) {
+	for title, kept := range map[string]bool{"API": true, "api": true, "gone": false} {
+		s := rowsStore("Rows.db.md", []Property{linked("next", "", "prev"), linked("prev", "", "next")}, "api", "b")
+		if _, err := s.SetCell("id-b", "next", ListValue("api", "Gone")); err != nil {
+			t.Fatal(err)
+		}
+		rec, err := s.CreateRecord(title, nil, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.DropFormerLinks(rec.ID)
+		want := []string{"api", "Gone"}
+		if !kept {
+			want = want[:1]
+		}
+		wantLinks(t, title, s, "next", nil, want, nil)
+	}
+}
