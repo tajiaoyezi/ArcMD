@@ -1,8 +1,11 @@
 package merge
 
 import (
+	"maps"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // ChunkKind classifies a 3-way merge region across Left (Yours), Base, and Right (Theirs).
@@ -54,6 +57,7 @@ func NewSession(baseText, localText, remoteText string) *Session {
 	}
 
 	texts := [3]passage{newPassage(base[b:]), newPassage(local[l:]), newPassage(remote[r:])}
+	b2l, b2r := matchLines(texts[0].keys, texts[1].keys), matchLines(texts[0].keys, texts[2].keys)
 
 	// When no prior baseline exists (e.g. two devices independently created the
 	// same filename before their first sync), synthesize common LCS lines of
@@ -63,11 +67,11 @@ func NewSession(baseText, localText, remoteText string) *Session {
 	if apart {
 		base = sameProperties(local[:l], remote[:r])
 		b = len(base)
-		texts[0] = common(texts[1], texts[2])
+		texts[0], b2l, b2r = common(texts[1], texts[2])
 		base = append(base, texts[0].lines...)
 	}
 
-	chunks, yaml := alignLines(texts[0], texts[1], texts[2]), alignProperties(base[:b], local[:l], remote[:r])
+	chunks, yaml := alignLines(texts[0], texts[1], texts[2], b2l, b2r), alignProperties(base[:b], local[:l], remote[:r])
 	if apart {
 		leaveOpen(chunks)
 		leaveOpen(yaml)
@@ -137,11 +141,10 @@ func newPassage(lines []string) passage {
 	return p
 }
 
-// alignLines aligns three versions at the lines that all of them have.
-func alignLines(was, left, right passage) []Chunk {
+// alignLines aligns three versions at the lines that all of them have: line i
+// of was is line b2l[i] of left and line b2r[i] of right.
+func alignLines(was, left, right passage, b2l, b2r []int) []Chunk {
 	base, local, remote := was.lines, left.lines, right.lines
-	b2l := matchAnchors(was.keys, left.keys)
-	b2r := matchAnchors(was.keys, right.keys)
 
 	// Common anchors are base indices matched monotonically in BOTH local and remote.
 	type anchor struct {
@@ -229,6 +232,256 @@ func (s *Session) ResultText() string {
 		lines = append(lines, s.Chunks[i].ResultLines...)
 	}
 	return JoinLines(lines, s.TrailingNewline)
+}
+
+// matchLines returns a mapping from each index in a to that of the same line in
+// b, or -1. A line that stands more than once, or that says nothing, does not
+// tell which of them it is. It is matched next to one that is certain, and
+// between paragraphs that are versions of each other. Anywhere else a paragraph
+// that one side changed would be taken for the one above it, and be lost.
+func matchLines(a, b []string) []int {
+	count := func(lines []string) map[string]int {
+		n := make(map[string]int, len(lines))
+		for _, line := range lines {
+			n[line]++
+		}
+		return n
+	}
+	inA, inB := count(a), count(b)
+	m := matchAnchors(a, b)
+	i, j := 0, 0
+	for k := 0; k <= len(a); k++ {
+		l := len(b)
+		if k < len(a) {
+			if l = m[k]; l < 0 || inA[a[k]] > 1 || inB[a[k]] > 1 || saysNothing(a[k]) {
+				continue
+			}
+		}
+		from, to := i, k // without the lines that go on from the certain ones
+		for from < to && m[from] == j+from-i {
+			from++
+		}
+		for from < to && m[to-1] == l-(k-to)-1 {
+			to--
+		}
+		if slices.ContainsFunc(m[from:to], func(at int) bool { return at >= 0 }) {
+			for n, at := range matchBetween(a[i:k], b[j:l], i > 0, k < len(a)) {
+				if m[i+n] = -1; at >= 0 {
+					m[i+n] = j + at
+				}
+			}
+		}
+		i, j = k+1, l+1
+	}
+	return m
+}
+
+// saysNothing reports whether a line, by its key, is an empty one, or only
+// begins or ends what holds other lines.
+func saysNothing(key string) bool {
+	return strings.HasSuffix(key, "\x00") || strings.HasPrefix(strings.TrimSpace(key), "</") ||
+		!strings.ContainsFunc(key, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
+}
+
+// matchBetween is matchLines for what stands between two lines that are certain,
+// or below the last or above the first of them.
+func matchBetween(a, b []string, above, below bool) []int {
+	m := make([]int, len(a))
+	for i := range m {
+		m[i] = -1
+	}
+	blank := func(line string) bool { return strings.TrimSpace(line) == "" }
+	from := 0
+	for from < min(len(a), len(b)) && a[from] == b[from] && blank(a[from]) {
+		m[from] = from
+		from++
+	}
+	endA, endB := len(a), len(b)
+	for endA > from && endB > from && a[endA-1] == b[endB-1] && blank(a[endA-1]) {
+		endA, endB = endA-1, endB-1
+		m[endA] = endB
+	}
+	next := from // of b, which nothing is matched with yet
+	x, y := paragraphs(a, from, endA), paragraphs(b, from, endB)
+	for _, pair := range versions(a, b, x, y, above && from == 0, below && endA == len(a)) {
+		p, q := x[pair[0]], y[pair[1]]
+		for i, j := p.From-1, q.From-1; i >= from && j >= next && m[i] < 0 && a[i] == b[j]; i, j = i-1, j-1 {
+			m[i] = j
+		}
+		for i, j := range matchAnchors(a[p.From:p.To], b[q.From:q.To]) {
+			if j >= 0 {
+				m[p.From+i] = q.From + j
+			}
+		}
+		next = q.To
+		for i := p.To; i < endA && next < endB && a[i] == b[next] && blank(a[i]); i++ {
+			m[i] = next
+			next++
+		}
+	}
+	return m
+}
+
+// paragraphs are the lines from to end without the empty ones.
+func paragraphs(lines []string, from, end int) []LineRange {
+	var out []LineRange
+	for i := from; i < end; i++ {
+		switch {
+		case strings.TrimSpace(lines[i]) == "":
+		case len(out) > 0 && out[len(out)-1].To == i:
+			out[len(out)-1].To = i + 1
+		default:
+			out = append(out, LineRange{i, i + 1})
+		}
+	}
+	return out
+}
+
+// versions pairs paragraphs x of a with those y of b that are the same ones,
+// whatever changed about them, from the top and from the bottom: they have more
+// in common than either has with the others around, and no words went from one
+// to the next. The first ones, or the last, may go on from a line that is
+// certain.
+func versions(a, b []string, x, y []LineRange, above, below bool) (pairs [][2]int) {
+	words := func(lines []string, all []LineRange) []map[string]int {
+		out := make([]map[string]int, len(all))
+		for i, p := range all {
+			out[i] = wordsOf(lines[p.From:p.To])
+		}
+		return out
+	}
+	inA, inB := words(a, x), words(b, y)
+	alike := func(i, j int) bool {
+		if above && i == 0 && j == 0 && x[0].From == 0 && y[0].From == 0 || below && i == len(x)-1 && j == len(y)-1 && x[i].To == len(a) && y[j].To == len(b) {
+			return true
+		}
+		const around, least = 8, 0.4 // how far to look, and what is another paragraph
+		own := likeness(inA[i], inB[j])
+		if own < least {
+			return false
+		}
+		for k := max(0, j-around); k < min(len(y), j+around+1); k++ {
+			if likeness(inA[i], inB[k]) >= own && !maps.Equal(inB[k], inB[j]) {
+				return false
+			}
+		}
+		for k := max(0, i-around); k < min(len(x), i+around+1); k++ {
+			if likeness(inA[k], inB[j]) >= own && !maps.Equal(inA[k], inA[i]) {
+				return false
+			}
+		}
+		return true
+	}
+	top, i, j := 0, len(x), len(y)
+	for top < min(i, j) && alike(top, top) {
+		top++
+	}
+	for i > top && j > top && alike(i-1, j-1) {
+		i, j = i-1, j-1
+	}
+
+	var parts []change
+	put := func(was, is map[string]int, pair ...[2]int) {
+		p := newChange(was, is, pair)
+		for n := len(parts); n > 0 && (moved(parts[n-1], p) || moved(p, parts[n-1])); n = len(parts) {
+			p = newChange(sum(parts[n-1].was, p.was), sum(parts[n-1].is, p.is), nil)
+			parts = parts[:n-1]
+		}
+		parts = append(parts, p)
+	}
+	for k := range top {
+		put(inA[k], inB[k], [2]int{k, k})
+	}
+	if top < max(i, j) {
+		put(sum(inA[top:i]...), sum(inB[top:j]...))
+	}
+	for ; i < len(x); i, j = i+1, j+1 {
+		put(inA[i], inB[j], [2]int{i, j})
+	}
+	for _, p := range parts {
+		pairs = append(pairs, p.pair...)
+	}
+	return pairs
+}
+
+// moved reports whether words went from one paragraph to another: most of what
+// is gone from the first came to the second, or most of all that the one had or
+// the other has.
+func moved(from, to change) bool {
+	most := func(a, b map[string]int) bool {
+		common, all := 0, 0
+		for word, n := range a {
+			common, all = common+min(n, b[word]), all+n
+		}
+		return common >= 3 && 2*common >= all
+	}
+	return most(from.gone, to.came) || most(to.came, from.gone) || most(from.was, to.came) || most(to.is, from.gone)
+}
+
+// change is what became of the words of paragraphs.
+type change struct {
+	was, is, gone, came map[string]int
+	pair                [][2]int // the two paragraphs, if it is one that changed
+}
+
+func newChange(was, is map[string]int, pair [][2]int) change {
+	return change{was, is, without(was, is), without(is, was), pair}
+}
+
+// without returns what a has more of than b.
+func without(a, b map[string]int) map[string]int {
+	out := map[string]int{}
+	for word, n := range a {
+		if n > b[word] {
+			out[word] = n - b[word]
+		}
+	}
+	return out
+}
+
+func sum(all ...map[string]int) map[string]int {
+	out := map[string]int{}
+	for _, words := range all {
+		for word, n := range words {
+			out[word] += n
+		}
+	}
+	return out
+}
+
+// wordsOf counts the words of lines, and the characters that are none.
+func wordsOf(lines []string) map[string]int {
+	words := map[string]int{}
+	for _, line := range lines {
+		word := 0 // where one begins
+		for i, r := range line {
+			if (unicode.IsLetter(r) || unicode.IsDigit(r)) && !unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Thai) {
+				continue
+			}
+			if word < i {
+				words[line[word:i]]++
+			}
+			if word = i + utf8.RuneLen(r); !unicode.IsSpace(r) {
+				words[string(r)]++
+			}
+		}
+		if word < len(line) {
+			words[line[word:]]++
+		}
+	}
+	return words
+}
+
+// likeness is the share of words that two texts have in common.
+func likeness(a, b map[string]int) float64 {
+	common, all := 0, 0
+	for word, n := range a {
+		common, all = common+min(n, b[word]), all+n
+	}
+	for _, n := range b {
+		all += n
+	}
+	return 2 * float64(common) / float64(max(all, 1))
 }
 
 // matchAnchors returns a mapping from each index in a to its matched LCS index
@@ -364,13 +617,13 @@ func uniqueAnchors(a, b []string) [][2]int {
 	return run
 }
 
-// common is what a and b both have.
-func common(a, b passage) passage {
-	var out passage
-	for i, j := range matchAnchors(a.keys, b.keys) {
+// common is what a and b both have, and which lines of them that is.
+func common(a, b passage) (out passage, inA, inB []int) {
+	for i, j := range matchLines(a.keys, b.keys) {
 		if j >= 0 {
 			out.lines, out.keys = append(out.lines, a.lines[i]), append(out.keys, a.keys[i])
+			inA, inB = append(inA, i), append(inB, j)
 		}
 	}
-	return out
+	return out, inA, inB
 }
