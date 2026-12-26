@@ -156,9 +156,13 @@ func numberDecided(root string, repo *git.Repository, wt *git.Worktree, pm *Pend
 	if err != nil || len(records) == 0 {
 		return nil, func() {}, err
 	}
-	var changes []fileChange
+	renumbered := map[string]bool{} // a record is in several databases, maybe
 	for _, r := range records {
-		changes = append(changes, fileChange{rel: r.Path, from: before[r.Path], to: m.files[r.Path]})
+		renumbered[r.Path] = true
+	}
+	var changes []fileChange
+	for _, rel := range slices.Sorted(maps.Keys(renumbered)) {
+		changes = append(changes, fileChange{rel: rel, from: before[rel], to: m.files[rel]})
 	}
 	tables := slices.Sorted(maps.Keys(renewed))
 	for _, rel := range tables {
