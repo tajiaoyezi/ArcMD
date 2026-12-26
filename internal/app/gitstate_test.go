@@ -2245,3 +2245,22 @@ func TestGitReadsWhatChangedAtTheEnd(t *testing.T) {
 		t.Fatalf("changes: %+v", d.a.gitPanel.snap.Changes)
 	}
 }
+
+// The panel follows the space to another folder.
+func TestGitPanelOfASpaceWithAnotherFolder(t *testing.T) {
+	d := newGitDemo(t)
+	d.show()
+	id, root := d.a.state.ActiveSpace().ID, d.root
+	if !d.a.applySpaceFolderRelocation(id, t.TempDir()) {
+		t.Fatalf("setup: %q", d.a.notices)
+	}
+	d.settle()
+	d.has("开启 Git")
+	d.lacks("检查点")
+	if !d.a.applySpaceFolderRelocation(id, root) {
+		t.Fatalf("setup: %q", d.a.notices)
+	}
+	d.settle()
+	d.has("检查点", "推送")
+	d.lacks("开启 Git")
+}
