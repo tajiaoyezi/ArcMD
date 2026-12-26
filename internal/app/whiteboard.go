@@ -10,11 +10,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"weak"
 
 	model "github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/fsutil"
+	"github.com/Ciao1019/ArcMD/internal/history"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/pdf"
 	"github.com/Ciao1019/ArcMD/internal/search"
@@ -303,12 +305,22 @@ func (a *App) documentCornerContents(d *document, cardWidth float32) {
 	})
 }
 
+// errNoBoardYet is the error for a board without a file, which drawing on it
+// creates.
+type errNoBoardYet struct{}
+
+func (errNoBoardYet) Error() string        { return i18n.T("这个路径下没有文件。") }
+func (errNoBoardYet) Is(target error) bool { return target == fs.ErrNotExist }
+
 func (a *App) loadWhiteboardFor(d *document, url string) (*whiteboard.Scene, uint64, error) {
 	if d == nil || d.space == nil || url == "" {
 		return nil, 0, errors.New("invalid whiteboard reference")
 	}
 	sp, rel, ok := a.resolveWhiteboardRef(d, url)
 	if !ok {
+		if newBoardPath(d, url) != "" {
+			return nil, 0, errNoBoardYet{}
+		}
 		return nil, 0, errors.New(i18n.T("这个路径下没有文件。"))
 	}
 	// Prefer live resident whiteboard so split edits show up immediately.
@@ -333,11 +345,11 @@ func (a *App) loadWhiteboardFor(d *document, url string) (*whiteboard.Scene, uin
 		return c.scene, c.rev, c.err
 	}
 	text, err := readFile(sp, rel)
-	var scene *whiteboard.Scene
-	if err == nil {
-		scene, err = whiteboard.Decode(text)
+	if err != nil {
+		return nil, 0, err // it may be readable again in a moment
 	}
-	rev := uint64(modNano) ^ uint64(size<<12)
+	scene, err := whiteboard.Decode(text)
+	rev := boardFileRevision(info)
 	a.putCachedWhiteboard(key, cachedWhiteboard{modNano: modNano, size: size, rev: rev, scene: scene, err: err})
 	return scene, rev, err
 }
@@ -454,44 +466,128 @@ func (a *App) createWhiteboardAssetFor(d *document, scene *whiteboard.Scene) (st
 	return rel, err
 }
 
-func (a *App) saveWhiteboardFor(d *document, url string, scene *whiteboard.Scene) uint64 {
+// newBoardPath is where the board that d shows at url goes when it has no file
+// yet, or "" if no board can be there.
+func newBoardPath(d *document, url string) string {
+	clean := unescapeImagePath(strings.TrimSpace(url))
+	if d.space.IsExternal() || !vault.IsWhiteboard(clean) || strings.Contains(clean, "://") {
+		return ""
+	}
+	rel := path.Join(path.Dir(d.rel), clean)
+	if strings.HasPrefix(clean, "/") {
+		rel = path.Clean(clean)[1:]
+	}
+	if _, err := vault.Resolve(d.space.Root, rel); err != nil {
+		return ""
+	}
+	return rel
+}
+
+// saveWhiteboardFor writes scene to the board that d shows at url and returns
+// its new revision. The user drew scene on the board as it was at the revision
+// base. The result is 0 if it could not be saved, which the user is told.
+func (a *App) saveWhiteboardFor(d *document, url string, scene *whiteboard.Scene, base uint64) uint64 {
 	if d == nil || d.space == nil || url == "" || scene == nil {
 		return 0
 	}
-	sp, rel, ok := a.resolveWhiteboardRef(d, url)
-	if !ok {
-		return 0
+	sp, rel, exists := a.resolveWhiteboardRef(d, url)
+	if !exists {
+		if len(scene.Elements) == 0 {
+			return 0 // nothing is drawn yet
+		}
+		if sp, rel = d.space, newBoardPath(d, url); rel == "" {
+			a.notify("保存白板失败。%v", i18n.T("这个路径下没有文件。"))
+			return 0
+		}
 	}
 	if sp.IsReadOnly(rel) {
 		a.notify("保存白板失败。%v", i18n.T("只读"))
 		return 0
 	}
-	if res := a.residentDocument(sp.ID, rel); res != nil && res.loadErr == nil && res.isWhiteboard() {
+	rev, tell, err := a.writeEmbeddedBoard(d, url, sp, rel, scene, base)
+	if err != nil {
+		a.notify("保存白板失败。%v", errText(err))
+		return 0
+	}
+	if !exists {
+		a.refreshTree()
+	}
+	a.refreshSearch()
+	tell()
+	return rev
+}
+
+// writeEmbeddedBoard writes scene for saveWhiteboardFor to the board rel of sp.
+// If the board changed since base, a copy of what it has now is kept, and tell
+// says so.
+func (a *App) writeEmbeddedBoard(d *document, url string, sp *space.Space, rel string, scene *whiteboard.Scene, base uint64) (rev uint64, tell func(), err error) {
+	res := a.residentDocument(sp.ID, rel)
+	if res != nil && (res.loadErr != nil || !res.isWhiteboard()) {
+		res = nil
+	}
+	if res == nil {
+		defer fsutil.Exclusive()()
+	} else if err := res.write(false); err != nil {
+		// What the open board has and its file does not stays there. In a
+		// conflict the user has to choose first.
+		return 0, nil, err
+	}
+	tell = func() {}
+	_, now, err := a.loadWhiteboardFor(d, url)
+	missing := errors.Is(err, fs.ErrNotExist)
+	if err != nil && !missing {
+		return 0, nil, err
+	}
+	if !missing && now != base {
+		at, ok := &document{space: sp, rel: rel}, false
+		if tell, ok = a.keepSide(at, false); !ok {
+			return 0, nil, errors.New(at.unkept)
+		}
+	}
+	if res != nil {
 		res.board.ReplaceScene(scene, true)
-		_ = res.write(false)
-		a.refreshSearch()
-		return res.board.Revision()
+		if err := res.write(false); err != nil {
+			a.notify("保存白板失败。%v", errText(err)) // the open board has it and tries again
+		}
+		return res.board.Revision(), tell, nil
 	}
 	encoded, err := encodeWhiteboardFile(rel, scene)
 	if err != nil {
-		return 0
+		return 0, nil, err
 	}
-	if err := writeFile(sp, rel, encoded); err != nil {
-		a.notify("保存白板失败。%v", err)
-		return 0
+	full, err := resolveFile(sp, rel)
+	if err != nil {
+		return 0, nil, err
 	}
-	key := sp.ID + "/" + rel
-	prevRev := a.wbCache[key].rev
-	var modNano, size int64
-	if full, err := resolveFile(sp, rel); err == nil {
-		if info, stErr := os.Stat(full); stErr == nil {
-			modNano, size = info.ModTime().UnixNano(), info.Size()
+	if missing {
+		if err = os.MkdirAll(filepath.Dir(full), 0o755); err == nil {
+			err = fsutil.CreateFileAtomic(full, []byte(encoded), 0o644)
+		}
+	} else {
+		var before string
+		if before, err = readFile(sp, rel); err == nil {
+			_ = history.Record(a.historyRoot(sp), rel, before, time.Now().Add(-time.Second), true)
+			err = writeFile(sp, rel, encoded)
 		}
 	}
-	rev := max(prevRev+1, uint64(modNano)^uint64(size<<12))
-	a.putCachedWhiteboard(key, cachedWhiteboard{modNano: modNano, size: size, rev: rev, scene: scene.Clone(), err: nil})
-	a.refreshSearch()
-	return rev
+	if err != nil {
+		return 0, nil, err
+	}
+	_ = history.Record(a.historyRoot(sp), rel, encoded, time.Now(), false)
+	info, err := os.Stat(full)
+	if err != nil {
+		return 0, nil, err
+	}
+	rev = boardFileRevision(info)
+	if rev == now {
+		rev++ // written twice within one tick of the clock of the disk
+	}
+	a.putCachedWhiteboard(sp.ID+"/"+rel, cachedWhiteboard{modNano: info.ModTime().UnixNano(), size: info.Size(), rev: rev, scene: scene.Clone()})
+	return rev, tell, nil
+}
+
+func boardFileRevision(info fs.FileInfo) uint64 {
+	return uint64(info.ModTime().UnixNano()) ^ uint64(info.Size()<<12)
 }
 
 func (a *App) exportWhiteboardSVG(d *document) {

@@ -1649,3 +1649,52 @@ func TestIssue386SplitRichContinuousEditsSyncToSourceTextArea(t *testing.T) {
 		t.Fatalf("source TextArea lost Undo state after continuous rich edits:\n%q", a.doc.preview)
 	}
 }
+
+// What changes a document from outside its editors, such as a tag renamed
+// everywhere, shows in the pane beside the source, which stays where it is.
+func TestSourceSplitFollowsAChangeOfTheDocument(t *testing.T) {
+	a, tt := newTestApp(t)
+	tt.Resize(1280, 820)
+	text := "# Tagged\n\nAbout #draft here.\n\n" + strings.Repeat("A paragraph to scroll past.\n\n", 80)
+	if err := vault.Write(root(a), "Tagged.md", text); err != nil {
+		t.Fatal(err)
+	}
+	a.refreshTree()
+	a.open("Tagged.md")
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyM)
+	tt.Frame()
+	if err := tt.Click("分栏预览"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	d := a.doc
+	d.sourcePreviewEd.SetScrollYImmediate(600)
+	settle(tt)
+	scrolled := d.sourcePreviewEd.Scroll.Y()
+	if scrolled < 100 {
+		t.Fatalf("the pane did not scroll: %.0f", scrolled)
+	}
+
+	a.renameTag("draft", "final")
+	settle(tt)
+	if !strings.Contains(d.preview, "#final") {
+		t.Fatalf("source %q", d.preview[:60])
+	}
+	if d.sourcePreviewEd == nil || !strings.Contains(d.sourcePreviewEd.Doc.PlainText(), "#final") {
+		t.Fatal("the pane beside the source still shows the old text")
+	}
+	if y := d.sourcePreviewEd.Scroll.Y(); abs32Doc(y-scrolled) > 1 {
+		t.Errorf("the pane moved from %.0f to %.0f", scrolled, y)
+	}
+
+	// Both sides are still tied to each other.
+	if err := tt.Click("Markdown 源码编辑器"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(ui.Cmd, ui.KeyDown)
+	tt.Type("Typed after it.")
+	settle(tt)
+	if !strings.Contains(d.sourcePreviewEd.Doc.PlainText(), "Typed after it.") {
+		t.Error("the pane no longer follows the source")
+	}
+}

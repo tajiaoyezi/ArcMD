@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"slices"
@@ -51,7 +52,7 @@ type declarativeBoardElement struct {
 }
 
 func (a *App) loadSceneForControl(sp *space.Space, rel string) (*whiteboard.Scene, error) {
-	if res := a.residentDocument(sp.ID, rel); res != nil && res.isWhiteboard() && res.loadErr == nil {
+	if res := a.documentForControl(sp, rel); res != nil && res.isWhiteboard() && res.loadErr == nil {
 		return res.board.SceneSnapshot(), nil
 	}
 	raw, err := readFile(sp, rel)
@@ -111,8 +112,12 @@ func (a *App) ctlWhiteboardWrite(raw []byte) (any, error) {
 
 	var scene *whiteboard.Scene
 	if p.Append {
-		if existing, loadErr := a.loadSceneForControl(sp, boardRel); loadErr == nil {
+		existing, loadErr := a.loadSceneForControl(sp, boardRel)
+		if loadErr == nil {
 			scene = existing.Clone()
+		} else if !errors.Is(loadErr, fs.ErrNotExist) {
+			// Its elements would be gone with a new scene.
+			return nil, loadErr
 		}
 	}
 	if scene == nil {
@@ -160,9 +165,12 @@ func (a *App) ctlWhiteboardWrite(raw []byte) (any, error) {
 		return nil, err
 	}
 
-	if res := a.residentDocument(sp.ID, boardRel); res != nil && res.isWhiteboard() && res.loadErr == nil {
+	if res := a.documentForControl(sp, boardRel); res != nil && res.isWhiteboard() && res.loadErr == nil {
+		if err := res.refusesControl(); err != nil {
+			return nil, err
+		}
 		res.board.ReplaceScene(scene.Clone(), true)
-		if err := res.write(true); err != nil {
+		if err := res.saveForControl(); err != nil {
 			return nil, err
 		}
 	} else {
@@ -594,7 +602,7 @@ func (a *App) attachRelationHost(sp *space.Space, st *database.Store) {
 }
 
 func (a *App) openDBStoreForControl(sp *space.Space, rel string) (st *database.Store, liveDoc *document, err error) {
-	if res := a.residentDocument(sp.ID, rel); res != nil && res.isDatabase() && res.loadErr == nil {
+	if res := a.documentForControl(sp, rel); res != nil && res.isDatabase() && res.loadErr == nil {
 		a.attachRelationHost(sp, res.dbView.Store)
 		_, _ = res.dbView.Store.Refresh(a.liveDocsForSpace(sp))
 		res.dbView.Store.InvalidateComputed()
@@ -613,7 +621,7 @@ func (a *App) openDBStoreForControl(sp *space.Space, rel string) (st *database.S
 func (a *App) saveDBStoreForControl(sp *space.Space, rel string, st *database.Store, liveDoc *document) error {
 	if liveDoc != nil && liveDoc.isDatabase() {
 		liveDoc.dbDirtySnapshot = true
-		if err := liveDoc.writeDatabase(true); err != nil {
+		if err := liveDoc.saveForControl(); err != nil {
 			return err
 		}
 		a.noteExternalWrite(sp, rel)
@@ -728,7 +736,10 @@ func (a *App) ctlDatabaseSchema(raw []byte) (any, error) {
 
 		st := database.NewStore(sp.Root, dbRel, db)
 		a.attachRelationHost(sp, st)
-		liveDoc := a.residentDocument(sp.ID, dbRel)
+		liveDoc := a.documentForControl(sp, dbRel)
+		if err := liveDoc.refusesControl(); err != nil {
+			return nil, err
+		}
 		if srcType == database.SourceFolder {
 			if srcDir := st.ResolveSourceDir(); srcDir != "" {
 				if fullDir, dErr := vault.Resolve(sp.Root, srcDir); dErr == nil {
@@ -801,6 +812,11 @@ func (a *App) ctlDatabaseSchema(raw []byte) (any, error) {
 	st, liveDoc, err := a.openDBStoreForControl(sp, dbRel)
 	if err != nil {
 		return nil, err
+	}
+	if op != "inspect" && op != "embed_view" {
+		if err := liveDoc.refusesControl(); err != nil {
+			return nil, err
+		}
 	}
 
 	switch op {
@@ -1015,6 +1031,11 @@ func (a *App) ctlDatabaseRecords(raw []byte) (any, error) {
 	if op == "" {
 		op = "query"
 	}
+	if op != "query" {
+		if err := liveDoc.refusesControl(); err != nil {
+			return nil, err
+		}
+	}
 
 	switch op {
 	case "query":
@@ -1082,6 +1103,9 @@ func (a *App) ctlDatabaseRecords(raw []byte) (any, error) {
 		}
 		if st.RecordReadOnly(rec.ID) {
 			return nil, fmt.Errorf("record %q is locked; unlock %s in ArcMD to change it", rec.Title, rec.Path)
+		}
+		if err := a.documentForControl(sp, rec.Path).refusesControl(); err != nil {
+			return nil, err
 		}
 		var edits []database.CellEdit
 		if strings.TrimSpace(p.Title) != "" {

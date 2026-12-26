@@ -790,9 +790,46 @@ func sliceTextLines(text string, startLine, endLine int, number bool) (total int
 	return total, b.String()
 }
 
+// documentForControl is the document open at rel, or nil. An agent works on
+// what the file has now: a change by another program that the watch has not
+// told of yet is taken in first. Where the user has unsaved edits as well, it
+// waits for their choice (checkDisk), and nothing is written until then
+// (refusesControl).
+func (a *App) documentForControl(sp *space.Space, rel string) *document {
+	d := a.residentDocument(sp.ID, rel)
+	if d == nil || d.loadErr != nil {
+		return d
+	}
+	d.waitAsyncSave()
+	if text, err := readDocSource(sp, d.rel); err == nil && text == d.diskText && !d.conflict && !d.missing {
+		return d
+	}
+	a.withDocument(d, a.checkDisk)
+	return a.residentDocument(sp.ID, rel)
+}
+
+// refusesControl is the error for an agent that wants to write to d while the
+// user has to choose between their edits and the file.
+func (d *document) refusesControl() error {
+	if d == nil || !d.conflict && !d.missing {
+		return nil
+	}
+	return fmt.Errorf("%s: %s", d.rel, i18n.T("请先保存文档并解决文件冲突"))
+}
+
+// saveForControl saves what an agent changed in d, unless the file changed
+// at that very moment.
+func (d *document) saveForControl() error {
+	err := d.save()
+	if refused := d.refusesControl(); refused != nil {
+		return refused
+	}
+	return err
+}
+
 func (a *App) readMarkdownForControl(sp *space.Space, rel string) (text string, dirty bool, err error) {
-	if res := a.residentDocument(sp.ID, rel); res != nil && res.loadErr == nil && !res.isWhiteboard() && !res.isDatabase() && !res.isPDF() && !res.isBook() && !res.isMDZ() {
-		return editor.ExportMarkdown(res.ed.Committed()), res.dirty(), nil
+	if res := a.documentForControl(sp, rel); res != nil && res.loadErr == nil && !res.isWhiteboard() && !res.isDatabase() && !res.isPDF() && !res.isBook() && !res.isMDZ() {
+		return editor.ExportMarkdown(res.committedForRead()), res.dirty(), nil
 	}
 	raw, err := readDocSource(sp, rel)
 	if err != nil {
@@ -1397,11 +1434,15 @@ func parseATXHeading(trimmed string) (level int, title string, ok bool) {
 
 // commitMarkdownForControl saves nextText for (sp, rel). When the document is
 // open in the GUI editor, it applies the edit as one undoable Engine step and
-// flushes cleanly without triggering external-change conflict banners.
+// flushes cleanly without triggering external-change conflict banners. What
+// another program wrote is not overwritten (documentForControl).
 func (a *App) commitMarkdownForControl(sp *space.Space, rel, nextText string) error {
-	if res := a.residentDocument(sp.ID, rel); res != nil && res.loadErr == nil && !res.isWhiteboard() && !res.isDatabase() && !res.isPDF() && !res.isBook() && !res.isMDZ() {
-		res.waitAsyncSave()
+	if res := a.documentForControl(sp, rel); res != nil && res.loadErr == nil && !res.isWhiteboard() && !res.isDatabase() && !res.isPDF() && !res.isBook() && !res.isMDZ() {
+		if err := res.refusesControl(); err != nil {
+			return err
+		}
 		res.ed.UnmarkText()
+		res.syncSourceToModel()
 		wasRO := res.ed.ReadOnly
 		res.ed.ReadOnly = false
 		next := editor.ImportMarkdown(nextText)
@@ -1411,7 +1452,7 @@ func (a *App) commitMarkdownForControl(sp *space.Space, rel, nextText string) er
 		if res.source {
 			res.refreshSourceFromModel()
 		}
-		if err := res.write(true); err != nil {
+		if err := res.saveForControl(); err != nil {
 			return err
 		}
 		a.syncSavedSearch(res)

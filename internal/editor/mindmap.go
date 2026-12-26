@@ -594,6 +594,7 @@ func (b *mapBody) needsMeasure(o Options) bool {
 	if isWhiteboardEmbed(b.source) && o.LoadWhiteboard != nil {
 		scene, rev, err := o.LoadWhiteboard(b.source.URL)
 		cached, ok := b.editor.embedBoards[b.source.URL]
+		ok = ok && cached.err == nil
 		if err != nil || scene == nil {
 			return ok
 		}
