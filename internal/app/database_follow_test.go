@@ -944,3 +944,98 @@ func TestControlTakesRecordsAlong(t *testing.T) {
 	mustControl(t, cfg, "doc.organize", map[string]any{"space": "To", "op": "move", "path": "Old/Still/Plan.db.md", "toSpace": "From", "toDir": "Later/Still"})
 	checkRelated(t, src, "Later/Still/Plan", "Goals") // which had not heard of its journey
 }
+
+// A deleted database leaves its records behind for when it is restored. A new
+// one does not begin with them, however it is made.
+func TestNewDatabaseBesideTheRecordsOfADeletedOne(t *testing.T) {
+	for how, create := range map[string]func(t *testing.T, a *App) string{
+		"new": func(t *testing.T, a *App) string {
+			a.newDatabaseNamed("", "Tasks")
+			return a.doc.rel
+		},
+		"in a page": func(t *testing.T, a *App) string {
+			rel, _, _, err := a.createEmbeddedDatabaseFor(a.doc, "Tasks")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return rel
+		},
+		"from CSV": func(t *testing.T, a *App) string {
+			rel, _, err := database.ImportCSVAsNewDatabase(a.state.ActiveSpace().Root, "", "Tasks", strings.NewReader("Name,Score\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return rel
+		},
+	} {
+		t.Run(how, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			a.trashFile = os.RemoveAll
+			sp := a.state.ActiveSpace()
+			writeSpaceFiles(t, sp, map[string]string{
+				"Tasks.db.md": encodedDatabase(t, "", database.NewDefault("Tasks", database.SourceConfig{Type: database.SourceFolder})),
+				"Tasks/a.md":  "# First\n",
+				"Page.md":     "# Page\n",
+			})
+			a.refreshTree()
+			a.open("Page.md")
+			settle(tt)
+			a.trash("Tasks.db.md")
+			undo := a.undos[len(a.undos)-1].OnAction
+			rel := create(t, a)
+			undo()
+			settle(tt)
+			for rel, want := range map[string]int{rel: 0, "Tasks.db.md": 1} {
+				st, err := database.Open(sp.Root, rel, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := len(st.Records()); got != want {
+					t.Errorf("%s has %d records, want %d", rel, got, want)
+				}
+			}
+		})
+	}
+}
+
+// A database and the folder of its records that are copied together stay
+// together, whichever comes first, and get no records of another database.
+func TestCopiedDatabaseKeepsItsRecords(t *testing.T) {
+	for _, picked := range [][]string{{"Tasks", "Tasks.db.md"}, {"Tasks.db.md", "Tasks"}} {
+		for _, how := range []string{"pasted", "dropped"} {
+			t.Run(how+" "+picked[0]+" first", func(t *testing.T) {
+				a, tt := newTestApp(t)
+				sp := a.state.ActiveSpace()
+				files := map[string]string{
+					"Tasks.db.md": encodedDatabase(t, "", database.NewDefault("Tasks", database.SourceConfig{Type: database.SourceFolder})),
+					"Tasks/a.md":  "# First\n",
+				}
+				writeSpaceFiles(t, sp, files)
+				writeSpaceFiles(t, sp, map[string]string{"Tasks 2/old.md": "# Of a deleted one\n"})
+				a.refreshTree()
+				if how == "pasted" {
+					for _, rel := range picked {
+						a.copied = append(a.copied, place{sp.ID, rel})
+					}
+					a.pasteInto(sp, "", "")
+				} else {
+					from := &space.Space{Root: t.TempDir()}
+					writeSpaceFiles(t, from, files)
+					var paths []string
+					for _, rel := range picked {
+						paths = append(paths, filepath.Join(from.Root, rel))
+					}
+					a.importDroppedFiles(sp, "", paths)
+				}
+				settle(tt)
+				st, err := database.Open(sp.Root, "Tasks 3.db.md", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if recs := st.Records(); len(recs) != 1 || recs[0].Path != "Tasks 3/a.md" {
+					t.Fatalf("the copy has %d records", len(recs))
+				}
+			})
+		}
+	}
+}

@@ -283,7 +283,7 @@ func addDefaultDateProperty(st *State, db *database.Database, view database.View
 	if st == nil || st.Store == nil || db == nil || opts.ReadOnly {
 		return
 	}
-	key := uniquePropKey(db, "date")
+	key := database.UniquePropertyKey(db, "date")
 	p := database.Property{
 		ID:   "prop_" + database.NewID()[:8],
 		Key:  key,
@@ -316,7 +316,7 @@ func addDefaultStatusProperty(st *State, db *database.Database, view database.Vi
 	if st == nil || st.Store == nil || db == nil || opts.ReadOnly {
 		return
 	}
-	key := uniquePropKey(db, "status")
+	key := database.UniquePropertyKey(db, "status")
 	p := database.Property{
 		ID:   "prop_" + database.NewID()[:8],
 		Key:  key,

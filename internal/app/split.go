@@ -710,7 +710,7 @@ func (a *App) showSaveFailure(d *document) {
 		w.win.Focus()
 		return
 	}
-	if a.activateDocument(d) {
+	if a.activateDocument(d) || a.showPeekOf(d) {
 		d.ed.Focus()
 		return
 	}

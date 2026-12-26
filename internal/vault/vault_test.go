@@ -560,3 +560,30 @@ func TestRewrite(t *testing.T) {
 func replacing(old, new string) func(string) (string, error) {
 	return func(text string) (string, error) { return strings.ReplaceAll(text, old, new), nil }
 }
+
+// A name under which records wait for a deleted database is not unused. Under
+// its own name a copied database may come to its records.
+func TestDatabaseNameWithRecords(t *testing.T) {
+	root := t.TempDir()
+	for _, rel := range []string{"Work/Tasks/a.md", "Work/Tasks 3/b.md", "Tasks.db.md"} {
+		if err := Write(root, rel, "# It\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(root, "Work", "Tasks 4"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Work/Tasks 2.db.md", "Work/Tasks 4.db.md"} {
+		if rel, err := CreateFile(root, "Work", "Tasks", ExtDatabase, "# It\n"); err != nil || rel != want {
+			t.Fatalf("created %q, %v, want %s", rel, err, want)
+		}
+	}
+	if rel, err := CreateFile(root, "Work", "Tasks", ".md", "# It\n"); err != nil || rel != "Work/Tasks.md" {
+		t.Fatalf("the page is %q, %v", rel, err)
+	}
+	for _, want := range []string{"Work/Tasks.db.md", "Work/Tasks 5.db.md"} {
+		if rel, err := Copy(root, "Tasks.db.md", "Work"); err != nil || rel != want {
+			t.Fatalf("copied to %q, %v, want %s", rel, err, want)
+		}
+	}
+}

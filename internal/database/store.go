@@ -57,6 +57,7 @@ type Store struct {
 	guard             RecordGuard
 	refused           []*Record                   // which the running operation left as they are
 	entered           map[*Record]map[string]bool // the properties whose values are not in the documents yet
+	relinked          []relinkedCell              // the two-way relations that the running operation changed
 	revision          uint64
 	revisionListeners map[uint64]func(uint64)
 	nextListener      uint64
@@ -574,7 +575,6 @@ func (s *Store) setCellsBatchInternal(edits []CellEdit, syncRelations bool) ([]s
 	for _, ed := range edits {
 		editedKey[ed.RecordID+"\x00"+ed.PropID] = true
 	}
-	var extSyncs []pendingExternalRelationSync
 
 	for _, ed := range edits {
 		rec := s.byID[ed.RecordID]
@@ -691,14 +691,6 @@ func (s *Store) setCellsBatchInternal(edits []CellEdit, syncRelations bool) ([]s
 							queueSelfDelta(t, false)
 						}
 					}
-				} else if sourceRef != "" {
-					extSyncs = append(extSyncs, pendingExternalRelationSync{
-						targetDB:      prop.Relation.TargetDB,
-						syncedPropID:  prop.Relation.SyncedPropID,
-						sourceRef:     sourceRef,
-						addTargets:    addTargets,
-						removeTargets: removeTargets,
-					})
 				}
 			}
 		}
@@ -723,10 +715,11 @@ func (s *Store) setCellsBatchInternal(edits []CellEdit, syncRelations bool) ([]s
 		},
 	})
 	s.bumpRevisionLocked()
+	syncs := s.takeRelationSyncsLocked()
 	s.unlock()
 
-	if len(extSyncs) > 0 {
-		s.runExternalRelationSync(extSyncs)
+	if syncRelations {
+		s.runExternalRelationSync(syncs)
 	}
 	return affected, nil
 }
@@ -762,6 +755,9 @@ func (s *Store) applyCellDeltasLocked(deltas []cellDelta, redo bool) []string {
 		}
 		if rec.Props == nil {
 			rec.Props = make(map[string]Value)
+		}
+		if prop := s.propMap[d.propID]; !d.schema && prop.Relation != nil && prop.Relation.SyncedPropID != "" {
+			s.relinked = append(s.relinked, relinkedCell{rec, d.propID, slices.Clone(rec.Props[d.propID].List)})
 		}
 		if d.isTitle {
 			if redo {
@@ -857,11 +853,7 @@ func (s *Store) CreateRecord(title string, initialProps map[string]Value, body s
 		if seq <= 0 {
 			seq = 1
 		}
-		idStr := fmt.Sprintf("%s%d", p.UniqueID.Prefix, seq)
-		if p.UniqueID.Prefix != "" && !strings.HasSuffix(p.UniqueID.Prefix, "-") {
-			idStr = fmt.Sprintf("%s-%d", p.UniqueID.Prefix, seq)
-		}
-		props[p.ID] = TextValue(idStr)
+		props[p.ID] = TextValue(p.UniqueID.number(seq))
 		p.UniqueID.Next = seq + 1
 		bumps = append(bumps, uidBump{propIdx: i, oldNext: oldNext, newNext: seq + 1})
 	}
@@ -1839,8 +1831,6 @@ func (s *Store) commitViewsLocked(label string, nextViews []ViewConfig, nextActi
 // Undo reverts the most recent recorded database mutation and returns affected backing paths.
 func (s *Store) Undo() ([]string, bool) {
 	s.mu.Lock()
-	defer s.unlock()
-
 	paths, ok := s.history.undo(s)
 	if ok {
 		if len(paths) == 0 && len(s.refused) > 0 {
@@ -1848,14 +1838,15 @@ func (s *Store) Undo() ([]string, bool) {
 		}
 		s.bumpRevisionLocked()
 	}
+	syncs := s.takeRelationSyncsLocked()
+	s.unlock()
+	s.runExternalRelationSync(syncs)
 	return paths, ok
 }
 
 // Redo re-applies the most recently undone mutation and returns affected backing paths.
 func (s *Store) Redo() ([]string, bool) {
 	s.mu.Lock()
-	defer s.unlock()
-
 	paths, ok := s.history.redo(s)
 	if ok {
 		if len(paths) == 0 && len(s.refused) > 0 {
@@ -1863,6 +1854,9 @@ func (s *Store) Redo() ([]string, bool) {
 		}
 		s.bumpRevisionLocked()
 	}
+	syncs := s.takeRelationSyncsLocked()
+	s.unlock()
+	s.runExternalRelationSync(syncs)
 	return paths, ok
 }
 

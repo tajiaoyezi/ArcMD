@@ -2922,6 +2922,132 @@ func TestLinkBackTakesTurns(t *testing.T) {
 	}
 }
 
+// Columns that two devices add to one database merge, whatever the language of
+// their names is.
+func TestColumnsAddedOnTwoDevices(t *testing.T) {
+	for _, names := range [][2]string{{"Owner", "Due"}, {"负责人", "截止日期"}, {"Q4 负责人", "Q4 截止日期"}} {
+		t.Run(names[0], func(t *testing.T) {
+			base := encodedDatabase(t, "", database.NewDefault("Tasks", database.SourceConfig{Type: database.SourceFolder}))
+			var sides [2]string
+			for i, name := range names {
+				a, tt := newTestApp(t)
+				tt.Resize(1600, 900)
+				sp := a.state.ActiveSpace()
+				writeSpaceFiles(t, sp, map[string]string{"Tasks.db.md": base})
+				a.refreshTree()
+				a.open("Tasks.db.md")
+				settle(tt)
+				if err := tt.Click("新建属性"); err != nil {
+					t.Fatal(err)
+				}
+				settle(tt)
+				tt.Type(name)
+				if err := tt.Click("创建"); err != nil {
+					t.Fatal(err)
+				}
+				settle(tt)
+				if !a.flush() {
+					t.Fatalf("not saved: %v", a.notices)
+				}
+				sides[i] = spaceFiles(t, sp)["Tasks.db.md"]
+			}
+			_, local, remote, ok := database.MergeTexts(base, sides[0], sides[1])
+			if !ok {
+				t.Fatal("one side has to be taken whole")
+			}
+			for _, side := range []string{local, remote} {
+				for _, name := range names {
+					if !strings.Contains(side, `"name": "`+name+`"`) {
+						t.Errorf("%s is missing", name)
+					}
+				}
+			}
+		})
+	}
+}
+
+// Undoing and redoing a change of a two-way relation changes both databases,
+// from either of them, also when what is linked has another name by then.
+func TestUndoOfATwoWayRelation(t *testing.T) {
+	for _, linked := range []bool{false, true} {
+		for _, how := range []string{"closed", "open", "undone in the other", "renamed"} {
+			t.Run(how+map[bool]string{false: " made", true: " removed"}[linked], func(t *testing.T) {
+				a, tt := newTestApp(t)
+				tt.Resize(2400, 900)
+				sp := a.state.ActiveSpace()
+				tasks := database.NewDefault("Tasks", database.SourceConfig{Type: database.SourceFolder})
+				goals := database.NewDefault("Goals", database.SourceConfig{Type: database.SourceFolder})
+				tasks.Properties = append(tasks.Properties, database.Property{ID: "p_goals", Key: "goals", Name: "Goals", Type: database.PropRelation, Relation: &database.RelationConfig{TargetDB: "Goals.db.md", SyncedPropID: "p_tasks"}})
+				goals.Properties = append(goals.Properties, database.Property{ID: "p_tasks", Key: "tasks", Name: "Tasks", Type: database.PropRelation, Relation: &database.RelationConfig{TargetDB: "Tasks.db.md", SyncedPropID: "p_goals"}})
+				task, goal := "# Task\n", "---\ntasks:\n  - \"[[Tasks/other]]\"\n---\n\n# Goal\n"
+				if linked {
+					task, goal = "---\ngoals:\n  - \"[[Goals/g]]\"\n---\n\n# Task\n", "---\ntasks:\n  - \"[[Tasks/other]]\"\n  - \"[[Tasks/t]]\"\n---\n\n# Goal\n"
+				}
+				writeSpaceFiles(t, sp, map[string]string{
+					"Tasks.db.md":    encodedDatabase(t, "", tasks),
+					"Goals.db.md":    encodedDatabase(t, "", goals),
+					"Tasks/t.md":     task,
+					"Tasks/other.md": "---\ngoals:\n  - \"[[Goals/g]]\"\n---\n\n# Other\n",
+					"Goals/g.md":     goal,
+				})
+				a.refreshTree()
+				a.open("Tasks.db.md")
+				settle(tt)
+				db := a.doc
+				if how == "open" || how == "undone in the other" {
+					a.openSplit(sp, "Goals.db.md", false, false)
+					settle(tt)
+				}
+				name := "Goals/g"
+				check := func(when string, want bool) {
+					t.Helper()
+					settle(tt)
+					if !a.flush() {
+						t.Fatalf("not saved: %v", a.notices)
+					}
+					files := spaceFiles(t, sp)
+					if there, back := strings.Contains(files["Tasks/t.md"], "[["+name+"]]"), strings.Contains(files[name+".md"], "[[Tasks/t]]"); there != want || back != want {
+						t.Fatalf("%s: linked %v, back %v, want %v", when, there, back, want)
+					}
+					if !strings.Contains(files[name+".md"], "[[Tasks/other]]") {
+						t.Fatalf("%s: another link is gone: %q", when, files[name+".md"])
+					}
+				}
+				value := database.ListValue(name)
+				if linked {
+					value = database.EmptyValue()
+				}
+				affected, err := db.dbView.Store.SetCell("Tasks/t.md", "p_goals", value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				a.syncDatabaseEditsToDocs(sp, db, db.dbView.Store, affected)
+				check("changed", !linked)
+				if how == "renamed" {
+					renameInList(a, "Goals/g.md", "new")
+					name = "Goals/new"
+					check("renamed", !linked)
+				}
+				if how == "undone in the other" {
+					db = a.residentDocument(sp.ID, "Goals.db.md")
+				}
+				if a.split != nil {
+					a.activateDocument(db)
+				}
+				settle(tt)
+				db.dbView.Focus()
+				tt.Frame()
+				for range 2 {
+					tt.Key(ui.Cmd, ui.KeyZ)
+					check("undone", linked)
+					tt.Key(ui.Cmd|ui.Shift, ui.KeyZ)
+					check("done again", !linked)
+				}
+			})
+		}
+	}
+}
+
 // What the user has just written into the page of a record stays when they
 // change a cell of that record in the database beside it.
 func TestCellKeepsTheRestOfAnOpenPage(t *testing.T) {
@@ -2972,6 +3098,148 @@ func TestCellKeepsTheRestOfAnOpenPage(t *testing.T) {
 				t.Errorf("the table does not show the new title: %v", tt.Texts())
 			}
 		})
+	}
+}
+
+// cellIn changes a value of the record called title in the open database db, as
+// its table does.
+func cellIn(t *testing.T, a *App, tt *ui.Tester, db *document, title, prop string, v database.Value) {
+	t.Helper()
+	store := db.dbView.Store
+	i := slices.IndexFunc(store.Records(), func(r *database.Record) bool { return r.Title == title })
+	if i < 0 {
+		t.Fatalf("no record %q", title)
+	}
+	affected, err := store.SetCell(store.Records()[i].ID, prop, v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.syncDatabaseEditsToDocs(db.space, db, store, affected)
+	saveSettle(tt)
+}
+
+// The page of a record can show as Markdown source. A cell and the title of
+// that record, changed in the database beside it, reach what the page shows
+// and saves, and nothing written there is lost.
+func TestCellReachesAPageShownAsSource(t *testing.T) {
+	const rel = "Tasks/b.md"
+	for _, name := range []string{"untouched", "written and saved", "written, not saved", "written in the preview"} {
+		t.Run(name, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			tt.Resize(2400, 900)
+			sp := a.state.ActiveSpace()
+			_, dbRel := seedAppDatabase(t, a, "Tasks")
+			writeSpaceFiles(t, sp, map[string]string{rel: otherTask})
+			a.refreshTree()
+			a.open(dbRel)
+			settle(tt)
+			db := a.doc
+			a.openSplit(sp, rel, false, false)
+			settle(tt)
+			page := a.doc
+			a.toggleSource()
+			settle(tt)
+			if page.rel != rel || !page.source {
+				t.Fatalf("%s is open, source: %v", page.rel, page.source)
+			}
+			wants := []string{"score: 100", "# Gamma"}
+			switch name {
+			case "written, not saved":
+				a.prefs.NoAutosave = true
+				fallthrough
+			case "written and saved":
+				writeInSource(a, tt, page.preview+"\n*  Written  here.\n")
+				wants = append(wants, "*  Written  here.")
+			case "written in the preview":
+				a.toggleSourceSplit(page)
+				settle(tt)
+				page.sourcePreviewEd.Engine.InsertAt(1, model.NewBlock("paragraph", "Written here."))
+				page.sourcePreviewEd.OnChange()
+				saveSettle(tt)
+				wants = append(wants, "Written here.")
+			}
+
+			cellIn(t, a, tt, db, "Beta", "prop_score", database.NumberValue(100))
+			cellIn(t, a, tt, db, "Beta", "prop_title", database.TextValue("Gamma"))
+			if !a.flush() {
+				t.Fatalf("not saved: %v", a.notices)
+			}
+			check := func(when string) {
+				t.Helper()
+				text, err := vault.Read(sp.Root, rel)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, want := range wants {
+					if !strings.Contains(text, want) || !strings.Contains(page.text(), want) {
+						t.Errorf("%s: %q is missing in\n%s\nor in\n%s", when, want, text, page.text())
+					}
+				}
+			}
+			check("as source")
+			a.toggleSource()
+			saveSettle(tt)
+			check("as rich text")
+			if page.dirty() {
+				t.Error("there is still something to save")
+			}
+		})
+	}
+}
+
+// The title of a record, changed in the table, reaches its page the same way
+// whether that is open or not, and whatever it begins with.
+func TestTitleCellReachesTheOpenPage(t *testing.T) {
+	const rel = "Tasks/a.md"
+	for name, text := range map[string]string{
+		"heading first":         "---\nscore: 1\n---\n\n# Old\n\nText.\n",
+		"no heading":            "---\nscore: 1\n---\n\nText.\n",
+		"nothing":               "",
+		"heading after text":    "Text.\n\n# Old\n\nMore.\n",
+		"second level first":    "## Part\n\nText.\n\n# Old\n",
+		"no first level":        "## Part\n\nText.\n",
+		"empty heading, second": "Text.\n\n# \n\nMore.\n",
+	} {
+		for _, title := range []string{"New", "a"} {
+			t.Run(name+" "+title, func(t *testing.T) {
+				var files []string
+				for _, open := range []bool{false, true} {
+					a, tt := newTestApp(t)
+					tt.Resize(2400, 900)
+					sp := a.state.ActiveSpace()
+					_, dbRel := seedAppDatabase(t, a, "Tasks")
+					writeSpaceFiles(t, sp, map[string]string{rel: text})
+					a.refreshTree()
+					a.open(dbRel)
+					settle(tt)
+					db := a.doc
+					if open {
+						a.openSplit(sp, rel, false, false)
+						settle(tt)
+						a.doc.ed.SetSelection(a.doc.ed.Len(), a.doc.ed.Len())
+					}
+					cellIn(t, a, tt, db, db.dbView.Store.RecordByPath(rel).Title, "prop_title", database.TextValue(title))
+					if page := a.doc; open && text != "" && page.ed.Engine.Caret != page.ed.Len() {
+						t.Errorf("the caret went from the end to %d of %d", page.ed.Engine.Caret, page.ed.Len())
+					}
+					file, err := vault.Read(sp.Root, rel)
+					if err != nil {
+						t.Fatal(err)
+					}
+					read, err := database.Open(sp.Root, dbRel, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got, shown := read.Records()[0].Title, db.dbView.Store.Records()[0].Title; got != title || shown != title {
+						t.Errorf("open %v: the file is titled %q, the table shows %q: %q", open, got, shown, file)
+					}
+					files = append(files, strings.TrimSpace(file))
+				}
+				if files[0] != files[1] {
+					t.Errorf("the closed page has %q, the open one %q", files[0], files[1])
+				}
+			})
+		}
 	}
 }
 

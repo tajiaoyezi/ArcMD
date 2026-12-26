@@ -254,6 +254,54 @@ func decided(t *testing.T, base, local, remote string, pick func() bool) (text s
 func mine() bool   { return false }
 func theirs() bool { return true }
 
+// Each side gives what it adds the next number. When they are merged no two
+// records have the same one, and it does not matter which side merges.
+func TestMergeTextsOfNumbers(t *testing.T) {
+	when := time.Date(2026, 10, 12, 9, 0, 0, 0, time.UTC)
+	version := func(next int, rows ...string) string {
+		db := NewDefault("Tasks", SourceConfig{Type: SourceInline})
+		db.ID = "db"
+		db.Properties = append(db.Properties, Property{ID: "p_no", Key: "no", Name: "No", Type: PropUniqueID, UniqueID: &UniqueIDConfig{Prefix: "T", Next: next}})
+		for _, row := range rows {
+			title, no, _ := strings.Cut(row, " ")
+			// They were made in the order of their names.
+			db.InlineRows = append(db.InlineRows, &Record{ID: "r" + title, Title: title, Props: map[string]Value{"p_no": TextValue(no)}, CreatedAt: when.Add(time.Duration(title[0]) * time.Minute)})
+		}
+		return encoded(t, db)
+	}
+	for name, c := range map[string]struct {
+		base, local, remote string
+		want                string
+		next                int
+	}{
+		"each adds one":               {version(2, "a T-1"), version(3, "a T-1", "c T-2"), version(3, "a T-1", "b T-2"), "a T-1, b T-2, c T-3", 4},
+		"each adds two":               {version(1), version(3, "a T-1", "d T-2"), version(3, "b T-1", "c T-2"), "a T-1, b T-3, c T-2, d T-4", 5},
+		"one adds more":               {version(1), version(4, "b T-1", "c T-2", "d T-3"), version(2, "a T-1"), "a T-1, b T-4, c T-2, d T-3", 5},
+		"one has merged already":      {version(2, "b T-1"), version(3, "b T-1", "a T-2"), version(3, "c T-1", "b T-2"), "a T-3, b T-2, c T-1", 4},
+		"what both had keeps its own": {version(2, "z T-1"), version(3, "z T-1", "a T-2"), version(4, "z T-2", "b T-3"), "a T-4, b T-3, z T-2", 5},
+		"one side had it twice":       {version(1), version(1, "a X", "b X"), version(2, "c T-1"), "a X, b X, c T-1", 2},
+		"only one side adds":          {version(2, "a T-1"), version(3, "a T-1", "b T-2"), version(2, "a T-1"), "a T-1, b T-2", 3},
+		"one is deleted":              {version(3, "a T-1", "b T-2"), version(3, "a T-1"), version(4, "a T-1", "b T-2", "c T-3"), "a T-1, c T-3", 4},
+	} {
+		for i, sides := range [][2]string{{c.local, c.remote}, {c.remote, c.local}} {
+			_, db, asked := decided(t, c.base, sides[0], sides[1], mine)
+			var got []string
+			for _, r := range db.InlineRows {
+				got = append(got, r.Title+" "+r.Props["p_no"].Text)
+			}
+			slices.Sort(got)
+			if no, _ := db.PropertyByID("p_no"); strings.Join(got, ", ") != c.want || no.UniqueID.Next != c.next || asked > 0 {
+				t.Errorf("%s, side %d: %q, then %d, after %d questions", name, i, got, no.UniqueID.Next, asked)
+			}
+		}
+	}
+	// Without a version both began with, each side has only its own.
+	_, local, remote, ok := MergeTexts("", version(2, "a T-1"), version(2, "b T-1"))
+	if !ok || !strings.Contains(local, "T-1") || !strings.Contains(remote, "T-2") {
+		t.Fatalf("got %v\n%s\n---\n%s", ok, local, remote)
+	}
+}
+
 // What both sides made is not in the version both began with, which does not
 // say that a setting was off there.
 func TestMergeTextsOfWhatBothMade(t *testing.T) {

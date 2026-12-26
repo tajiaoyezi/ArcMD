@@ -210,6 +210,14 @@ type UniqueIDConfig struct {
 	Next   int    `json:"next,omitempty"`
 }
 
+// number is what a record shows whose number is seq.
+func (c UniqueIDConfig) number(seq int) string {
+	if c.Prefix != "" && !strings.HasSuffix(c.Prefix, "-") {
+		return fmt.Sprintf("%s-%d", c.Prefix, seq)
+	}
+	return fmt.Sprintf("%s%d", c.Prefix, seq)
+}
+
 // Property defines one column/field in a database schema.
 type Property struct {
 	ID          string          `json:"id"`
@@ -837,6 +845,24 @@ func (d *Database) PropertyByID(id string) (*Property, int) {
 	for i := range d.Properties {
 		if d.Properties[i].ID == id {
 			return &d.Properties[i], i
+		}
+	}
+	return nil, -1
+}
+
+// propertyNamed returns the property with this name, or else the one with this
+// key, and its index, or (nil, -1). A key stays when its column is renamed, so
+// another column may have that name by now.
+func (d *Database) propertyNamed(name string) (*Property, int) {
+	name = strings.TrimSpace(name)
+	for _, of := range []func(Property) string{
+		func(p Property) string { return p.Name },
+		func(p Property) string { return p.Key },
+	} {
+		for i := range d.Properties {
+			if strings.EqualFold(of(d.Properties[i]), name) {
+				return &d.Properties[i], i
+			}
 		}
 	}
 	return nil, -1

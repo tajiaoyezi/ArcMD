@@ -1361,3 +1361,82 @@ func TestNullRowsAreNoRows(t *testing.T) {
 		})
 	}
 }
+
+// The key of a new column keeps the letters of its name, whatever the
+// language, and stands in the documents of the records.
+func TestKeysOfNewColumns(t *testing.T) {
+	root := t.TempDir()
+	st := NewStore(root, "Tasks.db.md", NewDefault("Tasks", SourceConfig{Type: SourceFolder}))
+	add := func(name string, typ PropertyType) Property {
+		t.Helper()
+		p := Property{ID: "p_" + name, Key: UniquePropertyKey(st.Database(), name), Name: name, Type: typ}
+		if _, dup := st.Database().propertyNamed(p.Key); dup >= 0 {
+			t.Fatalf("the key %q of %s is taken", p.Key, name)
+		}
+		if typ == PropDate {
+			p.Date = &DateConfig{EndKey: p.Key + "_end"}
+		}
+		if err := st.AddProperty(p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	for _, c := range []struct {
+		name, key string
+		typ       PropertyType
+		value     Value
+	}{
+		{"负责人", "负责人", PropText, TextValue("张三")},
+		{"截止日期", "截止日期", PropDate, DateRangeValue("2026-12-01", "2026-12-05", false)},
+		{"Q4 预算（元）", "q4_预算元", PropNumber, NumberValue(3)},
+		{"Größe", "größe", PropMultiSelect, ListValue("a", "b")},
+		{"Due Date", "due_date", PropText, TextValue("later")},
+		{"date", "date_2", PropText, TextValue("again")},
+	} {
+		if p := add(c.name, c.typ); p.Key != c.key {
+			t.Fatalf("the key of %s is %q", c.name, p.Key)
+		}
+		rec, err := st.CreateRecord(c.name, map[string]Value{"p_" + c.name: c.value}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if text, err := vault.Read(root, rec.Path); err != nil || !strings.Contains(text, c.key+":") {
+			t.Fatalf("the record has %q, %v", text, err)
+		}
+		again := NewStore(root, "Tasks.db.md", st.Database())
+		if _, err := again.Refresh(nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := again.RecordByPath(rec.Path).Props["p_"+c.name]; !got.Equal(c.value) {
+			t.Fatalf("%s is read as %+v", c.name, got)
+		}
+	}
+	if a, b := add("🎯", PropText), add("🚀", PropText); a.Key == "" || strings.TrimSuffix(b.Key, "_2") == a.Key {
+		t.Fatalf("the keys of names without letters are %q and %q", a.Key, b.Key)
+	}
+}
+
+// A renamed column keeps its key. A new column with the name it had is the one
+// that is meant by it.
+func TestColumnWithTheOldNameOfAnother(t *testing.T) {
+	db := NewDefault("Tasks", SourceConfig{Type: SourceInline})
+	db.Properties = append(db.Properties,
+		Property{ID: "p_old", Key: "负责人", Name: "经办人", Type: PropText},
+		Property{ID: "p_new", Key: "负责人_2", Name: "负责人", Type: PropText})
+	st := NewStore(t.TempDir(), "Tasks.db.md", db)
+	rec, err := st.CreateRecord("One", map[string]Value{"p_old": TextValue("old"), "p_new": TextValue("new")}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for expr, want := range map[string]string{`prop("负责人")`: "new", `prop("经办人")`: "old", `prop("负责人_2")`: "new", `prop("p_old")`: "old"} {
+		if got := EvaluateFormula(st, rec, expr, time.Now()); got.PlainString() != want {
+			t.Errorf("%s is %q, want %q", expr, got.PlainString(), want)
+		}
+	}
+	if _, err := ImportCSVIntoStore(st, strings.NewReader("名称,负责人\nTwo,Ann\n")); err != nil {
+		t.Fatal(err)
+	}
+	if recs := st.Records(); recs[len(recs)-1].Props["p_new"].Text != "Ann" {
+		t.Errorf("the imported row has %+v", recs[len(recs)-1].Props)
+	}
+}

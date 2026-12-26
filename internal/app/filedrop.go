@@ -202,7 +202,13 @@ func (a *App) importDroppedPaths(sp *space.Space, dir string, paths []string) (s
 	var created, skipped []string
 	rels := make([]string, len(paths))
 	dirs := map[string]bool{}
-	for i, src := range paths {
+	order := make([]int, len(paths))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return databaseFirst(paths[a], paths[b]) })
+	for _, i := range order {
+		src := paths[i]
 		if src == "" {
 			continue
 		}
