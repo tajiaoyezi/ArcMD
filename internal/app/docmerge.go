@@ -594,9 +594,13 @@ func (m *docMerge) show() {
 // texts are the three versions as Markdown: what both sides started from, this
 // one's and the other's. Without ok they cannot be put together.
 func (m *docMerge) texts() (_ [3]string, ok bool) {
+	texts, open := m.versions()
+	return mergeTexts(m.rel, texts, open...)
+}
+
+// versions are the three texts as they are, and which of them an editor has.
+func (m *docMerge) versions() (out [3]string, open []int) {
 	a := m.a
-	var out [3]string
-	var open []int // which of them an editor has
 	now := func(i int, rel string) {
 		if text, typed, ok := a.currentDocumentText(m.space, rel); ok {
 			out[i] = text
@@ -628,7 +632,7 @@ func (m *docMerge) texts() (_ [3]string, ok bool) {
 			out[0], out[2] = d.diskText, d.diskNow
 		}
 	}
-	return mergeTexts(m.rel, out, open...)
+	return out, open
 }
 
 // mergeTexts are three versions of the file rel as they are merged. Those at
@@ -735,6 +739,10 @@ func (m *docMerge) read() bool {
 		next = m.again(texts)
 	} else {
 		next.mergeText = newMergeText(texts[0], texts[1], texts[2], fileName(m.rel))
+	}
+	if vault.IsDatabase(m.rel) {
+		was, _ := m.versions()
+		next.tellColumns(database.DeletedColumns(was[0], was[1], was[2]))
 	}
 	m.reads++
 	if len(next.lost)+next.redone > 0 {

@@ -2194,6 +2194,8 @@ var en = map[string]string{
 	"调整开始日期":            "Adjust start date",
 	"调整结束日期":            "Adjust end date",
 	"还有 %d 项":           "%d more",
+	"还有 %d 条":           "%d more",
+	"%s：%s":             "%s: %s",
 	"X 轴":               "X-axis",
 	"X 轴属性":             "X-axis property",
 	"X 轴排序":             "X-axis sort",
