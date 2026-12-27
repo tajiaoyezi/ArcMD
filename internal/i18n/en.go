@@ -742,7 +742,7 @@ var en = map[string]string{
 	"撤销 / 重做":     "Undo / Redo",
 	"支持中文符号、包裹选区和成对删除。": "Works with Chinese punctuation, wraps the selection, and deletes in pairs.",
 	"收藏": "Favorites",
-	"收藏常用的文档，在每个空间都能一键打开": "Keep documents you use here, one click away in every space",
+	"收藏常用的文档，在每个空间都能一键打开": "Your documents, one click away in every space",
 	"收藏，在每个空间都看得到":        "Favorites show in every space",
 	"收起/展开侧边栏":            "Hide/Show Sidebar",
 	"收起侧边栏":               "Hide Sidebar",

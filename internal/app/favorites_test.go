@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/uitest"
 	"github.com/egoist/mygo/ui"
 )
@@ -128,6 +129,28 @@ func TestPinFromTree(t *testing.T) {
 	}
 	if a.state.IsFavorite(sp.ID, "Journal/Ideas.md") {
 		t.Fatal("still pinned")
+	}
+}
+
+// What the empty card says fits in it in every language.
+func TestFavoritesCardHoldsItsText(t *testing.T) {
+	t.Cleanup(func() { i18n.SetLanguage("zh-Hans") })
+	for _, language := range i18n.Languages {
+		a, tt := newTestApp(t)
+		a.prefs.Language = language
+		a.applyLanguage()
+		a.state.Favorites = nil
+		a.sidebarChanged()
+		tt.Frame()
+		line, ok := tt.Find(i18n.T("收藏常用的文档，在每个空间都能一键打开"))
+		if !ok {
+			t.Fatalf("%s: no empty card: %q", language, tt.Texts())
+		}
+		title, _ := tt.Find(i18n.T("拖动以添加收藏"))
+		// The title starts below the badge.
+		if top := title.Y - 11.75 - 16 - 5.75; line.Y+line.H > top+favoriteCardH-4 {
+			t.Errorf("%s: the text ends %g below the top of the card, which is %g high", language, line.Y+line.H-top, favoriteCardH)
+		}
 	}
 }
 
