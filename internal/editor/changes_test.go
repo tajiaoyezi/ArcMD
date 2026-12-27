@@ -918,12 +918,20 @@ func TestLongCodeTakesWhatShows(t *testing.T) {
 		}
 		c := CompareLines(old.String(), now.String(), "txt", CompareOptions{})
 		e, tt, _, _ := newChangesTester(c.Doc, false, 900, 600, func(o *Options) { o.Changes = c.Changes })
-		y := float32(22 * lines / 2)
-		return testing.AllocsPerRun(5, func() {
+		var y float32
+		down := func() {
 			y += 22
 			e.Scroll.SetY(y)
 			tt.Frame()
-		})
+		}
+		// Text that was drawn before, perhaps by another test, takes less. So
+		// both see their lines once before they count.
+		y = float32(22 * lines / 2)
+		for range 6 {
+			down()
+		}
+		y = float32(22 * lines / 2)
+		return testing.AllocsPerRun(5, down)
 	}
 	if short, long := work(200), work(1200); long > 1.5*short {
 		t.Errorf("a frame takes %.0f allocations with 1200 lines, %.0f with 200", long, short)
