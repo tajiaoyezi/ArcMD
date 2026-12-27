@@ -36,7 +36,7 @@ func (m *mergeText) tellColumns(columns []database.DeletedColumn) {
 		if len(found) == 0 || !p.sides[1-k].gone() {
 			continue
 		}
-		p.columns = true
+		p.inWords = true
 		kept := &p.sides[k]
 		kept.blocks, kept.starts, kept.source = nil, nil, false
 		p.old.blocks, p.old.starts, p.old.source = nil, nil, false
@@ -56,6 +56,78 @@ func (m *mergeText) tellColumns(columns []database.DeletedColumn) {
 		}
 		kept.marks = editor.AddedTo(p.old.blocks, kept.blocks)
 	}
+}
+
+// nameKinds are what in a schema has a name of its own, by the list it is in.
+var nameKinds = map[string]string{"views": "视图名称", "properties": "属性名称", "options": "选项名称"}
+
+// tellNames has the places where both sides gave something in a database
+// another name say in words what it is called.
+func (m *mergeText) tellNames() {
+	var whole *mergeParse
+	for _, p := range m.places {
+		versions := [...]*mergeVersion{&p.old, &p.sides[0], &p.sides[1]}
+		var names [len(versions)]string
+		ok := true
+		for i, v := range versions {
+			names[i] = nameIn(v.lines)
+			ok = ok && (names[i] != "" || i == 0 && v.gone())
+		}
+		if !ok {
+			continue
+		}
+		if whole == nil {
+			parsed := m.parse(func(p *mergePlace) []string { return p.sides[0].lines }, nothingUndone)
+			whole = &parsed
+		}
+		kind := nameKinds[listAround(whole.lines, whole.at[p.part][0])]
+		if kind == "" {
+			continue
+		}
+		p.inWords = true
+		for i, v := range versions {
+			v.blocks, v.starts, v.source = nil, nil, false
+			if names[i] != "" {
+				v.add(model.NewBlock("paragraph", fmt.Sprintf(i18n.T("%s：%s"), i18n.T(kind), names[i])), [...]string{"o", "a", "b"}[i]+"0")
+			}
+		}
+		before := p.old.blocks
+		if len(before) > 0 {
+			p.before = p.old
+		}
+		for k := range p.sides {
+			if len(p.old.blocks) == 0 {
+				before = p.sides[1-k].blocks
+			}
+			p.sides[k].marks = editor.AddedTo(before, p.sides[k].blocks)
+		}
+	}
+}
+
+// nameIn is the name that lines of a schema give, "" when they are anything
+// else as well.
+func nameIn(lines []string) (name string) {
+	if len(lines) == 1 {
+		if value, ok := strings.CutPrefix(strings.TrimSpace(lines[0]), `"name": `); ok {
+			_ = json.Unmarshal([]byte(strings.TrimSuffix(value, ",")), &name)
+		}
+	}
+	return name
+}
+
+// listAround is the name of the list with the item that line at of a schema is
+// a field of.
+func listAround(lines []string, at int) string {
+	in := len(lineIndent(lines[at]))
+	for i := at - 1; i >= 0 && in > 0; i-- {
+		if n := len(lineIndent(lines[i])); n < in {
+			in = n
+			if name, ok := strings.CutSuffix(strings.TrimSpace(lines[i]), ": ["); ok {
+				return strings.Trim(name, `"`)
+			}
+		}
+	}
+	return ""
 }
 
 // askForColumns makes a place of each column where a side deleted one and the

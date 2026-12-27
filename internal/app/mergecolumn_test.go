@@ -228,6 +228,82 @@ func TestMergeOfAColumnDeletedOnEachSide(t *testing.T) {
 	}
 }
 
+// A view, a column and an option that both sides gave another name are asked
+// about by these names, and not by the lines of the file they stand in.
+func TestMergeOfANameInADatabase(t *testing.T) {
+	t.Cleanup(func() { i18n.SetLanguage("zh-Hans") })
+	view := func(name string) func(*database.Store) error {
+		return func(store *database.Store) error {
+			v := store.Database().Views[0].Clone()
+			v.Name = name
+			return store.UpdateView(v)
+		}
+	}
+	column := func(change func(*database.Property)) func(*database.Store) error {
+		return func(store *database.Store) error {
+			p, _ := store.Database().PropertyByID("prop_status")
+			q := p.Clone()
+			change(&q)
+			_, err := store.UpdateProperty(q)
+			return err
+		}
+	}
+	named := func(name string) func(*database.Store) error {
+		return column(func(p *database.Property) { p.Name = name })
+	}
+	option := func(name string) func(*database.Store) error {
+		return column(func(p *database.Property) { p.Options[0].Name = name })
+	}
+	for _, c := range []struct {
+		name, was, here, there string
+		mine, theirs           func(*database.Store) error
+		is                     func(*database.Database) string
+	}{
+		{"view", "视图名称：表格视图", "视图名称：冲刺 \"看板\"", "视图名称：迭代表", view("冲刺 \"看板\""), view("迭代表"),
+			func(db *database.Database) string { return "视图名称：" + db.Views[0].Name }},
+		{"column", "属性名称：状态", "属性名称：进度", "属性名称：阶段", named("进度"), named("阶段"),
+			func(db *database.Database) string {
+				p, _ := db.PropertyByID("prop_status")
+				return "属性名称：" + p.Name
+			}},
+		{"option", "选项名称：未开始", "选项名称：待办", "选项名称：排队中", option("待办"), option("排队中"),
+			func(db *database.Database) string {
+				p, _ := db.PropertyByID("prop_status")
+				return "选项名称：" + p.Options[0].Name
+			}},
+	} {
+		for k, press := range []string{"采用本机", "采用远端"} {
+			t.Run(c.name+" "+press, func(t *testing.T) {
+				d := columnDemo(t, database.SourceFolder, c.mine, c.theirs)
+				d.a.gitResolve(docDemoTasks)
+				settleMerge(d.tt)
+				want := [2]string{c.here, c.there}
+				d.has("还有 1 处需要你决定", "改动之前"+c.was, press)
+				d.lacks("自己改", "两段都保留", `"name"`)
+				if got := [2]string{d.saysOf(0), d.saysOf(1)}; got != want {
+					t.Fatalf("the sides say %q", got)
+				}
+				d.tap(press)
+				d.tap("完成合并")
+				settleGit(d.tt)
+				db, err := database.DecodeDatabaseMarkdown(d.read(docDemoTasks))
+				d.must(err)
+				if got := c.is(db); got != want[k] {
+					t.Fatalf("the file has %q, want %q", got, want[k])
+				}
+			})
+		}
+	}
+
+	d := columnDemo(t, database.SourceFolder, view("Sprint"), view("Board"))
+	i18n.SetLanguage("en")
+	d.a.gitResolve(docDemoTasks)
+	settleMerge(d.tt)
+	if got := d.saysOf(0); got != "View name: Sprint" {
+		t.Fatalf("in English it says %q", got)
+	}
+}
+
 // What else changed about the column, a neighbor of it that went as well, and a
 // text nothing is known of from before are told of alike.
 func TestMergeTextOfDeletedColumns(t *testing.T) {
@@ -301,7 +377,7 @@ func TestMergeTextOfDeletedColumns(t *testing.T) {
 			m.tellColumns(database.DeletedColumns(c.texts[0], c.texts[1], c.texts[2]))
 			var got []string
 			for i, p := range m.places {
-				if !p.columns {
+				if !p.inWords {
 					continue
 				}
 				got = append(got, strings.Join([]string{strings.Join(plainLines(p.old.blocks), "\n"), strings.Join(plainLines(p.sides[0].blocks), "\n"), strings.Join(plainLines(p.sides[1].blocks), "\n")}, "|"))
