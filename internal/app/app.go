@@ -454,6 +454,7 @@ type App struct {
 	dbPeek             dbPeekState
 	pageDBCache        map[string]*pageDBEntry
 	embedDBs           map[string]*embedDBEntry
+	recordNames        map[place]string          // the titles that files of records get as names, see nameRecords
 	restored           map[*space.Space][]string // the paths that linkRestored gets at the end of restoreTogether
 	dbViewListCache    map[string]*sidebarDBMeta
 	webClipModal       webClipModalState
@@ -1950,25 +1951,7 @@ const untitled = "未命名"
 
 // isUntitled reports whether a document's name is one newDoc gives:
 // 未命名, or 未命名 numbered when that was taken.
-func isUntitled(name string) bool {
-	rest, ok := strings.CutPrefix(name, untitled)
-	if !ok {
-		return false
-	}
-	if rest == "" {
-		return true
-	}
-	n, ok := strings.CutPrefix(rest, " ")
-	if !ok || n == "" {
-		return false
-	}
-	for _, r := range n {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
-}
+func isUntitled(name string) bool { return isNumbered(name, untitled) }
 
 // followTitle names the open document's file for its title once it is
 // saved, while the file is still untitled or has the name this did give
@@ -1989,10 +1972,14 @@ func (a *App) followTitle() {
 		return // a name is being typed for it
 	}
 	name := vault.Title(d.rel)
-	if !isUntitled(name) && name != d.named {
+	record := !isUntitled(name) && name != d.named
+	if record && !a.isNewRecord(d) {
 		return
 	}
 	title := docTitle(d.committedForRead())
+	if record && isUntitledRecord(title) {
+		return
+	}
 	if title == "" || title == name || title == d.namedFor && name == d.named {
 		return // nothing to do, or done for this title already
 	}
@@ -2005,40 +1992,30 @@ func (a *App) followTitle() {
 	if !untitled {
 		sources = a.renameSources(sp, d.rel)
 	}
-	for i := 1; i < 100; i++ {
-		want := title
-		if i > 1 {
-			want = fmt.Sprintf("%s %d", title, i)
-		}
-		to, err := a.renameWithResources(sp, d.rel, want)
-		if errors.Is(err, vault.ErrExists) {
-			continue
-		}
-		if err != nil {
-			// A name the file system refuses: keep the file's, and do not
-			// try this title again.
-			d.named, d.namedFor = name, title
-			return
-		}
-		focus := d.ed.Focused()
-		from := d.rel
-		d.named, d.namedFor = vault.Title(to), title
-		if to != from {
-			a.movedKeepingTree(sp, from, to, !untitled)
-			if !untitled {
-				a.relinkDoc(sp, from, to, sources, false)
-			}
-		}
-		if d.source {
-			if d.sourceSplit && d.sourcePreviewEd != nil && d.sourceActiveSide == sourceSidePreview {
-				d.sourcePreviewEd.Focus()
-			} else {
-				d.sourceFocusPending = true
-			}
-		} else {
-			d.ed.RequestFocus = focus
-		}
+	to, err := a.renameToTitle(sp, d.rel, title)
+	if err != nil {
+		// A name the file system refuses: keep the file's, and do not
+		// try this title again.
+		d.named, d.namedFor = name, title
 		return
+	}
+	focus := d.ed.Focused()
+	from := d.rel
+	d.named, d.namedFor = vault.Title(to), title
+	if to != from {
+		a.movedKeepingTree(sp, from, to, !untitled)
+		if !untitled {
+			a.relinkDoc(sp, from, to, sources, false)
+		}
+	}
+	if d.source {
+		if d.sourceSplit && d.sourcePreviewEd != nil && d.sourceActiveSide == sourceSidePreview {
+			d.sourcePreviewEd.Focus()
+		} else {
+			d.sourceFocusPending = true
+		}
+	} else {
+		d.ed.RequestFocus = focus
 	}
 }
 

@@ -1016,6 +1016,7 @@ func (a *App) databaseOptionsForStore(sp *space.Space, store *database.Store, db
 			return a.loadDatabaseRecordImage(sp, dbDoc, hostDoc, recPath, imgURL)
 		},
 		OnChanged: func(affected []string) {
+			a.nameRecords(sp, store, affected)
 			a.syncDatabaseEditsToDocs(sp, dbDoc, store, affected)
 		},
 		OnRenameTitle: func() func(string) error {

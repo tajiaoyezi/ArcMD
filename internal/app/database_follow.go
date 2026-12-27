@@ -53,7 +53,8 @@ type databaseInMove struct {
 	title    string // before
 	db       *database.Database
 	live     *document
-	locked   bool // nothing is written to it
+	page     *embedDBEntry // when only pages show it
+	locked   bool          // nothing is written to it
 	changed  bool
 	dir      string                       // of its records
 	titles   map[string]map[string]string // its RelatedTitles
@@ -121,6 +122,19 @@ func (a *App) followDatabases(src, dst *space.Space, root string, moves vault.Mo
 		a.dbPeek.recordID, _ = moves.Path(a.dbPeek.recordID)
 	}
 	m.followSchemas()
+	if !dst.IsExternal() {
+		for _, d := range a.residentDocuments() {
+			if d.space != dst {
+				continue
+			}
+			for _, view := range d.databaseViews() {
+				view.FollowRecords(func(id string) string {
+					id, _ = moves.Path(id)
+					return id
+				})
+			}
+		}
+	}
 	wrote := a.followRecordLinks(m)
 	wrote = a.writeDatabasesInMove(m) || wrote
 	a.invalidatePageDBCache(dst.ID)
@@ -256,7 +270,11 @@ func (a *App) listForMove(m *databaseMove) {
 			f.db = f.live.dbView.Store.Database()
 		} else if text, err := vault.Read(m.root, rel); err == nil {
 			f.live = nil
-			f.db, _ = database.DecodeDatabaseMarkdown(text)
+			if page := a.embedDBs[m.dst.ID+"\x00"+rel]; page != nil && !moved && m.rowsOf == "" && page.text == text {
+				f.page, f.db = page, page.store.Database()
+			} else {
+				f.db, _ = database.DecodeDatabaseMarkdown(text)
+			}
 		}
 		if f.db != nil {
 			f.title = f.db.Title
@@ -308,6 +326,9 @@ func (m *databaseMove) followSchemas() {
 				f.live.dbDirtySnapshot = true
 			}
 			f.db = store.Database()
+		case f.page != nil:
+			f.changed = f.page.store.Follow(m.root, m.names)
+			f.db = f.page.store.Database()
 		default:
 			f.changed = f.db.Follow(f.was, m.names)
 		}
@@ -478,6 +499,14 @@ func (a *App) writeDatabasesInMove(m *databaseMove) (wrote bool) {
 	for _, f := range m.databases {
 		if f.live != nil {
 			_, _ = f.live.dbView.Store.Refresh(records)
+			continue
+		}
+		if f.page != nil {
+			_, _ = f.page.store.Refresh(records)
+			if f.changed {
+				a.flushCachedDatabaseMarkdown(m.dst, f.page.store)
+				wrote = true
+			}
 			continue
 		}
 		if f.locked || !f.changed && !f.moved {

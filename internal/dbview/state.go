@@ -643,6 +643,38 @@ func (s *State) OpenPropertyConfig(prop database.Property) {
 	s.EditRelationBackName = ""
 }
 
+// Busy reports whether the user is writing in the view, has a panel or menu of a
+// record open, or is dragging something.
+func (s *State) Busy() bool {
+	return s.Editing.Peek() || s.EditPopoverOpen.Peek() || s.CalendarDetailOpen.Peek() || s.TableRowMenuOpen || s.tableIME.hasSession() ||
+		s.CalendarDragActive || s.TimelineDragActive || s.Motion.drag.active || s.BoardDrag.grab.active
+}
+
+// FollowRecords has what the view keeps by the ID of a record go on with that
+// record when it gets the ID that now returns.
+func (s *State) FollowRecords(now func(id string) string) {
+	for _, id := range []*string{
+		&s.FocusRecordID, &s.PendingFocusRecordID, &s.TableRowMenuRecordID, &s.BoardFocusedCardID,
+		&s.CalendarDetailRecordID, &s.CalendarDragRecordID, &s.TimelineDragRecordID, &s.FormLastRecordID, &s.tableIME.recordID,
+	} {
+		*id = now(*id)
+	}
+	for _, id := range []*ui.Signal[string]{s.EditRecordID, s.ActivePopoverRecordID, s.boardFocusSig} {
+		id.Set(now(id.Peek()))
+	}
+	selected := map[string]bool{}
+	for id := range s.SelectedIDs {
+		selected[now(id)] = true
+	}
+	s.SelectedIDs = selected
+	for id, at := range s.Motion.created {
+		if to := now(id); to != id {
+			delete(s.Motion.created, id)
+			s.Motion.created[to] = at
+		}
+	}
+}
+
 // refuseEdit reports whether the document of recordID is read-only, after
 // telling the user: no field opens whose text could not be saved.
 func (s *State) refuseEdit(recordID string) bool {

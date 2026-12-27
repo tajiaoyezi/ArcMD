@@ -3,6 +3,7 @@ package editor
 import (
 	"encoding/json"
 	"html"
+	"maps"
 	"math"
 	"path"
 	"slices"
@@ -308,6 +309,11 @@ func (e *Editor) paintDatabaseRow(p *ui.Painter, bounds ui.Rect, r row, t *ui.Th
 		}
 	})
 	return true
+}
+
+// DatabaseViews are the views of the databases that the page shows.
+func (e *Editor) DatabaseViews() []*dbview.State {
+	return slices.Collect(maps.Values(e.dbStates))
 }
 
 // Keep the embedded list and its popup menus mounted while the editor receives pointer input.
