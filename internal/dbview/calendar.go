@@ -1285,6 +1285,7 @@ func renderCalendarEventTitleInput(
 
 	in := uimenu.InlineInput(&st.EditText, func() { st.CommitTextEdit(opts) }, st.CancelEdit, nil)
 	in.Key(key).Style(style.Grow(1), style.MinWidth(0), style.Height(height), style.Padding(0, 4), style.Radius(3), style.Background(pal.Paper), style.BorderWidth(1), style.BorderColor(pal.Accent), style.TextColor(pal.Text)).AutoFocus().Label(tp.Name)
+	st.selectEditText(in)
 	st.EditFocusPending = false
 }
 

@@ -224,12 +224,7 @@ func cellViewStyled(
 				in.Style(s.Grow(1)).Style(s.MinWidth(0)).Style(s.Height(inH)).Style(s.Padding(2, inPadX)).
 					Style(s.TextColor(pal.Text)).Style(s.Background(inBg)).Style(s.Radius(inRad)).Style(s.BorderWidth(1), s.BorderColor(inBorder)).
 					AutoFocus().Label(prop.Name)
-				if st.EditSelectAll {
-					if st.Store == nil || st.Store.Revision() == st.renderedRevision {
-						st.EditSelectAll = false
-					}
-					in.SetTextSelection(0, len([]rune(st.EditText)))
-				} else if st.EditCaretEnd {
+				if !st.selectEditText(in) && st.EditCaretEnd {
 					if st.Store == nil || st.Store.Revision() == st.renderedRevision {
 						st.EditCaretEnd = false
 					}

@@ -672,6 +672,21 @@ func (s *State) StartEditCell(recordID, propID, initial string) bool {
 	return true
 }
 
+// selectEditText selects the whole text of in, the input of the inline edit, when
+// the edit names a new record: what is typed then takes the place of the name it
+// was given. It reports whether it did. The view may be built again before the
+// input shows, so the selection holds until the revision shown is the latest.
+func (s *State) selectEditText(in *ui.TextInputElement) bool {
+	if !s.EditSelectAll {
+		return false
+	}
+	if s.Store == nil || s.Store.Revision() == s.renderedRevision {
+		s.EditSelectAll = false
+	}
+	in.SetTextSelection(0, len([]rune(s.EditText)))
+	return true
+}
+
 // OpenCellPopover opens the anchored property popover for (recordID, propID).
 // It reports whether that record can be edited.
 func (s *State) OpenCellPopover(rec *database.Record, prop database.Property, now time.Time) bool {

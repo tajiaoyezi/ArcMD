@@ -242,6 +242,7 @@ func renderCardTitleRow(
 					*consumed[0] = true
 				}
 			})
+			st.selectEditText(in)
 			st.EditFocusPending = false
 			return
 		}

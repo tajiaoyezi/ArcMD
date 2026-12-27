@@ -613,3 +613,43 @@ func TestTableNewRecordScrollsIntoView(t *testing.T) {
 		}
 	}
 }
+
+// TestNewRecordNameIsTypedOver checks in each view that what is typed right after
+// making a record is its name, not an addition to the name it was given.
+func TestNewRecordNameIsTypedOver(t *testing.T) {
+	for _, kind := range []database.ViewType{
+		database.ViewTable, database.ViewBoard, database.ViewCalendar, database.ViewList, database.ViewGallery, database.ViewTimeline,
+	} {
+		t.Run(string(kind), func(t *testing.T) {
+			st := buildTestStore(t)
+			view := database.ViewConfig{ID: "view_new", Name: "新视图", Type: kind}
+			if err := st.AddView(view, true); err != nil {
+				t.Fatal(err)
+			}
+			state, tt, _, created, _ := makeTester(t, st)
+			state.SetActiveView("view_new")
+			tt.Frame()
+			tt.Advance(400 * time.Millisecond)
+			tt.Frame()
+			button := "+ 新建"
+			if kind == database.ViewCalendar {
+				button = "快速新建日程" // the other one gives it no day to show it on
+			}
+			if err := tt.Click(button); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			tt.Advance(400 * time.Millisecond)
+			tt.Frame()
+			if len(*created) != 1 {
+				t.Fatalf("%d records were made", len(*created))
+			}
+			tt.Type("新名字")
+			tt.Key(0, ui.KeyEnter)
+			tt.Frame()
+			if got := st.Record((*created)[0].ID); got == nil || got.Title != "新名字" {
+				t.Fatalf("the record is called %q", got.Title)
+			}
+		})
+	}
+}
