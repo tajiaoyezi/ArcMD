@@ -672,6 +672,37 @@ func TestCodeCopyAndTableBars(t *testing.T) {
 	}
 }
 
+// A page that cannot be written in, such as the one that shows changes,
+// offers no bars and pins of a table: they would do nothing.
+func TestReadOnlyTableHasNoBars(t *testing.T) {
+	e, tt := newTester("| A | B |\n|---|---|\n| 1 | 2 |")
+	bounds, _ := tt.Find("文档")
+	var table decoration
+	for _, d := range e.decorations {
+		if d.kind == "table" {
+			table = d
+		}
+	}
+	for name, r := range map[string]ui.Rect{"column bar": columnBar(table, 0), "row bar": rowBar(table, 1), "pin": pin(table, true, 1)} {
+		at := ui.Point{X: bounds.X + r.X + r.W/2, Y: bounds.Y + r.Y + r.H/2}
+		shown := func(readOnly bool) bool {
+			e.SetReadOnly(readOnly)
+			tt.MoveTo(ui.Point{X: 1, Y: 1})
+			tt.Frame()
+			before := tt.Image().At(int(at.X), int(at.Y))
+			tt.MoveTo(at)
+			tt.Frame()
+			return tt.Image().At(int(at.X), int(at.Y)) != before
+		}
+		if !shown(false) {
+			t.Errorf("the %s does not show where the table can be changed", name)
+		}
+		if shown(true) {
+			t.Errorf("the %s shows where the table cannot be changed", name)
+		}
+	}
+}
+
 func TestCalloutAlertsRoundTrip(t *testing.T) {
 	for md, color := range map[string]string{"> [!NOTE]\n> a": "", "> [!TIP]\n> a": "green", "> [!IMPORTANT]\n> a": "purple", "> [!WARNING]\n> a": "yellow", "> [!CAUTION]\n> a": "red"} {
 		d := ImportMarkdown(md)

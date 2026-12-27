@@ -688,6 +688,8 @@ func (a *App) keyField(pal settingsLook, b binding) {
 				if a.rebind(b.id, nil) {
 					a.recording = ""
 				}
+			case ev.Key == ui.KeyUnknown:
+				// A modifier held on its own, before the key that goes with it.
 			default:
 				k := editor.Combo{Mods: ev.Mods, Key: ev.Key}
 				if k.Valid() || ev.Mods != 0 {

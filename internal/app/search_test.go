@@ -220,6 +220,28 @@ func TestAllCommandsShortcut(t *testing.T) {
 	}
 }
 
+// A modifier on its own is the start of a shortcut and not one to refuse.
+func TestRecordingWaitsWhileOnlyModifiersAreHeld(t *testing.T) {
+	a, tt := newTestApp(t)
+	a.openSettings(tabShortcuts)
+	tt.Advance(300 * time.Millisecond)
+	if err := tt.Click("更改快捷键：显示所有命令"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.CodeDown(ui.Cmd, ui.CodeSuperLeft)
+	tt.CodeDown(ui.Cmd|ui.Shift, ui.CodeShiftLeft)
+	if tt.HasText("快捷键需要包含") {
+		t.Error("holding the modifiers of a shortcut already refuses it")
+	}
+	key := combo(ui.Cmd|ui.Shift, ui.KeyJ)
+	tt.Key(key.Mods, key.Key)
+	tt.Frame()
+	if got := a.keyLabel("all-commands"); got != key.Label() {
+		t.Errorf("the recorded shortcut is %q, want %q", got, key.Label())
+	}
+}
+
 func TestAllCommandsShortcutSettings(t *testing.T) {
 	a, tt := newTestApp(t)
 	a.openSettings(tabShortcuts)
