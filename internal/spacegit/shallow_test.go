@@ -39,6 +39,8 @@ func shallowPair(t *testing.T, versions ...string) (bare, a, b string) {
 	dir := t.TempDir()
 	bare, a, b = filepath.Join(dir, "bare"), filepath.Join(dir, "a"), filepath.Join(dir, "b")
 	realGit(t, dir, "init", "-q", "--bare", "-b", "main", bare)
+	// A push to a folder does not hand on the settings of TestMain.
+	realGit(t, bare, "config", "maintenance.autoDetach", "false")
 	realGit(t, dir, "clone", "-q", bare, a)
 	for _, text := range versions {
 		writeTestFile(t, a, "note.md", text)

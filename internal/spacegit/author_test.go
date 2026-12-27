@@ -18,6 +18,12 @@ func TestMain(m *testing.M) {
 	os.Setenv("HOME", home)
 	os.Setenv("USERPROFILE", home)
 	os.Unsetenv("XDG_CONFIG_HOME")
+	// Git packs a repository in the background after it fetched or was pushed
+	// to. That takes away objects a test reads, and adds some to a folder the
+	// test removes, so git is to end only when it is done with that.
+	os.Setenv("GIT_CONFIG_COUNT", "1")
+	os.Setenv("GIT_CONFIG_KEY_0", "maintenance.autoDetach")
+	os.Setenv("GIT_CONFIG_VALUE_0", "false")
 	code := m.Run()
 	os.RemoveAll(home)
 	os.Exit(code)
