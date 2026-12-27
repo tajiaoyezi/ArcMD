@@ -1991,6 +1991,94 @@ func TestGitRemoteSettingsSavedTwice(t *testing.T) {
 	}
 }
 
+// gitSignIn lists what is kept to sign in with for a space.
+func (d *gitDemo) gitSignIn(id string) (kinds []string) {
+	d.t.Helper()
+	files, err := filepath.Glob(filepath.Join(d.a.gitSecrets().Dir, gitSecretKey(id, "*")))
+	d.must(err)
+	for _, f := range files {
+		kinds = append(kinds, strings.TrimPrefix(filepath.Base(f), gitSecretKey(id, "")))
+	}
+	return kinds
+}
+
+// A token or a passphrase that is no longer used does not stay on the disk.
+func TestGitRemoteKeepsOnlyTheSignInInUse(t *testing.T) {
+	d := newGitDemo(t)
+	d.show()
+	id := d.a.state.ActiveSpace().ID
+	d.a.openGitRemoteModal()
+	d.settle()
+	d.press("访问令牌")
+	d.a.gitPanel.remote.url = d.bare
+	d.a.gitPanel.remote.username, d.a.gitPanel.remote.token = "linxia", "secret-token"
+	d.press("保存")
+	if got := d.gitSignIn(id); !slices.Equal(got, []string{"auth", "remote-url", "token", "user"}) {
+		t.Fatalf("with a token it keeps %q", got)
+	}
+	d.a.openGitRemoteModal()
+	d.settle()
+	d.press("SSH 密钥")
+	d.a.gitPanel.remote.sshKeyPath, d.a.gitPanel.remote.sshPass = "id_test", "secret-pass"
+	d.press("保存")
+	if got := d.gitSignIn(id); !slices.Equal(got, []string{"auth", "remote-url", "ssh-pass", "ssh-path"}) {
+		t.Fatalf("with a key it keeps %q", got)
+	}
+	d.a.openGitRemoteModal()
+	d.settle()
+	d.press("不用登录")
+	d.press("保存")
+	if got := d.gitSignIn(id); !slices.Equal(got, []string{"auth", "remote-url"}) {
+		t.Fatalf("without signing in it keeps %q", got)
+	}
+}
+
+// What a space signed in with goes with it, also when its settings are still
+// being saved.
+func TestGitRemovedSpaceForgetsTheSignIn(t *testing.T) {
+	d := newGitDemo(t)
+	d.show()
+	first := d.a.state.ActiveSpace().ID
+	save := func(id string) {
+		d.a.gitPanel.remote = gitRemoteModalState{
+			open: true, spaceID: id, url: d.bare, authType: spacegit.AuthHTTPSToken, username: "linxia", token: "secret-token",
+			tests: d.a.gitPanel.remote.tests,
+		}
+		d.a.submitGitRemote()
+	}
+	save(first)
+	ctl, menu, late := d.another("一"), d.another("二"), d.another("三")
+	for _, sp := range []*space.Space{ctl, menu} {
+		save(sp.ID)
+		if len(d.gitSignIn(sp.ID)) == 0 {
+			t.Fatal("nothing was saved")
+		}
+	}
+	_, err := d.a.ctlSpaceRemove([]byte(`{"space":"` + ctl.ID + `"}`))
+	d.must(err)
+	d.a.removeSpace(menu.ID)
+
+	background := d.a.gitPanel.background
+	var waits []func() func()
+	d.a.gitPanel.background = func(work func() func()) { waits = append(waits, work) }
+	save(late.ID)
+	d.a.removeSpace(late.ID)
+	d.a.gitPanel.background = background
+	for _, work := range slices.Backward(waits) {
+		work()()
+	}
+	d.settle()
+
+	for _, sp := range []*space.Space{ctl, menu, late} {
+		if got := d.gitSignIn(sp.ID); d.a.state.Get(sp.ID) != nil || len(got) != 0 {
+			t.Errorf("%s is gone, %q are not", sp.Name, got)
+		}
+	}
+	if got := d.gitSignIn(first); !slices.Contains(got, "token") {
+		t.Errorf("the other space has only %q", got)
+	}
+}
+
 func TestGitRemoteTestEndsInAnotherSpace(t *testing.T) {
 	d := newGitDemo(t)
 	d.show()
