@@ -243,6 +243,7 @@ func forgetLastSync(stateDir, spaceID string) {
 	last, _ := readCloudBaseline(stateDir, spaceID)
 	for rel := range last.Files {
 		_ = os.Remove(cloudBaseTextFile(stateDir, spaceID, rel))
+		_ = os.Remove(cloudBaseTextFile(stateDir, spaceID, beforeCopy(rel)))
 	}
 	_ = os.Remove(cloudBaselineFile(stateDir, spaceID))
 }

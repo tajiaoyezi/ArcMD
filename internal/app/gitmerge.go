@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/dbview"
@@ -229,6 +230,49 @@ func lastSynced(stateDir, spaceID, rel string, was persistedBaselineRow) (string
 func textSum(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:])
+}
+
+// beforeCopy is the name under which the text is kept that both sides had before
+// a sync made the conflict copy copied. No file has such a name.
+func beforeCopy(copied string) string { return copied + "\x00before" }
+
+// copiedTexts are the files a sync makes conflict copies of, as they were when
+// they were last synced. The sync has replaced that by its end.
+type copiedTexts struct {
+	mu    sync.Mutex
+	files []copiedText
+}
+
+type copiedText struct{ space, copied, target, text string }
+
+// of returns what takes in the copies in a space. The sync calls it right when
+// it made one, while its records still have the file as it was.
+func (c *copiedTexts) of(stateDir, spaceID string) func(rel, copied string) {
+	return func(rel, copied string) {
+		last, _ := readCloudBaseline(stateDir, spaceID)
+		text, _ := readCloudBaseSnapshot(stateDir, spaceID, rel)
+		if textSum(text) != last.Files[rel].LocalSHA256 {
+			text = ""
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.files = append(c.files, copiedText{spaceID, copied, last.Target, text})
+	}
+}
+
+// keep keeps the texts for when the copies are merged. A space that is synced
+// with another place in the cloud by now had nothing in common with that, and a
+// sync that broke off does not tell.
+func (c *copiedTexts) keep(stateDir string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, f := range c.files {
+		_ = os.Remove(cloudBaseTextFile(stateDir, f.space, beforeCopy(f.copied)))
+		last, _ := readCloudBaseline(stateDir, f.space)
+		if _, synced := last.Files[f.copied]; synced && last.Target == f.target && f.text != "" {
+			writeCloudBaseSnapshot(stateDir, f.space, beforeCopy(f.copied), f.text)
+		}
+	}
 }
 
 // keepSyncedTexts keeps what the databases and the .arcmd files were when they

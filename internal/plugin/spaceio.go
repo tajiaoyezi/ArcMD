@@ -46,6 +46,8 @@ type SpaceSnapshot struct {
 	// Same, if set, returns why Root is not the folder it was when the command
 	// began: it was moved, or another one has taken its place.
 	Same func() error
+	// Copied, if set, is told of the conflict copy that was made of a file.
+	Copied func(rel, copied string)
 }
 
 // TrashFunc moves a file at rel inside space root to ArcMD's trashbin and system trash.
@@ -635,6 +637,9 @@ func (f *FolderSpaces) WriteConflict(spaceID, rel string, data []byte) (SpaceFil
 			return SpaceFileMeta{}, err
 		}
 		f.markTouched(spaceID, candRel)
+		if sp.Copied != nil {
+			sp.Copied(rel, candRel)
+		}
 		return SpaceFileMeta{
 			Path:            candRel,
 			Size:            info.Size(),

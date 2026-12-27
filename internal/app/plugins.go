@@ -2190,7 +2190,7 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 
 	var snapshots []plugin.SpaceSnapshot
 	begun := map[string]syncedFolder{} // the folders of the spaces when the sync began
-	stateDir := ""
+	stateDir, copied := "", &copiedTexts{}
 	var taken []string // the spaces the sync takes
 	if isCloudSync {
 		stateDir = a.cloudSyncStateDir()
@@ -2229,6 +2229,7 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 			id, name, root := sp.ID, sp.Name, sp.Root
 			snapshots[len(snapshots)-1].LastSynced = func() (map[string]bool, error) { return filesLastSynced(stateDir, id, root) }
 			snapshots[len(snapshots)-1].SyncedText = changedSince(stateDir, id)
+			snapshots[len(snapshots)-1].Copied = copied.of(stateDir, id)
 			snapshots[len(snapshots)-1].Same = func() error {
 				if folder, ok := begun[id]; ok && (!isDir(root) || !folder.at(root)) {
 					return errFolderMoved{name}
@@ -2311,6 +2312,7 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 				a.cloud.writes = nil
 			}
 			a.tellSettled()
+			copied.keep(stateDir)
 			a.cloudCopied(spaceSvc.Touched())
 			defer a.keepSyncedTexts()
 		} else if p.Manifest.ID == cloudSyncPluginID {

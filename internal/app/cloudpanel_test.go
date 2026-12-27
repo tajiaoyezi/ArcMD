@@ -5,6 +5,7 @@ import (
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -26,6 +27,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/plugin"
 	"github.com/Ciao1019/ArcMD/internal/prefs"
 	"github.com/Ciao1019/ArcMD/internal/trashbin"
+	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
@@ -661,6 +663,179 @@ func TestCloudConflictInADatabase(t *testing.T) {
 	d.sync()
 	if got := d.cloudHas(d.a.state.ActiveSpace(), docDemoTasks); got != d.read(docDemoTasks) {
 		t.Fatalf("the cloud has %q", got)
+	}
+}
+
+// TestCloudCopyHasWhatWasSynced has a sync make a copy of a file of which the
+// plugin puts no two versions together. ArcMD does, by what both sides had
+// before: only a place that both changed is asked about, and what one side
+// deleted is gone.
+func TestCloudCopyHasWhatWasSynced(t *testing.T) {
+	type rows map[string]string
+	tasks := func(columns []string, status rows) string {
+		db := database.NewDefault("任务", database.SourceConfig{Type: database.SourceInline})
+		db.ID = "db"
+		for _, name := range []string{"回归测试", "灰度名单", "官网文案", "发布说明"} {
+			if status[name] != "" {
+				db.InlineRows = append(db.InlineRows, &database.Record{ID: name, Title: name, Props: map[string]database.Value{"prop_status": database.TextValue(status[name])}})
+			}
+		}
+		for _, name := range columns {
+			db.Properties = append(db.Properties, database.Property{ID: "column-" + name, Key: name, Name: name, Type: database.PropText})
+			db.Views[0].Properties = append(db.Views[0].Properties, database.ViewProperty{PropertyID: "column-" + name, Visible: true})
+		}
+		text, err := database.EncodeDatabaseMarkdown(db, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+	note := func(first, last string) string {
+		text, err := editor.ImportMarkdown("# 旧文档\n\n" + first + "\n\n中间没有动。\n\n" + last + "\n").EncodeFile()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+	const old = "Journal/旧文档.arcmd"
+	for name, c := range map[string]struct {
+		rel   string
+		sides [3]string
+		asks  int
+		take  string
+		want  []string
+		gone  []string
+	}{
+		"a column here, records there": {docDemoTasks, [3]string{
+			tasks(nil, rows{"回归测试": "未开始", "灰度名单": "未开始", "官网文案": "未开始"}),
+			tasks([]string{"负责人"}, rows{"回归测试": "未开始", "灰度名单": "未开始", "官网文案": "未开始"}),
+			tasks(nil, rows{"回归测试": "未开始", "官网文案": "已完成", "发布说明": "未开始"}),
+		}, 0, "", []string{"负责人", "回归测试", "发布说明", "已完成"}, []string{"灰度名单"}},
+		"the same value": {docDemoTasks, [3]string{
+			tasks(nil, rows{"回归测试": "未开始", "灰度名单": "未开始"}),
+			tasks(nil, rows{"回归测试": "进行中", "灰度名单": "未开始"}),
+			tasks(nil, rows{"回归测试": "已完成", "官网文案": "未开始"}),
+		}, 1, "采用云端", []string{"已完成", "官网文案"}, []string{"进行中", "灰度名单"}},
+		"an .arcmd document": {old, [3]string{note("第一段。", "最后一段。"), note("第一段，本机改过。", "最后一段。"), note("第一段。", "最后一段，云端改过。")},
+			0, "", []string{"第一段，本机改过。", "最后一段，云端改过。"}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newCloudDemo(t)
+			d.a.trashFile = os.Remove
+			d.bothChange(c.rel, c.sides)
+			copies := d.a.syncedConflicts()
+			if len(copies) != 1 || copies[0].ConflictCopyPath == "" {
+				t.Fatalf("setup: %+v", copies)
+			}
+			d.sync() // another one changes nothing about it
+			d.restarts()
+			d.a.pluginsUI.startInstance = func(p *plugin.Installed) (plugin.Instance, error) {
+				return &mockCloudSyncInstance{app: d.a, p: p}, nil
+			}
+			d.show()
+			if n := d.a.cloud.spaces[d.here()].places[d.a.cloudConflicts()[0].id()]; n != c.asks {
+				t.Fatalf("the card says %d places", n)
+			}
+			d.click("解决「" + vault.Title(c.rel) + "」的冲突")
+			settleMerge(d.tt)
+			d.lacks("没有上次同步时的版本可以对照，只标出不一样的字。")
+			if c.asks > 0 || !vault.IsDatabase(c.rel) { // one is put together by its entries, and has nothing to show then
+				if n := len(d.merge().left()); n != c.asks {
+					t.Fatalf("asks about %d places, want %d: %q", n, c.asks, d.tt.Texts())
+				}
+				if c.asks == 0 {
+					d.has("两边改的地方不重叠，已经合到一起")
+				} else {
+					d.has("上次同步时")
+					d.tap(c.take)
+				}
+				d.tap("完成合并")
+			}
+			d.noMerge()
+			got := d.read(c.rel)
+			shows := got
+			if vault.IsDatabase(c.rel) { // without what a value may be
+				shows = database.SnapshotMarkdown(got)
+			}
+			for _, want := range c.want {
+				if !strings.Contains(shows, want) {
+					t.Errorf("no %q in %q", want, shows)
+				}
+			}
+			for _, gone := range c.gone {
+				if strings.Contains(shows, gone) {
+					t.Errorf("%q is still in %q", gone, shows)
+				}
+			}
+			if d.exists(copies[0].ConflictCopyPath) || len(d.a.syncedConflicts()) != 0 {
+				t.Error("the copy still waits")
+			}
+			if _, kept := readCloudBaseSnapshot(d.a.cloudSyncStateDir(), d.here(), beforeCopy(copies[0].ConflictCopyPath)); kept {
+				t.Error("what both had is still kept")
+			}
+			d.sync()
+			if there := d.cloudHas(d.a.state.ActiveSpace(), c.rel); there != got || len(d.cloudCopies()) != 0 {
+				t.Errorf("the cloud has %q and the copies %q", there, d.cloudCopies())
+			}
+		})
+	}
+}
+
+// TestCopiedTexts checks when what a file was at the last sync counts for its
+// conflict copy: a wrong one would have the merge delete what only one side
+// has.
+func TestCopiedTexts(t *testing.T) {
+	const rel, copied, was = "任务.db.md", "任务 (冲突副本 2026-10-15 1001).db.md", "both had this"
+	before := persistedBaseline{Version: 1, Target: "s3|one", Files: map[string]persistedBaselineRow{rel: {LocalSHA256: textSum(was)}}}
+	after := func(target string, files ...string) persistedBaseline {
+		out := persistedBaseline{Version: 1, Target: target, Files: map[string]persistedBaselineRow{}}
+		for _, rel := range files {
+			out.Files[rel] = persistedBaselineRow{LocalSHA256: textSum("this side")}
+		}
+		return out
+	}
+	unknown := before
+	unknown.Files = map[string]persistedBaselineRow{rel: {LocalSHA256: "merged-pending-upload"}}
+	for name, c := range map[string]struct {
+		kept   string
+		before persistedBaseline
+		after  persistedBaseline
+		want   bool
+	}{
+		"the last sync":               {was, before, after("s3|one", rel, copied), true},
+		"another place in the cloud":  {was, before, after("s3|two", rel, copied), false},
+		"a sync that wrote no record": {was, before, before, false},
+		"an older text":               {"older", before, after("s3|one", rel, copied), false},
+		"a text not uploaded":         {was, unknown, after("s3|one", rel, copied), false},
+		"never synced":                {was, after("s3|one"), after("s3|one", rel, copied), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			records := func(last persistedBaseline) {
+				out, err := json.Marshal(last)
+				if err == nil {
+					err = os.WriteFile(cloudBaselineFile(dir, "a"), out, 0o600)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			records(c.before)
+			writeCloudBaseSnapshot(dir, "a", rel, c.kept)
+			writeCloudBaseSnapshot(dir, "a", beforeCopy(copied), "of a copy that had this name")
+			texts := &copiedTexts{}
+			texts.of(dir, "a")(rel, copied)
+			records(c.after)
+			texts.keep(dir)
+			got, ok := readCloudBaseSnapshot(dir, "a", beforeCopy(copied))
+			if ok != c.want || ok && got != was {
+				t.Fatalf("kept %q, %v", got, ok)
+			}
+			forgetLastSync(dir, "a")
+			if _, ok := readCloudBaseSnapshot(dir, "a", beforeCopy(copied)); ok {
+				t.Fatal("it is still there when the last sync is forgotten")
+			}
+		})
 	}
 }
 

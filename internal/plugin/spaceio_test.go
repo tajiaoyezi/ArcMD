@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -523,5 +524,27 @@ func TestFolderSpacesWhoseFolderGoesAway(t *testing.T) {
 	}
 	if files, _ := os.ReadDir(root); len(files) != 2 {
 		t.Errorf("the other folder has %v", files)
+	}
+}
+
+// TestWriteConflictTellsOfTheCopy checks what is told of the copies, by the name
+// each has at last, and that nothing is of one that could not be made.
+func TestWriteConflictTellsOfTheCopy(t *testing.T) {
+	root := t.TempDir()
+	var told [][2]string
+	fs := NewFolderSpaces([]SpaceSnapshot{{ID: "sp1", Root: root, Copied: func(rel, copied string) { told = append(told, [2]string{rel, copied}) }}}, nil, nil)
+	var want [][2]string
+	for range 2 {
+		made, err := fs.WriteConflict("sp1", "Notes/Tasks.db.md", []byte("theirs"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, [2]string{"Notes/Tasks.db.md", made.Path})
+	}
+	if _, err := fs.WriteConflict("sp1", "../Tasks.db.md", []byte("theirs")); err == nil {
+		t.Fatal("it wrote outside the space")
+	}
+	if !slices.Equal(told, want) || want[0] == want[1] {
+		t.Fatalf("told %q, want %q", told, want)
 	}
 }
