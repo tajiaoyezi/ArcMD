@@ -18,6 +18,7 @@ import (
 
 	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/Ciao1019/ArcMD/internal/wiki"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Root is a space's folder to index.
@@ -1100,7 +1101,7 @@ func (ix *Index) backlinkPages(name, filename string, self Live, live *Live) []w
 // prefilter keeps unrelated disk-backed entries out of the text scan.
 func (ix *Index) Backlinks(name string, self Live, live *Live) []Hit {
 	var hits []Hit
-	filename := path.Base(self.Path)
+	filename, selfPath := path.Base(self.Path), norm.NFC.String(self.Path)
 	matchesTarget := func(target string) bool {
 		base := path.Base(target)
 		return wiki.Same(base, name) || wiki.Same(base, filename)
@@ -1122,7 +1123,7 @@ func (ix *Index) Backlinks(name string, self Live, live *Live) []Hit {
 		}
 		if space == self.Space {
 			for _, f := range files {
-				if f.destination(rel) == self.Path {
+				if norm.NFC.String(f.destination(rel)) == selfPath {
 					record(f.Start, f.End)
 				}
 			}
@@ -1169,7 +1170,9 @@ func (ix *Index) Backlinks(name string, self Live, live *Live) []Hit {
 				if e.space != self.Space || len(e.fileLinks) == 0 {
 					continue
 				}
-				matchesFile := func(l FileLink) bool { return path.Base(l.Path) == filename && l.destination(e.path) == self.Path }
+				matchesFile := func(l FileLink) bool {
+					return wiki.Same(path.Base(l.Path), filename) && norm.NFC.String(l.destination(e.path)) == selfPath
+				}
 				if !slices.ContainsFunc(e.fileLinks, matchesFile) {
 					continue
 				}

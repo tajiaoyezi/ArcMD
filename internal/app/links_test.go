@@ -270,6 +270,38 @@ func TestFollowLinkJumpsToHeadingOfAnotherDocument(t *testing.T) {
 	}
 }
 
+// macOS has files whose names spell é as e and an accent. A link typed the
+// usual way leads to that file under the name the sidebar has it by, and never
+// makes a second document of it.
+func TestFollowLinkToDecomposedName(t *testing.T) {
+	a, tt := newTestApp(t)
+	const composed, onDisk = "caf\u00e9 \u304c", "cafe\u0301 \u304b\u3099.md"
+	writePage(t, a, "Links.md", "# Links\n\n[["+composed+"]]\n\n[plain](caf%C3%A9%20%E3%81%8C.md)\n")
+	writePage(t, a, onDisk, "# Coffee\n\nfirst\n")
+	a.refreshTree()
+	a.open("Links.md")
+	settle(tt)
+	if got := a.wikiSuggest("caf\u00e9"); len(got) == 0 || got[0].Name != vault.Title(onDisk) {
+		t.Errorf("typing the name suggests %v", got)
+	}
+	a.openWiki(composed)
+	settle(tt)
+	if a.doc.rel != onDisk {
+		t.Fatalf("the wiki link opened %q", a.doc.rel)
+	}
+	root := a.state.ActiveSpace().Root
+	if _, err := os.Stat(filepath.Join(root, composed+".md")); err != nil {
+		return // this disk tells the two spellings apart, so the plain link leads nowhere
+	}
+	a.open("Links.md")
+	settle(tt)
+	a.followLink("caf%C3%A9%20%E3%81%8C.md")
+	settle(tt)
+	if a.doc.rel != onDisk {
+		t.Fatalf("the plain link opened %q", a.doc.rel)
+	}
+}
+
 // With autosave off, the heading is reached once the user has said what to
 // do with the document open now.
 func TestFollowLinkWaitsForUnsavedPrompt(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Ciao1019/ArcMD/internal/pinyin"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Score returns how well query matches s, and whether it matches at all:
@@ -69,6 +70,7 @@ func ScoreWithHint(query, title, hint string) (int, bool) {
 }
 
 func scoreToken(token, s string) (int, bool) {
+	token, s = norm.NFC.String(token), norm.NFC.String(s) // macOS may spell é as e and an accent
 	litScore, litOK := scoreLiteral(token, s)
 	if !pinyin.HasHanzi(s) {
 		return litScore, litOK

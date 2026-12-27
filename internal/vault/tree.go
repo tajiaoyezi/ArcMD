@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // Node is a folder or a Markdown file of the vault's tree.
@@ -225,7 +227,8 @@ func Rename(root, rel, name string) (string, error) {
 }
 
 // Spelling returns rel as the disk spells it: one that ignores case also finds
-// a file under a name whose case differs. A file that is not there keeps the
+// a file under a name whose case differs, and macOS one whose accents are
+// encoded differently. A file that is not there keeps the
 // name it had, its folders too.
 func Spelling(root, rel string) string {
 	parts := strings.Split(rel, "/")
@@ -241,7 +244,7 @@ func Spelling(root, rel string) string {
 			continue
 		}
 		for _, e := range entries {
-			if !strings.EqualFold(e.Name(), part) {
+			if !strings.EqualFold(norm.NFC.String(e.Name()), norm.NFC.String(part)) {
 				continue
 			}
 			if is, err := e.Info(); err == nil && os.SameFile(is, info) {

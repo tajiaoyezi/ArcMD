@@ -219,7 +219,7 @@ func (a *App) wikiSuggestFor(d *document, typed string) []editor.WikiItem {
 		if (byPath && wiki.Same(base, p.Title)) || wiki.Same(base, path.Base(p.Path)) {
 			exactCandidates = append(exactCandidates, p)
 		}
-		key := strings.ToLower(p.Title)
+		key := wiki.Key(p.Title)
 		groups[key] = append(groups[key], p)
 		if typed == "" && p.Space == sourceID && p.Path == sourcePath {
 			return true
@@ -247,7 +247,7 @@ func (a *App) wikiSuggestFor(d *document, typed string) []editor.WikiItem {
 		if dir := path.Dir(p.Path); dir != "." {
 			item.Hint += " / " + dir
 		}
-		group := groups[strings.ToLower(p.Title)]
+		group := groups[wiki.Key(p.Title)]
 		if len(group) > 1 || byPath || wiki.Same(typed, path.Base(p.Path)) {
 			item.Target = p.Reference(group, sourceID, sourcePath)
 			if p == exact {

@@ -32,3 +32,18 @@ func TestResolvePaths(t *testing.T) {
 		}
 	}
 }
+
+func TestSameWhateverTheEncodingOfAccents(t *testing.T) {
+	const composed, decomposed = "Caf\u00e9 \u304c", "cafe\u0301 \u304b\u3099"
+	if !Same(composed, decomposed) || Key(composed) != Key(decomposed) {
+		t.Error("two encodings of one name are two names")
+	}
+	if Same("café", "cafe") {
+		t.Error("an accent makes no difference")
+	}
+	c := Catalog{}
+	c.Add(Page{Space: "s", Path: decomposed + ".md", Title: decomposed})
+	if p, ok := c.Resolve("s", "a.md", composed); !ok || p.Title != decomposed {
+		t.Errorf("Resolve = %v, %v", p, ok)
+	}
+}

@@ -103,13 +103,13 @@ type Catalog map[string][]Page
 
 func (c Catalog) Add(p Page) {
 	for _, name := range []string{p.Title, path.Base(p.Path)} {
-		key := strings.ToLower(name)
+		key := Key(name)
 		c[key] = append(c[key], p)
 	}
 }
 
 func (c Catalog) Candidates(target string) []Page {
-	return c[strings.ToLower(path.Base(strings.TrimSpace(target)))]
+	return c[Key(path.Base(strings.TrimSpace(target)))]
 }
 
 func (c Catalog) Resolve(space, source, target string) (Page, bool) {

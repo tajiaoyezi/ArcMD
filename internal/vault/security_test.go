@@ -172,6 +172,22 @@ func TestSpelling(t *testing.T) {
 	}
 }
 
+// The disk of a Mac finds a name whose accents are encoded either way.
+func TestSpellingOfAccents(t *testing.T) {
+	root := t.TempDir()
+	const composed, onDisk = "caf\u00e9.md", "cafe\u0301.md"
+	if err := Write(root, onDisk, "text"); err != nil {
+		t.Fatal(err)
+	}
+	want := onDisk
+	if _, err := Read(root, composed); err != nil {
+		want = composed // this disk has no such file
+	}
+	if got := Spelling(root, composed); got != want {
+		t.Errorf("Spelling(%q) = %q, want %q", composed, got, want)
+	}
+}
+
 func TestCaseOnlyRenamePreservesDistinctTarget(t *testing.T) {
 	root := t.TempDir()
 	if err := Write(root, "Note.arcmd", "source"); err != nil {

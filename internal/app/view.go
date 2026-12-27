@@ -1374,7 +1374,8 @@ func (a *App) followLink(url string) {
 				}
 			} else if rel, _, ok := a.doc.resolveLink(url); ok {
 				if full, err := resolveFile(a.doc.space, rel); err == nil && regularLinkTarget(full) {
-					a.openIn(a.doc.space, rel, atHeading(fragment))
+					// By the name the sidebar has it under, or the file gets a second editor.
+					a.openIn(a.doc.space, vault.Spelling(a.doc.space.Root, rel), atHeading(fragment))
 					return
 				}
 			}

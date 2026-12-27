@@ -10,6 +10,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // Link is a [[target]] in a text. Start and End are the byte offsets of
@@ -213,10 +215,17 @@ func Parse(inner string) (target, label string) {
 	return target, label
 }
 
-// Same reports whether two names are the same document's: case and the
-// spaces around them do not count.
+// Same reports whether two names are the same document's: case, the spaces
+// around them and how an accent is encoded do not count. macOS has files whose
+// names spell é as e and an accent, which a keyboard never types.
 func Same(a, b string) bool {
-	return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	return strings.EqualFold(a, b) || strings.EqualFold(norm.NFC.String(a), norm.NFC.String(b))
+}
+
+// Key is name as a map key: names that are the Same have one key.
+func Key(name string) string {
+	return strings.ToLower(norm.NFC.String(strings.TrimSpace(name)))
 }
 
 // LinksTo reports whether text links to the document named name.
