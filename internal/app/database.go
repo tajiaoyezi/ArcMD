@@ -1069,7 +1069,11 @@ func (a *App) databaseOptionsForStore(sp *space.Space, store *database.Store, db
 			anyDeleted := false
 			var keptItems []trashbin.Item
 			var trashedPaths, stayed []string
+			title := "" // of the record, which its file may have another name than
 			for _, rel := range backingPaths {
+				if raw, err := readFile(sp, rel); err == nil {
+					title = database.ExtractRecordFromMarkdown(nil, rel, raw, time.Time{}, time.Time{}).Title
+				}
 				if kept, ok, deleted := a.trashDatabaseBackingPath(sp, rel); deleted {
 					anyDeleted = true
 					if ok {
@@ -1104,6 +1108,9 @@ func (a *App) databaseOptionsForStore(sp *space.Space, store *database.Store, db
 				a.offerUndo(i18n.T("已移到废纸篓"), label, func() {
 					a.restoreDatabaseTrashedItems(sp, dbDoc, keptItems)
 				})
+				if len(backingPaths) == 1 && title != "" {
+					a.undos[len(a.undos)-1].Description = title
+				}
 				a.modelChanged()
 			}
 		},
