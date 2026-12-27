@@ -239,6 +239,9 @@ func mergeParts(name string, texts [3]string) (parts []merge.Part, newline bool)
 	}
 	parts, newline = merge.Places(texts[0], texts[1], texts[2], blocks)
 	if texts[0] != "" {
+		if vault.IsDatabase(name) {
+			parts = askForColumns(parts)
+		}
 		return parts, newline
 	}
 	for i := range parts {

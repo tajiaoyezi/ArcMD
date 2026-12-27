@@ -9,6 +9,7 @@ import (
 
 	"github.com/Ciao1019/ArcMD/internal/database"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
+	"github.com/Ciao1019/ArcMD/internal/merge"
 )
 
 // columnDemo is a table of tasks with a column of who does them. mine and
@@ -157,6 +158,76 @@ func TestMergeOfADeletedColumnWithManyValues(t *testing.T) {
 	}
 }
 
+// When each side deleted a column that the other one filled in, and the two
+// stood next to each other, each of them is asked about: both can be kept.
+func TestMergeOfAColumnDeletedOnEachSide(t *testing.T) {
+	for _, source := range []database.SourceType{database.SourceInline, database.SourceFolder} {
+		for _, keep := range [][2]bool{{true, true}, {true, false}, {false, true}, {false, false}} {
+			t.Run(fmt.Sprintf("%s, %v", source, keep), func(t *testing.T) {
+				d := columnDemo(t, source, func(store *database.Store) error {
+					for _, r := range store.Records() {
+						if r.Title == "灰度名单" {
+							if _, err := store.SetCell(r.ID, "prop_date", database.DateRangeValue("2026-11-20", "", false)); err != nil {
+								return err
+							}
+							if err := store.FlushRecord(r.ID); err != nil {
+								return err
+							}
+						}
+					}
+					return dropOwners(store)
+				}, func(store *database.Store) error {
+					if err := giveOwners("林夏", "周远")(store); err != nil {
+						return err
+					}
+					_, err := store.DeleteProperty("prop_date")
+					return err
+				})
+				d.a.gitResolve(docDemoTasks)
+				settleMerge(d.tt)
+				m := d.merge()
+				d.has("还有 2 处需要你决定", "改动之前日期 · 日期", "改动之前负责人 · 文本")
+				d.lacks("自己改", "prop_")
+				if len(m.places) != 2 {
+					t.Fatalf("%d places", len(m.places))
+				}
+				if date, owner := plainText(m.places[0].sides[0]), plainText(m.places[1].sides[1]); date != "日期 · 日期\n灰度名单：2026-11-20" || owner != "负责人 · 文本\n回归测试：林夏\n灰度名单：周远" {
+					t.Fatalf("says %q and %q", date, owner)
+				}
+				for i, kept := range keep {
+					side := chooseRemote
+					if kept == (i == 0) {
+						side = chooseLocal
+					}
+					m.choose(m.places[i], side)
+					settleMerge(d.tt)
+				}
+				d.tap("完成合并")
+				settleGit(d.tt)
+				store, err := database.Open(d.root, docDemoTasks, nil)
+				d.must(err)
+				for i, id := range []string{"prop_date", "prop_owner"} {
+					p, _ := store.Database().PropertyByID(id)
+					if (p != nil) != keep[i] {
+						t.Fatalf("the file has the column %s: %v", id, p)
+					}
+				}
+				for _, r := range store.Records() {
+					if r.Title != "灰度名单" {
+						continue
+					}
+					if got := r.Props["prop_date"].Date.Start; keep[0] && got != "2026-11-20" {
+						t.Fatalf("the date is %q", got)
+					}
+					if got := r.Props["prop_owner"].Text; keep[1] && got != "周远" {
+						t.Fatalf("the owner is %q", got)
+					}
+				}
+			})
+		}
+	}
+}
+
 // What else changed about the column, a neighbor of it that went as well, and a
 // text nothing is known of from before are told of alike.
 func TestMergeTextOfDeletedColumns(t *testing.T) {
@@ -202,6 +273,14 @@ func TestMergeTextOfDeletedColumns(t *testing.T) {
 		db.InlineRows[1].Props["column-已审"] = database.BoolValue(true)
 		db.Properties[len(db.Properties)-3].Name = "经办人"
 	}
+	check := func(db *database.Database) { db.InlineRows[0].Props["column-已审"] = database.BoolValue(true) }
+	both := func(edits ...func(*database.Database)) func(*database.Database) {
+		return func(db *database.Database) {
+			for _, edit := range edits {
+				edit(db)
+			}
+		}
+	}
 	const owner = "经办人 · 文本\n写周报：（空）\n未命名：周远"
 	for name, c := range map[string]struct {
 		texts [3]string
@@ -209,6 +288,7 @@ func TestMergeTextOfDeletedColumns(t *testing.T) {
 	}{
 		"another name, and a value taken out": {[3]string{version(nil), version(drop("负责人")), version(fill)}, []string{"负责人 · 文本|" + "|" + owner}},
 		"two next to each other":              {[3]string{version(nil), version(fill), version(drop("负责人", "已审"))}, []string{"负责人 · 文本\n已审 · 复选框|" + owner + "\n已审 · 复选框\n未命名：已勾选|"}},
+		"one on each side":                    {[3]string{version(nil), version(both(fill, drop("已审"))), version(both(check, drop("负责人")))}, []string{"负责人 · 文本|" + owner + "|", "已审 · 复选框||已审 · 复选框\n写周报：已勾选"}},
 		"nothing known of before":             {[3]string{"", version(nil), version(drop("负责人", "备注"))}, []string{"|负责人 · 文本\n写周报：林夏|", "|备注 · 文本\n未命名：两天 内|"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -238,6 +318,17 @@ func TestMergeTextOfDeletedColumns(t *testing.T) {
 				}
 				if m.text() != plain.text() {
 					t.Errorf("side %d gives another text", side)
+				}
+				if texts[0] == "" {
+					continue
+				}
+				var lines []string
+				parts, newline := merge.Places(texts[0], texts[1], texts[2], nil)
+				for _, part := range parts {
+					lines = slices.Concat(lines, part.Lines, [][]string{part.Local, part.Remote}[side-chooseLocal])
+				}
+				if m.text() != database.MergedText(merge.JoinLines(lines, newline), texts[1], texts[2]) {
+					t.Errorf("side %d is not what that side has", side)
 				}
 			}
 		})

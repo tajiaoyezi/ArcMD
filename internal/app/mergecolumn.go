@@ -13,6 +13,7 @@ import (
 	model "github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
+	"github.com/Ciao1019/ArcMD/internal/merge"
 )
 
 // columnValues is how many values of a column show where the user decides about
@@ -55,6 +56,60 @@ func (m *mergeText) tellColumns(columns []database.DeletedColumn) {
 		}
 		kept.marks = editor.AddedTo(p.old.blocks, kept.blocks)
 	}
+}
+
+// askForColumns makes a place of each column where a side deleted one and the
+// other side one next to it. Side by side they are one conflict, which keeps
+// only the columns of one side.
+func askForColumns(parts []merge.Part) []merge.Part {
+	var out []merge.Part
+	for _, part := range parts {
+		if places := columnPlaces(part); places != nil {
+			out = append(out, places...)
+		} else {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+// columnPlaces are the places for the columns of part, nil unless each side
+// has some that the other one has not, and nothing else.
+func columnPlaces(part merge.Part) (places []merge.Part) {
+	was, ok := itemsOf(part.Base)
+	if !ok || !part.Conflict || len(part.Local) == 0 || len(part.Remote) == 0 {
+		return nil
+	}
+	var has [2]map[string][]string
+	for k, lines := range [2][]string{part.Local, part.Remote} {
+		items, ok := itemsOf(lines)
+		if !ok {
+			return nil
+		}
+		has[k] = map[string][]string{}
+		for _, item := range items {
+			if itemField(item, "key") == "" {
+				return nil // it is a record or a view
+			}
+			has[k][itemField(item, "id")] = item
+		}
+	}
+	var local, remote []string
+	for _, item := range was {
+		id := itemField(item, "id")
+		p := merge.Part{Conflict: true, Base: item, Local: has[0][id], Remote: has[1][id]}
+		if p.Local != nil && p.Remote != nil {
+			return nil
+		}
+		if p.Local != nil || p.Remote != nil {
+			places = append(places, p)
+			local, remote = append(local, p.Local...), append(remote, p.Remote...)
+		}
+	}
+	if !slices.Equal(local, part.Local) || !slices.Equal(remote, part.Remote) {
+		return nil // a side has one that is new, or has them in another order
+	}
+	return places
 }
 
 // columnsIn are those of columns that lines of a schema are, nil when they are
