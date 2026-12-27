@@ -743,6 +743,7 @@ func (m *docMerge) read() bool {
 	if vault.IsDatabase(m.rel) {
 		was, _ := m.versions()
 		next.tellColumns(database.DeletedColumns(was[0], was[1], was[2]))
+		next.tellNames()
 	}
 	m.reads++
 	if len(next.lost)+next.redone > 0 {
@@ -1378,7 +1379,7 @@ type mergeNote struct {
 	file   bool     // it is no document
 	was    docStrip // what the strip said, while the panel tells it first
 	ready  bool
-	moved  bool // the page went with its file, and the keyboard with it
+	keys   bool // the button that goes on is to have the keyboard, as no page to write in shows
 }
 
 func (a *App) conflictsLeft(source mergeSource) int {
@@ -1613,8 +1614,10 @@ func (m *docMerge) settled(left int) {
 		}
 		n := &mergeNote{onto: m.onto, source: m.source, name: gitFileName(m.rel), file: !vault.IsDocument(m.rel), was: was}
 		if m.deletes() && m.own() && m.host() == nil {
-			n.onto, n.moved = placeOfDoc(a.pageInFront()), true
+			n.onto = placeOfDoc(a.pageInFront())
 		}
+		d := m.host()
+		n.keys = m.open && (m.stays() || d == nil || d.isDatabase() || d.isWhiteboard() || d.isPDF() || d.isBook())
 		a.mergeNote = n
 		a.after(420, func() {
 			n.ready = true
