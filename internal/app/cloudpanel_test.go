@@ -666,6 +666,39 @@ func TestCloudConflictInADatabase(t *testing.T) {
 	}
 }
 
+// TestMergedDatabaseTellsOfItsNextConflict has the cloud change a database again
+// after it was merged: the page says so, not that all of it is saved.
+func TestMergedDatabaseTellsOfItsNextConflict(t *testing.T) {
+	d := newCloudDemo(t)
+	d.a.trashFile = os.Remove
+	writeTasks(t, d.root)
+	was := d.read(docDemoTasks)
+	names := func(status string) string { return strings.Replace(was, `"name": "状态"`, `"name": "`+status+`"`, 1) }
+	if names("进度") == was {
+		t.Fatalf("setup: no column to rename in %q", was)
+	}
+	d.bothChange(gitDemoMinutes, mergeDemoMinutes)
+	d.bothChange(docDemoTasks, [3]string{was, names("当前状态"), names("进度")})
+	d.show()
+	d.click("解决「任务」的冲突")
+	settleMerge(d.tt)
+	d.tap("采用云端")
+	d.tap("完成合并")
+	d.has("这篇已合并并保存，还有 1 篇需要你决定")
+	d.sync()
+
+	d.write(docDemoTasks, names("现在"))
+	d.cloudGets(d.a.state.ActiveSpace(), docDemoTasks, names("阶段"))
+	d.a.checkDisk()
+	d.sync()
+	settleGit(d.tt)
+	if n := len(d.a.syncedConflicts()); n != 2 {
+		t.Fatalf("%d conflicts, want 2", n)
+	}
+	d.has("这篇文档在本机和云端都改过")
+	d.lacks("这篇已合并并保存，还有 2 篇需要你决定")
+}
+
 // TestCloudCopyHasWhatWasSynced has a sync make a copy of a file of which the
 // plugin puts no two versions together. ArcMD does, by what both sides had
 // before: only a place that both changed is asked about, and what one side
