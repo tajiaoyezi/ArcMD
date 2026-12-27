@@ -217,7 +217,7 @@ func writeCloudBaseSnapshot(stateDir, spaceID, rel, content string) {
 // lastSynced is the text of the file rel when it was last synced. The one that
 // is kept can be another: a sync that broke off leaves a newer one, and an
 // older version of the plugin those of files it no longer keeps any of. While
-// a merged text still has to be uploaded, was does not tell.
+// a merged text still has to be uploaded, was may not tell.
 func lastSynced(stateDir, spaceID, rel string, was persistedBaselineRow) (string, bool) {
 	text, ok := readCloudBaseSnapshot(stateDir, spaceID, rel)
 	if !ok || len(was.LocalSHA256) == 2*sha256.Size && was.LocalSHA256 != textSum(text) {
@@ -293,9 +293,14 @@ func readCloudBaseline(stateDir, spaceID string) (persistedBaseline, bool) {
 
 // markBaselineResolvedAgainstRemote updates baseline_<spaceID>.json so that the
 // immediate post-merge sync sees Remote as unchanged (unless a newer ETag arrived)
-// and uploads the freshly merged local document cleanly. The file keeps its
-// time, for that is when the space was last synced.
-func markBaselineResolvedAgainstRemote(stateDir, spaceID, rel string, rSize int64, rETag string, rModUnix int64) {
+// and uploads the freshly merged local document cleanly. text is what the cloud
+// had, if that is known: the merged document has all of it that the user did not
+// decide against, so both sides go on from there. A sync that finds a newer
+// version in the cloud compares both with it. That needs a record that names
+// its cloud, as every sync writes: in another cloud the document would be
+// missing, and with nothing changed here it would be deleted here too. The file
+// keeps its time, for that is when the space was last synced.
+func markBaselineResolvedAgainstRemote(stateDir, spaceID, rel, text string, rSize int64, rETag string, rModUnix int64) {
 	if stateDir == "" {
 		return
 	}
@@ -311,6 +316,10 @@ func markBaselineResolvedAgainstRemote(stateDir, spaceID, rel string, rSize int6
 	row.LocalSize = -1
 	row.LocalModNano = 0
 	row.LocalSHA256 = "resolved-pending-upload"
+	if text != "" && pb.Target != "" {
+		writeCloudBaseSnapshot(stateDir, spaceID, rel, text)
+		row.LocalSHA256 = textSum(text)
+	}
 	row.RemoteSize = rSize
 	row.RemoteETag = rETag
 	row.RemoteModUnix = rModUnix

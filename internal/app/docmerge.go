@@ -1668,7 +1668,11 @@ func (a *App) tellSettled() {
 		}
 		a.savePersistedConflicts(slices.DeleteFunc(left, cf.sameAs))
 		if cf.remoteKnown() {
-			markBaselineResolvedAgainstRemote(a.cloudSyncStateDir(), cf.SpaceID, cf.names()[0], cf.RemoteSize, cf.RemoteETag, cf.RemoteModUnix)
+			had := cf.RemoteText
+			if cf.ConflictCopyPath != "" {
+				had = "" // a sync that made a copy may have uploaded this side since
+			}
+			markBaselineResolvedAgainstRemote(a.cloudSyncStateDir(), cf.SpaceID, cf.names()[0], had, cf.RemoteSize, cf.RemoteETag, cf.RemoteModUnix)
 		}
 	}
 }

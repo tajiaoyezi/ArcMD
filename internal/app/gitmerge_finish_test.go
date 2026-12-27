@@ -13,6 +13,7 @@ import (
 
 	model "github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/Ciao1019/ArcMD/internal/editor"
+	"github.com/Ciao1019/ArcMD/internal/plugin"
 	"github.com/Ciao1019/ArcMD/internal/spacegit"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/egoist/mygo"
@@ -317,6 +318,113 @@ func TestMergeTellsOfTheNextConflictOfTheSameDocument(t *testing.T) {
 	if !tt.HasText("这篇文档在本机和云端都改过") || tt.HasText("这篇已合并并保存，还有 2 篇需要你决定") {
 		t.Fatalf("the page does not tell of its own conflict: %q", tt.Texts())
 	}
+}
+
+// TestCloudChangesAgainBeforeTheMergeIsUploaded has another device change a
+// document between the merge and the sync that would upload it. Both sides have
+// the version of the cloud that was merged, so only what is different from that
+// one is a change, and the rest is not asked about again.
+func TestCloudChangesAgainBeforeTheMergeIsUploaded(t *testing.T) {
+	plan := func(target, tail string) string {
+		return "# Plan\n\nTarget: " + target + "\n\nBudget: none\n\nTeam: two\n\n" + tail + "\n"
+	}
+	for name, c := range map[string]struct {
+		take, again, want string // what the user takes, and then the cloud and the file have
+		asks              int
+	}{
+		"elsewhere":              {"采用本机", plan("REMOTE", "Tail, longer"), plan("LOCAL", "Tail, longer"), 0},
+		"in the same place":      {"采用本机", plan("LATER", "Tail"), plan("LATER", "Tail"), 1},
+		"after it was taken":     {"采用云端", plan("REMOTE", "Tail, longer"), plan("REMOTE", "Tail, longer"), 0},
+		"not, after it was":      {"采用云端", "", plan("REMOTE", "Tail"), 0},
+		"not, after it was left": {"采用本机", "", plan("LOCAL", "Tail"), 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, tt, dav := setupSyncedWebDAVApp(t)
+			sp, files := a.state.ActiveSpace(), []string{"Welcome.md", "Journal/Ideas.md"}
+			a.openIn(sp, files[0])
+			sync := func() {
+				a.checkDisk()
+				tt.Frame()
+				a.runPluginCommand(a.findInstalledPlugin(cloudSyncPluginID), "sync-now", nil, false)
+				settleMerge(tt)
+			}
+			write := func(text string) {
+				for _, rel := range files {
+					if err := vault.Write(sp.Root, rel, text); err != nil {
+						t.Fatal(err)
+					}
+				}
+				sync()
+			}
+			const cloud = "/dav/ArcMD/Personal/"
+			remote := func(rel, text string) {
+				sum := md5.Sum([]byte(text))
+				dav.mu.Lock()
+				defer dav.mu.Unlock()
+				dav.files[cloud+rel] = appDAVObj{data: []byte(text), etag: hex.EncodeToString(sum[:]), modTime: time.Now().Add(5 * time.Second).UTC()}
+			}
+			write(plan("OLD", "Tail"))
+			for _, rel := range files {
+				remote(rel, plan("REMOTE", "Tail"))
+			}
+			write(plan("LOCAL", "Tail"))
+			m := waitingMerge{a: a, tt: tt, pending: func() int { return len(a.loadPersistedConflicts()) }}
+			m.click(t, "解决冲突")
+			m.click(t, c.take)
+			m.click(t, "完成合并") // the other document still waits, so nothing is uploaded yet
+			settleMerge(tt)
+			last, _ := readCloudBaseline(a.cloudSyncStateDir(), sp.ID)
+			if text, ok := lastSynced(a.cloudSyncStateDir(), sp.ID, files[0], last.Files[files[0]]); !ok || text != plan("REMOTE", "Tail") {
+				t.Fatalf("both sides are said to have %q", text)
+			}
+			waiting, _ := (&cloudRoot{Space: *sp, stateDir: a.cloudSyncStateDir()}).sinceSync(fileEntry(t, sp.Root, files[0]), last)
+			if changed := waiting.path != ""; changed != (c.take == "采用本机") || changed && (waiting.added != 1 || waiting.removed != 1) {
+				t.Fatalf("what waits for the next sync is %+v", waiting)
+			}
+			if c.again != "" {
+				remote(files[0], c.again)
+			}
+			sync()
+			if c.asks > 0 || c.again != "" && c.take == "采用本机" { // the plugin itself puts together what does not overlap
+				if m.pending() != 2 {
+					t.Fatalf("%d documents wait", m.pending())
+				}
+				m.click(t, "解决冲突")
+				if n := len(m.open().left()); n != c.asks {
+					t.Fatalf("asks about %d places, want %d: %q", n, c.asks, tt.Texts())
+				}
+				if tt.HasText("两边第一次同步，没有上次的版本可以对照，只标出不一样的字。") {
+					t.Fatal("it takes it for the first sync")
+				}
+				if c.asks > 0 {
+					m.click(t, "采用云端")
+				}
+				m.click(t, "完成合并")
+				settleMerge(tt)
+				sync()
+			}
+			if n := m.pending(); n != 1 {
+				t.Fatalf("%d documents wait", n)
+			}
+			here, _ := vault.Read(sp.Root, files[0])
+			dav.mu.Lock()
+			there := string(dav.files[cloud+files[0]].data)
+			dav.mu.Unlock()
+			if here != c.want || there != c.want {
+				t.Fatalf("the file has %q, the cloud %q, want %q", here, there, c.want)
+			}
+		})
+	}
+}
+
+// fileEntry is the file rel under root as a sync lists it.
+func fileEntry(t *testing.T, root, rel string) plugin.SpaceFileEntry {
+	t.Helper()
+	info, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return plugin.SpaceFileEntry{Path: rel, Size: info.Size(), ModTimeUnixNano: info.ModTime().UnixNano()}
 }
 
 func TestMergeOwnTextDecidesConflict(t *testing.T) {
