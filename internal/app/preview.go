@@ -115,6 +115,9 @@ type preview struct {
 	// with the time their file was changed, bounded in LRU order.
 	thumbs     map[string]thumb
 	thumbOrder []string
+	// records are those of the database shown, read each time a preview of it
+	// opens: they may be files, which change without the one of the database.
+	records *previewRecords
 	// refocus gives the editor the keys back once the search field had
 	// them. Only the preview of a folder has a field.
 	refocus bool
@@ -132,6 +135,52 @@ type thumb struct {
 	doc     *document
 	changed time.Time
 	rev     uint64
+}
+
+// previewRecords is what a card tells of the records of a database.
+type previewRecords struct {
+	read   bool // until then nothing is said about them
+	total  int
+	titles []string // of the first ones
+}
+
+const previewTitles = 4
+
+func previewRecordsOf(store *database.Store) previewRecords {
+	res := store.Query(store.SchemaSnapshot().ActiveView, database.QueryOptions{})
+	out := previewRecords{read: true, total: res.TotalCount}
+	for _, rec := range res.Rows[:min(previewTitles, len(res.Rows))] {
+		title := rec.Title
+		if title == "" {
+			title = vault.Title(rec.Path)
+		}
+		out.titles = append(out.titles, title)
+	}
+	return out
+}
+
+// readPreviewRecords reads the records of the database shown in the
+// background. They are dropped when its preview is gone by then.
+func (a *App) readPreviewRecords() {
+	p := &a.preview
+	sp, records := p.shown.space, &previewRecords{}
+	p.records = records
+	root, rel := databaseSpaceRoot(sp, p.shown.rel)
+	live := a.liveDocsForSpace(sp)
+	a.inBackground(func() func() {
+		store, err := database.Open(root, rel, live)
+		if err != nil {
+			return func() {}
+		}
+		read := previewRecordsOf(store)
+		return func() {
+			if p.records != records || p.shown == nil || p.closing {
+				return
+			}
+			*records = read
+			a.modelChanged()
+		}
+	})
 }
 
 // hoverRow tells the preview the pointer is over a row this frame.
@@ -271,6 +320,10 @@ func (a *App) openPreview(t previewTarget) {
 	a.modelChanged()
 	p.query, p.selected, p.extended = "", 0, false
 	p.scroll = ui.NewScrollState()
+	p.records = nil
+	if t.kind == previewDoc && vault.IsDatabase(t.rel) {
+		a.readPreviewRecords()
+	}
 }
 
 // dismissPreview closes any open preview without restoring focus to the
@@ -877,6 +930,34 @@ func (a *App) pickPreview(rel string) {
 	}
 }
 
+// databaseCard is the thumbnail of a database: its name, how much is in it and
+// the first records.
+func databaseCard(db *database.Database, records *previewRecords, dt *ui.Theme) {
+	ui.Column().Key("db-preview").Style(s.Grow(1), s.Padding(12), s.Gap(8)).Children(func() {
+		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Icon(iconDatabase).Style(s.FontSize(15), s.TextColor(dt.Accent))
+			ui.Text(db.Title).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(dt.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+		})
+		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Box().Style(s.Padding(2, 6), s.Radius(4), s.Background(dt.Text.Alpha(0.06))).Children(func() {
+				ui.Textf(i18n.T("%d 个视图"), len(db.Views)).Style(s.FontSize(10.5), s.TextColor(dt.TextMuted))
+			})
+			if records.read {
+				ui.Box().Style(s.Padding(2, 6), s.Radius(4), s.Background(dt.Text.Alpha(0.06))).Children(func() {
+					ui.Textf(i18n.T("%d 条记录"), records.total).Style(s.FontSize(10.5), s.TextColor(dt.TextMuted))
+				})
+			}
+		})
+		ui.Box().Style(s.Height(1), s.Width(s.Percent(100)), s.Background(dt.Border))
+		for i, title := range records.titles {
+			ui.Row().Key(fmt.Sprintf("p-row-%d", i)).Style(s.Height(18), s.Align(s.Center), s.Gap(6)).Children(func() {
+				ui.Box().Style(s.Width(5), s.Height(5)).Style(s.Radius(2.5), s.Background(dt.Accent.Alpha(0.65)))
+				ui.Text(title).Style(s.FontSize(11), s.TextColor(dt.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+			})
+		}
+	})
+}
+
 // docPreview is a document's card: its thumbnail on the paper, its name
 // and when it changed.
 func (a *App) docPreview() {
@@ -904,35 +985,14 @@ func (a *App) docPreview() {
 			}
 		})
 	} else if d.isDatabase() {
+		db, records := d.dbView.Store.SchemaSnapshot(), p.records
+		if d == a.doc { // the open one has them, as they were edited
+			live := previewRecordsOf(d.dbView.Store)
+			records = &live
+		}
 		paper.Children(func() {
-			db := d.dbView.Store.Database()
-			res := d.dbView.Store.Query(db.ActiveView, database.QueryOptions{})
-			ui.Column().Key("db-preview").Style(s.Grow(1), s.Padding(12), s.Gap(8)).Children(func() {
-				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-					ui.Icon(iconDatabase).Style(s.FontSize(15), s.TextColor(dt.Accent))
-					ui.Text(db.Title).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(dt.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-				})
-				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-					ui.Box().Style(s.Padding(2, 6), s.Radius(4), s.Background(dt.Text.Alpha(0.06))).Children(func() {
-						ui.Textf(i18n.T("%d 个视图"), len(db.Views)).Style(s.FontSize(10.5), s.TextColor(dt.TextMuted))
-					})
-					ui.Box().Style(s.Padding(2, 6), s.Radius(4), s.Background(dt.Text.Alpha(0.06))).Children(func() {
-						ui.Textf(i18n.T("%d 条记录"), res.TotalCount).Style(s.FontSize(10.5), s.TextColor(dt.TextMuted))
-					})
-				})
-				ui.Box().Style(s.Height(1), s.Width(s.Percent(100)), s.Background(dt.Border))
-				maxRows := min(4, len(res.Rows))
-				for i := 0; i < maxRows; i++ {
-					rec := res.Rows[i]
-					rowTitle := rec.Title
-					if rowTitle == "" {
-						rowTitle = vault.Title(rec.Path)
-					}
-					ui.Row().Key(fmt.Sprintf("p-row-%d", i)).Style(s.Height(18), s.Align(s.Center), s.Gap(6)).Children(func() {
-						ui.Box().Style(s.Width(5), s.Height(5)).Style(s.Radius(2.5), s.Background(dt.Accent.Alpha(0.65)))
-						ui.Text(rowTitle).Style(s.FontSize(11), s.TextColor(dt.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-					})
-				}
+			modelView(a, func() bool { return records.read }, func() {
+				databaseCard(db, records, dt)
 			})
 		})
 	} else if d.isPDF() {
