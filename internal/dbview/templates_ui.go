@@ -85,7 +85,7 @@ func templatesPopover(
 							ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 								ui.Text(i18n.T("默认")+statusProp.Name).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 								sb := ui.Button(lbl).Key("tpl-st").Style(s.Height(26), s.Padding(0, 8))
-								sb.PopoverMenuButton(func(m *ui.Menu) {
+								dbMenuButton(sb, func(m *dbMenu) {
 									m.Item(i18n.T("不设置")).Checked(st.TplStatusDraft == "").OnClick(func() {
 										st.TplStatusDraft = ""
 									})
@@ -96,7 +96,7 @@ func templatesPopover(
 											st.TplStatusDraft = cand.Name
 										})
 									}
-								}, dbGlassMenuBtnOptions())
+								})
 							})
 							break
 						}

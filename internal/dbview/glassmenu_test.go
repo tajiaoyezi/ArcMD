@@ -10,6 +10,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/database"
 	"github.com/Ciao1019/ArcMD/internal/dbview"
 	"github.com/Ciao1019/ArcMD/internal/uitest"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -241,6 +242,82 @@ func TestNewPropertyTypeMenuIsGray(t *testing.T) {
 			if p := db.Properties[len(db.Properties)-1]; p.Type != database.PropEmail {
 				t.Fatalf("made a property of the type %s", p.Type)
 			}
+		})
+	}
+}
+
+// So do the menu of a record, that of a view with what opens from it, and those
+// of the buttons in a popover. What deletes something turns red.
+func TestDatabaseMenusAreGray(t *testing.T) {
+	const red = "red"
+	for name, theme := range map[string]func() *ui.Theme{"light": ui.LightTheme, "dark": ui.DarkTheme} {
+		t.Run(name, func(t *testing.T) {
+			store := buildTestStore(t)
+			if err := store.AddView(dbview.NewViewConfig(database.ViewBoard, "看板", store.Database()), false); err != nil {
+				t.Fatal(err)
+			}
+			state := dbview.NewState(store)
+			tt := ui.NewTester(func() {
+				ui.Current().SetTheme(theme())
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { dbview.View(state, dbview.Options{}) })
+			}, 1160, 740)
+			tt.SetLocale("zh-Hans")
+			tt.Frame()
+			at := func(label string) ui.Rect {
+				t.Helper()
+				r, ok := tt.Find(label)
+				if !ok {
+					t.Fatalf("no %q in %q", label, tt.Texts())
+				}
+				return r
+			}
+			hover := func(label, want string) {
+				t.Helper()
+				r := at(label)
+				before := tt.Image()
+				tt.MoveTo(r.Center())
+				tt.Advance(400 * time.Millisecond)
+				tt.Frame()
+				img, changed := tt.Image(), 0
+				// The end of the row, where there is no text.
+				for y := int(r.Y) + 6; y < int(r.Y+r.H)-6; y++ {
+					for x := int(r.X+r.W) - 5; x < int(r.X+r.W)-1; x++ {
+						c := img.RGBAAt(x, y)
+						if c != before.RGBAAt(x, y) {
+							changed++
+						}
+						if colored := max(c.R, c.G, c.B)-min(c.R, c.G, c.B) > 30; colored != (want == red) || colored && c.R < 180 {
+							t.Fatalf("%s is %v under the pointer", label, c)
+						}
+					}
+				}
+				if changed < 40 {
+					t.Fatalf("%s is not highlighted: %d pixels changed", label, changed)
+				}
+			}
+
+			tt.RightClickAt(at("界面设计").Center())
+			tt.Advance(300 * time.Millisecond)
+			hover("复制标题", "")
+			hover("删除行", red)
+			tt.Key(0, ui.KeyEscape)
+			tt.Advance(300 * time.Millisecond)
+
+			tt.RightClickAt(at("看板").Center())
+			tt.Advance(300 * time.Millisecond)
+			hover("默认打开方式", "")
+			hover("居中弹窗", "")
+			tt.Key(0, ui.KeyEscape)
+			tt.Key(0, ui.KeyEscape)
+			tt.Advance(300 * time.Millisecond)
+
+			for _, label := range []string{"分组", "不分组"} {
+				if err := tt.Click(label); err != nil {
+					t.Fatalf("%v in %q", err, tt.Texts())
+				}
+				tt.Advance(300 * time.Millisecond)
+			}
+			hover("状态", "")
 		})
 	}
 }

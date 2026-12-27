@@ -383,7 +383,7 @@ func renderFallbackBindingBanner(key, message, actionLabel string, pal Palette, 
 }
 
 func appendDatePropMenuItems(
-	m *ui.Menu,
+	m *dbMenu,
 	db *database.Database,
 	curPropID string,
 	allowNone bool,
@@ -422,7 +422,7 @@ func appendDatePropMenuItems(
 }
 
 func appendColorPropMenuItems(
-	m *ui.Menu,
+	m *dbMenu,
 	db *database.Database,
 	curProp *database.Property,
 	explicitID string,

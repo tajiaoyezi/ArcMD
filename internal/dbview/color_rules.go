@@ -176,7 +176,7 @@ func colorRulesPopover(
 											ui.Box().Style(s.Width(9), s.Height(9)).Style(s.Radius(4.5), s.Background(StatusDotColor(pal.Dark, cur.Color)), s.NoShrink(true))
 											ui.Text(colorLabel(cur.Color)).Style(s.FontSize(11.5), s.TextColor(pal.Text), s.SingleLine(true))
 										})
-										cBtn.PopoverMenuButton(func(m *ui.Menu) {
+										dbMenuButton(cBtn, func(m *dbMenu) {
 											for _, cn := range database.OptionColors {
 												if cn == "default" {
 													continue
@@ -197,11 +197,11 @@ func colorRulesPopover(
 													})
 												})
 											}
-										}, dbGlassMenuBtnOptions())
+										})
 
 										// Property picker.
 										pBtn := ui.Button(prop.Name).Key("prop").Style(s.Height(26), s.Padding(0, 8))
-										pBtn.PopoverMenuButton(func(m *ui.Menu) {
+										dbMenuButton(pBtn, func(m *dbMenu) {
 											for _, p := range db.Properties {
 												cand := p
 												m.Item(cand.Name).Checked(cand.ID == propID).OnClick(func() {
@@ -222,7 +222,7 @@ func colorRulesPopover(
 													})
 												})
 											}
-										}, dbGlassMenuBtnOptions())
+										})
 
 										// Operator picker.
 										ops := filterOpsForType(propType)
@@ -235,7 +235,7 @@ func colorRulesPopover(
 											}
 										}
 										opBtn := ui.Button(filterOpLabel(curOp)).Key("op").Style(s.Height(26), s.Padding(0, 8))
-										opBtn.PopoverMenuButton(func(m *ui.Menu) {
+										dbMenuButton(opBtn, func(m *dbMenu) {
 											for _, cand := range ops {
 												co := cand
 												m.Item(filterOpLabel(co)).Checked(curOp == co).OnClick(func() {
@@ -260,7 +260,7 @@ func colorRulesPopover(
 													})
 												})
 											}
-										}, dbGlassMenuBtnOptions())
+										})
 
 										ui.Spacer()
 

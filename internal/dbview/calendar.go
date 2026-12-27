@@ -273,7 +273,7 @@ func renderCalendarBindingBar(
 
 	ui.Row().Key("cal-bind-bar").Style(style.Height(34), style.Padding(0, 16), style.Gap(8), style.Align(style.Center), style.Background(barBg), style.BorderColor(pal.Border.Alpha(0.55)), style.BorderWidth(0, 0, 1, 0)).Children(func() {
 		dateBtn := renderFieldBindingPill("cal-bind-date", i18n.T("日期字段"), dateProp.Name, usingBuiltinDate && !explicitBuiltin, pal)
-		dateBtn.PopoverMenuButton(func(m *ui.Menu) {
+		dbMenuButton(dateBtn, func(m *dbMenu) {
 			appendDatePropMenuItems(m, db, curDateID, false, opts.ReadOnly, func(propID string) {
 				vc := view.Clone()
 				ensureCalendarConfig(&vc, db).DatePropID = propID
@@ -281,10 +281,10 @@ func renderCalendarBindingBar(
 			}, func() {
 				addDefaultDateProperty(st, db, view, opts)
 			})
-		}, dbGlassMenuBtnOptions())
+		})
 
 		colorBtn := renderFieldBindingPill("cal-bind-color", i18n.T("分类着色"), colorName, catProp == nil, pal)
-		colorBtn.PopoverMenuButton(func(m *ui.Menu) {
+		dbMenuButton(colorBtn, func(m *dbMenu) {
 			appendColorPropMenuItems(m, db, catProp, ccfg.ColorPropID, i18n.T("不按分类着色"), opts.ReadOnly, func(propID string) {
 				vc := view.Clone()
 				ensureCalendarConfig(&vc, db).ColorPropID = propID
@@ -292,7 +292,7 @@ func renderCalendarBindingBar(
 			}, func() {
 				addDefaultStatusProperty(st, db, view, opts)
 			})
-		}, dbGlassMenuBtnOptions())
+		})
 
 		ui.Spacer()
 
