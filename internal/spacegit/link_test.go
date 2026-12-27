@@ -3,7 +3,9 @@ package spacegit
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
@@ -25,6 +27,8 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/go-git/go-git/v5/plumbing/transport/server"
 	gitssh "github.com/go-git/go-git/v5/plumbing/transport/ssh"
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 // overHTTP serves the remote of root over HTTP and has root use that. hold runs
@@ -261,4 +265,77 @@ func TestSilentRemoteOverSSH(t *testing.T) {
 		t.Fatalf("silent: %v", err)
 	}
 	(<-came).Close()
+}
+
+// A server has a key of each kind, but ssh writes down only one of them when it
+// connects for the first time. That one is enough, and no other is trusted.
+func TestServerKnownByOneOfItsKeys(t *testing.T) {
+	config := gitssh.DefaultSSHConfig
+	gitssh.DefaultSSHConfig = nil // that of whoever runs the test
+	defer func() { gitssh.DefaultSSHConfig = config }()
+	newKeys := func() (ed, ec ssh.Signer) {
+		_, edKey, err := ed25519.GenerateKey(rand.Reader)
+		must(t, err)
+		ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		must(t, err)
+		ed, err = ssh.NewSignerFromKey(edKey)
+		must(t, err)
+		ec, err = ssh.NewSignerFromKey(ecKey)
+		must(t, err)
+		return ed, ec
+	}
+	ed, ec := newKeys()
+	otherEd, otherEc := newKeys()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	must(t, err)
+	defer ln.Close()
+	server := &ssh.ServerConfig{PublicKeyCallback: func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) { return nil, nil }}
+	server.AddHostKey(ed)
+	server.AddHostKey(ec)
+	came := make(chan bool, 1) // whether the one who connected took the server and logged in
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c, _, _, err := ssh.NewServerConn(conn, server)
+			if err == nil {
+				c.Close()
+			}
+			conn.Close()
+			came <- err == nil
+		}
+	}()
+
+	for name, tc := range map[string]struct {
+		known []ssh.Signer
+		taken bool
+	}{
+		"ed25519":             {[]ssh.Signer{ed}, true},
+		"ecdsa":               {[]ssh.Signer{ec}, true},
+		"both":                {[]ssh.Signer{ed, ec}, true},
+		"none":                {nil, false},
+		"another ed25519":     {[]ssh.Signer{otherEd}, false},
+		"another ecdsa":       {[]ssh.Signer{otherEc}, false},
+		"another one of each": {[]ssh.Signer{otherEd, otherEc}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var lines strings.Builder
+			for _, key := range tc.known {
+				lines.WriteString(knownhosts.Line([]string{knownhosts.Normalize(ln.Addr().String())}, key.PublicKey()) + "\n")
+			}
+			hosts := filepath.Join(t.TempDir(), "known_hosts")
+			must(t, os.WriteFile(hosts, []byte(lines.String()), 0o600))
+			t.Setenv("SSH_KNOWN_HOSTS", hosts)
+			err := TestRemote(t.Context(), RemoteConfig{URL: "ssh://git@" + ln.Addr().String() + "/notes.git", AuthType: AuthSSHKey, SSHKeyPEM: testKey(t)})
+			if taken := <-came; taken != tc.taken {
+				t.Fatalf("logged in %v, want %v: %v", taken, tc.taken, err)
+			}
+			if refused := ProblemOf(err) == ProblemHostKey; refused == tc.taken {
+				t.Fatalf("the server is not known: %v, got %v", refused, err)
+			}
+		})
+	}
 }
