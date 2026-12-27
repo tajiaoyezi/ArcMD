@@ -371,6 +371,23 @@ func TestMergeKeepsTheKeyboard(t *testing.T) {
 	reach(ui.Shift, "完成合并")
 }
 
+// Without motion nothing waits, and the button in the panel that opens the page
+// still has the keyboard when it does.
+func TestMergeTakesTheKeyboardWithoutMotion(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes)
+	d.tt.SetReduceMotion(true)
+	d.tt.Frame()
+	d.tap("解决「周会纪要」的冲突")
+	for range 6 {
+		d.tt.Key(0, ui.KeyTab)
+		d.tt.Frame()
+		if d.tt.Focused("采用本机") {
+			return
+		}
+	}
+	t.Fatal("Tab does not go on from the page")
+}
+
 func TestMergeKeepsWhatWasDecided(t *testing.T) {
 	d := newMergeDemo(t, gitDemoMinutes)
 	sp := d.a.state.ActiveSpace()

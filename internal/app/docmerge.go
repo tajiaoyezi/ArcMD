@@ -871,12 +871,18 @@ func (m *docMerge) goOn(part float32) {
 // so that Tab goes on from there and not from the top of the window.
 func (m *docMerge) keepKeys() {
 	c := m.a.mainCtx
-	if c == nil || !m.open || m.ended || m.writing != nil || m.whole != nil || m.host() != m.a.doc {
+	if c == nil {
 		return
 	}
-	if !m.a.sideHasFocus() && !c.FocusTakesText() && !c.FocusInOverlay() {
-		m.ed.Focus()
-	}
+	// Without motion the button is still there until the next frame.
+	c.After(gitFrame, func() {
+		if !m.open || m.ended || m.writing != nil || m.whole != nil || m.host() != m.a.doc {
+			return
+		}
+		if !m.a.sideHasFocus() && !c.FocusTakesText() && !c.FocusInOverlay() {
+			m.ed.Focus()
+		}
+	})
 }
 
 // others are the places left but for the one the user writes a text for.
