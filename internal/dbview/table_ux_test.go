@@ -1,6 +1,7 @@
 package dbview_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -555,4 +556,60 @@ func TestIssue418TableUXSnapshot(t *testing.T) {
 	}
 	tt.Frame()
 	saveDBViewSnapshot(t, filepath.Join(dir, "issue418-ungroup-popover.png"), tt)
+}
+
+// TestTableNewRecordScrollsIntoView checks that a record made in a table
+// longer than its window is shown and takes the name typed next.
+func TestTableNewRecordScrollsIntoView(t *testing.T) {
+	root := t.TempDir()
+	db := database.NewDefault("长表", database.SourceConfig{Type: database.SourceFolder})
+	raw, err := database.EncodeDatabaseMarkdown(db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := vault.Write(root, "长表.db.md", raw); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 40 {
+		name := fmt.Sprintf("长表/r%02d.md", i)
+		if err := vault.Write(root, name, fmt.Sprintf("# 记录 %02d\n", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err := database.Open(root, "长表.db.md", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, from := range []string{"top", "scrolled"} {
+		state, tt, _, _, _ := makeTester(t, st)
+		tt.Advance(400 * time.Millisecond)
+		tt.Frame()
+		if from == "scrolled" {
+			tt.Scroll(ui.Point{X: 500, Y: 400}, 0, 300)
+			tt.Advance(400 * time.Millisecond)
+			tt.Frame()
+		}
+		before := len(st.Records())
+		if err := tt.Click("+ 新建"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		tt.Advance(400 * time.Millisecond)
+		tt.Frame()
+		first, last := state.RowScroll.Visible()
+		if last < before {
+			t.Fatalf("from %s: the new record is row %d, the table shows %d to %d", from, before, first, last)
+		}
+		title := "新的一条 " + from
+		tt.Type(title)
+		tt.Key(0, ui.KeyEnter)
+		tt.Frame()
+		records := st.Records()
+		if len(records) != before+1 {
+			t.Fatalf("from %s: %d records became %d", from, before, len(records))
+		}
+		if !slices.ContainsFunc(records, func(r *database.Record) bool { return r.Title == title }) {
+			t.Fatalf("from %s: the typed name is lost", from)
+		}
+	}
 }

@@ -126,6 +126,19 @@ func tableView(
 				st.FocusRecordID = ""
 			}
 		}
+		// A row about to be edited has to be on screen: its input is built, and
+		// takes the keys, only there. The table may be built again before that.
+		revealEdited := false
+		if st.EditFocusPending && st.Editing.Peek() {
+			if rIdx, ok := recIdxByID[st.EditRecordID.Peek()]; ok {
+				pendingScrollItemIdx = recordItemIndices[rIdx]
+				first, last := 0, 0
+				if st.RowScroll != nil {
+					first, last = st.RowScroll.Visible()
+				}
+				revealEdited = pendingScrollItemIdx <= first || pendingScrollItemIdx >= last-1
+			}
+		}
 		if len(recordItemIndices) == 0 {
 			st.FocusRow, st.FocusCol = -1, -1
 			st.FocusRecordID = ""
@@ -421,9 +434,17 @@ func tableView(
 									})
 								}
 							}).Style(s.Grow(1), s.MinHeight(0)).MoveAnimation(dbSpringList)
+							align := s.Alignment(0)
+							if revealEdited {
+								// The place kept from before would win over ScrollTo. Rows not
+								// measured yet are taken for lower than they are, so that a row
+								// just below the view would pass for one in it: End measures.
+								st.RowScrollPosition = ui.NewScrollState()
+								align = s.End
+							}
 							st.RowScroll.Key("table-rows").TrackScroll(st.RowScrollPosition)
 							if pendingScrollItemIdx >= 0 {
-								st.RowScroll.ScrollTo(pendingScrollItemIdx, 0)
+								st.RowScroll.ScrollTo(pendingScrollItemIdx, align)
 							}
 
 							// 3. Sticky Aggregation Footer Row.
