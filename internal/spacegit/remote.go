@@ -72,6 +72,9 @@ type RemoteConfig struct {
 	SSHKeyPath    string
 	SSHKeyPEM     string
 	SSHPassphrase string
+	// MergeTitle is the title of the commit when Pull merges, with a %s for
+	// the branch of the remote. Without it Pull writes one in English.
+	MergeTitle string
 }
 
 // PushResult summarizes a Push operation.
@@ -433,11 +436,12 @@ func Pull(ctx context.Context, root string, cfg RemoteConfig, locked ...string) 
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return PullResult{}, ctx.Err()
 	}
-	return takeIn(root, repo, wt, remoteOr(cfg.Name), locked...)
+	return takeIn(root, repo, wt, cfg, locked...)
 }
 
 // takeIn merges what was fetched from the remote into HEAD.
-func takeIn(root string, repo *git.Repository, wt *git.Worktree, remote string, locked ...string) (PullResult, error) {
+func takeIn(root string, repo *git.Repository, wt *git.Worktree, cfg RemoteConfig, locked ...string) (PullResult, error) {
+	remote := remoteOr(cfg.Name)
 	branch, err := currentBranch(repo)
 	if err != nil {
 		return PullResult{}, err
@@ -481,7 +485,12 @@ func takeIn(root string, repo *git.Repository, wt *git.Worktree, remote string, 
 	if err != nil {
 		return PullResult{}, err
 	}
-	return mergeCommits(root, repo, wt, base, local, theirs, remote+"/"+from, branch, locked...)
+	from = remote + "/" + from
+	title := fmt.Sprintf("Merge %s into %s", from, branch)
+	if cfg.MergeTitle != "" {
+		title = fmt.Sprintf(cfg.MergeTitle, from)
+	}
+	return mergeCommits(root, repo, wt, base, local, theirs, from, title, locked...)
 }
 
 // takeOver gives a repository without a commit the branch of the remote.
@@ -532,7 +541,7 @@ func remoteBranches(repo *git.Repository, remote string) []string {
 // mergeCommits brings what theirs, the commit at the end of from, changed
 // since base into the space, where local is the current version. Unless
 // something has to be decided it commits the result.
-func mergeCommits(root string, repo *git.Repository, wt *git.Worktree, base map[string]object.TreeEntry, local, theirs *object.Commit, from, branch string, locked ...string) (PullResult, error) {
+func mergeCommits(root string, repo *git.Repository, wt *git.Worktree, base map[string]object.TreeEntry, local, theirs *object.Commit, from, title string, locked ...string) (PullResult, error) {
 	mine, err := commitFiles(repo, local.Hash)
 	if err != nil {
 		return PullResult{}, err
@@ -638,7 +647,7 @@ func mergeCommits(root string, repo *git.Repository, wt *git.Worktree, base map[
 	if err = indexChanges(repo, all); err == nil {
 		name, email := Author(root)
 		sig := &object.Signature{Name: name, Email: email, When: time.Now()}
-		done, err = writeCommit(repo, fmt.Sprintf("Merge %s into %s", from, branch), sig, []plumbing.Hash{local.Hash, theirs.Hash})
+		done, err = writeCommit(repo, title, sig, []plumbing.Hash{local.Hash, theirs.Hash})
 	}
 	if err != nil {
 		_ = repo.Storer.SetIndex(listed)

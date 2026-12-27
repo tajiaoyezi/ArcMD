@@ -810,7 +810,7 @@ func TestCommitWhileAPullTakesIn(t *testing.T) {
 			idx.Entries = append(idx.Entries, &index.Entry{Name: "mine.md", Mode: filemode.Regular, Hash: hash})
 		}, first)
 	}}
-	if _, err := takeIn(b, repo, wt, "origin"); !errors.Is(err, ErrBranchMoved) || headOf(t, b) != made {
+	if _, err := takeIn(b, repo, wt, RemoteConfig{Name: "origin"}); !errors.Is(err, ErrBranchMoved) || headOf(t, b) != made {
 		t.Fatalf("%v; the last commit is %s, want %s", err, headOf(t, b), made)
 	}
 	if res := pull(t, b); !res.AutoMerged || readTestFile(t, b, "mine.md") != "mine\n" {

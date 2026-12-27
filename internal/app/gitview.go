@@ -1270,7 +1270,7 @@ func (v *gitView) message(line, tall func() bool) {
 			wrap.Children(func() {
 				area := a.textArea(&p.commitBody).Placeholder(i18n.T("备注"))
 				note := v.bare(area.Element).Key("git-note").Label(i18n.T("备注")).Style(
-					s.FontSize(12.5), s.Padding(8, 12), s.FixedLineHeight(19), s.MinHeight(0), s.Height(pick(52, 52, 44)), s.Grow(func() float32 { return b2f(tall()) }),
+					s.FontSize(12.5), s.Padding(8, 12), s.FixedLineHeight(19), s.MinHeight(0), s.Height(pick(54, 54, 44)), s.Grow(func() float32 { return b2f(tall()) }),
 				)
 				ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Height(1), s.Background(pal.line))
 				unfolds(wrap, note, func() float32 {
@@ -1727,7 +1727,14 @@ func (v *gitView) blankCard() {
 						}
 					})
 				})
-				a.button("git-init-remote", i18n.T("先设置远端…"), sbtnGhost, false).OnClick(a.openGitRemoteModal)
+				ui.DynamicOn(func() string { a.watchModel(); return p.planned }, func(url string) {
+					label := i18n.T("先设置远端…")
+					if url != "" {
+						label = i18n.T("修改远端…")
+						ui.Text(fmt.Sprintf(i18n.T("远端已设好：%s"), gitOrigin("", url))).Style(s.FontSize(12), s.MarginTop(6), s.MaxWidth(s.Fill), s.MaxLines(2), s.TextAlign(s.Center))
+					}
+					a.button("git-init-remote", label, sbtnGhost, false).OnClick(a.openGitRemoteModal)
+				})
 				ui.Text(i18n.T(".arcmd 和系统临时文件会自动忽略")).Style(s.FontSize(12), s.MarginTop(v.either(34, 10)), s.TextAlign(s.Center))
 			})
 		})
