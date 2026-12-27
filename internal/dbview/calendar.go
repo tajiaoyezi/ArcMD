@@ -310,6 +310,44 @@ func renderCalendarBindingBar(
 	})
 }
 
+// calendarNewDate is the date of a record made in the calendar without
+// choosing a day, and its property: today, or the first day of what shows when
+// today is not in it. It is empty in other views, and where the date is not
+// the user's to set.
+func calendarNewDate(st *State, db *database.Database, view database.ViewConfig, opts Options) (prop string, day database.Value) {
+	if view.Type != database.ViewCalendar {
+		return "", database.EmptyValue()
+	}
+	var cfg database.CalendarViewConfig
+	if view.Calendar != nil {
+		cfg = *view.Calendar
+	}
+	date, _, _ := resolveDateBinding(db, cfg.DatePropID)
+	if date.Type != database.PropDate {
+		return "", database.EmptyValue()
+	}
+	now := opts.currentNow()
+	today := dateOnly(now)
+	cursor := today
+	if at := st.CalendarCursor.Peek(); !at.IsZero() {
+		cursor = dateOnly(at.In(now.Location()))
+	}
+	from, to := cursor, cursor
+	switch cfg.Mode {
+	case "day":
+	case "week":
+		from = startOfWeekFor(cursor, cfg.WeekStart)
+		to = from.AddDate(0, 0, 6)
+	default:
+		from = cursor.AddDate(0, 0, 1-cursor.Day())
+		to = from.AddDate(0, 1, -1)
+	}
+	if !today.Before(from) && !today.After(to) {
+		from = today
+	}
+	return date.ID, database.DateRangeValue(from.Format("2006-01-02"), "", false)
+}
+
 func buildCalendarGrid(cursor time.Time, cfg database.CalendarViewConfig, loc *time.Location) (rows [][]time.Time, gridStart, gridEnd time.Time) {
 	ws := cfg.WeekStart
 	if ws != 0 {
