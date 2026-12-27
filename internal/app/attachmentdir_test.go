@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/history"
 	"github.com/Ciao1019/ArcMD/internal/space"
 	"github.com/Ciao1019/ArcMD/internal/uitest"
@@ -33,6 +34,42 @@ func testAttachmentFolder(t *testing.T, a *App, folder string) string {
 		t.Fatalf("attachments folder = %q, want %q", sp.AttachmentsDir, folder)
 	}
 	return abs
+}
+
+// Every row of the menu of a space is one line. Those with something to choose
+// say what it is now at their end.
+func TestSpaceMenuRowsAreOneLine(t *testing.T) {
+	a, tt := newTestApp(t)
+	tt.Resize(1240, 960)
+	settle(tt)
+	if err := tt.RightClick(a.state.ActiveSpace().Name); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	rows := 0
+	for _, item := range tt.AccessAll() {
+		if item.Role != ui.RoleMenuItem {
+			continue
+		}
+		rows++
+		if item.Bounds.H != editor.GlassMenuRowHeight {
+			t.Errorf("%q is %v high", item.Name, item.Bounds.H)
+		}
+	}
+	if rows < 8 {
+		t.Fatalf("%d rows", rows)
+	}
+	for label, now := range map[string]string{"附件目录": "文档旁的 assets", "版本历史位置": "内置"} {
+		at, ok := tt.Find(label)
+		is, found := tt.Find(now)
+		if !ok || !found {
+			t.Fatalf("%s: %q is missing in %q", label, now, tt.Texts())
+		}
+		end := at.X + at.W - is.X - is.W // the arrow stands there
+		if d := at.Center().Y - is.Center().Y; d < -2 || d > 2 || end < 10 || end > 40 {
+			t.Errorf("%q at %v is not at the end of %q at %v", now, is, label, at)
+		}
+	}
 }
 
 func TestAttachmentsFolderInSpaceMenu(t *testing.T) {

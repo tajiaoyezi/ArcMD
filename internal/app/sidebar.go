@@ -2915,7 +2915,7 @@ func (a *App) spaceEditMenu(m *editor.PopupMenu, sp *space.Space) {
 			a.openAssetsDirNameModal(sp)
 		})
 	})
-	attachments.Subtitle(label)
+	attachments.Trailing(label)
 	attachments.Disabled(sp.IsExternal())
 	histSub := i18n.T("内置")
 	if sp.ExternalHistory {
@@ -2929,7 +2929,7 @@ func (a *App) spaceEditMenu(m *editor.PopupMenu, sp *space.Space) {
 			a.setSpaceExternalHistory(sp, true)
 		})
 	})
-	histMenu.Subtitle(histSub)
+	histMenu.Trailing(histSub)
 	histMenu.Disabled(sp.IsExternal())
 	menuItem(m, iconBroom, i18n.T("清理未引用附件…")).Disabled(sp.IsExternal()).OnClick(func() {
 		a.openAttachmentCleanup(sp)
