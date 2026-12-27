@@ -848,6 +848,10 @@ func (e *Editor) paintTableOverlay(p *ui.Painter, bounds ui.Rect, only string) {
 				}
 			})
 		}
+		if e.ReadOnly {
+			// Only the selection shows: the bars and pins below change the table.
+			continue
+		}
 		for i := 0; i < len(d.cols)-1; i++ {
 			cb := columnBar(d, i)
 			cx := e.tableColVisualDX(d.id, i)
