@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/Ciao1019/ArcMD/internal/plugin"
+	"github.com/egoist/mygo/ui"
 )
 
 func TestCloudDiscoveryPreservesBindableFolderNames(t *testing.T) {
@@ -75,5 +76,55 @@ func TestCloudRememberedAutomaticFolderAfterRename(t *testing.T) {
 	a.ensureSpacesViewCache()
 	if ss.cachedLocalFolders[renamed.ID] != "BB" || ss.autoCloudFolders != nil {
 		t.Fatal("a previous plugin version must still map by name")
+	}
+}
+
+// TestCloudOnlySpacesLeaveOutLocalOnes has a space that is not synced beside a
+// cloud folder of its name: it is one of the local spaces, not of those that only
+// the cloud has, where pulling it would make a second space of the same name.
+func TestCloudOnlySpacesLeaveOutLocalOnes(t *testing.T) {
+	a, tt := newTestApp(t)
+	installCloudSyncViaUI(t, a, tt)
+	p := a.findInstalledPlugin(cloudSyncPluginID)
+	p.Manifest.Contributes.Commands = append(p.Manifest.Contributes.Commands, plugin.Command{ID: "list-remote-spaces", Hidden: true})
+	ss := &a.pluginsUI.settings
+	here := a.state.ActiveSpace()
+	renamed := a.state.Add("Journey", t.TempDir())
+	a.savePluginSettings() // with the defaults filled in, so that a tick later is no new connection
+	if ids := stringSliceValue(ss.values["spaces"]); len(ids) > 0 {
+		t.Fatalf("setup: %v are synced already", ids)
+	}
+	same, before, only := remoteSpaceItem{Folder: here.Name, Name: here.Name}, remoteSpaceItem{Folder: "Travel", Name: "Travel"}, remoteSpaceItem{Folder: "Only", Name: "Only"}
+	find := func(items ...remoteSpaceItem) {
+		a.applyCloudDiscoveryResult(map[string]any{"remoteSpaces": items, "exactRemoteFolderNames": true, "automaticSpaceFolders": map[string]any{renamed.ID: "Travel"}})
+		tt.Frame()
+	}
+	find(same, before, only)
+	if len(ss.cachedUnpulled) != 1 || ss.cachedUnpulled[0].Folder != "Only" || tt.HasText("全部拉取") {
+		t.Fatalf("only in the cloud: %+v", ss.cachedUnpulled)
+	}
+	if !tt.HasText("匹配远端："+here.Name) || !tt.HasText("匹配远端：Travel") {
+		t.Fatalf("no match shown beside the local spaces: %q", tt.Texts())
+	}
+	if !a.canBindCloudFolder(renamed.ID, same) {
+		t.Fatal("a space that is not synced keeps another from taking the folder")
+	}
+
+	find(same)
+	const some, all = "云端的空间在本机都有，打开上面的开关就会同步。", "所有云端空间都已关联到本地。"
+	if !tt.HasText(some) || tt.HasText(all) {
+		t.Fatalf("a space that is not synced is said to be linked: %q", tt.Texts())
+	}
+	here.Name = "Garden" // a name that nothing else on the page has
+	find(remoteSpaceItem{Folder: "Garden", Name: "Garden"})
+	for range 6 {
+		tt.Scroll(ui.Point{X: 600, Y: 380}, 0, 180)
+	}
+	if err := tt.Click("Garden"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if tt.HasText(some) || !tt.HasText(all) {
+		t.Fatalf("a synced space is not said to be linked: %q", tt.Texts())
 	}
 }
