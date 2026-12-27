@@ -352,23 +352,101 @@ func TestMergeKeepsTheKeyboard(t *testing.T) {
 		}
 		t.Fatalf("Tab does not go on from the page to %q", name)
 	}
+	at := func(name string) {
+		t.Helper()
+		if !d.tt.Focused(name) {
+			t.Fatalf("the keyboard is not at %q", name)
+		}
+	}
 	reach(0, "采用本机")
 	d.tt.Key(0, ui.KeySpace)
 	settleMerge(d.tt)
 	d.has("还有 1 处需要你决定")
-	reach(0, "重新选择")
+	at("重新选择")
 	d.tt.Key(0, ui.KeySpace)
 	settleMerge(d.tt)
 	d.has("还有 2 处需要你决定")
 	reach(0, "采用本机")
 	d.tt.Key(0, ui.KeySpace)
 	settleMerge(d.tt)
-	reach(0, "重新选择")
+	at("重新选择")
 	reach(0, "采用本机")
 	d.tt.Key(0, ui.KeySpace)
 	settleMerge(d.tt)
 	d.has("2 处都决定好了")
 	reach(ui.Shift, "完成合并")
+}
+
+// After a choice Tab goes on from the place it was made for, not from the top
+// of the page.
+func TestMergeKeepsTheKeyboardAtThePlace(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes)
+	d.tap("解决冲突")
+	m := d.merge()
+	first, second := m.places[0], m.places[1]
+	tab := func(name string) { t.Helper(); tabTo(d, name) }
+	press := func() {
+		d.tt.Key(0, ui.KeySpace)
+		settleMerge(d.tt)
+	}
+	tab("采用本机")
+	for d.tt.Focused("采用本机") {
+		d.tt.Key(0, ui.KeyTab)
+		d.tt.Frame()
+	}
+	tab("采用本机")
+	press()
+	if first.choice != chooseNone || second.choice != chooseLocal {
+		t.Fatalf("setup: decided %v and %v", first.choice, second.choice)
+	}
+	if !d.tt.Focused("重新选择") {
+		t.Fatal("the keyboard is not at the link that takes the choice back")
+	}
+	press()
+	if second.choice != chooseNone {
+		t.Fatal("the link did not take the choice back")
+	}
+	tab("采用本机")
+	press()
+	if first.choice != chooseNone || second.choice != chooseLocal {
+		t.Fatalf("Tab went on from another place: decided %v and %v", first.choice, second.choice)
+	}
+}
+
+// tabTo presses Tab until name has the keyboard. The text of a side takes it
+// too, so there are some stops between.
+func tabTo(d *gitDemo, name string) {
+	d.t.Helper()
+	for range 6 {
+		d.tt.Key(0, ui.KeyTab)
+		d.tt.Frame()
+		if d.tt.Focused(name) {
+			return
+		}
+	}
+	d.t.Fatalf("Tab does not lead to %q", name)
+}
+
+// Space after a click scrolls, as it does on every page, and does not take the
+// choice back.
+func TestMergeKeepsTheChoiceOfAClick(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes)
+	d.tap("解决冲突")
+	m := d.merge()
+	first, second := m.places[0], m.places[1]
+	d.tap("采用本机")
+	d.tap("采用本机")
+	d.tt.Key(0, ui.KeySpace)
+	settleMerge(d.tt)
+	if first.choice != chooseLocal || second.choice != chooseLocal {
+		t.Fatalf("Space changed what was decided: %v and %v", first.choice, second.choice)
+	}
+	tabTo(d, "重新选择")
+	d.tt.Key(0, ui.KeySpace)
+	settleMerge(d.tt)
+	if first.choice != chooseLocal || second.choice != chooseNone {
+		t.Fatalf("Tab went on from another place: decided %v and %v", first.choice, second.choice)
+	}
 }
 
 // Without motion nothing waits, and the button in the panel that opens the page

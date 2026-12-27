@@ -212,6 +212,7 @@ type docMerge struct {
 	writing  *mergePlace
 	at       *mergePlace // where ↑ and ↓ went last
 	took     map[*mergePlace]time.Time
+	spots    map[*mergePlace]*mergeSpot
 	held     int    // how many places the strip counts while they are decided at once
 	rest     int    // grows as that begins or ends
 	failed   string // why it could not be saved
@@ -585,7 +586,7 @@ func (m *docMerge) show() {
 		a.modelChanged()
 		a.after(120, func() {
 			m.goOn(.5)
-			m.keepKeys()
+			m.keepKeys(nil)
 		})
 	})
 }
@@ -743,6 +744,7 @@ func (m *docMerge) read() bool {
 	typing := m.writing != nil && m.writing.draft.Focused()
 	m.mergeText, m.from, m.at, m.writing = next.mergeText, texts, next.now[m.at], next.now[m.writing]
 	m.passages = map[string]*passage{}
+	m.spots = map[*mergePlace]*mergeSpot{}
 	m.wrote, m.took = map[*mergePlace]int{}, map[*mergePlace]time.Time{}
 	m.files = &document{space: m.space, rel: m.rel, onImageChange: m.pictureCame}
 	m.changed = m.by()
@@ -841,7 +843,7 @@ func (m *docMerge) choose(p *mergePlace, choice mergeChoice) {
 		if choice != chooseNone {
 			m.goOn(.55)
 		}
-		m.keepKeys()
+		m.keepKeys(p)
 	})
 }
 
@@ -867,9 +869,25 @@ func (m *docMerge) goOn(part float32) {
 	}
 }
 
-// keepKeys gives the keyboard to the page when the button that had it is gone,
-// so that Tab goes on from there and not from the top of the window.
-func (m *docMerge) keepKeys() {
+// mergeSpot is what takes the keyboard in a place once its buttons are gone.
+type mergeSpot struct{ box, again ui.Element }
+
+// focus gives the keyboard to the link that takes the choice back, and reports
+// whether the place has it. After a click, or without a choice, only the place
+// itself has it: Tab goes on from there, and Space scrolls as before.
+func (sp *mergeSpot) focus() bool {
+	// The page goes on to the next place by itself.
+	sp.again.Focus(ui.FocusOptions{PreventScroll: true})
+	if !sp.again.FocusVisible() {
+		sp.box.Focus(ui.FocusOptions{PreventScroll: true, NoRing: true})
+	}
+	return sp.box.FocusWithin()
+}
+
+// keepKeys gives the keyboard to p, or without one to the page, when the button
+// that had it is gone, so that Tab goes on from there and not from the top of
+// the window.
+func (m *docMerge) keepKeys(p *mergePlace) {
 	c := m.a.mainCtx
 	if c == nil {
 		return
@@ -879,7 +897,13 @@ func (m *docMerge) keepKeys() {
 		if !m.open || m.ended || m.writing != nil || m.whole != nil || m.host() != m.a.doc {
 			return
 		}
-		if !m.a.sideHasFocus() && !c.FocusTakesText() && !c.FocusInOverlay() {
+		if m.a.sideHasFocus() || c.FocusTakesText() || c.FocusInOverlay() {
+			return
+		}
+		if p != nil {
+			p = m.same(p) // the texts may have been read again
+		}
+		if spot := m.spots[p]; spot == nil || !spot.focus() {
 			m.ed.Focus()
 		}
 	})
@@ -918,7 +942,7 @@ func (m *docMerge) chooseRest(side int) {
 				if m.writing != nil {
 					m.ed.GlideToPlace(m.placeOf(m.writing))
 				}
-				m.keepKeys()
+				m.keepKeys(nil)
 			}
 		})
 	}

@@ -198,6 +198,8 @@ func (m *docMerge) placeView(p *mergePlace) {
 	// in the document.
 	told := opens(func() bool { st := state.Get(); return st.asks || st.done }, 220, 220)
 	box := ui.Column().Style(s.PaddingTop(func() float32 { return 2 * told.Get() }), s.PaddingBottom(func() float32 { return 12 * told.Get() }))
+	box.TabStop(false)
+	m.spots[p] = &mergeSpot{box: box}
 	size := box.Size()
 	width := func() float32 {
 		if w := size.Get().Width; w > 0 {
@@ -459,7 +461,10 @@ func (m *docMerge) doneRow(p *mergePlace) {
 			}
 			return text
 		})
-		textLink("merge-again", i18n.T("重新选择")).Style(s.MarginLeft(6)).OnClick(func() { m.choose(p, chooseNone) })
+		again := textLink("merge-again", i18n.T("重新选择")).Style(s.MarginLeft(6)).OnClick(func() { m.choose(p, chooseNone) })
+		if spot := m.spots[p]; spot != nil {
+			spot.again = again
+		}
 	})
 }
 
