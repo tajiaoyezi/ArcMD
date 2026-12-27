@@ -269,7 +269,7 @@ func TestMarkBaselineResolvedPreservesTargetAndResetsLocalStat(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	markBaselineResolvedAgainstRemote(stateDir, "sp1", "Note.md", 99, "e2", 200)
+	markBaselineResolvedAgainstRemote(stateDir, "sp1", "Note.md", "", 99, "e2", 200)
 
 	pb, ok := readCloudBaseline(stateDir, "sp1")
 	if !ok {
@@ -284,6 +284,34 @@ func TestMarkBaselineResolvedPreservesTargetAndResetsLocalStat(t *testing.T) {
 	}
 	if row.RemoteSize != 99 || row.RemoteETag != "e2" || row.RemoteModUnix != 200 {
 		t.Fatalf("unexpected remote fields: %+v", row)
+	}
+}
+
+// A record that does not name its cloud may be used with any: a document missing
+// there must not be taken for one that was deleted since.
+func TestMarkBaselineResolvedNeedsTheRecordOfASync(t *testing.T) {
+	const text = "# Note\n\nFrom the cloud.\n"
+	for name, c := range map[string]struct{ record, want string }{
+		"no record":           {"", "resolved-pending-upload"},
+		"a record of a merge": {`{"version":1,"files":{"Other.md":{"localSha256":"resolved-pending-upload"}}}`, "resolved-pending-upload"},
+		"a first sync":        {`{"version":1,"target":"s3|bkt|Work","files":{}}`, textSum(text)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			if c.record != "" {
+				if err := os.WriteFile(filepath.Join(stateDir, "baseline_sp1.json"), []byte(c.record), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			markBaselineResolvedAgainstRemote(stateDir, "sp1", "Note.md", text, 99, "e2", 200)
+			pb, _ := readCloudBaseline(stateDir, "sp1")
+			if got := pb.Files["Note.md"]; got.LocalSHA256 != c.want || got.RemoteETag != "e2" {
+				t.Fatalf("recorded is %+v", got)
+			}
+			if kept, ok := readCloudBaseSnapshot(stateDir, "sp1", "Note.md"); ok != (c.want == textSum(text)) || ok && kept != text {
+				t.Fatalf("kept is %q", kept)
+			}
+		})
 	}
 }
 

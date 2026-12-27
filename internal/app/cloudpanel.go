@@ -879,6 +879,9 @@ func (r *cloudRoot) texts(cf persistedConflict) [3]string {
 		if theirs, ok := r.text(cf.ConflictCopyPath); ok {
 			out[2] = string(theirs)
 		}
+		if text, ok := readCloudBaseSnapshot(r.stateDir, r.ID, beforeCopy(cf.ConflictCopyPath)); ok {
+			out[0] = text
+		}
 	}
 	return out
 }

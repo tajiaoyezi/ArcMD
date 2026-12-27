@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/dbview"
@@ -217,7 +218,7 @@ func writeCloudBaseSnapshot(stateDir, spaceID, rel, content string) {
 // lastSynced is the text of the file rel when it was last synced. The one that
 // is kept can be another: a sync that broke off leaves a newer one, and an
 // older version of the plugin those of files it no longer keeps any of. While
-// a merged text still has to be uploaded, was does not tell.
+// a merged text still has to be uploaded, was may not tell.
 func lastSynced(stateDir, spaceID, rel string, was persistedBaselineRow) (string, bool) {
 	text, ok := readCloudBaseSnapshot(stateDir, spaceID, rel)
 	if !ok || len(was.LocalSHA256) == 2*sha256.Size && was.LocalSHA256 != textSum(text) {
@@ -229,6 +230,49 @@ func lastSynced(stateDir, spaceID, rel string, was persistedBaselineRow) (string
 func textSum(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:])
+}
+
+// beforeCopy is the name under which the text is kept that both sides had before
+// a sync made the conflict copy copied. No file has such a name.
+func beforeCopy(copied string) string { return copied + "\x00before" }
+
+// copiedTexts are the files a sync makes conflict copies of, as they were when
+// they were last synced. The sync has replaced that by its end.
+type copiedTexts struct {
+	mu    sync.Mutex
+	files []copiedText
+}
+
+type copiedText struct{ space, copied, target, text string }
+
+// of returns what takes in the copies in a space. The sync calls it right when
+// it made one, while its records still have the file as it was.
+func (c *copiedTexts) of(stateDir, spaceID string) func(rel, copied string) {
+	return func(rel, copied string) {
+		last, _ := readCloudBaseline(stateDir, spaceID)
+		text, _ := readCloudBaseSnapshot(stateDir, spaceID, rel)
+		if textSum(text) != last.Files[rel].LocalSHA256 {
+			text = ""
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.files = append(c.files, copiedText{spaceID, copied, last.Target, text})
+	}
+}
+
+// keep keeps the texts for when the copies are merged. A space that is synced
+// with another place in the cloud by now had nothing in common with that, and a
+// sync that broke off does not tell.
+func (c *copiedTexts) keep(stateDir string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, f := range c.files {
+		_ = os.Remove(cloudBaseTextFile(stateDir, f.space, beforeCopy(f.copied)))
+		last, _ := readCloudBaseline(stateDir, f.space)
+		if _, synced := last.Files[f.copied]; synced && last.Target == f.target && f.text != "" {
+			writeCloudBaseSnapshot(stateDir, f.space, beforeCopy(f.copied), f.text)
+		}
+	}
 }
 
 // keepSyncedTexts keeps what the databases and the .arcmd files were when they
@@ -293,9 +337,14 @@ func readCloudBaseline(stateDir, spaceID string) (persistedBaseline, bool) {
 
 // markBaselineResolvedAgainstRemote updates baseline_<spaceID>.json so that the
 // immediate post-merge sync sees Remote as unchanged (unless a newer ETag arrived)
-// and uploads the freshly merged local document cleanly. The file keeps its
-// time, for that is when the space was last synced.
-func markBaselineResolvedAgainstRemote(stateDir, spaceID, rel string, rSize int64, rETag string, rModUnix int64) {
+// and uploads the freshly merged local document cleanly. text is what the cloud
+// had, if that is known: the merged document has all of it that the user did not
+// decide against, so both sides go on from there. A sync that finds a newer
+// version in the cloud compares both with it. That needs a record that names
+// its cloud, as every sync writes: in another cloud the document would be
+// missing, and with nothing changed here it would be deleted here too. The file
+// keeps its time, for that is when the space was last synced.
+func markBaselineResolvedAgainstRemote(stateDir, spaceID, rel, text string, rSize int64, rETag string, rModUnix int64) {
 	if stateDir == "" {
 		return
 	}
@@ -311,6 +360,10 @@ func markBaselineResolvedAgainstRemote(stateDir, spaceID, rel string, rSize int6
 	row.LocalSize = -1
 	row.LocalModNano = 0
 	row.LocalSHA256 = "resolved-pending-upload"
+	if text != "" && pb.Target != "" {
+		writeCloudBaseSnapshot(stateDir, spaceID, rel, text)
+		row.LocalSHA256 = textSum(text)
+	}
 	row.RemoteSize = rSize
 	row.RemoteETag = rETag
 	row.RemoteModUnix = rModUnix

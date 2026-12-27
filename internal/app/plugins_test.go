@@ -374,6 +374,7 @@ func (m *mockCloudSyncInstance) syncNow(ctx context.Context) (*plugin.Response, 
 				baseline.Files = map[string]persistedBaselineRow{}
 			}
 		}
+		baseline.Target = "webdav|" + spaceURL
 
 		keep := func(rel string, data []byte) {
 			if mockSyncMerges(rel) {
@@ -529,7 +530,10 @@ func (m *mockCloudSyncInstance) syncNow(ctx context.Context) (*plugin.Response, 
 						copies++
 						continue
 					}
-					baseSnap, _ := lastSynced(filepath.Dir(basePath), sp.ID, rel, bRow)
+					baseSnap, _ := readCloudBaseSnapshot(filepath.Dir(basePath), sp.ID, rel)
+					if textSum(baseSnap) != bRow.LocalSHA256 {
+						baseSnap = ""
+					}
 					conflicts = append(conflicts, persistedConflict{
 						SpaceID:       sp.ID,
 						SpaceName:     sp.Name,

@@ -615,6 +615,9 @@ func (m *docMerge) texts() (_ [3]string, ok bool) {
 		out[0], out[2] = m.cloud.BaseText, m.cloud.RemoteText
 		if copy := m.cloud.ConflictCopyPath; copy != "" {
 			now(2, copy)
+			if text, ok := readCloudBaseSnapshot(a.cloudSyncStateDir(), m.space.ID, beforeCopy(copy)); ok {
+				out[0] = text
+			}
 		}
 	case mergeDisk:
 		if d := a.residentDocument(m.space.ID, m.rel); d != nil {
@@ -1635,6 +1638,8 @@ func (m *docMerge) tellCloud() (kept bool) {
 						_, kept = a.bin.Forget(item), false
 					}
 					a.notify("将 %s 移到废纸篓失败。%v", path.Base(copy), saveProblem(failed))
+				} else {
+					_ = os.Remove(cloudBaseTextFile(a.cloudSyncStateDir(), sp.ID, beforeCopy(copy)))
 				}
 			}
 		}
@@ -1668,7 +1673,11 @@ func (a *App) tellSettled() {
 		}
 		a.savePersistedConflicts(slices.DeleteFunc(left, cf.sameAs))
 		if cf.remoteKnown() {
-			markBaselineResolvedAgainstRemote(a.cloudSyncStateDir(), cf.SpaceID, cf.names()[0], cf.RemoteSize, cf.RemoteETag, cf.RemoteModUnix)
+			had := cf.RemoteText
+			if cf.ConflictCopyPath != "" {
+				had = "" // a sync that made a copy may have uploaded this side since
+			}
+			markBaselineResolvedAgainstRemote(a.cloudSyncStateDir(), cf.SpaceID, cf.names()[0], had, cf.RemoteSize, cf.RemoteETag, cf.RemoteModUnix)
 		}
 	}
 }
