@@ -217,6 +217,9 @@ func (e *Editor) Command(name string, run bool) bool {
 	if !enabled || !run {
 		return enabled
 	}
+	if name != "undo" { // which takes back what is composed
+		e.LeavePreedit()
+	}
 	done := e.command(name, e.services.Clipboard().Text, e.services.WriteClipboard)
 	if done {
 		e.invalidate()

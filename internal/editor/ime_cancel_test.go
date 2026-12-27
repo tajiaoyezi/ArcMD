@@ -170,3 +170,24 @@ func TestPressEndsPreedit(t *testing.T) {
 		})
 	}
 }
+
+// A command of the native menus, as Command-B is, keeps the letters an input
+// method composes and ends the composition: it would put its word in after them.
+func TestMenuCommandEndsPreedit(t *testing.T) {
+	for _, name := range []string{"bold", "selectAll"} {
+		e, tt := newTester("one")
+		focus(e, tt)
+		e.SetSelection(3, 3)
+		tt.Frame()
+		calls := 0
+		t.Cleanup(StubIMEDismissal(func() { calls++ }))
+		tt.Compose("jia", 3)
+		if !e.Command(name, false) || !e.Composing() || calls != 0 {
+			t.Fatalf("%s: asking about the command ended the composition", name)
+		}
+		e.Command(name, true)
+		if e.Composing() || e.Doc.PlainText() != "onejia" || calls != 1 {
+			t.Fatalf("%s: composing %v, text %q, told %d times", name, e.Composing(), e.Doc.PlainText(), calls)
+		}
+	}
+}
