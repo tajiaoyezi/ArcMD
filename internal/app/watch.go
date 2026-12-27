@@ -556,7 +556,9 @@ func (a *App) closeMissing() {
 	a.state.Forget(d.space.ID, d.rel)
 	a.forgetReadingPositions(d.space.ID, d.rel)
 	a.saveState()
-	a.notify("「%s」已被移动或删除。", d.title())
+	if !a.deletedByChoice(d) {
+		a.notify("「%s」已被移动或删除。", d.title())
+	}
 }
 
 // useDisk drops the edits of a document in conflict for its file, but keeps a

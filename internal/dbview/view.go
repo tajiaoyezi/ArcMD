@@ -420,7 +420,8 @@ func renderUnifiedNewButton(st *State, db *database.Database, view database.View
 			ui.Text("+ "+i18n.T("新建")).Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(pal.AccentText), s.NoWrap(true))
 		})
 		newBtn.OnClick(func() {
-			createRecordWithDefaults(st, db, "", database.EmptyValue(), opts)
+			prop, day := calendarNewDate(st, db, view, opts)
+			createRecordWithDefaults(st, db, prop, day, opts)
 		})
 
 		ui.Box().Style(s.Width(1), s.Height(15), s.Background(pal.AccentText.Alpha(0.24)), s.NoShrink(true))

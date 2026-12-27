@@ -211,36 +211,136 @@ func keepColumns(was, here, there *Database, base, local, remote string) {
 // writtenInTable reports whether the table in the file of db has a value in the
 // column p that the one in base does not have.
 func writtenInTable(base, text string, db *Database, p Property) bool {
+	before := map[string]string{} // by the records
+	for _, cell := range tableColumn(base, db, p) {
+		before[cell.Record] = cell.Value
+	}
+	return slices.ContainsFunc(tableColumn(text, db, p), func(cell WrittenValue) bool {
+		return cell.Value != "" && cell.Value != "[ ]" && cell.Value != before[cell.Record] && strings.Trim(cell.Value, "-") != ""
+	})
+}
+
+// tableColumn are the cells of the column p of db in the table of text, its
+// file, each with the one that has the title of its record.
+func tableColumn(text string, db *Database, p Property) []WrittenValue {
 	title := db.TitleProperty()
 	if title == nil {
-		return false
+		return nil
 	}
-	values := func(text string) map[string]string { // by the records
-		out := map[string]string{}
-		record, column := -1, -1
-		for line := range strings.Lines(SnapshotMarkdown(text)) {
-			cells := strings.Split(strings.ReplaceAll(strings.TrimSpace(line), `\|`, "\x00"), "|")
-			if record < 0 {
-				record = slices.Index(cells, " "+strings.ReplaceAll(escapeGFMCell(title.Name), `\|`, "\x00")+" ")
-				column = slices.Index(cells, " "+strings.ReplaceAll(escapeGFMCell(p.Name), `\|`, "\x00")+" ")
-				if record < 0 || column < 0 {
-					break
-				}
+	head := func(p Property) string { return " " + strings.ReplaceAll(escapeGFMCell(p.Name), `\|`, "\x00") + " " }
+	var out []WrittenValue
+	record, column := -1, -1
+	for line := range strings.Lines(SnapshotMarkdown(text)) {
+		cells := strings.Split(strings.ReplaceAll(strings.TrimSpace(line), `\|`, "\x00"), "|")
+		if record < 0 {
+			if record, column = slices.Index(cells, head(*title)), slices.Index(cells, head(p)); record < 0 || column < 0 {
+				break
+			}
+			continue
+		}
+		if record < len(cells) && column < len(cells) && cells[record] != " --- " {
+			out = append(out, WrittenValue{cells[record], strings.TrimSpace(cells[column])})
+		}
+	}
+	return out
+}
+
+// DeletedColumn is a column that only one of two sides still has.
+type DeletedColumn struct {
+	Was     *Property // as both sides began with it, nil when that is not known
+	Kept    *Property // as the side that has it does
+	Written []WrittenValue
+}
+
+// WrittenValue is what a side wrote in a column for a record, both as they are
+// read. It is "" where the side took a value out.
+type WrittenValue struct{ Record, Value string }
+
+// DeletedColumns are the columns that one side deleted and the other one did
+// not, with what that wrote in them since. MergeTexts leaves such a column to
+// the user, but what it returns no longer tells what was written.
+func DeletedColumns(base, local, remote string) []DeletedColumn {
+	was, err := DecodeDatabaseMarkdown(base)
+	if err != nil {
+		base, was = "", &Database{}
+	}
+	here, err := DecodeDatabaseMarkdown(local)
+	if err != nil {
+		return nil
+	}
+	there, err := DecodeDatabaseMarkdown(remote)
+	if err != nil {
+		return nil
+	}
+	var out []DeletedColumn
+	for side, text := range []string{local, remote} {
+		with, without := here, there
+		if side == 1 {
+			with, without = there, here
+		}
+		for i := range with.Properties {
+			kept := &with.Properties[i]
+			had, _ := was.PropertyByID(kept.ID)
+			if in, _ := without.PropertyByID(kept.ID); in != nil || had == nil && base != "" {
 				continue
 			}
-			if record < len(cells) && column < len(cells) {
-				out[cells[record]] = strings.TrimSpace(cells[column])
+			c := DeletedColumn{Was: had, Kept: kept}
+			if with.Source.Type == SourceInline {
+				c.Written = writtenValues(was, with, *kept)
+			} else {
+				c.Written = writtenCells(base, text, was, with, had, *kept)
 			}
-		}
-		return out
-	}
-	before := values(base)
-	for record, value := range values(text) {
-		if value != "" && value != "[ ]" && value != before[record] && strings.Trim(value, "-") != "" {
-			return true
+			out = append(out, c)
 		}
 	}
-	return false
+	return out
+}
+
+// writtenValues are the values of the column p that the records and the
+// templates of with have and those of was do not.
+func writtenValues(was, with *Database, p Property) (out []WrittenValue) {
+	before, now := propsOf(was), propsOf(with)
+	add := func(item, name string) {
+		old, value := before[item][p.ID], now[item][p.ID]
+		if old.IsEmpty() && value.IsEmpty() || reflect.DeepEqual(old, value) {
+			return
+		}
+		out = append(out, WrittenValue{name, strings.ReplaceAll(FormatValue(p, value), "\n", " ")})
+	}
+	for _, r := range with.InlineRows {
+		if r != nil {
+			add("record "+r.ID, r.Title)
+		}
+	}
+	for _, t := range with.Templates {
+		add("template "+t.ID, t.Name)
+	}
+	return out
+}
+
+// writtenCells is writtenValues for records that are files, by the tables in
+// the two versions of the database file.
+func writtenCells(base, text string, was, with *Database, had *Property, p Property) (out []WrittenValue) {
+	empty := func(value string) bool { return value == "" || value == "[ ]" }
+	before := map[string]string{}
+	if had != nil {
+		for _, cell := range tableColumn(base, was, *had) {
+			before[cell.Record] = cell.Value
+		}
+	}
+	read := strings.NewReplacer("\x00", "|", "<br>", " ")
+	for _, cell := range tableColumn(text, with, p) {
+		old := before[cell.Record]
+		if old == cell.Value || empty(old) && empty(cell.Value) {
+			continue
+		}
+		name := strings.TrimSpace(cell.Record)
+		if at := strings.LastIndex(name, "]("); at > 0 { // it leads to the file
+			name = name[1:at]
+		}
+		out = append(out, WrittenValue{read.Replace(name), read.Replace(cell.Value)})
+	}
+	return out
 }
 
 // propsOf are the values of the records and of the templates in db.

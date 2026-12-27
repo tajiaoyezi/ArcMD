@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -624,6 +625,34 @@ func TestSpaceHomeFolderExpandAndOpenDoc(t *testing.T) {
 	settle(tt)
 	if a.home.openFolder != "" {
 		t.Fatalf("expected Escape to close folder drawer, got %q", a.home.openFolder)
+	}
+}
+
+// Folders of attachments are not folders of documents there either, whatever
+// is in them, and what is in them is not counted with those around them.
+func TestSpaceHomeFoldersLeaveOutAttachments(t *testing.T) {
+	a, tt := newTestApp(t)
+	tt.Resize(1360, 880)
+	r := root(a)
+	for _, rel := range []string{"旅行/行程.md", "旅行/assets/车票.md", "assets/草图.md", "行程.assets/清单.md"} {
+		if err := vault.Write(r, rel, "# "+vault.Title(rel)+"\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.search.writeSeq++
+	a.refreshTree()
+	a.refreshSearch()
+	a.openSpaceHome()
+	tt.Frame()
+	docs := map[string]int{}
+	for _, f := range a.ensureSpaceHomeData(a.state.ActiveSpace(), a.now).folders {
+		docs[f.rel] = f.docCount
+	}
+	if want := map[string]int{".": 1, "Journal": 1, "旅行": 1}; !maps.Equal(docs, want) {
+		t.Fatalf("folders %v, want %v", docs, want)
+	}
+	if tt.HasExactText("assets") || tt.HasExactText("行程.assets") {
+		t.Fatalf("a folder of attachments shows in %q", tt.Texts())
 	}
 }
 

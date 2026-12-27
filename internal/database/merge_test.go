@@ -736,6 +736,90 @@ func TestMergeTextsOfADeletedColumnWithNewValues(t *testing.T) {
 	}
 }
 
+// What a side wrote in a column that the other one deleted is told by the
+// records, which are in the database file or files of their own.
+func TestDeletedColumns(t *testing.T) {
+	version := func(source SourceType, edit func(s *Store, id func(string) string) error) string {
+		t.Helper()
+		root := t.TempDir()
+		db := NewDefault("Tasks", SourceConfig{Type: source})
+		db.ID = "db"
+		db.Properties = append(db.Properties, Property{ID: "prop_owner", Key: "owner", Name: "Owner", Type: PropText})
+		db.Views[0].Properties = append(db.Views[0].Properties, ViewProperty{PropertyID: "prop_owner", Visible: true})
+		s := NewStore(root, "Tasks.db.md", db)
+		ids := map[string]string{}
+		for _, title := range []string{"Ship | sail", "Hire (two)", "Wash"} {
+			props := map[string]Value{}
+			if title != "Ship | sail" {
+				props["prop_owner"] = TextValue("Ann")
+			}
+			r, err := s.CreateRecord(title, props, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids[title] = r.ID
+		}
+		if err := edit(s, func(title string) string { return ids[title] }); err != nil {
+			t.Fatal(err)
+		}
+		text, err := s.EncodeMarkdown(time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+	for _, source := range []SourceType{SourceInline, SourceFolder} {
+		base := version(source, func(*Store, func(string) string) error { return nil })
+		without := version(source, func(s *Store, _ func(string) string) error { _, err := s.DeleteProperty("prop_owner"); return err })
+		with := version(source, func(s *Store, id func(string) string) error {
+			for title, owner := range map[string]string{"Ship | sail": "Bob | Eve", "Hire (two)": "", "Wash": "Ann"} {
+				if _, err := s.SetCell(id(title), "prop_owner", TextValue(owner)); err != nil {
+					return err
+				}
+			}
+			_, err := s.UpdateProperty(Property{ID: "prop_owner", Key: "owner", Name: "Who", Type: PropText})
+			return err
+		})
+		if source == SourceInline { // each version made records of its own
+			ids := func(text string) string {
+				db, err := DecodeDatabaseMarkdown(text)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for i, r := range db.InlineRows {
+					text = strings.ReplaceAll(text, r.ID, fmt.Sprint("record", i))
+				}
+				return text
+			}
+			base, without, with = ids(base), ids(without), ids(with)
+		}
+		tell := func(base, local, remote string) string {
+			var out []string
+			for _, c := range DeletedColumns(base, local, remote) {
+				was := "?"
+				if c.Was != nil {
+					was = c.Was.Name
+				}
+				out = append(out, fmt.Sprint(was, " ", c.Kept.Name, " ", c.Written))
+			}
+			return strings.Join(out, "; ")
+		}
+		const want = "Owner Who [{Ship | sail Bob | Eve} {Hire (two) }]"
+		if got := tell(base, without, with); got != want {
+			t.Errorf("%s, deleted here: %q", source, got)
+		}
+		if got := tell(base, with, without); got != want {
+			t.Errorf("%s, deleted there: %q", source, got)
+		}
+		if got := tell("", with, without); got != "? Who [{Ship | sail Bob | Eve} {Wash Ann}]" {
+			t.Errorf("%s, nothing known of before: %q", source, got)
+		}
+		if got := tell(base, with, base) + tell(base, without, without) + tell(without, with, without); got != "" {
+			t.Errorf("%s: nothing was deleted by one side alone, but got %q", source, got)
+		}
+	}
+}
+
 // Whatever two sides do, nothing one of them did goes missing where the other
 // one did not touch it, and what both changed is as each has it.
 func TestRandomMergesOfDatabases(t *testing.T) {

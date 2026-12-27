@@ -146,6 +146,13 @@ func TestGitEnableWithRemoteFirst(t *testing.T) {
 	if spacegit.IsRepo(d.root) {
 		t.Fatal("saving the remote enabled Git")
 	}
+	d.has("远端已设好："+gitOrigin("", d.bare), "修改远端…")
+	d.lacks("先设置远端…")
+	d.click("修改远端…")
+	if got := d.a.gitPanel.remote.url; got != d.bare {
+		t.Fatalf("the settings open with %q", got)
+	}
+	d.press("取消")
 
 	d.click("开启 Git")
 	settleGit(d.tt)
@@ -294,6 +301,69 @@ func TestGitNoteTakesTheKeys(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Two lines of a note fit without scrolling.
+func TestGitNoteHoldsTwoLines(t *testing.T) {
+	d := newGitDemo(t)
+	d.changes(1)
+	d.show()
+	d.click("添加备注")
+	d.tt.Type("第一行\n第二行")
+	d.settle()
+	if e, ok := d.tt.AccessByRole(ui.RoleTextField, "备注"); !ok || e.Bounds.H < 8+2*19+8 {
+		t.Fatalf("the note is %v high", e.Bounds.H)
+	}
+}
+
+// A merge that a pull makes by itself has its title in the user's language, as
+// one has that the user decided.
+func TestGitPullTitlesItsMerge(t *testing.T) {
+	for lang, want := range map[string]string{"zh-Hans": "合并 origin/main", "zh-Hant": "合併 origin/main", "en": "Merge origin/main"} {
+		t.Run(lang, func(t *testing.T) {
+			d := newGitDemo(t)
+			t.Cleanup(func() { i18n.SetLanguage("zh-Hans") })
+			d.a.prefs.Language = lang
+			d.a.applyLanguage()
+			d.write("随记.md", "# 随记\n")
+			d.commit("写随记", "", "林夏", d.now)
+			d.someone(gitDemoIdeas, "一条想法。\n", "补充想法")
+			d.show()
+			d.a.gitPull()
+			settleGit(d.tt)
+			snap := d.a.gitPanel.snap
+			if n := d.a.gitPanel.node(snap.HeadHash); snap.PendingMerge != nil || !n.IsMerge || n.Title != want {
+				t.Fatalf("the merge is %+v", n)
+			}
+			if !gitMergesRemote(want, "origin") {
+				t.Fatal("the panel takes it for a merge with something else")
+			}
+		})
+	}
+}
+
+// The title that ArcMD writes counts what the list of commits counts: a file
+// under another name is one file, also when a little was changed in it.
+func TestGitCommitCountsARenameOnce(t *testing.T) {
+	d := newGitDemo(t)
+	text := d.read(gitDemoMinutes)
+	d.must(os.Remove(filepath.Join(d.root, filepath.FromSlash(gitDemoMinutes))))
+	d.write("改名后的纪要.md", text+"\n补一句。\n")
+	d.show()
+	commit := func(want string, files int) {
+		t.Helper()
+		d.click("提交")
+		settleGit(d.tt)
+		if n := d.a.gitPanel.node(d.a.gitPanel.snap.HeadHash); n.Title != want || n.FileCount != files {
+			t.Fatalf("the commit %q lists %d files, want %q and %d", n.Title, n.FileCount, want, files)
+		}
+	}
+	commit("更新 1 个文件", 1)
+	d.must(os.Rename(filepath.Join(d.root, "改名后的纪要.md"), filepath.Join(d.root, "纪要.md")))
+	d.add(gitDemoIdeas, "又一条想法。\n")
+	d.a.refreshGitPanel()
+	d.settle()
+	commit("更新 2 个文件", 2)
 }
 
 func TestGitNoteCanBeTakenAway(t *testing.T) {

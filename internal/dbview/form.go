@@ -353,6 +353,49 @@ func renderFormFieldInput(
 		}
 	}
 
+	// choices shows the options of prop. They follow what is chosen in place,
+	// so that the keyboard stays on the one that was pressed.
+	choices := func(key, prefix string, has func(name string) bool, toggle func(name string, chosen bool)) {
+		picked := ui.NewSignal(0)
+		ui.Row().Key(key).Style(style.Wrap(true), style.Gap(6)).Children(func() {
+			for _, cand := range prop.Options {
+				selected := func() bool { picked.Get(); return has(cand.Name) }
+				bg, fg := TagColors(pal.Dark, cand.Color)
+				ui.Row().Key(prefix+cand.ID).Style(style.Height(28), style.Padding(0, 10), style.Radius(6), style.Gap(5), style.Align(style.Center), style.Background(bg), style.Cursor(style.CursorPointer),
+					style.BorderWidth(func() float32 {
+						if selected() {
+							return 1.5
+						}
+						return 1
+					}),
+					style.BorderColor(func() style.Color {
+						if selected() {
+							return pal.Accent
+						}
+						return pal.Border
+					})).
+					Focusable().Role(ui.RoleOption).AccessSelected(selected).Label(cand.Name).
+					Children(func() {
+						if prop.Type == database.PropStatus {
+							dot := StatusDotColor(pal.Dark, cand.Color)
+							ui.Box().Style(style.Width(6), style.Height(6)).Style(style.Radius(3), style.Background(dot), style.NoShrink(true))
+						}
+						ui.Text(cand.Name).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(fg), style.SingleLine(true))
+						ui.Show(selected, func() {
+							ui.Icon(iconCheck).Style(style.FontSize(12), style.TextColor(pal.Accent))
+						})
+					}).
+					OnClick(func() {
+						if !opts.ReadOnly {
+							toggle(cand.Name, has(cand.Name))
+							picked.Set(picked.Peek() + 1)
+							clearError()
+						}
+					})
+			}
+		})
+	}
+
 	ui.Column().Key("ff-box:" + prop.ID).Style(style.Gap(6)).Children(func() {
 		ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
 			ui.Icon(PropertyIcon(prop.Type)).Style(style.FontSize(12.5), style.TextColor(pal.TextMuted))
@@ -395,77 +438,32 @@ func renderFormFieldInput(
 			_ = row
 
 		case database.PropSelect, database.PropStatus:
-			cur := st.FormDraft[prop.ID].Text
-			ui.Row().Key("ff-opts:"+prop.ID).Style(style.Wrap(true), style.Gap(6)).Children(func() {
-				for _, opt := range prop.Options {
-					cand := opt
-					selected := strings.EqualFold(cur, cand.Name)
-					bg, fg := TagColors(pal.Dark, cand.Color)
-					chip := ui.Row().Key("fopt:"+cand.ID).Style(style.Height(28), style.Padding(0, 10), style.Radius(6), style.Gap(5), style.Align(style.Center), style.Background(bg), style.Cursor(style.CursorPointer)).
-						Focusable().Role(ui.RoleOption).AccessSelected(selected).Label(cand.Name)
-					if selected {
-						chip.Style(style.BorderWidth(1.5), style.BorderColor(pal.Accent))
-					} else {
-						chip.Style(style.BorderWidth(1), style.BorderColor(pal.Border))
-					}
-					chip.Children(func() {
-						if prop.Type == database.PropStatus {
-							dot := StatusDotColor(pal.Dark, cand.Color)
-							ui.Box().Style(style.Width(6), style.Height(6)).Style(style.Radius(3), style.Background(dot), style.NoShrink(true))
-						}
-						ui.Text(cand.Name).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(fg), style.SingleLine(true))
-						if selected {
-							ui.Icon(iconCheck).Style(style.FontSize(12), style.TextColor(pal.Accent))
-						}
-					})
-					chip.OnClick(func() {
-						if !opts.ReadOnly {
-							if selected {
-								delete(st.FormDraft, prop.ID)
-							} else {
-								st.FormDraft[prop.ID] = database.TextValue(cand.Name)
-							}
-							clearError()
-						}
-					})
+			choices("ff-opts:"+prop.ID, "fopt:", func(name string) bool {
+				return strings.EqualFold(st.FormDraft[prop.ID].Text, name)
+			}, func(name string, chosen bool) {
+				if chosen {
+					delete(st.FormDraft, prop.ID)
+				} else {
+					st.FormDraft[prop.ID] = database.TextValue(name)
 				}
 			})
 
 		case database.PropMultiSelect:
-			curList := slices.Clone(st.FormDraft[prop.ID].List)
-			ui.Row().Key("ff-mopts:"+prop.ID).Style(style.Wrap(true), style.Gap(6)).Children(func() {
-				for _, opt := range prop.Options {
-					cand := opt
-					selected := slices.ContainsFunc(curList, func(s string) bool { return strings.EqualFold(s, cand.Name) })
-					bg, fg := TagColors(pal.Dark, cand.Color)
-					chip := ui.Row().Key("fmopt:"+cand.ID).Style(style.Height(28), style.Padding(0, 10), style.Radius(6), style.Gap(5), style.Align(style.Center), style.Background(bg), style.Cursor(style.CursorPointer)).
-						Focusable().Role(ui.RoleOption).AccessSelected(selected).Label(cand.Name)
-					if selected {
-						chip.Style(style.BorderWidth(1.5), style.BorderColor(pal.Accent))
-					} else {
-						chip.Style(style.BorderWidth(1), style.BorderColor(pal.Border))
-					}
-					chip.Children(func() {
-						ui.Text(cand.Name).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(fg), style.SingleLine(true))
-						if selected {
-							ui.Icon(iconCheck).Style(style.FontSize(12), style.TextColor(pal.Accent))
-						}
-					})
-					chip.OnClick(func() {
-						if !opts.ReadOnly {
-							if idx := slices.IndexFunc(curList, func(s string) bool { return strings.EqualFold(s, cand.Name) }); idx >= 0 {
-								curList = slices.Delete(curList, idx, idx+1)
-							} else {
-								curList = append(curList, cand.Name)
-							}
-							if len(curList) == 0 {
-								delete(st.FormDraft, prop.ID)
-							} else {
-								st.FormDraft[prop.ID] = database.ListValue(curList...)
-							}
-							clearError()
-						}
-					})
+			at := func(name string) int {
+				return slices.IndexFunc(st.FormDraft[prop.ID].List, func(s string) bool { return strings.EqualFold(s, name) })
+			}
+			choices("ff-mopts:"+prop.ID, "fmopt:", func(name string) bool { return at(name) >= 0 }, func(name string, chosen bool) {
+				list := slices.Clone(st.FormDraft[prop.ID].List)
+				if chosen {
+					i := at(name)
+					list = slices.Delete(list, i, i+1)
+				} else {
+					list = append(list, name)
+				}
+				if len(list) == 0 {
+					delete(st.FormDraft, prop.ID)
+				} else {
+					st.FormDraft[prop.ID] = database.ListValue(list...)
 				}
 			})
 
@@ -473,12 +471,14 @@ func renderFormFieldInput(
 			startPtr := formDraftPtr(st.FormTextDrafts, prop.ID)
 			endPtr := formDraftPtr(st.FormDateEndDrafts, prop.ID)
 			ui.Row().Key("ff-date:"+prop.ID).Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-				sin := uimenu.TextInput(startPtr)
+				start := ui.NewSignal(*startPtr)
+				sin := uimenu.BoundTextInput(start)
 				sin.
 					Placeholder("YYYY-MM-DD").Key("ff-ds:"+prop.ID).
 					Label(lbl).
 					Style(style.Grow(1), style.MinWidth(0), style.Height(32), style.Padding(4, 10), style.Radius(7), style.Background(pal.Surface), style.BorderWidth(1), style.BorderColor(borderCol), style.TextColor(pal.Text)).Disabled(opts.ReadOnly)
 				sin.OnChange(func() {
+					*startPtr = start.Peek()
 					clearError()
 				})
 				ui.Text("–").Style(style.FontSize(13), style.TextColor(pal.TextMuted))
@@ -496,7 +496,8 @@ func renderFormFieldInput(
 						if now.IsZero() {
 							now = time.Now()
 						}
-						setFormDraftVal(st.FormTextDrafts, prop.ID, now.Format("2006-01-02"))
+						start.Set(now.Format("2006-01-02"))
+						*startPtr = start.Peek()
 						clearError()
 					})
 				}

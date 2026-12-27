@@ -146,6 +146,9 @@ func viewTypeLabel(vt database.ViewType) string {
 	return string(vt)
 }
 
+// PropertyTypeLabel names a type of property as the views do.
+func PropertyTypeLabel(pt database.PropertyType) string { return propertyTypeLabel(pt) }
+
 func propertyTypeLabel(pt database.PropertyType) string {
 	switch pt {
 	case database.PropTitle:

@@ -970,14 +970,15 @@ func addPropertyPopover(
 				ui.Text(propertyTypeLabel(st.NewPropType)).Style(s.FontSize(12.5), s.TextColor(pal.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 				ui.Icon(iconChevronDown).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 			})
-			typeBtn.PopoverMenuButton(func(m *ui.Menu) {
+			columnMenuPopup(typeBtn.MenuBase(ui.NewSignal(false)), pal, func(m *columnMenu) {
+				m.panel.Style(s.Overflow(s.Scroll)) // there may not be room for all of them below
 				for _, pt := range creatablePropertyTypes() {
 					cand := pt
-					m.Item(propertyTypeLabel(cand)).Checked(st.NewPropType == cand).OnClick(func() {
+					m.item(PropertyIcon(cand), propertyTypeLabel(cand), st.NewPropType == cand).Style(s.NoShrink(true)).OnClick(func() {
 						st.NewPropType = cand
 					})
 				}
-			}, dbGlassMenuBtnOptions())
+			})
 
 			ui.Row().Style(s.Justify(s.End), s.Gap(6)).Children(func() {
 				ui.Button(i18n.T("取消")).Key("np-cancel").Style(s.Height(28), s.Padding(0, 10)).OnClick(func() {

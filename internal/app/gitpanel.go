@@ -125,6 +125,7 @@ type gitPanelState struct {
 	edited   map[string]time.Time
 	changeAt map[string]int
 	loadErr  string
+	planned  string // the address of the remote that is set before Git is on
 
 	// The timelines tell about these. They run ahead of the cards while a
 	// pull brings its commits in one after another.
@@ -564,7 +565,7 @@ func (a *App) refreshGitState(whole bool) {
 		if p.snap.IsRepo {
 			a.leaveGitSpace(p.spaceID)
 		}
-		p.loadErr = ""
+		p.loadErr, p.planned = "", a.gitPlannedRemote(sp)
 		a.modelChanged()
 		return
 	}
@@ -1195,6 +1196,7 @@ func (a *App) gitCommit(title, body string, done, left func(node spacegit.Commit
 		return gitWhy(err)
 	}
 	merged := i18n.T("合并 %s")
+	titled := func(func() int) string { return title }
 	gitRun(a, gitCommitting, func(_ context.Context, root string) result {
 		if title == "" {
 			snap, err := spacegit.Status(root)
@@ -1206,10 +1208,16 @@ func (a *App) gitCommit(title, body string, done, left func(node spacegit.Commit
 			case len(snap.Changes) == 0:
 				return result{err: spacegit.ErrNothingToCommit}
 			default:
-				title = gitPlural("更新 %d 个文件", len(snap.Changes))
+				titled = func(files func() int) string {
+					n := files()
+					if n == 0 {
+						n = len(snap.Changes)
+					}
+					return gitPlural("更新 %d 个文件", n)
+				}
 			}
 		}
-		node, err := spacegit.CommitAll(root, title, body, "", "", locked...)
+		node, err := spacegit.CommitAllTitled(root, titled, body, "", "", locked...)
 		return result{node, err}
 	}, func(r result, d gitData) {
 		switch key := gitCommitKey(r.node.Hash); {
@@ -1444,6 +1452,7 @@ func (a *App) gitPull() {
 		by    string
 		err   error
 	}
+	cfg.MergeTitle = i18n.T("合并 %s")
 	away := func(r result) { a.gitFailedAway(sp, gitPulling, r.err, cfg) }
 	gitRun(a, gitPulling, func(ctx context.Context, root string) result {
 		res, err := spacegit.Pull(ctx, root, cfg, locked...)

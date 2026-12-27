@@ -3,6 +3,7 @@ package app
 import (
 	"cmp"
 	"context"
+	"math"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -82,8 +83,8 @@ func (a *App) loadGitRemoteConfig(sp *space.Space) spacegit.RemoteConfig {
 		cfg.URL = url
 	}
 	sec := a.gitSecrets()
-	if raw, err := sec.Get(gitSecretKey(sp.ID, "remote-url")); err == nil && cfg.URL == "" {
-		cfg.URL = strings.TrimSpace(string(raw))
+	if cfg.URL == "" {
+		cfg.URL = a.gitPlannedRemote(sp)
 	}
 	if raw, err := sec.Get(gitSecretKey(sp.ID, "auth")); err == nil {
 		switch strings.TrimSpace(string(raw)) {
@@ -106,6 +107,19 @@ func (a *App) loadGitRemoteConfig(sp *space.Space) spacegit.RemoteConfig {
 		cfg.SSHPassphrase = string(raw)
 	}
 	return cfg
+}
+
+// gitPlannedRemote is the address that was saved for sp, for a space that has
+// no repository to keep it in.
+func (a *App) gitPlannedRemote(sp *space.Space) string {
+	if sp == nil {
+		return ""
+	}
+	raw, err := a.gitSecrets().Get(gitSecretKey(sp.ID, "remote-url"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(raw))
 }
 
 // saveGitRemoteConfig keeps what rm holds, unless a later save was let in first.
@@ -143,17 +157,18 @@ func (a *App) saveGitRemoteConfig(sp *space.Space, rm *gitRemoteModalState) erro
 			}
 		}
 	}
-	authStr := "none"
+	// Only what the chosen way of signing in needs stays on the disk.
+	authStr, user, token, sshPath, sshPass := "none", "", "", "", ""
 	switch rm.authType {
 	case spacegit.AuthHTTPSToken:
-		authStr = "https"
+		authStr, user, token = "https", strings.TrimSpace(rm.username), rm.token
 	case spacegit.AuthSSHKey:
-		authStr = "ssh"
+		authStr, sshPath, sshPass = "ssh", strings.TrimSpace(rm.sshKeyPath), rm.sshPass
 	}
 	sec := a.gitSecrets()
 	for _, it := range [][2]string{
-		{"remote-url", strings.TrimSpace(rm.url)}, {"auth", authStr}, {"user", strings.TrimSpace(rm.username)},
-		{"token", rm.token}, {"ssh-path", strings.TrimSpace(rm.sshKeyPath)}, {"ssh-pass", rm.sshPass},
+		{"remote-url", strings.TrimSpace(rm.url)}, {"auth", authStr}, {"user", user},
+		{"token", token}, {"ssh-path", sshPath}, {"ssh-pass", sshPass},
 	} {
 		key, err := gitSecretKey(sp.ID, it[0]), error(nil)
 		if it[1] == "" {
@@ -166,6 +181,22 @@ func (a *App) saveGitRemoteConfig(sp *space.Space, rm *gitRemoteModalState) erro
 		}
 	}
 	return nil
+}
+
+// forgetGitRemote deletes what a removed space signed in with. It waits for a
+// save that is under way and keeps a later one from writing it again.
+func (a *App) forgetGitRemote(spaceID string) {
+	a.inBackground(func() func() {
+		v, _ := a.gitPanel.saves.LoadOrStore(spaceID, &gitSaved{})
+		last := v.(*gitSaved)
+		last.mu.Lock()
+		defer last.mu.Unlock()
+		last.n = math.MaxUint64
+		for _, kind := range []string{"remote-url", "auth", "user", "token", "ssh-path", "ssh-pass"} {
+			_ = a.gitSecrets().Delete(gitSecretKey(spaceID, kind))
+		}
+		return func() {}
+	})
 }
 
 func (a *App) openGitRemoteModal() {

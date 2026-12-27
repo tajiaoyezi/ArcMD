@@ -594,9 +594,13 @@ func (m *docMerge) show() {
 // texts are the three versions as Markdown: what both sides started from, this
 // one's and the other's. Without ok they cannot be put together.
 func (m *docMerge) texts() (_ [3]string, ok bool) {
+	texts, open := m.versions()
+	return mergeTexts(m.rel, texts, open...)
+}
+
+// versions are the three texts as they are, and which of them an editor has.
+func (m *docMerge) versions() (out [3]string, open []int) {
 	a := m.a
-	var out [3]string
-	var open []int // which of them an editor has
 	now := func(i int, rel string) {
 		if text, typed, ok := a.currentDocumentText(m.space, rel); ok {
 			out[i] = text
@@ -628,7 +632,7 @@ func (m *docMerge) texts() (_ [3]string, ok bool) {
 			out[0], out[2] = d.diskText, d.diskNow
 		}
 	}
-	return mergeTexts(m.rel, out, open...)
+	return out, open
 }
 
 // mergeTexts are three versions of the file rel as they are merged. Those at
@@ -735,6 +739,10 @@ func (m *docMerge) read() bool {
 		next = m.again(texts)
 	} else {
 		next.mergeText = newMergeText(texts[0], texts[1], texts[2], fileName(m.rel))
+	}
+	if vault.IsDatabase(m.rel) {
+		was, _ := m.versions()
+		next.tellColumns(database.DeletedColumns(was[0], was[1], was[2]))
 	}
 	m.reads++
 	if len(next.lost)+next.redone > 0 {
@@ -1023,6 +1031,24 @@ func (m *docMerge) cutName(k int) string {
 		return i18n.T("不要这段")
 	}
 	return i18n.T("删掉这段")
+}
+
+// placeName is what p is called in the side panel: the heading it stands
+// under, or how it begins where others stand there too. It is empty for a
+// file without either.
+func (m *docMerge) placeName(p *mergePlace) string {
+	if p.page {
+		return m.a.propertyName(m.space, m.rel, p.name)
+	}
+	if m.name != "" || !slices.ContainsFunc(m.places, func(q *mergePlace) bool { return q != p && !q.page && q.name == p.name }) {
+		return p.name
+	}
+	for _, side := range p.sides {
+		if len(side.blocks) > 0 {
+			return editor.BlockExcerpt(side.blocks[0])
+		}
+	}
+	return p.name
 }
 
 // choiceName says in few words what was decided in p.
@@ -1352,6 +1378,7 @@ type mergeNote struct {
 	file   bool     // it is no document
 	was    docStrip // what the strip said, while the panel tells it first
 	ready  bool
+	moved  bool // the page went with its file, and the keyboard with it
 }
 
 func (a *App) conflictsLeft(source mergeSource) int {
@@ -1585,6 +1612,9 @@ func (m *docMerge) settled(left int) {
 			was.buttons[i].off = true
 		}
 		n := &mergeNote{onto: m.onto, source: m.source, name: gitFileName(m.rel), file: !vault.IsDocument(m.rel), was: was}
+		if m.deletes() && m.own() && m.host() == nil {
+			n.onto, n.moved = placeOfDoc(a.pageInFront()), true
+		}
 		a.mergeNote = n
 		a.after(420, func() {
 			n.ready = true
@@ -1635,6 +1665,9 @@ func (m *docMerge) tellGit(resolve func(root string) ([]spacegit.MergeConflict, 
 	}, func(r result, d gitData) {
 		m.saving = false
 		if r.err == nil {
+			if m.deletes() {
+				a.reloadOpenDocsForSpace(m.space) // the note goes to the page that shows then
+			}
 			m.settled(len(r.left))
 		}
 		delete(a.pageTrees, m.space.ID)
@@ -1783,6 +1816,16 @@ type wholeSide struct {
 	data    []byte
 	exists  bool
 	picture editor.ImageResource
+}
+
+// deletes reports whether the user chose the side that has the file no more.
+func (m *docMerge) deletes() bool {
+	return m.whole != nil && m.whole.chosen != 0 && !m.whole.sides[m.whole.chosen-1].exists
+}
+
+// deletedByChoice reports whether the file of d goes because the user chose so.
+func (a *App) deletedByChoice(d *document) bool {
+	return slices.ContainsFunc(a.merges, func(m *docMerge) bool { return m.deletes() && m.space == d.space && m.rel == d.rel })
 }
 
 func (w *mergeWhole) text(m *docMerge) string {

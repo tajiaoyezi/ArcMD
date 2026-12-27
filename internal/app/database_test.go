@@ -3606,7 +3606,7 @@ func TestDatabaseTrashRecordOffersRestoreToastAndBlocksStoreUndo(t *testing.T) {
 	seedAppDatabase(t, a, "Tasks")
 	writeSpaceFiles(t, sp, map[string]string{
 		"Tasks/alpha.md": "---\nstatus: 进行中\n---\n\n# Alpha\n",
-		"Tasks/beta.md":  "---\nstatus: 未开始\n---\n\n# Beta\n",
+		"Tasks/beta.md":  "---\nstatus: 未开始\n---\n\n# A/B v1.2\n",
 	})
 	a.refreshTree()
 	a.open("Tasks.db.md")
@@ -3643,6 +3643,9 @@ func TestDatabaseTrashRecordOffersRestoreToastAndBlocksStoreUndo(t *testing.T) {
 	if !tt.HasText("已移到废纸篓") {
 		t.Fatalf("expected trash undo toast visible, texts=%v", tt.Texts())
 	}
+	if !tt.HasText("A/B v1.2") {
+		t.Fatalf("expected the record's title in the toast, texts=%v", tt.Texts())
+	}
 	undoRect, ok := tt.Find("撤销")
 	if !ok {
 		t.Fatalf("expected visible 撤销 action text in trash toast, texts=%v", tt.Texts())
@@ -3656,8 +3659,8 @@ func TestDatabaseTrashRecordOffersRestoreToastAndBlocksStoreUndo(t *testing.T) {
 	if st.Record("Tasks/beta.md") == nil {
 		t.Fatal("expected Tasks/beta.md restored back into database store")
 	}
-	if !tt.HasText("Beta") {
-		t.Fatalf("expected restored record 'Beta' visible in database view, texts=%v", tt.Texts())
+	if !tt.HasText("A/B v1.2") {
+		t.Fatalf("expected the restored record visible in database view, texts=%v", tt.Texts())
 	}
 }
 

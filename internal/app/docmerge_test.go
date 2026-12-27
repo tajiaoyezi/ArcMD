@@ -22,6 +22,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/space"
 	"github.com/Ciao1019/ArcMD/internal/spacegit"
 	"github.com/Ciao1019/ArcMD/internal/whiteboard"
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -889,13 +890,13 @@ func TestPullAsksAboutTheSamePropertyOnly(t *testing.T) {
 	d.a.gitResolve(taskRecord)
 	settleMerge(d.tt)
 	m := d.merge()
-	if len(m.places) != 1 || !m.places[0].page || m.places[0].name != "status" {
+	if len(m.places) != 1 || !m.places[0].page || m.placeName(m.places[0]) != "状态" {
 		t.Fatalf("expected one place about the status, got %+v", m.places)
 	}
-	d.has("status", "未开始", "进行中", "已完成")
-	d.lacks("两段都保留", "自己改", "status: 进行中", "status: 已完成", "---")
+	d.has("状态", "未开始", "进行中", "已完成")
+	d.lacks("status", "两段都保留", "自己改", "status: 进行中", "status: 已完成", "---")
 	d.tap("采用远端")
-	d.has("status", "已采用远端的写法")
+	d.has("状态", "已采用远端的写法")
 	d.lacks("两段都保留", "自己改", "status: 已完成", "进行中")
 	if got, want := m.text(), strings.Replace(was, "进行中", "已完成", 1); got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -1118,6 +1119,194 @@ func TestMergeOfADeletedFile(t *testing.T) {
 			t.Fatal("expected the merge committed")
 		}
 	}
+}
+
+// newDeletedDemo pulled what another device did: it deleted a document that was
+// changed here, and changed more documents that were changed here too. The page
+// of the first one asks which side to take.
+func newDeletedDemo(t *testing.T, more ...string) *gitDemo {
+	t.Helper()
+	d := newGitSpace(t)
+	d.now = time.Date(2026, 10, 15, 14, 35, 0, 0, time.Local)
+	d.bare = t.TempDir()
+	d.makeHistory()
+	for _, rel := range more {
+		d.write(rel, mergeDemoText(t, rel)[0])
+	}
+	if len(more) > 0 {
+		d.commit("准备十月的文档", "", "林夏", d.now.Add(-20*time.Hour))
+	}
+	d.push()
+	other := t.TempDir()
+	d.must(cloneInto(d.bare, other))
+	d.must(os.Remove(filepath.Join(other, gitDemoRoadmap)))
+	for _, rel := range more {
+		writeGitTestDoc(t, other, rel, mergeDemoText(t, rel)[2])
+		d.write(rel, mergeDemoText(t, rel)[1])
+	}
+	gitCommitAt(t, other, "删掉路线图", "", "周远", d.now.Add(-time.Hour))
+	d.must(pushFrom(other))
+	d.add(gitDemoRoadmap, "再加一条。\n")
+	d.commit("补充路线图", "", "林夏", d.now.Add(-10*time.Minute))
+	d.show()
+	d.a.gitPull()
+	settleGit(d.tt)
+	d.a.gitResolve(gitDemoRoadmap)
+	settleMerge(d.tt)
+	d.has("「Q4 产品路线图」在远端已经删除，在本机改过", "删掉这个文件")
+	return d
+}
+
+// deletes presses the button that deletes the file, and fails when a notice
+// says that it went.
+func (d *gitDemo) deletes() {
+	d.t.Helper()
+	d.must(d.tt.Click("删掉这个文件"))
+	for range 90 {
+		if d.tt.HasText("已被移动或删除") {
+			d.t.Fatalf("told that the file went: %q", d.tt.Texts())
+		}
+		d.tt.Frame()
+	}
+	settleGit(d.tt)
+	if d.exists(gitDemoRoadmap) || d.a.doc != nil && d.a.doc.rel == gitDemoRoadmap {
+		d.t.Fatalf("the file is there: %v", d.exists(gitDemoRoadmap))
+	}
+}
+
+// The document of a file the user has deleted closes. What shows in its place
+// tells of the next conflict, and nothing says that the file went.
+func TestMergeGoesOnAfterADeletedFile(t *testing.T) {
+	const waits = "「Q4 产品路线图」已合并，还有 1 个文件需要你决定"
+	next := func(d *gitDemo) {
+		d.t.Helper()
+		d.has(waits)
+		d.tap("下一个")
+		if m := d.merge(); m.rel != gitDemoMinutes {
+			d.t.Fatalf("expected the next file, got %q", m.rel)
+		}
+	}
+	t.Run("another one waits", func(t *testing.T) {
+		d := newDeletedDemo(t, gitDemoMinutes)
+		d.deletes()
+		if d.a.doc != nil {
+			t.Fatalf("%q shows", d.a.doc.rel)
+		}
+		next(d)
+	})
+	t.Run("it was the last one", func(t *testing.T) {
+		d := newDeletedDemo(t)
+		d.deletes()
+		if d.a.doc != nil || d.a.gitPanel.snap.PendingMerge != nil {
+			t.Fatal("expected the home, and the merge committed")
+		}
+		d.lacks("需要你决定", "下一个")
+	})
+	t.Run("the watch tells first", func(t *testing.T) {
+		d := newDeletedDemo(t, gitDemoMinutes)
+		release := d.held()
+		d.must(d.tt.Click("删掉这个文件"))
+		settleMerge(d.tt)
+		d.must(os.Remove(filepath.Join(d.root, gitDemoRoadmap)))
+		d.a.filesChanged(d.a.state.ActiveSpace().ID, []mygo.FileEvent{{Op: mygo.FileRemove, Path: gitDemoRoadmap}})
+		if d.soon("已被移动或删除") {
+			t.Fatal("told that the file went")
+		}
+		release()
+		next(d)
+	})
+	t.Run("next to another document", func(t *testing.T) {
+		d := newDeletedDemo(t, gitDemoMinutes)
+		sp := d.a.state.ActiveSpace()
+		d.a.openSplit(sp, gitDemoCheck, false, false)
+		settleMerge(d.tt)
+		if !d.a.activateDocument(d.a.residentDocument(sp.ID, gitDemoRoadmap)) {
+			t.Fatal("setup: no two panes")
+		}
+		settleMerge(d.tt)
+		d.deletes()
+		next(d)
+	})
+	t.Run("with the keyboard", func(t *testing.T) {
+		d := newDeletedDemo(t, gitDemoMinutes)
+		d.must(d.tt.Focus("以后再说"))
+		tabTo(d, "删掉这个文件")
+		d.tt.Key(0, ui.KeyEnter)
+		settleGit(d.tt)
+		d.has(waits)
+		if !d.tt.Focused("下一个") {
+			t.Fatal("the keyboard is not at the button that goes on")
+		}
+		d.tt.Key(0, ui.KeyEnter)
+		settleMerge(d.tt)
+		if m := d.merge(); m.rel != gitDemoMinutes {
+			t.Fatalf("expected the next file, got %q", m.rel)
+		}
+	})
+}
+
+// A sync leaves no conflict about a file that is gone. One that goes before
+// the next sync, while nothing tells of it, is asked about and deleted like
+// that of a pull.
+func TestCloudMergeGoesOnAfterADeletedFile(t *testing.T) {
+	for _, more := range []bool{true, false} {
+		t.Run(fmt.Sprintf("another one waits: %v", more), func(t *testing.T) {
+			d := newCloudDemo(t)
+			if more {
+				d.bothChange(gitDemoMinutes, mergeDemoMinutes)
+			}
+			d.bothChange(gitDemoRoadmap, mergeDemoRoadmap)
+			d.show()
+			d.a.open(gitDemoRoadmap)
+			settleMerge(d.tt)
+			c, ok := d.a.conflictOf(d.a.doc)
+			if !ok || c.source != mergeCloud {
+				t.Fatal("setup: no conflict of the cloud")
+			}
+			d.must(os.Remove(filepath.Join(d.root, gitDemoRoadmap))) // no watch tells
+			c.whole = true
+			d.a.openConflict(c)
+			settleMerge(d.tt)
+			d.deletes()
+			if d.a.doc != nil {
+				t.Fatalf("%q shows", d.a.doc.rel)
+			}
+			if !more {
+				d.lacks("需要你决定", "下一篇")
+				return
+			}
+			d.has("这篇已合并并保存，还有 1 篇需要你决定")
+			d.tap("下一篇")
+			if m := d.merge(); m.rel != gitDemoMinutes || !m.own() {
+				t.Fatalf("expected the next document, got %q", m.rel)
+			}
+		})
+	}
+}
+
+// Another program that deletes the file is told of, also while the page asks
+// about it and after the user had a file of that name deleted.
+func TestMergeTellsOfAFileAnotherProgramDeleted(t *testing.T) {
+	gone := func(d *gitDemo) {
+		d.t.Helper()
+		d.must(os.Remove(filepath.Join(d.root, gitDemoRoadmap)))
+		d.a.checkDisk()
+		if !d.soon("「Q4 产品路线图」已被移动或删除。") {
+			d.t.Fatalf("not told: %q", d.tt.Texts())
+		}
+	}
+	t.Run("while it is asked about", func(t *testing.T) {
+		gone(newDeletedDemo(t, gitDemoMinutes))
+	})
+	t.Run("after it was deleted and made again", func(t *testing.T) {
+		d := newDeletedDemo(t, gitDemoMinutes)
+		d.deletes()
+		d.write(gitDemoRoadmap, "# 新的路线图\n")
+		d.a.refreshTree()
+		d.a.open(gitDemoRoadmap)
+		settleMerge(d.tt)
+		gone(d)
+	})
 }
 
 // ---- a file that another program changed
@@ -1959,5 +2148,49 @@ func TestMergeTakesTheColorsOfThePaper(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Several places that stand under no heading, or under the same one, are told
+// apart in the panel by what they say.
+func TestMergePlacesHaveNamesOfTheirOwn(t *testing.T) {
+	for name, c := range map[string]struct{ head, last string }{
+		"no heading":   {"", ""},
+		"one heading":  {"## 安排\n\n", ""},
+		"another, too": {"## 安排\n\n", "\n## 其他\n\n名单一。\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			text := func(a, b, c2 string) string {
+				return c.head + "早会" + a + "。\n\n中间不变。\n\n晚会" + b + "。\n" + strings.Replace(c.last, "名单一", "名单"+c2, 1)
+			}
+			d := newGitDemo(t)
+			d.write("安排.md", text("九点", "七点", "一"))
+			d.commit("写安排", "", "林夏", d.now)
+			d.push()
+			other := t.TempDir()
+			d.must(cloneInto(d.bare, other))
+			writeGitTestDoc(t, other, "安排.md", text("十点", "八点", "二"))
+			gitCommitAt(t, other, "改安排", "", "周远", d.now)
+			d.must(pushFrom(other))
+			d.write("安排.md", text("十一点", "九点", "三"))
+			d.commit("改安排", "", "林夏", d.now)
+			d.show()
+			d.a.gitPull()
+			settleGit(d.tt)
+			d.a.gitResolve("安排.md")
+			settleMerge(d.tt)
+			var got []string
+			for _, p := range d.merge().places {
+				got = append(got, d.merge().placeName(p))
+			}
+			want := []string{"早会十一点。", "晚会九点。"}
+			if c.last != "" {
+				want = append(want, "其他")
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("the places are called %q, want %q", got, want)
+			}
+			d.has(want...)
+		})
 	}
 }

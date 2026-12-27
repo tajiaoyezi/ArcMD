@@ -295,6 +295,7 @@ func (a *App) detachSpace(sp *space.Space) {
 	delete(a.cloud.spaces, sp.ID)
 	a.retireClosedDocuments(docs...)
 	a.saveState()
+	a.forgetGitRemote(sp.ID)
 	if a.settingsOpen && a.settingsTab == tabSpaces {
 		a.refreshSettingsSpacesCache()
 	}

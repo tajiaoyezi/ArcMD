@@ -83,6 +83,8 @@ type mergePlace struct {
 	draft  *editor.Editor // where they write that, used or not
 	began  string         // what draft had in it at first, as Markdown
 	both   []string       // the lines of both sides once they were put together
+
+	columns bool // it is about columns that one side deleted, and says so in words
 }
 
 // writes reports whether the user began to write a text for p.
@@ -237,6 +239,9 @@ func mergeParts(name string, texts [3]string) (parts []merge.Part, newline bool)
 	}
 	parts, newline = merge.Places(texts[0], texts[1], texts[2], blocks)
 	if texts[0] != "" {
+		if vault.IsDatabase(name) {
+			parts = askForColumns(parts)
+		}
 		return parts, newline
 	}
 	for i := range parts {

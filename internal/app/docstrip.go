@@ -311,6 +311,14 @@ func (a *App) stripButton(doc func() *document, b stripButton) {
 	}
 	btn := a.button("strip-"+b.do, b.label, variant, b.off)
 	btn.OnClick(func() { a.docStripDo(doc(), b.do, btn) })
+	if n, c := a.mergeNote, a.mainCtx; b.do == stripDoNextFile && n != nil && n.moved && c != nil {
+		n.moved = false
+		c.After(gitFrame, func() {
+			if btn.Valid() && !a.sideHasFocus() && !c.FocusTakesText() && !c.FocusInOverlay() {
+				btn.Focus()
+			}
+		})
+	}
 }
 
 // stripSteps says which place shows and goes to the ones before and after it.
