@@ -215,7 +215,8 @@ func TestNewPropertyTypeMenuIsGray(t *testing.T) {
 			tt.Frame()
 			img, changed := tt.Image(), 0
 			for y := int(r.Y); y < int(r.Y+r.H); y++ {
-				for x := int(r.X); x < int(r.X+r.W)+40; x++ {
+				// The half without the text, whose edges have colors on Windows.
+				for x := int(at.X); x < int(r.X+r.W); x++ {
 					c := img.RGBAAt(x, y)
 					if c != before.RGBAAt(x, y) {
 						changed++
