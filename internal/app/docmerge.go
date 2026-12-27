@@ -583,7 +583,10 @@ func (m *docMerge) show() {
 		m.begun = true
 		m.gen++
 		a.modelChanged()
-		a.after(120, func() { m.goOn(.5) })
+		a.after(120, func() {
+			m.goOn(.5)
+			m.keepKeys()
+		})
 	})
 }
 
@@ -835,7 +838,10 @@ func (m *docMerge) choose(p *mergePlace, choice mergeChoice) {
 		m.a.refreshMerges() // the page stayed as it was until now
 	}
 	if choice != chooseNone {
-		m.a.after(380, func() { m.goOn(.55) })
+		m.a.after(380, func() {
+			m.goOn(.55)
+			m.keepKeys()
+		})
 	}
 }
 
@@ -858,6 +864,18 @@ func (m *docMerge) goOn(part float32) {
 	at := m.placeOf(left[0])
 	if y, h, view, ok := m.ed.PlaceView(at); !ok || !placeSeen(y, h, view) || y > view*part {
 		m.ed.GlideToPlace(at)
+	}
+}
+
+// keepKeys gives the keyboard to the page when the button that had it is gone,
+// so that Tab goes on from there and not from the top of the window.
+func (m *docMerge) keepKeys() {
+	c := m.a.mainCtx
+	if c == nil || !m.open || m.ended || m.writing != nil || m.whole != nil || m.host() != m.a.doc {
+		return
+	}
+	if !m.a.sideHasFocus() && !c.FocusTakesText() && !c.FocusInOverlay() {
+		m.ed.Focus()
 	}
 }
 
@@ -890,8 +908,11 @@ func (m *docMerge) chooseRest(side int) {
 				m.ed.GlideToPlace(m.placeOf(p))
 				m.decide(p, chooseLocal+mergeChoice(side))
 			}
-			if i == len(left)-1 && m.writing != nil {
-				m.ed.GlideToPlace(m.placeOf(m.writing))
+			if i == len(left)-1 {
+				if m.writing != nil {
+					m.ed.GlideToPlace(m.placeOf(m.writing))
+				}
+				m.keepKeys()
 			}
 		})
 	}

@@ -334,6 +334,36 @@ func TestMergeGoesOnToTheNextPlace(t *testing.T) {
 
 // What was decided stays while the document shows again, is closed, and while
 // another space shows. Texts that changed since ask again.
+// The buttons of a place go when it is decided. The keyboard stays on the page,
+// where Tab leads to the next place.
+func TestMergeKeepsTheKeyboard(t *testing.T) {
+	d := newMergeDemo(t, gitDemoMinutes)
+	d.tap("解决冲突")
+	settleMerge(d.tt)
+	// The text of a side takes the keyboard too, so there are some stops between.
+	reach := func(mods ui.Modifiers, name string) {
+		t.Helper()
+		for range 6 {
+			d.tt.Key(mods, ui.KeyTab)
+			d.tt.Frame()
+			if d.tt.Focused(name) {
+				return
+			}
+		}
+		t.Fatalf("Tab does not go on from the page to %q", name)
+	}
+	reach(0, "采用本机")
+	d.tt.Key(0, ui.KeySpace)
+	settleMerge(d.tt)
+	d.has("还有 1 处需要你决定")
+	reach(0, "重新选择")
+	reach(0, "采用本机")
+	d.tt.Key(0, ui.KeySpace)
+	settleMerge(d.tt)
+	d.has("2 处都决定好了")
+	reach(ui.Shift, "完成合并")
+}
+
 func TestMergeKeepsWhatWasDecided(t *testing.T) {
 	d := newMergeDemo(t, gitDemoMinutes)
 	sp := d.a.state.ActiveSpace()
