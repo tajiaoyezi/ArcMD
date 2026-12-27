@@ -872,6 +872,10 @@ func applyBoardCardDropAtSlot(
 		}
 		return
 	}
+	if !target.collapsed {
+		// The card is made anew where it was dropped. The keyboard goes with it.
+		st.BoardFocusedCardID, st.BoardFocusPending = drag.recordID, true
+	}
 	if opts.OnChanged != nil {
 		opts.OnChanged(affected)
 	}
