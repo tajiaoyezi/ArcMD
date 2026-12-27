@@ -494,7 +494,7 @@ func (a *App) drawPageFooter(d *document) {
 			menuItem(m, iconEyeOff, i18n.T("隐藏底部反向链接")).OnClick(hideBacklinksAction)
 		})
 		if len(hits) == 0 {
-			ui.Text(i18n.T("还没有文档链接到这里。在其他文档中输入 [[ 即可链接到「")+d.title()+"」。").Style(style.FontSize(13), style.TextColor(style.Palette.TextMuted.Alpha(0.8)))
+			ui.Text(fmt.Sprintf(i18n.T("还没有文档链接到这里。在其他文档中输入 [[ 即可链接到「%s」。"), d.title())).Style(style.FontSize(13), style.TextColor(style.Palette.TextMuted.Alpha(0.8)))
 			return
 		}
 		for _, h := range hits {

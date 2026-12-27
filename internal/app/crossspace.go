@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"path"
 	"time"
 
@@ -152,7 +153,7 @@ func (a *App) moveAcross(fromID, rel, toID, dir string) string {
 		a.loadLibrary()
 	}
 	if !src.IsExternal() {
-		a.offerUndo(i18n.T("已移到空间「")+dst.Name+"」", path.Base(to), func() { a.moveAcross(toID, to, fromID, parentDir(rel)) })
+		a.offerUndo(fmt.Sprintf(i18n.T("已移到空间「%s」"), dst.Name), path.Base(to), func() { a.moveAcross(toID, to, fromID, parentDir(rel)) })
 	}
 	return to
 }

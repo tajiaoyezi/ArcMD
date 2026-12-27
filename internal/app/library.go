@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"path"
 	"reflect"
 	"slices"
@@ -157,7 +158,7 @@ func (a *App) moveInSpace(sp *space.Space, rel, dir string) string {
 	if a.library.open && a.library.page == libSpaces {
 		a.loadLibrary()
 	}
-	a.offerUndo(i18n.T("已移到「")+folderName(sp, dir)+"」", path.Base(to), func() {
+	a.offerUndo(fmt.Sprintf(i18n.T("已移到「%s」"), folderName(sp, dir)), path.Base(to), func() {
 		a.moveInSpace(sp, to, from)
 	})
 	return to

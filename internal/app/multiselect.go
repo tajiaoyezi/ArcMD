@@ -519,7 +519,7 @@ func (a *App) placeEntriesWithUndo(group []string, dir string, index int, withUn
 		for i, m := range movedItems {
 			movedPaths[i] = m.to
 		}
-		a.offerUndo(i18n.T("已移到「")+folderName(sp, dir)+"」", countLabel(movedPaths), func() {
+		a.offerUndo(fmt.Sprintf(i18n.T("已移到「%s」"), folderName(sp, dir)), countLabel(movedPaths), func() {
 			if a.state.ActiveSpace() != sp {
 				a.notify("已不在原空间，无法撤销移动。")
 				return
@@ -636,7 +636,7 @@ func (a *App) moveItemsAcross(fromID string, items []acrossItem, toID string) []
 		a.followTo(dst)
 	}
 	if !src.IsExternal() {
-		a.offerUndo(i18n.T("已移到空间「")+dst.Name+"」", countLabel(out), func() { a.moveItemsAcross(toID, back, fromID) })
+		a.offerUndo(fmt.Sprintf(i18n.T("已移到空间「%s」"), dst.Name), countLabel(out), func() { a.moveItemsAcross(toID, back, fromID) })
 	}
 	return out
 }
