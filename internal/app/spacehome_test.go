@@ -13,6 +13,7 @@ import (
 	"unsafe"
 	"weak"
 
+	"github.com/Ciao1019/ArcMD/internal/database"
 	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/search"
@@ -1475,9 +1476,48 @@ func TestSpaceHomeDatabasePreviewReadsOnlySnapshot(t *testing.T) {
 	const source = "| Unrelated | Table |\n| --- | --- |\n| Other | Other |\n\n" +
 		"<!-- arcmd-db:snapshot:start -->\n| Book | Status |\n| --- | --- |\n" +
 		"| [My book](Book.md) | Done |\n<!-- arcmd-db:snapshot:end -->"
-	rows := extractHomeDBRows(t.TempDir(), "Books.db.md", source)
-	if len(rows) != 1 || rows[0].title != "My book" || rows[0].status != "Done" {
-		t.Fatalf("snapshot preview rows: %+v", rows)
+	rows, column := extractHomeDBRows(t.TempDir(), "Books.db.md", source)
+	if len(rows) != 1 || rows[0].title != "My book" || rows[0].value != "Done" || column != "Status" {
+		t.Fatalf("snapshot preview rows: %+v under %q", rows, column)
+	}
+}
+
+// The card of a database names the column whose values it shows.
+func TestSpaceHomeDatabaseCardNamesItsColumn(t *testing.T) {
+	for _, columns := range []string{"负责人", "状态", ""} {
+		t.Run(columns, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			tt.Resize(1360, 880)
+			db := database.NewDefault("任务", database.SourceConfig{Type: database.SourceInline})
+			db.Properties = db.Properties[:1]
+			db.Views[0].Properties = db.Views[0].Properties[:1]
+			record := &database.Record{ID: "r1", Title: "回归测试"}
+			if columns != "" {
+				db.Properties = append(db.Properties, database.Property{ID: "prop_x", Key: "x", Name: columns, Type: database.PropText})
+				db.Views[0].Properties = append(db.Views[0].Properties, database.ViewProperty{PropertyID: "prop_x", Visible: true})
+				record.Props = map[string]database.Value{"prop_x": database.TextValue("周远")}
+			}
+			db.InlineRows = []*database.Record{record}
+			text, err := database.NewStore(root(a), "任务.db.md", db).EncodeMarkdown(time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root(a), "任务.db.md"), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			a.syncTree()
+			a.refreshSearch()
+			a.openSpaceHome()
+			tt.Frame()
+			if !tt.HasExactText("条目") || !tt.HasExactText("回归测试") {
+				t.Fatalf("no card in %q", tt.Texts())
+			}
+			for _, name := range []string{"负责人", "状态"} {
+				if tt.HasExactText(name) != (name == columns) {
+					t.Fatalf("the card with the column %q: %q", columns, tt.Texts())
+				}
+			}
+		})
 	}
 }
 
