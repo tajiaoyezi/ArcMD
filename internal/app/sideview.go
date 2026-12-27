@@ -676,8 +676,8 @@ func (v *sideView) placeRow(m *docMerge, p *mergePlace) ui.Element {
 	name := func() string {
 		a.watchModel()
 		switch {
-		case p.name != "":
-			return p.name
+		case m.placeName(p) != "":
+			return m.placeName(p)
 		case m.name != "":
 			return fmt.Sprintf(i18n.T("第 %d 行"), p.sides[0].first)
 		}

@@ -350,7 +350,7 @@ func (r *docReview) pageRows(rows []editor.PageChange) {
 	box.Children(func() {
 		for _, row := range rows {
 			ui.Row().Style(s.Align(s.Center)).Children(func() {
-				ui.Text(row.Name).Style(s.Width(78), s.NoShrink(true), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+				ui.Text(r.a.propertyName(r.space, r.rel, row.Name)).Style(s.Width(78), s.NoShrink(true), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
 				ui.RichText(func() {
 					look.run(row.Old, editor.ChangeRemoved)
 					ui.Text(" → ")

@@ -889,13 +889,13 @@ func TestPullAsksAboutTheSamePropertyOnly(t *testing.T) {
 	d.a.gitResolve(taskRecord)
 	settleMerge(d.tt)
 	m := d.merge()
-	if len(m.places) != 1 || !m.places[0].page || m.places[0].name != "status" {
+	if len(m.places) != 1 || !m.places[0].page || m.placeName(m.places[0]) != "状态" {
 		t.Fatalf("expected one place about the status, got %+v", m.places)
 	}
-	d.has("status", "未开始", "进行中", "已完成")
-	d.lacks("两段都保留", "自己改", "status: 进行中", "status: 已完成", "---")
+	d.has("状态", "未开始", "进行中", "已完成")
+	d.lacks("status", "两段都保留", "自己改", "status: 进行中", "status: 已完成", "---")
 	d.tap("采用远端")
-	d.has("status", "已采用远端的写法")
+	d.has("状态", "已采用远端的写法")
 	d.lacks("两段都保留", "自己改", "status: 已完成", "进行中")
 	if got, want := m.text(), strings.Replace(was, "进行中", "已完成", 1); got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -1959,5 +1959,49 @@ func TestMergeTakesTheColorsOfThePaper(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Several places that stand under no heading, or under the same one, are told
+// apart in the panel by what they say.
+func TestMergePlacesHaveNamesOfTheirOwn(t *testing.T) {
+	for name, c := range map[string]struct{ head, last string }{
+		"no heading":   {"", ""},
+		"one heading":  {"## 安排\n\n", ""},
+		"another, too": {"## 安排\n\n", "\n## 其他\n\n名单一。\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			text := func(a, b, c2 string) string {
+				return c.head + "早会" + a + "。\n\n中间不变。\n\n晚会" + b + "。\n" + strings.Replace(c.last, "名单一", "名单"+c2, 1)
+			}
+			d := newGitDemo(t)
+			d.write("安排.md", text("九点", "七点", "一"))
+			d.commit("写安排", "", "林夏", d.now)
+			d.push()
+			other := t.TempDir()
+			d.must(cloneInto(d.bare, other))
+			writeGitTestDoc(t, other, "安排.md", text("十点", "八点", "二"))
+			gitCommitAt(t, other, "改安排", "", "周远", d.now)
+			d.must(pushFrom(other))
+			d.write("安排.md", text("十一点", "九点", "三"))
+			d.commit("改安排", "", "林夏", d.now)
+			d.show()
+			d.a.gitPull()
+			settleGit(d.tt)
+			d.a.gitResolve("安排.md")
+			settleMerge(d.tt)
+			var got []string
+			for _, p := range d.merge().places {
+				got = append(got, d.merge().placeName(p))
+			}
+			want := []string{"早会十一点。", "晚会九点。"}
+			if c.last != "" {
+				want = append(want, "其他")
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("the places are called %q, want %q", got, want)
+			}
+			d.has(want...)
+		})
 	}
 }

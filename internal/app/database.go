@@ -2004,6 +2004,26 @@ func (a *App) owningDatabaseFor(d *document) (*database.Store, string, *document
 	return nil, "", nil
 }
 
+// propertyName is what the database that has the record rel calls the property
+// key of its YAML, and key for any other document or property.
+func (a *App) propertyName(sp *space.Space, rel, key string) string {
+	if sp == nil {
+		return key
+	}
+	store, _, _ := a.owningDatabaseFor(a.residentDocument(sp.ID, rel))
+	if store == nil {
+		return key
+	}
+	if db := store.SchemaSnapshot(); db != nil {
+		for _, p := range db.Properties {
+			if p.Key == key && p.Name != "" {
+				return p.Name
+			}
+		}
+	}
+	return key
+}
+
 func (a *App) pagePropertiesHeader(d *document) {
 	if d == nil || d.source || d.loadErr != nil || d.isDatabase() || d.isWhiteboard() || d.isPDF() {
 		return
