@@ -1352,6 +1352,7 @@ type mergeNote struct {
 	file   bool     // it is no document
 	was    docStrip // what the strip said, while the panel tells it first
 	ready  bool
+	moved  bool // the page went with its file, and the keyboard with it
 }
 
 func (a *App) conflictsLeft(source mergeSource) int {
@@ -1585,6 +1586,9 @@ func (m *docMerge) settled(left int) {
 			was.buttons[i].off = true
 		}
 		n := &mergeNote{onto: m.onto, source: m.source, name: gitFileName(m.rel), file: !vault.IsDocument(m.rel), was: was}
+		if m.deletes() && m.own() && m.host() == nil {
+			n.onto, n.moved = placeOfDoc(a.pageInFront()), true
+		}
 		a.mergeNote = n
 		a.after(420, func() {
 			n.ready = true
@@ -1635,6 +1639,9 @@ func (m *docMerge) tellGit(resolve func(root string) ([]spacegit.MergeConflict, 
 	}, func(r result, d gitData) {
 		m.saving = false
 		if r.err == nil {
+			if m.deletes() {
+				a.reloadOpenDocsForSpace(m.space) // the note goes to the page that shows then
+			}
 			m.settled(len(r.left))
 		}
 		delete(a.pageTrees, m.space.ID)
@@ -1783,6 +1790,16 @@ type wholeSide struct {
 	data    []byte
 	exists  bool
 	picture editor.ImageResource
+}
+
+// deletes reports whether the user chose the side that has the file no more.
+func (m *docMerge) deletes() bool {
+	return m.whole != nil && m.whole.chosen != 0 && !m.whole.sides[m.whole.chosen-1].exists
+}
+
+// deletedByChoice reports whether the file of d goes because the user chose so.
+func (a *App) deletedByChoice(d *document) bool {
+	return slices.ContainsFunc(a.merges, func(m *docMerge) bool { return m.deletes() && m.space == d.space && m.rel == d.rel })
 }
 
 func (w *mergeWhole) text(m *docMerge) string {
