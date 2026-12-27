@@ -259,7 +259,7 @@ func renderTimelineSubToolbar(
 		ui.Text(anchorLabel).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(pal.Text), style.SingleLine(true))
 
 		dateBtn := renderFieldBindingPill("tl-bind-date", i18n.T("时间"), startProp.Name, startProp.Type != database.PropDate, pal)
-		dateBtn.PopoverMenuButton(func(m *ui.Menu) {
+		dbMenuButton(dateBtn, func(m *dbMenu) {
 			appendDatePropMenuItems(m, db, startProp.ID, false, opts.ReadOnly, func(propID string) {
 				vc := view.Clone()
 				ensureTimelineConfig(&vc, db).StartPropID = propID
@@ -267,14 +267,14 @@ func renderTimelineSubToolbar(
 			}, func() {
 				addDefaultDateProperty(st, db, *view, opts)
 			})
-		}, dbGlassMenuBtnOptions())
+		})
 
 		colorLabel := i18n.T("无")
 		if colorProp != nil {
 			colorLabel = colorProp.Name
 		}
 		colorBtn := renderFieldBindingPill("tl-bind-color", i18n.T("配色"), colorLabel, colorProp == nil, pal)
-		colorBtn.PopoverMenuButton(func(m *ui.Menu) {
+		dbMenuButton(colorBtn, func(m *dbMenu) {
 			appendColorPropMenuItems(m, db, colorProp, tcfg.ColorPropID, i18n.T("不按属性着色"), opts.ReadOnly, func(propID string) {
 				vc := view.Clone()
 				ensureTimelineConfig(&vc, db).ColorPropID = propID
@@ -282,7 +282,7 @@ func renderTimelineSubToolbar(
 			}, func() {
 				addDefaultStatusProperty(st, db, *view, opts)
 			})
-		}, dbGlassMenuBtnOptions())
+		})
 
 		ui.Spacer()
 
@@ -323,7 +323,7 @@ func renderTimelineSubToolbar(
 			ui.Text(spec.label).Style(style.FontSize(12.5), style.TextColor(pal.Text), style.SingleLine(true))
 			ui.Icon(iconChevronDown).Style(style.FontSize(12), style.TextColor(pal.TextMuted))
 		})
-		zBtn.PopoverMenuButton(func(m *ui.Menu) {
+		dbMenuButton(zBtn, func(m *dbMenu) {
 			for _, z := range timelineZoomLevels() {
 				cand := z
 				m.Item(cand.label).Checked(cand.id == spec.id).OnClick(func() {
@@ -332,7 +332,7 @@ func renderTimelineSubToolbar(
 					saveViewAndNotify(st, vc, opts)
 				})
 			}
-		}, dbGlassMenuBtnOptions())
+		})
 	})
 }
 

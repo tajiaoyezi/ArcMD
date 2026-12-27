@@ -72,7 +72,7 @@ func attachRecordContextMenu(el ui.Element, st *State, rec *database.Record, opt
 		}
 		copyRecordTitle(st, rec, opts)
 	})
-	uimenu.Context(el, func(m *ui.Menu) {
+	dbContextMenu(el, func(m *dbMenu) {
 		if opts.OnOpenRecord != nil {
 			dbMenuItem(m, iconPanelRight, i18n.T("在侧边栏预览")).OnClick(func() {
 				opts.OnOpenRecord(rec, OpenSidePeek)

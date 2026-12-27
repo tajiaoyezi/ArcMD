@@ -94,7 +94,7 @@ type spaceHomeCacheKey struct {
 
 type spaceHomeDBRow struct {
 	title  string
-	status string
+	value  string // in the column next to the title
 	accent bool
 }
 
@@ -110,6 +110,7 @@ type spaceHomeCard struct {
 	excerpt    string
 	boardScene *whiteboard.Scene
 	dbRows     []spaceHomeDBRow
+	dbColumn   string // what the values of dbRows are, "" without any
 }
 
 type spaceHomeCalCell struct {
@@ -2406,7 +2407,9 @@ func (a *App) renderPaperSheetPreview(item spaceHomeCard, pal spaceDeskPalette, 
 		ui.Column().Key("db-mini").Style(style.Grow(1), style.Gap(0)).Children(func() {
 			ui.Row().Style(style.Height(20), style.Align(style.Center), style.Justify(style.SpaceBetween), style.BorderColor(pal.line), style.Padding(0, 2, 3, 2), style.BorderWidth(0, 0, 1, 0)).Children(func() {
 				ui.Text(i18n.T("条目")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(pal.faint))
-				ui.Text(i18n.T("状态")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(pal.faint))
+				if item.dbColumn != "" {
+					ui.Text(item.dbColumn).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(pal.faint), style.SingleLine(true), style.MinWidth(0))
+				}
 			})
 			maxR := min(3, len(item.dbRows))
 			for i := 0; i < maxR; i++ {
@@ -2417,7 +2420,7 @@ func (a *App) renderPaperSheetPreview(item spaceHomeCard, pal spaceDeskPalette, 
 				}
 				rowEl.Children(func() {
 					ui.Text(r.title).Style(style.FontSize(11.5), style.TextColor(pal.ink), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
-					if r.status != "" {
+					if r.value != "" {
 						bg, ink := pal.subtleBg, pal.muted
 						w := 500
 						if r.accent {
@@ -2425,7 +2428,7 @@ func (a *App) renderPaperSheetPreview(item spaceHomeCard, pal spaceDeskPalette, 
 							w = 600
 						}
 						ui.Box().Style(style.Padding(1, 6), style.Radius(5), style.Background(bg), style.NoShrink(true)).Children(func() {
-							ui.Text(r.status).Style(style.FontSize(11), style.FontWeight(style.Weight(w)), style.TextColor(ink), style.SingleLine(true))
+							ui.Text(r.value).Style(style.FontSize(11), style.FontWeight(style.Weight(w)), style.TextColor(ink), style.SingleLine(true))
 						})
 					}
 				})
@@ -3335,7 +3338,7 @@ func buildSpaceHomeCard(sp *space.Space, ix *search.Index, st vault.DocStat, wor
 		card.kind = "db"
 		card.kindDetail = i18n.T("数据库")
 		if raw, err := vault.Read(sp.Root, st.Path); err == nil {
-			card.dbRows = extractHomeDBRows(sp.Root, st.Path, raw)
+			card.dbRows, card.dbColumn = extractHomeDBRows(sp.Root, st.Path, raw)
 		}
 	case vault.IsPDF(st.Path):
 		card.kind = "pdf"
@@ -3378,8 +3381,7 @@ func buildSpaceHomeCard(sp *space.Space, ix *search.Index, st vault.DocStat, wor
 	return card
 }
 
-func extractHomeDBRows(spaceRoot, dbRel, raw string) []spaceHomeDBRow {
-	var rows []spaceHomeDBRow
+func extractHomeDBRows(spaceRoot, dbRel, raw string) (rows []spaceHomeDBRow, column string) {
 	// Only parse the header, separator and three visible rows with the same
 	// Markdown table parser as the editor (including escaped pipes and links).
 	if table := database.SnapshotMarkdown(raw); table != "" {
@@ -3389,17 +3391,20 @@ func extractHomeDBRows(spaceRoot, dbRel, raw string) []spaceHomeDBRow {
 			if block.Kind != "table" || len(block.Children) < 2 {
 				continue
 			}
+			if head := block.Children[0].Children; len(head) > 1 {
+				column = strings.TrimSpace(head[1].Text())
+			}
 			for _, row := range block.Children[1:] {
 				if len(row.Children) == 0 {
 					continue
 				}
 				item := spaceHomeDBRow{title: cleanWikiCell(row.Children[0].Text()), accent: len(rows) == 0}
 				if len(row.Children) > 1 {
-					item.status = cleanWikiCell(row.Children[1].Text())
+					item.value = cleanWikiCell(row.Children[1].Text())
 				}
 				rows = append(rows, item)
 			}
-			return rows
+			return rows, column
 		}
 	}
 
@@ -3422,7 +3427,7 @@ func extractHomeDBRows(spaceRoot, dbRel, raw string) []spaceHomeDBRow {
 			}
 		}
 	}
-	return rows
+	return rows, ""
 }
 
 func cleanWikiCell(s string) string {

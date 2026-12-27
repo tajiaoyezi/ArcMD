@@ -161,7 +161,7 @@ func renderCalendarEventDetailPopover(
 
 							ui.Icon(iconChevronDown).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 						})
-						swBtn.PopoverMenuButton(func(m *ui.Menu) {
+						dbMenuButton(swBtn, func(m *dbMenu) {
 							for _, opt := range catProp.Options {
 								cand := opt
 								m.Item(cand.Name).Checked(ev.category == cand.Name).OnClick(func() {
@@ -174,7 +174,7 @@ func renderCalendarEventDetailPopover(
 									st.setCellAndNotify(ev.rec.ID, catProp.ID, database.EmptyValue(), opts)
 								})
 							}
-						}, dbGlassMenuBtnOptions())
+						})
 					} else {
 
 						ui.Box().Style(s.Width(24), s.Height(24)).Style(s.Radius(6), s.Background(evCol.bg), s.Align(s.Center), s.Justify(s.Center)).Children(func() {

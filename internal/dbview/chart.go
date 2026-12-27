@@ -224,7 +224,7 @@ func renderChartSubToolbar(
 			ui.Text(i18n.T("X 轴")+": "+xLabel).Style(style.FontSize(12), style.TextColor(pal.Text), style.SingleLine(true))
 			ui.Icon(iconChevronDown).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
 		})
-		xBtn.PopoverMenuButton(func(m *ui.Menu) {
+		dbMenuButton(xBtn, func(m *dbMenu) {
 			for _, p := range db.Properties {
 				cand := p
 				m.Item(cand.Name).Checked(cand.ID == cfg.XPropID).OnClick(func() {
@@ -233,7 +233,7 @@ func renderChartSubToolbar(
 					saveViewAndNotify(st, vc, opts)
 				})
 			}
-		}, dbGlassMenuBtnOptions())
+		})
 
 		// Quick Y-axis metric selector.
 		yLabel := i18n.T("记录数")
@@ -247,7 +247,7 @@ func renderChartSubToolbar(
 			ui.Text(i18n.T("Y 轴")+": "+yLabel).Style(style.FontSize(12), style.TextColor(pal.Text), style.SingleLine(true))
 			ui.Icon(iconChevronDown).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
 		})
-		yBtn.PopoverMenuButton(func(m *ui.Menu) {
+		dbMenuButton(yBtn, func(m *dbMenu) {
 			m.Item(i18n.T("记录数")).Checked(cfg.YMode != "prop").OnClick(func() {
 				vc := view.Clone()
 				ensureChartConfig(&vc, db).YMode = "count"
@@ -268,7 +268,7 @@ func renderChartSubToolbar(
 					saveViewAndNotify(st, vc, opts)
 				})
 			}
-		}, dbGlassMenuBtnOptions())
+		})
 	})
 }
 

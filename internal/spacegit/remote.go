@@ -33,6 +33,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/transport/http"
 	gitssh "github.com/go-git/go-git/v5/plumbing/transport/ssh"
 	"github.com/go-git/go-git/v5/storage/memory"
+	"golang.org/x/crypto/ssh"
 )
 
 // ExpandHomePath expands a leading "~/" (or "~\" on Windows) to the current user's home directory.
@@ -179,6 +180,15 @@ func branchesOf(name string) config.RefSpec {
 	return config.RefSpec(fmt.Sprintf("+refs/heads/*:refs/remotes/%s/*", name))
 }
 
+// sshKey logs in with a private key. It says nothing about the keys of the
+// server: go-git then asks for one of the kind that is in known_hosts, where
+// ssh writes down only one, and still checks that it is the same.
+type sshKey struct{ *gitssh.PublicKeys }
+
+func (k sshKey) ClientConfig() (*ssh.ClientConfig, error) {
+	return &ssh.ClientConfig{User: k.User, Auth: []ssh.AuthMethod{ssh.PublicKeys(k.Signer)}}, nil
+}
+
 // BuildAuth converts RemoteConfig into a go-git transport.AuthMethod. The user
 // name goes with the token. Over SSH the address says who logs in, and is "git"
 // for all the usual servers.
@@ -202,14 +212,18 @@ func BuildAuth(cfg RemoteConfig) (transport.AuthMethod, error) {
 			user = cmp.Or(ep.User, user)
 		}
 		if strings.TrimSpace(cfg.SSHKeyPEM) != "" {
-			return gitssh.NewPublicKeys(user, []byte(cfg.SSHKeyPEM), cfg.SSHPassphrase)
+			keys, err := gitssh.NewPublicKeys(user, []byte(cfg.SSHKeyPEM), cfg.SSHPassphrase)
+			if err != nil {
+				return nil, err
+			}
+			return sshKey{keys}, nil
 		}
 		if strings.TrimSpace(cfg.SSHKeyPath) != "" {
 			keys, err := gitssh.NewPublicKeysFromFile(user, ExpandHomePath(cfg.SSHKeyPath), cfg.SSHPassphrase)
 			if err != nil {
 				return nil, fmt.Errorf("private key: %w", err)
 			}
-			return keys, nil
+			return sshKey{keys}, nil
 		}
 		return nil, errors.New("SSH key path or PEM is required")
 	default:

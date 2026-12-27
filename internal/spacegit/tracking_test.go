@@ -9,7 +9,6 @@ import (
 
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
-	gitssh "github.com/go-git/go-git/v5/plumbing/transport/ssh"
 )
 
 // emptyRemote makes a repository to push to.
@@ -115,7 +114,7 @@ func TestUserOfAKey(t *testing.T) {
 	} {
 		auth, err := BuildAuth(RemoteConfig{URL: address, AuthType: AuthSSHKey, Username: "token", SSHKeyPEM: key})
 		must(t, err)
-		if keys := auth.(*gitssh.PublicKeys); keys.User != want {
+		if keys := auth.(sshKey); keys.User != want {
 			t.Errorf("%s: logs in as %q", address, keys.User)
 		}
 	}

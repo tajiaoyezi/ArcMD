@@ -1999,6 +1999,7 @@ var en = map[string]string{
 	"添加属性":                   "Add property",
 	"新建属性":                   "New property",
 	"属性名称":                   "Property name",
+	"选项名称":                   "Option name",
 	"重命名属性…":                 "Rename Property…",
 	"修改属性类型":                 "Edit Property Type",
 	"升序排序":                   "Sort Ascending",

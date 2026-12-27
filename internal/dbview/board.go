@@ -396,16 +396,16 @@ func renderExpandedBoardColumn(
 							ui.Icon(iconMoreHoriz).Style(style.FontSize(13), style.TextColor(colAccent))
 						})
 
-						menuBtn.PopoverMenuButton(func(m *ui.Menu) {
+						dbMenuButton(menuBtn, func(m *dbMenu) {
 							dbMenuItem(m, iconViewForm, i18n.T("重命名列")).OnClick(func() {
 								st.BoardRenamingColKey.Set(g.Key)
 								st.BoardRenamingColDraft = g.Label
 								st.BoardRenamingColPending = true
 							})
-							dbSubmenuItem(m, iconPalette, i18n.T("更改颜色"), func(sub *ui.Menu) {
+							dbSubmenuItem(m, iconPalette, i18n.T("更改颜色"), func(sub *dbMenu) {
 								for _, colName := range database.OptionColors {
 									cn := colName
-									dbColorMenuItem(sub, pal.Dark, cn).Checked(g.Color == cn).OnClick(func() {
+									dbColorMenuItem(sub, cn).Checked(g.Color == cn).OnClick(func() {
 										updateBoardOptionColor(st, groupProp, g.Key, cn, opts)
 									})
 								}
@@ -418,7 +418,7 @@ func renderExpandedBoardColumn(
 									saveViewAndNotify(st, vc, opts)
 								}
 							})
-						}, dbGlassMenuBtnOptions())
+						})
 					}
 				}
 

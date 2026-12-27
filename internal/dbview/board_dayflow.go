@@ -107,7 +107,7 @@ func renderBoardSubToolbar(
 			ui.Text(groupLabel).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(pal.Text), style.NoWrap(true))
 			ui.Icon(iconChevronDown).Style(style.FontSize(12), style.TextColor(pal.TextMuted))
 		})
-		grpBtn.PopoverMenuButton(func(m *ui.Menu) {
+		dbMenuButton(grpBtn, func(m *dbMenu) {
 			m.Item(i18n.T("不分组")).Checked(groupProp.ID == "").OnClick(func() {
 				vc := view.Clone()
 				vc.Group = nil
@@ -140,14 +140,14 @@ func renderBoardSubToolbar(
 					addDefaultStatusProperty(st, db, *view, opts)
 				})
 			}
-		}, dbGlassMenuBtnOptions())
+		})
 
 		assigneeLabel := i18n.T("关闭")
 		if personProp != nil {
 			assigneeLabel = personProp.Name
 		}
 		assigneeBtn := renderFieldBindingPill("board-assignee-pick", i18n.T("成员"), assigneeLabel, personProp == nil, pal)
-		assigneeBtn.PopoverMenuButton(func(m *ui.Menu) {
+		dbMenuButton(assigneeBtn, func(m *dbMenu) {
 			isOff := bcfg.AssigneePropID == database.PropBindNone || (personProp == nil && bcfg.AssigneePropID == "")
 			m.Item(i18n.T("关闭")).Checked(isOff).OnClick(func() {
 				st.BoardAssigneeFilter.Set("")
@@ -169,7 +169,7 @@ func renderBoardSubToolbar(
 					})
 				}
 			}
-		}, dbGlassMenuBtnOptions())
+		})
 
 		// Overlapping Circular Assignee Filter Avatars matching DayFlow .df-board-people.
 		if personProp != nil && len(assignees) > 0 {

@@ -148,11 +148,11 @@ func optionCellPopover(
 						menuBtn.Children(func() {
 							ui.Text("•••").Style(style.FontSize(11), style.TextColor(pal.TextMuted))
 						})
-						menuBtn.PopoverMenuButton(func(m *ui.Menu) {
-							dbSubmenuItem(m, iconPalette, i18n.T("标签颜色"), func(sub *ui.Menu) {
+						dbMenuButton(menuBtn, func(m *dbMenu) {
+							dbSubmenuItem(m, iconPalette, i18n.T("标签颜色"), func(sub *dbMenu) {
 								for _, col := range database.OptionColors {
 									colName := col
-									dbColorMenuItem(sub, pal.Dark, colName).Checked(opt.Color == colName).OnClick(func() {
+									dbColorMenuItem(sub, colName).Checked(opt.Color == colName).OnClick(func() {
 										updated := prop.Clone()
 										if idx < len(updated.Options) {
 											updated.Options[idx].Color = colName
@@ -165,7 +165,7 @@ func optionCellPopover(
 								}
 							})
 							if prop.Type == database.PropStatus {
-								dbSubmenuItem(m, iconLayers, i18n.T("所属状态组"), func(sub *ui.Menu) {
+								dbSubmenuItem(m, iconLayers, i18n.T("所属状态组"), func(sub *dbMenu) {
 									for _, sg := range []struct {
 										g     database.StatusGroup
 										label string
@@ -198,7 +198,7 @@ func optionCellPopover(
 									}
 								}
 							})
-						}, dbGlassMenuBtnOptions())
+						})
 					})
 					row.OnClick(func() {
 						commitOption(opt.Name)

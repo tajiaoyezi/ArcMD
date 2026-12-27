@@ -414,10 +414,10 @@ func textLink(key, label string) ui.Element {
 }
 
 // otherWays are what else the user can do than take a side. A property of the
-// page has one value, and so has what stands in the schema of a database. A
-// column that is told of in words would be JSON to write.
+// page has one value, and so has what stands in the schema of a database. What
+// is told of in words would be JSON to write.
 func (m *docMerge) otherWays(p *mergePlace) {
-	if p.page || p.columns && !p.writes() {
+	if p.page || p.inWords && !p.writes() {
 		return
 	}
 	ui.Row().Style(s.Gap(2), s.Margin(-2, 0, 2)).Children(func() {

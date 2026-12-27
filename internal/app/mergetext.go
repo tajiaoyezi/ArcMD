@@ -84,7 +84,7 @@ type mergePlace struct {
 	began  string         // what draft had in it at first, as Markdown
 	both   []string       // the lines of both sides once they were put together
 
-	columns bool // it is about columns that one side deleted, and says so in words
+	inWords bool // it says in words what its lines are about, which are JSON
 }
 
 // writes reports whether the user began to write a text for p.

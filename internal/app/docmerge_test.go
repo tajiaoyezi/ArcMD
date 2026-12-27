@@ -815,6 +815,67 @@ func newDatabaseDemo(t *testing.T, mine, theirs func(root string)) *gitDemo {
 	return d
 }
 
+// A press on 完成合并 takes the button away that had the keyboard. Where the
+// page that shows then is not one to write in, the button that goes on has it,
+// so that Enter does. A document has it itself.
+func TestEnterGoesOnAfterAMerge(t *testing.T) {
+	next := func(d *gitDemo, rel string) {
+		d.t.Helper()
+		d.has("还有 1 个文件需要你决定")
+		if !d.tt.Focused("下一个") {
+			d.t.Fatal("the keyboard is not at the button that goes on")
+		}
+		d.tt.Key(0, ui.KeyEnter)
+		settleMerge(d.tt)
+		if m := d.merge(); m.rel != rel {
+			d.t.Fatalf("expected %s next, got %s", rel, m.rel)
+		}
+	}
+	t.Run("database", func(t *testing.T) {
+		both := func(name string) func(string) {
+			return func(root string) {
+				editTasks(t, root, func(store *database.Store) error {
+					v := store.Database().Views[0].Clone()
+					v.Name = name
+					return store.UpdateView(v)
+				})
+				writeGitTestDoc(t, root, gitDemoMinutes, "# 周会纪要\n\n"+name+"\n")
+			}
+		}
+		d := newDatabaseDemo(t, both("冲刺看板"), both("迭代表"))
+		if n := d.a.gitPanelConflictCount(); n != 2 {
+			t.Fatalf("setup: %d conflicts", n)
+		}
+		d.a.gitResolve(docDemoTasks)
+		settleMerge(d.tt)
+		d.tap("采用远端")
+		d.tap("完成合并")
+		settleGit(d.tt)
+		next(d, gitDemoMinutes)
+	})
+	t.Run("picture", func(t *testing.T) {
+		d := newMergeDemo(t, gitDemoPicture, gitDemoMinutes)
+		d.a.gitResolve(gitDemoPicture)
+		settleMerge(d.tt)
+		d.tap("采用远端")
+		settleGit(d.tt)
+		next(d, gitDemoMinutes)
+	})
+	t.Run("document", func(t *testing.T) {
+		d := newMergeDemo(t, gitDemoRoadmap, gitDemoMinutes)
+		d.a.gitResolve(gitDemoRoadmap)
+		settleMerge(d.tt)
+		d.merge().chooseRest(1)
+		settleMerge(d.tt)
+		d.tap("完成合并")
+		settleGit(d.tt)
+		d.has("还有 1 个文件需要你决定")
+		if d.tt.Focused("下一个") || !d.a.doc.ed.Focused() {
+			t.Fatal("the document has lost the keyboard")
+		}
+	})
+}
+
 // settledTasks fails unless everything is committed, and the open database and
 // the table in its file have rows.
 func (d *gitDemo) settledTasks(rows string) {
