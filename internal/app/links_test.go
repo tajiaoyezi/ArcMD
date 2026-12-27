@@ -480,3 +480,70 @@ func TestFollowLinkMissingRelativeDocumentNotifies(t *testing.T) {
 		t.Fatalf("backslash link opened %q", a.doc.rel)
 	}
 }
+
+// "#" starts a heading in a [[link]], so once a document has a name with one,
+// the links to it are ordinary ones. They lead there, and to its next name.
+func TestLinksFollowARenameToANameWithAHash(t *testing.T) {
+	a, tt := newTestApp(t)
+	writePage(t, a, "外面.md", "# 外面\n\n## 计划\n\n正文\n")
+	const beside = "# 目录\n\n见 _这里_ 的 **[[外面]]**、[[外面|别名]] 和 [[外面#计划]]。\n\n| 名称 | 说明 |\n| --- | --- |\n| [[外面\\|一]] | `[[外面]]` |\n"
+	writePage(t, a, "目录.md", beside)
+	writePage(t, a, "资料/深处.md", "# 深处\n\n* [[外面]]\n")
+	writePage(t, a, "打开.md", "# 打开\n\n先看 [[外面]] 再写\n\n![[外面#计划]]\n")
+	a.open("打开.md")
+	settle(tt)
+	a.doc.ed.SetSelection(a.doc.ed.Len(), a.doc.ed.Len())
+
+	renameTo(a, tt, "外面.md", "外面 #2")
+	const url = "外面%20%232.md"
+	want := strings.NewReplacer("`[[外面]]`", "`[[外面]]`", "[[外面]]", "[外面 #2]("+url+")", "[[外面|别名]]", "[别名]("+url+")",
+		"[[外面#计划]]", "[外面 #2]("+url+"#计划)", `[[外面\|一]]`, "[一]("+url+")").Replace(beside)
+	if got := mustRead(t, root(a), "目录.md"); got != want {
+		t.Errorf("目录.md is\n%s\nwant\n%s", got, want)
+	}
+	inFile(t, a, "资料/深处.md", "* [外面 #2](../"+url+")")
+	if !a.flush() {
+		t.Fatal("not saved")
+	}
+	inFile(t, a, "打开.md", "先看 [外面 #2]("+url+") 再写", "![[外面#计划]]")
+	a.doc.ed.Undo()
+	if got := a.doc.plainText(); !strings.Contains(got, "先看 [[外面]] 再写") {
+		t.Errorf("undone, the page reads %q", got)
+	}
+	a.doc.ed.Redo()
+	a.followLink(url)
+	settle(tt)
+	if a.doc.rel != "外面 #2.md" {
+		t.Fatalf("the link opens %s", a.doc.rel)
+	}
+
+	renameTo(a, tt, "外面 #2.md", "外头")
+	inFile(t, a, "目录.md", "[别名](外头.md)", "(外头.md#计划)")
+	inFile(t, a, "资料/深处.md", "(../外头.md)")
+	inFile(t, a, "打开.md", "(外头.md)")
+}
+
+// An ordinary link reaches no other space, and a board has none. There a link
+// keeps the name that it has, rather than get one that means another document.
+func TestLinksThatCannotNameAHashStay(t *testing.T) {
+	a, tt := newTestApp(t)
+	other := a.state.Add("Other", t.TempDir())
+	writePage(t, a, "外面.md", "# 外面\n")
+	if err := vault.Write(other.Root, "别处.md", "# 别处\n\n[[外面]]\n"); err != nil {
+		t.Fatal(err)
+	}
+	a.refreshTree()
+	settle(tt)
+	renameTo(a, tt, "外面.md", "外面 #2")
+	if got := mustRead(t, other.Root, "别处.md"); !strings.Contains(got, "[[外面]]") {
+		t.Errorf("别处.md is %q", got)
+	}
+	renameTo(a, tt, "外面 #2.md", "外面")
+	a.openAnywhere(other.ID, "别处.md")
+	settle(tt)
+	a.openWiki("外面")
+	settle(tt)
+	if a.doc.space.ID == other.ID || a.doc.rel != "外面.md" {
+		t.Errorf("the link opens %s", a.doc.rel)
+	}
+}

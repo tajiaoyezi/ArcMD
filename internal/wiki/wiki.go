@@ -215,6 +215,10 @@ func Parse(inner string) (target, label string) {
 	return target, label
 }
 
+// Holds reports whether a [[link]] can have name in it: "#" starts a heading
+// there and "|" a label, and brackets end the link.
+func Holds(name string) bool { return !strings.ContainsAny(name, "#|[]") }
+
 // Same reports whether two names are the same document's: case, the spaces
 // around them and how an accent is encoded do not count. macOS has files whose
 // names spell é as e and an accent, which a keyboard never types.

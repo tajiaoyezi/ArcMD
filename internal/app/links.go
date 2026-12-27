@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path"
@@ -259,7 +260,7 @@ func (a *App) wikiSuggestFor(d *document, typed string) []editor.WikiItem {
 				item.Hint += " / " + path.Base(p.Path)
 			}
 		}
-		if p.Space == sourceID && strings.ContainsAny(item.LinkTarget(), "#|[]") {
+		if p.Space == sourceID && !wiki.Holds(item.LinkTarget()) {
 			item.URL = docRelativeURL(parentDir(sourcePath), p.Path)
 		}
 		items = append(items, item)
@@ -549,11 +550,11 @@ func (a *App) relink(from, to string, allowed map[string]bool) {
 	if wiki.Same(from, to) || from == "" || to == "" {
 		return
 	}
-	a.relinkReferences(func(file place, targets []string) [][2]string {
+	a.relinkReferences(func(file place, targets []string) ([][2]string, []ordinaryLink) {
 		if allowed[file.space] && slices.ContainsFunc(targets, func(target string) bool { return wiki.Same(target, from) }) {
-			return [][2]string{{from, to}}
+			return [][2]string{{from, to}}, nil
 		}
-		return nil
+		return nil, nil
 	}, nil, to)
 }
 
@@ -586,9 +587,8 @@ func (a *App) relinkDoc(sp *space.Space, fromRel, toRel string, titleAllowed map
 			return true
 		})
 	}
-	a.relinkReferences(func(file place, targets []string) [][2]string {
+	a.relinkReferences(func(file place, targets []string) (pairs [][2]string, ordinary []ordinaryLink) {
 		source := previous(file.space, file.rel)
-		var pairs [][2]string
 		for _, target := range targets {
 			old, ok := before.Resolve(file.space, source, target)
 			if !ok {
@@ -631,9 +631,16 @@ func (a *App) relinkDoc(sp *space.Space, fromRel, toRel string, titleAllowed map
 			if !resolves(next) {
 				next = dest.Reference(after.Candidates(dest.Title), file.space, file.rel)
 			}
-			pairs = append(pairs, [2]string{target, next})
+			switch {
+			case wiki.Holds(next):
+				pairs = append(pairs, [2]string{target, next})
+			case dest.Space == file.space:
+				ordinary = append(ordinary, ordinaryLink{target, dest.Title, docRelativeURL(parentDir(file.rel), dest.Path)})
+			}
+			// An ordinary link has no address in another space. The name stays
+			// then, rather than mean another document.
 		}
-		return pairs
+		return pairs, ordinary
 	}, func(file place, links, images []string) (map[string]string, map[string]string) {
 		source := previous(file.space, file.rel)
 		if file.space != sp.ID || sp.IsExternal() || relocated && source != file.rel {
@@ -646,6 +653,40 @@ func (a *App) relinkDoc(sp *space.Space, fromRel, toRel string, titleAllowed map
 		}
 		return moved.links(source, file.rel, links), moved.images(source, file.rel, images)
 	}, vault.Title(toRel))
+}
+
+// ordinaryLink is what [[name]] is to be when no [[link]] can hold the name
+// that its document has now.
+type ordinaryLink struct{ name, title, url string }
+
+// ordinaryIn finds the [[names]] in text that links has ordinary ones for.
+// They keep their label and their heading.
+func ordinaryIn(text string, links []ordinaryLink) (found []model.ProseLink) {
+	for _, l := range wiki.Links(text) {
+		i := slices.IndexFunc(links, func(o ordinaryLink) bool { return wiki.Same(o.name, l.Target) })
+		if i < 0 {
+			continue
+		}
+		name, label, _ := strings.Cut(text[l.Start+2:l.End-2], "|")
+		_, heading, _ := strings.Cut(name, "#")
+		url := links[i].url
+		if heading = strings.TrimSpace(heading); heading != "" {
+			url += "#" + escapeImagePath(heading)
+		}
+		found = append(found, model.ProseLink{Start: l.Start, End: l.End, Text: cmp.Or(strings.TrimSpace(label), links[i].title), URL: url})
+	}
+	return found
+}
+
+// renameLinks gives the [[links]] of d the names in pairs, and has ordinary
+// ones in place of others. It reports whether there were any.
+func (d *document) renameLinks(pairs [][2]string, ordinary []ordinaryLink) bool {
+	renamed := len(pairs) > 0 && d.ed.RenameInProse(func(s string) string {
+		out, _ := wiki.RenameMany(s, pairs)
+		return out
+	})
+	linked := len(ordinary) > 0 && d.ed.LinkInProse(func(s string) []model.ProseLink { return ordinaryIn(s, ordinary) })
+	return renamed || linked
 }
 
 // wikiTargets are the names that the links and embeds in text give.
@@ -662,12 +703,13 @@ func wikiTargets(text string) (targets []string) {
 	return targets
 }
 
-// relinkReferences changes the names that pairsFor gives for those a document
-// has, and the addresses that urlsFor gives for those of its ordinary links and
-// of its pictures. Without displayTo it does not tell the user.
-func (a *App) relinkReferences(pairsFor func(file place, targets []string) [][2]string, urlsFor func(file place, links, images []string) (map[string]string, map[string]string), displayTo string) {
-	if pairsFor == nil {
-		pairsFor = func(place, []string) [][2]string { return nil }
+// relinkReferences changes the names that namesFor gives for those a document
+// has, or has ordinary links in their place, and the addresses that urlsFor
+// gives for those of its ordinary links and of its pictures. Without displayTo
+// it does not tell the user.
+func (a *App) relinkReferences(namesFor func(file place, targets []string) ([][2]string, []ordinaryLink), urlsFor func(file place, links, images []string) (map[string]string, map[string]string), displayTo string) {
+	if namesFor == nil {
+		namesFor = func(place, []string) ([][2]string, []ordinaryLink) { return nil, nil }
 	}
 	if urlsFor == nil {
 		urlsFor = func(place, []string, []string) (map[string]string, map[string]string) { return nil, nil }
@@ -675,6 +717,10 @@ func (a *App) relinkReferences(pairsFor func(file place, targets []string) [][2]
 	stays := func(file place, refs noteReferences) bool {
 		links, images := urlsFor(file, refs.links, refs.images)
 		return len(links)+len(images) == 0
+	}
+	keeps := func(file place, names []string) bool {
+		pairs, ordinary := namesFor(file, names)
+		return len(pairs)+len(ordinary) == 0
 	}
 	relocate := func(d *document, links, images map[string]string) {
 		d.ed.RelocateLinks(links)
@@ -695,7 +741,7 @@ func (a *App) relinkReferences(pairsFor func(file place, targets []string) [][2]
 			has, shows := d.fileURLs()
 			links, images = urlsFor(place{d.space.ID, d.rel}, has, shows)
 		}
-		if pairs := pairsFor(place{d.space.ID, d.rel}, wikiTargets(d.plainText())); len(pairs)+len(links)+len(images) > 0 {
+		if pairs, ordinary := namesFor(place{d.space.ID, d.rel}, wikiTargets(d.plainText())); len(pairs)+len(ordinary)+len(links)+len(images) > 0 {
 			if d.isWhiteboard() {
 				if !d.boardReadOnly && d.board.RewriteWikiLinkPairs(pairs) {
 					changed++
@@ -704,11 +750,7 @@ func (a *App) relinkReferences(pairsFor func(file place, targets []string) [][2]
 				if d.sourceHasPendingEdits() {
 					d.syncSourceToModel()
 				}
-				rename := func(s string) string {
-					out, _ := wiki.RenameMany(s, pairs)
-					return out
-				}
-				renamed := len(pairs) > 0 && d.ed.RenameInProse(rename)
+				renamed := d.renameLinks(pairs, ordinary)
 				relocate(d, links, images)
 				if renamed || len(links)+len(images) > 0 {
 					if d.source {
@@ -762,40 +804,28 @@ func (a *App) relinkReferences(pairsFor func(file place, targets []string) [][2]
 		if sp.IsReadOnly(file.rel) {
 			continue
 		}
-		if refs, ok := known[file.space][file.rel]; ok && len(pairsFor(file, refs.names)) == 0 && stays(file, refs) {
+		if refs, ok := known[file.space][file.rel]; ok && keeps(file, refs.names) && stays(file, refs) {
 			continue
 		}
 		text, err := readFile(sp, file.rel)
 		if err != nil {
 			continue
 		}
-		var pairs [][2]string
-		if !vault.IsWhiteboard(file.rel) {
-			pairs = pairsFor(file, wikiTargets(text))
-			if len(pairs) == 0 && stays(file, known[file.space][file.rel]) {
-				continue
-			}
+		if !vault.IsWhiteboard(file.rel) && keeps(file, wikiTargets(text)) && stays(file, known[file.space][file.rel]) {
+			continue
 		}
 		d := a.openDoc(sp, file.rel, text, false)
 		if d.loadErr != nil {
 			continue
 		}
-		if d.isWhiteboard() {
-			pairs = pairsFor(file, wikiTargets(d.plainText()))
-			if len(pairs) == 0 {
-				continue
-			}
-		}
 		var ok bool
 		if d.isWhiteboard() {
+			pairs, _ := namesFor(file, wikiTargets(d.plainText()))
 			ok = d.board.RewriteWikiLinkPairs(pairs)
 		} else {
-			rename := func(s string) string {
-				out, _ := wiki.RenameMany(s, pairs)
-				return out
-			}
+			pairs, ordinary := namesFor(file, wikiTargets(text))
 			links, images := urlsFor(file, d.ed.LinkURLs(), d.ed.ImageURLs())
-			ok = len(pairs) > 0 && d.ed.RenameInProse(rename) || len(links)+len(images) > 0
+			ok = d.renameLinks(pairs, ordinary) || len(links)+len(images) > 0
 			relocate(d, links, images)
 		}
 		if !ok {
@@ -895,6 +925,9 @@ func noteSectionURL(raw string, targetSpace *space.Space, targetRel string, host
 		if _, _, valid := wiki.ParseSectionRef(stripped + "#h"); valid {
 			targetRel = stripped
 		}
+	}
+	if !wiki.Holds(targetRel) {
+		return raw // as relinkDoc has it
 	}
 	if targetSpace == hostSpace {
 		targetRel = "/" + targetRel

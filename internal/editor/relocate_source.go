@@ -56,6 +56,32 @@ func renameInSource(source string, rename func(string) string) string {
 	})
 }
 
+// linkInSource puts ordinary links in place of the [[names]] in the prose of
+// source that find has them for.
+func linkInSource(source string, find func(string) []document.ProseLink) string {
+	var edits []sourceEdit
+	for _, m := range bracketed.FindAllStringIndex(source, -1) {
+		was := source[m[0]:m[1]]
+		// In a cell the line ahead of the label has a backslash.
+		if strings.Contains(was, `\|`) {
+			was = strings.ReplaceAll(was, `\|`, "|")
+		}
+		if links := find(was); len(links) == 1 {
+			label := formatMarkdownLeafRun(document.Run{Text: links[0].Text}, true, true, false, false)
+			next := "[" + label + "](" + formatMarkdownDest(links[0].URL) + ")"
+			edits = append(edits, sourceEdit{from: m[0], to: m[1], at: m[0] + 2, next: next, link: was})
+		}
+	}
+	return changeSource(source, edits, func(doc *document.Document, marks *sourceMarks) {
+		doc.MapProse(func(raw string) string {
+			text, found := marks.without(raw)
+			marks.are(slices.DeleteFunc(found, func(i int) bool { return !strings.Contains(text, edits[i].link) }))
+			return text
+		})
+		doc.LinkProse(find)
+	})
+}
+
 // sourceMarks are the marks that changeSource puts into a text.
 type sourceMarks struct {
 	name   string // that all of them begin with

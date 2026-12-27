@@ -1,6 +1,9 @@
 package editor
 
-import "github.com/egoist/mygo/ui"
+import (
+	"github.com/Ciao1019/ArcMD/internal/document"
+	"github.com/egoist/mygo/ui"
+)
 
 // RelocateImages keeps compositions and undo history attached to the same
 // pictures after the host moves a document. No user edit is introduced.
@@ -77,6 +80,16 @@ func (e *Editor) RenameInProse(rename func(string) string) bool {
 		return false
 	}
 	e.Doc.ImportSource = renameInSource(e.Doc.ImportSource, rename)
+	return true
+}
+
+// LinkInProse is Engine.LinkProse for names that others gave something new, so
+// the blocks with them keep the text of the author otherwise.
+func (e *Editor) LinkInProse(find func(string) []document.ProseLink) bool {
+	if !e.Engine.LinkProse(find) {
+		return false
+	}
+	e.Doc.ImportSource = linkInSource(e.Doc.ImportSource, find)
 	return true
 }
 

@@ -189,3 +189,80 @@ func (d *Document) MapProse(change func(string) string) {
 	}
 	walk(d.Blocks)
 }
+
+// ProseLink is an ordinary link for a part of a text. Start and End are the
+// byte offsets of the part.
+type ProseLink struct {
+	Start, End int
+	Text, URL  string
+}
+
+// LinkProse puts links in place of parts of the prose, as one step of the
+// history, and reports whether there were any. find returns those for the text
+// of a run, in order.
+func (e *Engine) LinkProse(find func(string) []ProseLink) bool {
+	before := e.version
+	e.Edit(func() {
+		e.Doc.LinkProse(find)
+		a, z := e.Anchor, e.Caret
+		e.SetSelection(a, z)
+	})
+	return e.version != before
+}
+
+// LinkProse is Engine.LinkProse for a document that nobody edits.
+func (d *Document) LinkProse(find func(string) []ProseLink) {
+	var walk func([]*Block)
+	walk = func(blocks []*Block) {
+		for _, b := range blocks {
+			if !isVerbatim(b) {
+				linkRuns(b, find)
+			}
+			walk(b.Children)
+		}
+	}
+	walk(d.Blocks)
+}
+
+func linkRuns(b *Block, find func(string) []ProseLink) {
+	var runs []Run
+	at, changed := 0, false // at is where the run begins, after the change
+	for _, r := range b.Runs {
+		var links []ProseLink
+		if r.Image.IsZero() && !r.Style.Code && !r.Style.Kbd && r.Style.Link == "" {
+			links = find(r.Text)
+		}
+		done := 0
+		add := func(text string, style Style) {
+			if text != "" {
+				runs = append(runs, Run{Text: text, Style: style})
+				at += Len(text)
+			}
+		}
+		for _, l := range links {
+			add(r.Text[done:l.Start], r.Style)
+			was, is := Len(r.Text[l.Start:l.End]), Len(l.Text)
+			for i := range b.Comments {
+				switch c := &b.Comments[i]; {
+				case c.Offset >= at+was:
+					c.Offset += is - was
+				case c.Offset > at:
+					c.Offset = at
+				}
+			}
+			style := r.Style
+			style.Link = l.URL
+			add(l.Text, style)
+			done, changed = l.End, true
+		}
+		if done == 0 {
+			runs = append(runs, r)
+			at += Len(r.Text)
+			continue
+		}
+		add(r.Text[done:], r.Style)
+	}
+	if changed {
+		b.Runs = runs
+	}
+}

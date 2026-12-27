@@ -1,7 +1,9 @@
 package document
 
 import (
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -225,5 +227,59 @@ func TestSetFrontmatterUndoRedo(t *testing.T) {
 	e.Redo()
 	if e.Doc.Frontmatter != "status: todo\npriority: high" {
 		t.Fatalf("after Redo Frontmatter = %q", e.Doc.Frontmatter)
+	}
+}
+
+// Comments and the style of the text stay with it when a link takes the place
+// of a part, and a formula, code or another link has none.
+func TestLinkProse(t *testing.T) {
+	b := &Block{ID: "b", Kind: "paragraph", Runs: []Run{
+		{Text: "见 [[甲]]，"},
+		{Text: "又见[[甲]]😀[[甲]]。", Style: Style{Bold: true}},
+		{Text: "[[甲]]", Style: Style{Code: true}},
+		{Text: "[[甲]]", Style: Style{Link: "x.md"}},
+	}}
+	for _, at := range []int{1, 4, 8, 12, 19} {
+		b.Comments = append(b.Comments, InlineComment{Text: strconv.Itoa(at), Offset: at})
+	}
+	e := NewEngine(&Document{Blocks: []*Block{b, {ID: "c", Kind: "code", Runs: []Run{{Text: "[[甲]]"}}}}})
+	find := func(text string) (links []ProseLink) {
+		for from := 0; ; {
+			i := strings.Index(text[from:], "[[甲]]")
+			if i < 0 {
+				return links
+			}
+			links = append(links, ProseLink{from + i, from + i + len("[[甲]]"), "甲 #2", "2.md"})
+			from += i + len("[[甲]]")
+		}
+	}
+	if !e.LinkProse(find) {
+		t.Fatal("nothing changed")
+	}
+	bold, linked := Style{Bold: true}, Style{Bold: true, Link: "2.md"}
+	want := []Run{
+		{Text: "见 "}, {Text: "甲 #2", Style: Style{Link: "2.md"}}, {Text: "，"},
+		{Text: "又见", Style: bold}, {Text: "甲 #2", Style: linked}, {Text: "😀", Style: bold}, {Text: "甲 #2", Style: linked}, {Text: "。", Style: bold},
+		{Text: "[[甲]]", Style: Style{Code: true}},
+		{Text: "[[甲]]", Style: Style{Link: "x.md"}},
+	}
+	if got := e.Doc.Blocks[0].Runs; !reflect.DeepEqual(got, want) {
+		t.Errorf("the runs are %+v", got)
+	}
+	if got := e.Doc.Blocks[1].Text(); got != "[[甲]]" {
+		t.Errorf("the code is %q", got)
+	}
+	// 见 甲 #2，又见甲 #2😀甲 #2。
+	for i, at := range []int{1, 2, 7, 9, 15} {
+		if got := e.Doc.Blocks[0].Comments[i].Offset; got != at {
+			t.Errorf("comment %d is at %d, want %d", i, got, at)
+		}
+	}
+	if e.LinkProse(func(string) []ProseLink { return nil }) {
+		t.Error("a step without a change")
+	}
+	e.Undo()
+	if got := e.Doc.Blocks[0].Text(); got != "见 [[甲]]，又见[[甲]]😀[[甲]]。[[甲]][[甲]]" {
+		t.Errorf("undone it is %q", got)
 	}
 }
