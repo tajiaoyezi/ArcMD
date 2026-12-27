@@ -18,6 +18,9 @@ import (
 type WikiItem struct {
 	Name, Hint string
 	Target     string // Explicit destination when the display name is ambiguous.
+	// URL is set when no [[link]] can hold the name, as "#" starts a heading
+	// in one: completing writes an ordinary link with this address.
+	URL string
 }
 
 func (it WikiItem) LinkTarget() string {
@@ -283,6 +286,15 @@ func (e *Editor) completeWiki(it WikiItem) {
 	leaf := e.Engine.LeafAt(e.Caret)
 	text := leaf.Block.Text()
 	after := text[document.ByteOffset(text, e.Caret-leaf.Start):]
+	if it.URL != "" && !w.embed {
+		end := e.Caret
+		if strings.HasPrefix(after, "]]") {
+			end += 2
+		}
+		e.insertDocumentLink(w.start, end, it)
+		w.open, w.items, w.typed = false, nil, ""
+		return
+	}
 	end, insert := e.Caret, it.LinkTarget()+"]]"
 	keepInside := false
 	if w.embed && strings.HasPrefix(after, "]]") {
@@ -307,6 +319,20 @@ func (e *Editor) completeWiki(it WikiItem) {
 	if w.heading {
 		w.dismissedRaw = w.target + "#" + it.LinkTarget()
 	}
+}
+
+// insertDocumentLink puts an ordinary link to the document it in place of the
+// text from start to end, as one undo step.
+func (e *Editor) insertDocumentLink(start, end int, it WikiItem) {
+	e.Engine.Edit(func() {
+		e.Engine.Replace(start, end, it.Name)
+		to := start + document.Len(it.Name)
+		e.SetSelection(start, to)
+		e.Engine.SetLink(it.URL)
+		e.SetSelection(to, to)
+	})
+	e.Engine.Typing, e.Engine.Explicit = document.Style{}, true // what follows is not of the link
+	e.sync()
 }
 
 // wikiKeys moves through the completion list: the arrows step, Enter and

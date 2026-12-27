@@ -665,7 +665,7 @@ func cleanInlineMarkdown(b *strings.Builder, s string, lineSpans *[][2]int, link
 			if ch == '!' {
 				labelStart = i + 2
 			}
-			if closeBr := strings.IndexByte(s[labelStart:], ']'); closeBr >= 0 {
+			if closeBr := labelEnd(s[labelStart:]); closeBr >= 0 {
 				afterBr := labelStart + closeBr + 1
 				if afterBr < n && s[afterBr] == '(' {
 					if closePar := findMatchingParen(s, afterBr); closePar > afterBr {
@@ -852,9 +852,36 @@ func isSpaceSeparatingTag(body string) bool {
 	return false
 }
 
+// labelEnd is where the "]" is that closes the label s starts with. Brackets
+// in the label pair up or are escaped; when they do not, the first one is it.
+func labelEnd(s string) int {
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++
+		case '[':
+			depth++
+		case ']':
+			if depth == 0 {
+				return i
+			}
+			depth--
+		}
+	}
+	return strings.IndexByte(s, ']')
+}
+
 func findMatchingParen(s string, openIdx int) int {
 	depth := 0
-	for i := openIdx; i < len(s); i++ {
+	start := openIdx
+	if strings.HasPrefix(s[openIdx:], "(<") {
+		// Parentheses in an address between angle brackets need no partner.
+		if end := strings.IndexByte(s[openIdx:], '>'); end >= 0 {
+			depth, start = 1, openIdx+end+1
+		}
+	}
+	for i := start; i < len(s); i++ {
 		switch s[i] {
 		case '\\':
 			i++

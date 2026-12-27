@@ -29,6 +29,8 @@ type EmojiItem struct {
 // place of the trigger and what was typed after it.
 type completeItem struct {
 	icon, label, hint, insert string
+
+	doc WikiItem // the document of a mention
 }
 
 // completion is the open list: trigger is ':' or '@', start the offset of
@@ -129,7 +131,7 @@ func (e *Editor) watchComplete(now time.Time, emoji func(string) []EmojiItem, do
 			m.items = mentionDates(now, typed)
 			if docs != nil && typed != "" {
 				for _, d := range docs(typed) {
-					m.items = append(m.items, completeItem{label: d.Name, hint: d.Hint, insert: "[[" + d.LinkTarget() + "]]"})
+					m.items = append(m.items, completeItem{label: d.Name, hint: d.Hint, insert: "[[" + d.LinkTarget() + "]]", doc: d})
 					if len(m.items) >= 8 {
 						break
 					}
@@ -173,7 +175,11 @@ func mentionDates(now time.Time, typed string) []completeItem {
 // pick puts the item in place of the trigger and what was typed after it.
 func (e *Editor) pick(it completeItem) {
 	m := &e.complete
-	e.ReplaceText(&ui.TextInputRange{Start: m.start, End: e.Caret}, it.insert)
+	if it.doc.URL != "" {
+		e.insertDocumentLink(m.start, e.Caret, it.doc)
+	} else {
+		e.ReplaceText(&ui.TextInputRange{Start: m.start, End: e.Caret}, it.insert)
+	}
 	m.open, m.items, m.typed = false, nil, ""
 	m.dismissed = m.start
 }

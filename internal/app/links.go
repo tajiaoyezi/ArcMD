@@ -259,6 +259,9 @@ func (a *App) wikiSuggestFor(d *document, typed string) []editor.WikiItem {
 				item.Hint += " / " + path.Base(p.Path)
 			}
 		}
+		if p.Space == sourceID && strings.ContainsAny(item.LinkTarget(), "#|[]") {
+			item.URL = docRelativeURL(parentDir(sourcePath), p.Path)
+		}
 		items = append(items, item)
 	}
 	return items

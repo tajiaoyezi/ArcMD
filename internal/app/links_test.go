@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	model "github.com/Ciao1019/ArcMD/internal/document"
+	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/egoist/mygo/ui"
 )
@@ -299,6 +300,35 @@ func TestFollowLinkToDecomposedName(t *testing.T) {
 	settle(tt)
 	if a.doc.rel != onDisk {
 		t.Fatalf("the plain link opened %q", a.doc.rel)
+	}
+}
+
+// "#" starts a heading in a [[link]], so a document with one in its name is
+// linked to the ordinary way, and the link leads there.
+func TestCompletingALinkToANameWithAHash(t *testing.T) {
+	a, tt := newTestApp(t)
+	const name = "C# [v2] 100%"
+	writePage(t, a, "Notes/"+name+".md", "# Sharp\n\nbody\n")
+	for from, typed := range map[string]string{"Notes/One.md": " [[C", "Notes/Two.md": " @C"} {
+		writePage(t, a, from, "# From\n\ntext \n")
+		a.open(from)
+		settle(tt)
+		a.doc.ed.Focus()
+		a.doc.ed.SetSelection(a.doc.ed.Len(), a.doc.ed.Len())
+		tt.Frame()
+		tt.Type(typed)
+		tt.Frame()
+		tt.Key(0, ui.KeyEnter)
+		tt.Type(" after")
+		tt.Frame()
+		if got, want := editor.ExportMarkdown(a.doc.ed.Doc), `](C%23%20[v2]%20100%25.md) after`; !strings.Contains(got, want) {
+			t.Fatalf("%s: the document reads %q, want %q in it", typed, got, want)
+		}
+		a.followLink(a.doc.ed.Engine.LinkURLs()[0])
+		settle(tt)
+		if a.doc.rel != "Notes/"+name+".md" {
+			t.Fatalf("%s: the link opened %q", typed, a.doc.rel)
+		}
 	}
 }
 
