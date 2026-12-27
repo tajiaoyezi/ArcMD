@@ -33,6 +33,13 @@ var ErrMergeHeadMoved = errors.New("HEAD moved since merge started; abort merge 
 // merge commit and clears .git/arcmd-merge.json. Records whose numbers turn out
 // to be the same in that merge get new ones, except for those in locked.
 func CommitAll(root, title, body, authorName, authorEmail string, locked ...string) (CommitNode, error) {
+	return CommitAllTitled(root, func(func() int) string { return title }, body, authorName, authorEmail, locked...)
+}
+
+// CommitAllTitled is CommitAll for a title that may tell how many files the
+// commit changes. They are counted as the timeline counts them, which takes a
+// file under another name for one, or are 0 when that is not possible.
+func CommitAllTitled(root string, titled func(files func() int) string, body, authorName, authorEmail string, locked ...string) (CommitNode, error) {
 	if root == "" {
 		return CommitNode{}, errors.New("empty repository root")
 	}
@@ -77,7 +84,7 @@ func CommitAll(root, title, body, authorName, authorEmail string, locked ...stri
 		}
 	}
 
-	title = strings.TrimSpace(title)
+	title := strings.TrimSpace(titled(func() int { return stagedFiles(repo, head) }))
 	if title == "" {
 		if pm != nil {
 			title = fmt.Sprintf("合并 %s", pm.RemoteBranch)
@@ -138,6 +145,45 @@ func CommitAll(root, title, body, authorName, authorEmail string, locked ...stri
 		IsMerge:    len(parents) > 1,
 		Renumbered: renumbered,
 	}, nil
+}
+
+// stagedFiles counts the files that a commit of the index on top of head
+// changes.
+func stagedFiles(repo *git.Repository, head *plumbing.Reference) int {
+	if head == nil {
+		return 0
+	}
+	idx, err := repo.Storer.Index()
+	if err != nil {
+		return 0
+	}
+	hash, err := buildTreeFromIndex(repo.Storer, idx.Entries)
+	if err != nil {
+		return 0
+	}
+	now, err := repo.TreeObject(hash)
+	if err != nil {
+		return 0
+	}
+	last, err := repo.CommitObject(head.Hash())
+	if err != nil {
+		return 0
+	}
+	before, err := last.Tree()
+	if err != nil {
+		return 0
+	}
+	changes, err := before.Diff(now)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, ch := range changes {
+		if !isIgnoredPath(filepath.ToSlash(cmp.Or(ch.To.Name, ch.From.Name))) {
+			n++
+		}
+	}
+	return n
 }
 
 // writeCommit builds a commit object from the current index tree and updates the

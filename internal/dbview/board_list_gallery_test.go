@@ -118,6 +118,18 @@ func TestBoardRenderDragCrossColumnAndUndo(t *testing.T) {
 		t.Fatalf("expected OnChanged for qa.md, got %v", *changed)
 	}
 
+	// The moved card has the keyboard, and not one that took its place.
+	tt.Advance(time.Second)
+	tt.Frame()
+	for _, e := range tt.AccessAll() {
+		if e.Role == ui.RoleListItem && e.Focused != (e.Name == "质量验收") {
+			t.Fatalf("after the drag: %q focused=%v", e.Name, e.Focused)
+		}
+	}
+	if state.BoardFocusedCardID != rec.ID {
+		t.Fatalf("the board marks %q, not the card that was moved", state.BoardFocusedCardID)
+	}
+
 	// Undo with Cmd+Z reverts prop_status back to 未开始 in one step.
 	state.Focus()
 	tt.Frame()

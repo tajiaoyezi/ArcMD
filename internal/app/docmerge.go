@@ -1033,6 +1033,24 @@ func (m *docMerge) cutName(k int) string {
 	return i18n.T("删掉这段")
 }
 
+// placeName is what p is called in the side panel: the heading it stands
+// under, or how it begins where others stand there too. It is empty for a
+// file without either.
+func (m *docMerge) placeName(p *mergePlace) string {
+	if p.page {
+		return m.a.propertyName(m.space, m.rel, p.name)
+	}
+	if m.name != "" || !slices.ContainsFunc(m.places, func(q *mergePlace) bool { return q != p && !q.page && q.name == p.name }) {
+		return p.name
+	}
+	for _, side := range p.sides {
+		if len(side.blocks) > 0 {
+			return editor.BlockExcerpt(side.blocks[0])
+		}
+	}
+	return p.name
+}
+
 // choiceName says in few words what was decided in p.
 func (m *docMerge) choiceName(p *mergePlace) string {
 	switch p.choice {

@@ -82,8 +82,8 @@ func (a *App) loadGitRemoteConfig(sp *space.Space) spacegit.RemoteConfig {
 		cfg.URL = url
 	}
 	sec := a.gitSecrets()
-	if raw, err := sec.Get(gitSecretKey(sp.ID, "remote-url")); err == nil && cfg.URL == "" {
-		cfg.URL = strings.TrimSpace(string(raw))
+	if cfg.URL == "" {
+		cfg.URL = a.gitPlannedRemote(sp)
 	}
 	if raw, err := sec.Get(gitSecretKey(sp.ID, "auth")); err == nil {
 		switch strings.TrimSpace(string(raw)) {
@@ -106,6 +106,19 @@ func (a *App) loadGitRemoteConfig(sp *space.Space) spacegit.RemoteConfig {
 		cfg.SSHPassphrase = string(raw)
 	}
 	return cfg
+}
+
+// gitPlannedRemote is the address that was saved for sp, for a space that has
+// no repository to keep it in.
+func (a *App) gitPlannedRemote(sp *space.Space) string {
+	if sp == nil {
+		return ""
+	}
+	raw, err := a.gitSecrets().Get(gitSecretKey(sp.ID, "remote-url"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(raw))
 }
 
 // saveGitRemoteConfig keeps what rm holds, unless a later save was let in first.

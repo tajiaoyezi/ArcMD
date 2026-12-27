@@ -141,7 +141,7 @@ func TestPullOfADatabaseThatIsTakenBack(t *testing.T) {
 			base, err := commitFiles(repo, mergeBase(repo, head.Hash(), reachable(repo, a+"\x00theirs", []plumbing.Hash{ref.Hash()})).Hash)
 			must(t, err)
 			must(t, repo.Storer.SetReference(plumbing.NewHashReference(head.Name(), local.ParentHashes[0])))
-			if _, err := mergeCommits(a, repo, wt, base, local, theirs, "origin/main", "main"); !errors.Is(err, ErrBranchMoved) {
+			if _, err := mergeCommits(a, repo, wt, base, local, theirs, "origin/main", "Merge origin/main"); !errors.Is(err, ErrBranchMoved) {
 				t.Fatalf("got %v", err)
 			}
 			must(t, repo.Storer.SetReference(head))

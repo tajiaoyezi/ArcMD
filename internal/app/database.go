@@ -1069,7 +1069,11 @@ func (a *App) databaseOptionsForStore(sp *space.Space, store *database.Store, db
 			anyDeleted := false
 			var keptItems []trashbin.Item
 			var trashedPaths, stayed []string
+			title := "" // of the record, which its file may have another name than
 			for _, rel := range backingPaths {
+				if raw, err := readFile(sp, rel); err == nil {
+					title = database.ExtractRecordFromMarkdown(nil, rel, raw, time.Time{}, time.Time{}).Title
+				}
 				if kept, ok, deleted := a.trashDatabaseBackingPath(sp, rel); deleted {
 					anyDeleted = true
 					if ok {
@@ -1104,6 +1108,9 @@ func (a *App) databaseOptionsForStore(sp *space.Space, store *database.Store, db
 				a.offerUndo(i18n.T("已移到废纸篓"), label, func() {
 					a.restoreDatabaseTrashedItems(sp, dbDoc, keptItems)
 				})
+				if len(backingPaths) == 1 && title != "" {
+					a.undos[len(a.undos)-1].Description = title
+				}
 				a.modelChanged()
 			}
 		},
@@ -2002,6 +2009,26 @@ func (a *App) owningDatabaseFor(d *document) (*database.Store, string, *document
 
 	a.pageDBCache[key] = &pageDBEntry{}
 	return nil, "", nil
+}
+
+// propertyName is what the database that has the record rel calls the property
+// key of its YAML, and key for any other document or property.
+func (a *App) propertyName(sp *space.Space, rel, key string) string {
+	if sp == nil {
+		return key
+	}
+	store, _, _ := a.owningDatabaseFor(a.residentDocument(sp.ID, rel))
+	if store == nil {
+		return key
+	}
+	if db := store.SchemaSnapshot(); db != nil {
+		for _, p := range db.Properties {
+			if p.Key == key && p.Name != "" {
+				return p.Name
+			}
+		}
+	}
+	return key
 }
 
 func (a *App) pagePropertiesHeader(d *document) {

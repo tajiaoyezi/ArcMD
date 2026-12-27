@@ -380,7 +380,7 @@ func (m *docMerge) pageRows(rows []editor.PageChange) {
 	ui.Column().Style(s.PaddingBottom(10), s.Gap(2), s.FontSize(13.5), s.FixedLineHeight(22)).Children(func() {
 		for _, row := range rows {
 			ui.Row().Style(s.Align(s.Start), s.Gap(12)).Children(func() {
-				even(ui.Text(row.Name).Style(s.NoShrink(true), s.TextColor(s.Palette.TextMuted), s.NoWrap(true)))
+				even(ui.Text(m.a.propertyName(m.space, m.rel, row.Name)).Style(s.NoShrink(true), s.TextColor(s.Palette.TextMuted), s.NoWrap(true)))
 				ui.RichText(func() {
 					ui.Text(row.New).Style(s.Radius(4), s.Padding(.5, 0), s.Background(added))
 				}).Style(s.MinWidth(0), s.Shrink(1), s.TextColor(s.Palette.Text))
@@ -453,7 +453,7 @@ func (m *docMerge) doneRow(p *mergePlace) {
 	ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Padding(3, 0), s.FontSize(12.5), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted)).Children(func() {
 		ui.Icon(iconCheck).Style(s.FontSize(15), s.TextColor(stripTones.ok))
 		if p.page { // what it has now shows at the top of the page
-			ui.Text(p.name).Style(s.FontWeight(600), s.NoWrap(true))
+			ui.Text(m.a.propertyName(m.space, m.rel, p.name)).Style(s.FontWeight(600), s.NoWrap(true))
 		}
 		ui.Text(func() string {
 			m.a.watchModel()
