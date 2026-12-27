@@ -2574,3 +2574,26 @@ func TestSlotsAndNotesOfALongPageWhileScrolling(t *testing.T) {
 		t.Fatalf("only %d slots and %d notes were in view", seen, noted)
 	}
 }
+
+// Tab leaves a page that only shows what changed. A locked document keeps it.
+func TestTabLeavesAPageThatOnlyShows(t *testing.T) {
+	for _, shows := range []bool{true, false} {
+		e := New("one\n\ntwo")
+		e.ReadOnly = true
+		tt := ui.NewTester(func() {
+			c := ui.Current()
+			View(e, Options{Width: 900, Theme: c.Theme(), HideReadOnlyNotice: shows})
+			ui.Button("after")
+		}, 900, 650)
+		tt.Frame()
+		focus(e, tt)
+		if !e.focused {
+			t.Fatal("the page did not take the keyboard")
+		}
+		tt.Key(0, ui.KeyTab)
+		tt.Frame()
+		if e.focused == shows {
+			t.Errorf("only shows: %v, but focused after Tab: %v", shows, e.focused)
+		}
+	}
+}
