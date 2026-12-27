@@ -925,7 +925,7 @@ func (a *App) whatsNewCorner() {
 			a.pageZoomButton(nil)
 		}
 		a.pageWidthButton(nil)
-		find := iconButton("whats-new-find", iconSearch, i18n.T("在文档中查找"), i18n.T("在文档中查找")+"  ⌘F", false)
+		find := iconButton("whats-new-find", iconSearch, i18n.T("在文档中查找"), i18n.T("在文档中查找")+i18n.Keys("  ⌘F"), false)
 		if _, open := u.whatsNewEd.FindQuery(); open {
 			find.Style(style.Background(glass(t)))
 		}

@@ -3021,7 +3021,7 @@ func (a *App) spaceBarContents() {
 						if m.on {
 							tip = i18n.T("更改空间图标")
 						} else if m.index >= 0 && m.index < 9 {
-							tip = fmt.Sprintf("%s (⌘%d)", m.name, m.index+1)
+							tip = m.name + i18n.Keys(fmt.Sprintf(" (⌘%d)", m.index+1))
 						}
 						b.Label(i18n.T("切换到 ") + m.name).Tooltip(tip).Checked(m.on).Expanded(m.pickerOpen)
 					}

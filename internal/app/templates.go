@@ -342,5 +342,5 @@ func (a *App) writeStarter(root, rel string) error {
 	case i18n.Traditional():
 		text = starterHant
 	}
-	return vault.Write(root, rel, a.formatNewMarkdown(text))
+	return vault.Write(root, rel, a.formatNewMarkdown(i18n.Keys(text)))
 }

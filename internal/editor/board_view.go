@@ -630,7 +630,7 @@ func (b *Board) bottomZoomBar(wb WhiteboardStyle, o BoardOptions) {
 		if !b.ReadOnly {
 			histBox := ui.Row().Key("hist-capsule").Style(s.Height(32), s.Padding(0, 4, 0, 4), s.Gap(2), s.Radius(10), s.Align(s.Center), s.Background(wb.IslandFill), s.BorderWidth(1), s.BorderColor(wb.IslandBorder), s.Shadow(s.BoxShadow{X: 0, Y: 3, Blur: 12, Spread: 0, Color: wb.IslandShadow}))
 			histBox.Children(func() {
-				uBtn := b.islandIconBtn("board-undo", iconUndo, i18n.T("撤销")+" (⌘Z)", false, wb, t)
+				uBtn := b.islandIconBtn("board-undo", iconUndo, i18n.T("撤销")+i18n.Keys(" (⌘Z)"), false, wb, t)
 				if !b.History.CanUndo() {
 					uBtn.Style(ui.LiveOpacity(0.35)).Disabled(true)
 				}
@@ -639,7 +639,7 @@ func (b *Board) bottomZoomBar(wb WhiteboardStyle, o BoardOptions) {
 						o.OnChange()
 					}
 				})
-				rBtn := b.islandIconBtn("board-redo", iconRedo, i18n.T("重做")+" (⇧⌘Z)", false, wb, t)
+				rBtn := b.islandIconBtn("board-redo", iconRedo, i18n.T("重做")+i18n.Keys(" (⇧⌘Z)"), false, wb, t)
 				if !b.History.CanRedo() {
 					rBtn.Style(ui.LiveOpacity(0.35)).Disabled(true)
 				}

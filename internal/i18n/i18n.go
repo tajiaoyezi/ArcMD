@@ -6,6 +6,7 @@
 package i18n
 
 import (
+	"regexp"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -69,8 +70,12 @@ func English() bool { return Language() == "en" }
 func Traditional() bool { return Language() == "zh-Hant" }
 
 // T says the message zh, written in Simplified Chinese, in the language
-// shown.
+// shown, with the keys in it as Keys spells them.
 func T(zh string) string {
+	return Keys(translated(zh))
+}
+
+func translated(zh string) string {
 	var table map[string]string
 	switch Language() {
 	case "en":
@@ -84,6 +89,51 @@ func T(zh string) string {
 		return s
 	}
 	return zh
+}
+
+// Keys spells the keys in text as this system does. Texts are written with the
+// signs of the Mac, as "⇧⌘K", which no other keyboard has.
+func Keys(text string) string {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "ios" {
+		return text
+	}
+	return PCKeys(text)
+}
+
+// macKeys finds the modifiers of a shortcut with the key after them, if one
+// follows at once, and the keys that have a sign of their own.
+var macKeys = regexp.MustCompile(`([⌃⌥⇧⌘]+)([^⌃⌥⇧⌘\s、，。（）]?)|[↩⌫⌦]`)
+
+var pcKeyNames = map[string]string{"↩": "Enter", "⌫": "Backspace", "⌦": "Delete", "↑": "Up", "↓": "Down", "←": "Left", "→": "Right"}
+
+// PCKeys spells the keys in text as systems other than macOS do: "Ctrl+Shift+K".
+// Control and Command together are Ctrl+Alt there, as the shortcuts are.
+func PCKeys(text string) string {
+	if strings.IndexByte(text, 0xE2) < 0 { // the first byte of every sign
+		return text
+	}
+	return macKeys.ReplaceAllStringFunc(text, func(found string) string {
+		key := strings.TrimLeft(found, "⌃⌥⇧⌘")
+		mods := strings.TrimSuffix(found, key)
+		ctrl, cmd := strings.Contains(mods, "⌃"), strings.Contains(mods, "⌘")
+		var parts []string
+		if ctrl || cmd {
+			parts = append(parts, "Ctrl")
+		}
+		if strings.Contains(mods, "⌥") || ctrl && cmd {
+			parts = append(parts, "Alt")
+		}
+		if strings.Contains(mods, "⇧") {
+			parts = append(parts, "Shift")
+		}
+		if name, ok := pcKeyNames[key]; ok {
+			key = name
+		}
+		if key != "" {
+			parts = append(parts, key)
+		}
+		return strings.Join(parts, "+")
+	})
 }
 
 // Pick chooses the system's language among those the interface is written

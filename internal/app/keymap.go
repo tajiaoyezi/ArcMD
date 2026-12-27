@@ -328,7 +328,11 @@ func (a *App) rebind(id string, k *editor.Combo) bool {
 	}
 	if k != nil {
 		if !k.Valid() {
-			a.notify("快捷键需要包含 ⌘、⌃ 或 ⌥（功能键除外）。")
+			if ui.Cmd == ui.Ctrl {
+				a.notify("快捷键需要包含 Ctrl 或 Alt（功能键除外）。")
+			} else {
+				a.notify("快捷键需要包含 ⌘、⌃ 或 ⌥（功能键除外）。")
+			}
 			return false
 		}
 		for _, b := range bindings {
@@ -409,7 +413,7 @@ func (a *App) anyCmdDigitBound() bool {
 }
 
 func (a *App) spaceSwitchShortcutKeys() string {
-	if ui.Cmd != ui.Ctrl && a.anyCmdDigitBound() {
+	if ui.Cmd == ui.Ctrl || a.anyCmdDigitBound() {
 		return "⌃1…⌃9"
 	}
 	return "⌃1…⌃9 / ⌘1…⌘9"
@@ -651,7 +655,7 @@ func (a *App) shortcutRows(pal settingsLook) {
 				settingsDivider(pal)
 			}
 			ui.Row().Key(s.label).Style(style.Height(42), style.Gap(10), style.Align(style.Center)).Children(func() {
-				ui.Text(i18n.T(s.label)).Style(style.FontSize(13.5), style.TextColor(pal.text), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+				ui.Text(i18n.T(s.label)).Style(style.FontSize(13.5), style.TextColor(pal.text), style.Grow(1), style.MinWidth(0))
 				settingsKbd(pal, i18n.T(s.keys))
 			})
 		}

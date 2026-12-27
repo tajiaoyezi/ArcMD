@@ -809,7 +809,7 @@ func (a *App) mdzCorner(d *document) {
 		}
 		if m.hasActivePage() {
 			if ed := m.activeEditor(); ed != nil {
-				find := iconButton("mdz-find", iconSearch, i18n.T("在文档中查找"), i18n.T("在文档中查找")+"  ⌘F", false)
+				find := iconButton("mdz-find", iconSearch, i18n.T("在文档中查找"), i18n.T("在文档中查找")+i18n.Keys("  ⌘F"), false)
 				if _, open := ed.FindQuery(); open {
 					find.Style(style.Background(glass(t)))
 				}

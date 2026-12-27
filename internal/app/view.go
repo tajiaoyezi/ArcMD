@@ -1455,14 +1455,14 @@ func (a *App) emptyState() {
 				a.button("empty-open", i18n.T("打开文件…"), sbtnPrimary, false).OnClick(func() {
 					a.chooseExternalFiles()
 				})
-				a.button("empty-palette", i18n.T("命令栏"), sbtnSecondary, false).Tooltip("⌘K").OnClick(func() {
+				a.button("empty-palette", i18n.T("命令栏"), sbtnSecondary, false).Tooltip(i18n.Keys("⌘K")).OnClick(func() {
 					a.openPalette()
 				})
 			default:
-				a.button("empty-new", i18n.T("新建文档"), sbtnPrimary, false).Tooltip("⌘N").OnClick(func() {
+				a.button("empty-new", i18n.T("新建文档"), sbtnPrimary, false).Tooltip(i18n.Keys("⌘N")).OnClick(func() {
 					a.newDoc("")
 				})
-				a.button("empty-palette", i18n.T("命令栏"), sbtnSecondary, false).Tooltip("⌘K").OnClick(func() {
+				a.button("empty-palette", i18n.T("命令栏"), sbtnSecondary, false).Tooltip(i18n.Keys("⌘K")).OnClick(func() {
 					a.openPalette()
 				})
 			}

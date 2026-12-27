@@ -73,7 +73,7 @@ var tourSteps = []tourStep{
 			return i18n.T("在侧边栏上双指左右轻扫，像翻页一样换到相邻的空间，窗口的颜色跟着渐变。用键盘也可以。")
 		},
 		keys: func(a *App) []string {
-			return []string{a.tourKey("prev-space"), a.tourKey("next-space"), "⌃1 … ⌃9"}
+			return []string{a.tourKey("prev-space"), a.tourKey("next-space"), i18n.Keys("⌃1 … ⌃9")}
 		}},
 	{id: "bookmarks", label: "书签", title: "用书签记住读到哪儿",
 		body: func(*App) string {
