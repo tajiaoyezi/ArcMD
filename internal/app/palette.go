@@ -617,7 +617,7 @@ func (a *App) appendCommands(out []action) []action {
 	if a.doc != nil && a.doc.supportsComments() && a.coverFor(a.doc) == nil {
 		cmd(i18n.T("显示/隐藏批注栏"), a.keyLabel("comments"), a.toggleCommentsPanel)
 		if a.canStartComment(a.doc) && a.doc.ed.CanCommentSelection() {
-			cmd(i18n.T("为选中文本添加批注"), "Cmd+Alt+C", func() {
+			cmd(i18n.T("为选中文本添加批注"), combo(ui.Cmd|ui.Alt, ui.KeyC).Label(), func() {
 				a.doc.ed.TriggerCommentSelection()
 			})
 		}
@@ -673,10 +673,10 @@ func (a *App) appendCommands(out []action) []action {
 	cmd(auto, "", a.toggleAutoUpdate)
 	cmd(i18n.T("刷新文档列表"), "", a.refreshTree)
 	if a.canGo(-1) {
-		cmd(i18n.T("后退"), "⌘[", func() { a.goHistory(-1) })
+		cmd(i18n.T("后退"), i18n.Keys("⌘["), func() { a.goHistory(-1) })
 	}
 	if a.canGo(1) {
-		cmd(i18n.T("前进"), "⌘]", func() { a.goHistory(1) })
+		cmd(i18n.T("前进"), i18n.Keys("⌘]"), func() { a.goHistory(1) })
 	}
 	cover := a.coverFor(a.doc)
 	if cover != nil {
@@ -722,7 +722,7 @@ func (a *App) appendCommands(out []action) []action {
 				cmd(i18n.T("逐处选择文件和这里的修改"), "", func() { a.settleOn(a.doc) })
 			}
 			cmd(i18n.T("保留我的修改"), "", a.keepMine)
-			danger(i18n.T("使用磁盘上的版本（放弃我的修改）"), "⌘R", a.useDisk)
+			danger(i18n.T("使用磁盘上的版本（放弃我的修改）"), i18n.Keys("⌘R"), a.useDisk)
 		case a.doc.missing:
 			cmd(i18n.T("重新保存到原位置"), "", a.keepMine)
 			danger(i18n.T("放弃修改并关闭"), "", a.useDisk)
@@ -739,7 +739,7 @@ func (a *App) appendCommands(out []action) []action {
 			// The page shows something else than the document.
 		} else if a.doc.isPDF() {
 			cmd(i18n.T("在 PDF 中查找…"), a.keyLabel("find"), func() { a.doc.pdf.OpenFind() })
-			cmd(i18n.T("PDF：适应宽度"), "⌘0", func() {
+			cmd(i18n.T("PDF：适应宽度"), i18n.Keys("⌘0"), func() {
 				a.doc.pdf.FitMode = editor.PDFFitWidth
 				a.doc.pdf.Zoom = 1.0
 			})
@@ -805,8 +805,8 @@ func (a *App) appendCommands(out []action) []action {
 			cmd(i18n.T("导出 SVG 文件"), "", func() { a.exportWhiteboardSVG(wbDoc) })
 			cmd(i18n.T("适应画布"), "", func() { a.doc.board.FitToContent(ui.Rect{}) })
 			if !a.doc.boardReadOnly {
-				cmd(i18n.T("撤销"), "⌘Z", func() { a.doc.board.Undo() })
-				cmd(i18n.T("重做"), "⇧⌘Z", func() { a.doc.board.Redo() })
+				cmd(i18n.T("撤销"), i18n.Keys("⌘Z"), func() { a.doc.board.Undo() })
+				cmd(i18n.T("重做"), i18n.Keys("⇧⌘Z"), func() { a.doc.board.Redo() })
 			}
 		} else if a.doc.isDatabase() {
 			dbDoc := a.doc
@@ -818,14 +818,14 @@ func (a *App) appendCommands(out []action) []action {
 						a.databaseOptionsFor(dbDoc).OnAfterCreate(rec)
 					}
 				})
-				cmd(i18n.T("撤销"), "⌘Z", func() {
+				cmd(i18n.T("撤销"), i18n.Keys("⌘Z"), func() {
 					if paths, ok := dbDoc.dbView.Store.Undo(); ok {
 						a.syncDatabaseEditsToDocs(sp, dbDoc, dbDoc.dbView.Store, paths)
 					} else if msg := dbDoc.dbView.Store.UndoBlockedMessage(); msg != "" {
 						a.notify("%s", msg)
 					}
 				})
-				cmd(i18n.T("重做"), "⇧⌘Z", func() {
+				cmd(i18n.T("重做"), i18n.Keys("⇧⌘Z"), func() {
 					if paths, ok := dbDoc.dbView.Store.Redo(); ok {
 						a.syncDatabaseEditsToDocs(sp, dbDoc, dbDoc.dbView.Store, paths)
 					}
@@ -1421,8 +1421,8 @@ func (a *App) editorActions(cmd func(string, string, func())) {
 	cmd(i18n.T("全部展开"), "", after(ed.UnfoldAll))
 	cmd(i18n.T("合并选中的单元格"), "", after(ed.MergeSelectedCells))
 	cmd(i18n.T("拆分单元格"), "", after(ed.SplitCaretCell))
-	cmd(i18n.T("撤销"), "⌘Z", after(ed.Undo))
-	cmd(i18n.T("重做"), "⇧⌘Z", after(ed.Redo))
+	cmd(i18n.T("撤销"), i18n.Keys("⌘Z"), after(ed.Undo))
+	cmd(i18n.T("重做"), i18n.Keys("⇧⌘Z"), after(ed.Redo))
 	cmd(i18n.T("加粗"), a.keyLabel("bold"), after(func() { ed.Wrap("**") }))
 	cmd(i18n.T("斜体"), a.keyLabel("italic"), after(func() { ed.Wrap("*") }))
 	cmd(i18n.T("删除线"), a.keyLabel("strike"), after(func() { ed.Wrap("~~") }))

@@ -293,8 +293,12 @@ func (a *App) settingsView() {
 											a.newSpaceForm()
 										})
 									case tabShortcuts:
+										tip := i18n.T("将标题 1–6 设为 ⌘1–⌘6（切换空间仍可用 ⌃1–⌃9）")
+										if ui.Cmd == ui.Ctrl {
+											tip = i18n.T("将标题 1–6 设为 Ctrl+1–Ctrl+6（这几个键不再切换空间）")
+										}
 										settingsBtn(pal, "keys-typora-headings", i18n.T("Typora 标题键"), sbtnSecondary, a.prefs == nil).
-											Tooltip(i18n.T("将标题 1–6 设为 ⌘1–⌘6（切换空间仍可用 ⌃1–⌃9）")).OnClick(func() {
+											Tooltip(tip).OnClick(func() {
 											a.applyTyporaHeadings()
 										})
 										ui.DynamicOn(func() bool { a.watchModel(); return a.prefs == nil || len(a.prefs.Keys) == 0 }, func(dis bool) {

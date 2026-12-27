@@ -10,6 +10,7 @@ import (
 
 	"github.com/Ciao1019/ArcMD/internal/cards"
 	"github.com/Ciao1019/ArcMD/internal/editor"
+	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -172,7 +173,7 @@ func TestCardPickerLayoutSnapshot(t *testing.T) {
 	tt.Resize(600, 650)
 	tt.Advance(200 * time.Millisecond)
 	shot("card-picker-narrow")
-	if tt.HasText("卡片预览") || !tt.HasText("引用嵌入 (↩)") {
+	if tt.HasText("卡片预览") || !tt.HasText(i18n.T("引用嵌入 (↩)")) {
 		t.Fatal("narrow picker should show one list with actions")
 	}
 	tt.Key(0, ui.KeyEnter)

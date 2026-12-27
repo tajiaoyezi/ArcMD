@@ -16,6 +16,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/cards"
 	model "github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/Ciao1019/ArcMD/internal/editor"
+	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/space"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/egoist/mygo"
@@ -1433,7 +1434,7 @@ func TestCardPickerUnifiedLayoutFiltersAndListScrollbarDrag(t *testing.T) {
 	tt.Frame()
 
 	// Unified Library-aligned controls are present.
-	for _, want := range []string{"插入知识卡片", "全部来源", "#精选", "卡片预览", "新建卡片", "普通内容 (⌘↩)", "引用嵌入 (↩)"} {
+	for _, want := range []string{"插入知识卡片", "全部来源", "#精选", "卡片预览", "新建卡片", i18n.T("普通内容 (⌘↩)"), i18n.T("引用嵌入 (↩)")} {
 		if !tt.HasText(want) {
 			t.Fatalf("card picker missing %q in %v", want, tt.Texts())
 		}

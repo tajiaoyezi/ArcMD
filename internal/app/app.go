@@ -668,7 +668,7 @@ func (a *App) firstRun() error {
 		sp.Theme.Noise = 1
 	}
 	if docs, _ := vault.List(root); len(docs) == 0 {
-		if err := vault.Write(root, "Welcome.md", welcome); err != nil {
+		if err := vault.Write(root, "Welcome.md", i18n.Keys(welcome)); err != nil {
 			return err
 		}
 		if err := vault.Write(root, "Journal/Ideas.md", ideas); err != nil {
