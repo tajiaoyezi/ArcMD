@@ -3107,6 +3107,7 @@ func (a *App) ensureSpacesViewCache() {
 	owners := map[string]string{}
 	folders := map[string]string{}
 	counts := map[string]int{}
+	matched := map[string]bool{}
 	var unbound []*space.Space
 	for _, sp := range a.state.Spaces {
 		if sp.IsExternal() {
@@ -3132,6 +3133,15 @@ func (a *App) ensureSpacesViewCache() {
 			folders[sp.ID] = name
 			counts[name]++
 			unbound = append(unbound, sp)
+		} else {
+			// Not synced: another space may still take the folder, but its own row
+			// tells of the match, so it is not one that only the cloud has.
+			folder := ss.autoCloudFolders[sp.ID]
+			if !ss.canBindFolderName(folder) {
+				folder = sanitizeCloudFolderName(sp.Name)
+			}
+			folders[sp.ID] = folder
+			matched[folder] = true
 		}
 	}
 	for _, sp := range unbound {
@@ -3147,7 +3157,7 @@ func (a *App) ensureSpacesViewCache() {
 	ss.cachedFolderOwners = owners
 	var unpulled []remoteSpaceItem
 	for _, rs := range ss.remoteSpaces {
-		if owners[rs.Folder] == "" {
+		if owners[rs.Folder] == "" && !matched[rs.Folder] {
 			unpulled = append(unpulled, rs)
 		}
 	}
@@ -3331,6 +3341,8 @@ func (a *App) pluginSpacesSettingRow(f plugin.SettingField, label, note string) 
 			ui.Text(i18n.T("配置连接后点击「测试连接」或「刷新云端」，即可查看并拉取远端空间。")).Style(style.FontSize(12), style.TextColor(t.TextMuted))
 		case len(ss.remoteSpaces) == 0 && ss.skippedRemoteFolders == 0:
 			ui.Text(i18n.T("云端暂无空间（开启本机空间开关并同步后将上传）。")).Style(style.FontSize(12), style.TextColor(t.TextMuted))
+		case len(unpulled) == 0 && slices.ContainsFunc(ss.remoteSpaces, func(rs remoteSpaceItem) bool { return ss.cachedFolderOwners[rs.Folder] == "" }):
+			ui.Text(i18n.T("云端的空间在本机都有，打开上面的开关就会同步。")).Style(style.FontSize(12), style.TextColor(t.TextMuted))
 		case len(unpulled) == 0 && ss.skippedRemoteFolders == 0:
 			ui.Text(i18n.T("所有云端空间都已关联到本地。")).Style(style.FontSize(12), style.TextColor(t.TextMuted))
 		default:
