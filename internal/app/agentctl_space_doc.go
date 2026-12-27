@@ -456,6 +456,7 @@ func (a *App) ctlSpaceRemove(raw []byte) (any, error) {
 	if err := a.saveStateStrict(); err != nil {
 		return nil, err
 	}
+	a.forgetGitRemote(removedID)
 	if a.isLiveWindow() {
 		a.refreshTree()
 		if act := a.state.ActiveSpace(); act != nil {
