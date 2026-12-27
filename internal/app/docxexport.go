@@ -181,7 +181,7 @@ func (a *App) exportDOCX() {
 	if !canExportMarkdownDoc(d) || a.docxExport != nil {
 		return
 	}
-	d.ed.UnmarkText()
+	d.ed.LeavePreedit()
 	d.ed.FlushNoteSection()
 	doc := a.documentForExport(d)
 	if doc == nil {

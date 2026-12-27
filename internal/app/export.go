@@ -179,7 +179,7 @@ func (a *App) exportHTML() {
 	if d == nil || d.loadErr != nil || d.isWhiteboard() || d.isPDF() || d.isBook() || d.isMDZ() || d.isDatabase() {
 		return
 	}
-	d.ed.UnmarkText()
+	d.ed.LeavePreedit()
 	doc := a.documentForExport(d)
 	page := htmlPage(docName(d.title()), editor.ExportHTMLPage(doc, editor.HTMLTheme{
 		Light:     editor.HTMLStyle{Theme: documentTheme(false), Page: pageStyle(false)},

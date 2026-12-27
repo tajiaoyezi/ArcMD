@@ -263,7 +263,7 @@ func (a *App) copyLongImageWith(d *document, dark bool, widthDIP int, scale floa
 	if !canExportMarkdownDoc(d) {
 		return
 	}
-	d.ed.UnmarkText()
+	d.ed.LeavePreedit()
 	d.ed.FlushNoteSection()
 	doc := a.documentForExport(d)
 	_, _, source, err := exportSourceDoc(d)
@@ -310,7 +310,7 @@ func (a *App) startLongImageRender(job *imgExport) {
 		a.imgExport = nil
 		return
 	}
-	d.ed.UnmarkText()
+	d.ed.LeavePreedit()
 	d.ed.FlushNoteSection()
 	doc := a.documentForExport(d)
 	root, dir, source, err := exportSourceDoc(d)

@@ -58,7 +58,7 @@ func (a *App) startPDF(printing bool) {
 		a.exportWhiteboardPDF(d, printing)
 		return
 	}
-	d.ed.UnmarkText()
+	d.ed.LeavePreedit()
 	d.ed.FlushNoteSection()
 	if d.sourcePreviewEd != nil {
 		d.sourcePreviewEd.UnmarkText()

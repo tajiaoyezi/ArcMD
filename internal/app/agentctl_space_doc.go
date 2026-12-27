@@ -1441,7 +1441,7 @@ func (a *App) commitMarkdownForControl(sp *space.Space, rel, nextText string) er
 		if err := res.refusesControl(); err != nil {
 			return err
 		}
-		res.ed.UnmarkText()
+		res.ed.LeavePreedit()
 		_ = res.retain()
 		res.syncSourceToModel()
 		wasRO := res.ed.ReadOnly

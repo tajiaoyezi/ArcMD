@@ -808,3 +808,33 @@ func TestAppSideMarginClickBlursEditor(t *testing.T) {
 		t.Fatalf("left margin click did not blur cleanly: tt.Focused=%v ed.Focused=%v blocks=%v", tt.Focused("文档"), a.doc.ed.Focused(), a.doc.ed.BlockSelection())
 	}
 }
+
+// Saving while an input method composes keeps the letters in the document and
+// ends the composition: the word picked afterwards would come after them.
+func TestSaveEndsPreedit(t *testing.T) {
+	a, tt := newTestApp(t)
+	writePage(t, a, "Notes/Compose.md", "# Compose\n\none\n")
+	for name, press := range map[string]func(){
+		"save":   func() { tt.Key(ui.Cmd, ui.KeyS) },
+		"source": func() { tt.Key(ui.Cmd|ui.Shift, ui.KeyM) },
+	} {
+		a.open("Notes/Compose.md")
+		settle(tt)
+		told := 0
+		restore := editor.StubIMEDismissal(func() { told++ })
+		a.doc.ed.Focus()
+		a.doc.ed.SetSelection(a.doc.ed.Len(), a.doc.ed.Len())
+		tt.Frame()
+		tt.Compose("jia", 3)
+		press()
+		settle(tt)
+		restore()
+		if a.doc.ed.Composing() || !strings.Contains(a.doc.ed.Doc.PlainText(), "jia") || told != 1 {
+			t.Fatalf("%s: composing %v, text %q, told %d times", name, a.doc.ed.Composing(), a.doc.ed.Doc.PlainText(), told)
+		}
+		if a.doc.source {
+			a.toggleSource()
+			settle(tt)
+		}
+	}
+}

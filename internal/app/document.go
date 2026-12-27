@@ -1101,7 +1101,7 @@ func (d *document) toggleMode() {
 	if d.isWhiteboard() || d.isPDF() || d.isBook() || d.isMDZ() || d.isDatabase() {
 		return
 	}
-	d.ed.UnmarkText()
+	d.ed.LeavePreedit()
 	d.ed.FlushNoteSection()
 	d.modeSwitchPending = true
 	d.modeAt = time.Time{}
