@@ -3204,7 +3204,7 @@ func buildSpaceHomeFolders(sp *space.Space, ix *search.Index, stats []vault.DocS
 
 	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	for i, st := range stats {
-		if isManagedDBRow(st.Path) {
+		if isManagedDBRow(st.Path) || slices.ContainsFunc(strings.Split(st.Dir(), "/"), vault.IsAssetsDirName) {
 			continue
 		}
 		top := firstPathSegment(st.Path)
