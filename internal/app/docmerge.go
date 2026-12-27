@@ -837,12 +837,12 @@ func (m *docMerge) choose(p *mergePlace, choice mergeChoice) {
 	if wrote {
 		m.a.refreshMerges() // the page stayed as it was until now
 	}
-	if choice != chooseNone {
-		m.a.after(380, func() {
+	m.a.after(380, func() {
+		if choice != chooseNone {
 			m.goOn(.55)
-			m.keepKeys()
-		})
-	}
+		}
+		m.keepKeys()
+	})
 }
 
 func (m *docMerge) decide(p *mergePlace, choice mergeChoice) {
