@@ -182,7 +182,7 @@ func renderFeedCard(
 		dateStr := ""
 		if dateProp != nil {
 			if dv := rec.ValueFor(*dateProp); !dv.IsEmpty() {
-				dateStr = database.FormatValue(*dateProp, dv)
+				dateStr = dateText(*dateProp, dv, opts)
 			}
 		}
 		if dateStr == "" && !rec.UpdatedAt.IsZero() {

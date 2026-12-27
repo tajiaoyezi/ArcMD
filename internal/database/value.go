@@ -80,7 +80,9 @@ func (d DateValue) parseBoundary(raw string, fallback *time.Location) (time.Time
 	return t, ok
 }
 
-// ParseDateString parses an ISO-like date or datetime string in loc.
+// ParseDateString parses an ISO-like date or datetime string in loc. One that
+// says its own offset is the same instant, told in loc: its day and its hour are
+// those of whoever looks at it.
 // Date-only values return midnight in loc with hasTime=false.
 func ParseDateString(raw string, loc *time.Location) (t time.Time, hasTime bool, ok bool) {
 	s := strings.TrimSpace(raw)
@@ -105,7 +107,7 @@ func ParseDateString(raw string, loc *time.Location) (t time.Time, hasTime bool,
 	} {
 		if layout == time.RFC3339Nano || layout == time.RFC3339 {
 			if parsed, err := time.Parse(layout, s); err == nil {
-				return parsed, true, true
+				return parsed.In(loc), true, true
 			}
 			continue
 		}

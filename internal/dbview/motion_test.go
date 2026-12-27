@@ -1272,3 +1272,19 @@ func TestStoreRevisionDoesNotReplayEnterTransitionsOrResetBoardColScroll(t *test
 		checkFrame("frame2")
 	})
 }
+
+// TestEditedTimeIsShownInTheZoneOfTheUser checks a record changed in the
+// morning, when it is still the day before in UTC.
+func TestEditedTimeIsShownInTheZoneOfTheUser(t *testing.T) {
+	zone := time.FixedZone("UTC+9", 9*60*60)
+	rec := &database.Record{ID: "r", Title: "早上改的", UpdatedAt: time.Date(2026, 12, 27, 7, 30, 0, 0, zone)}
+	prop := database.Property{ID: "edited", Name: "修改时间", Type: database.PropEditedTime}
+	opts := Options{Now: time.Date(2026, 12, 27, 10, 0, 0, 0, zone)}
+	if got := dateText(prop, rec.ValueFor(prop), opts); got != "2026-12-27 07:30" {
+		t.Errorf("a table shows %q", got)
+	}
+	at, hasTime, ok := database.ParseDateString(rec.ValueFor(prop).Date.Start, zone)
+	if !ok || !hasTime || at.Format("2006-01-02 15:04") != "2026-12-27 07:30" {
+		t.Errorf("a calendar puts it at %v", at)
+	}
+}

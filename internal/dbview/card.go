@@ -489,7 +489,7 @@ func renderCompactCardProp(
 		})
 
 	default:
-		txt := database.FormatValue(prop, val)
+		txt := dateText(prop, val, opts)
 		if txt == "" {
 			return
 		}
